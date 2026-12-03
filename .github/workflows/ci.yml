@@ -31,6 +31,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         node: [22, 24]
+        include:
+          - os: ubuntu-latest
+            node: 26
     runs-on: ${{ matrix.os }}
     # The suite takes about 6.5 minutes on Linux and 8 to 10 on macOS runners; 20 leaves room without letting a stuck job run long.
     timeout-minutes: 20
