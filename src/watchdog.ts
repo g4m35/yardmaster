@@ -10,7 +10,8 @@ export interface Verdict {
   message: string;
 }
 
-const QUESTION = /(\?\s*$)|\b(should i|do you want|would you like|please confirm|let me know|waiting for (your )?(input|approval|confirmation)|approve|permission to)\b/i;
+/** Words that end a turn by asking the owner something. The hub reports a running agent as asking with the same test. */
+export const QUESTION = /(\?\s*$)|\b(should i|do you want|would you like|please confirm|let me know|waiting for (your )?(input|approval|confirmation)|approve|permission to)\b/i;
 
 /**
  * Deterministic supervision. No model is consulted, so watching a fleet costs zero tokens:

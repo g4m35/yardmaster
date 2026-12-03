@@ -27,6 +27,7 @@ import { planService, providerInventory } from './providers.ts';
 import { beginService, finishService, resolveService, serviceHolds } from './service-holds.ts';
 import { DeviceEvidenceSchema, bindingProblem, deviceEvidence, recordDeviceEvidence } from './device-evidence.ts';
 import { listLeases, queuePosition } from './leases.ts';
+import { QUESTION } from './watchdog.ts';
 
 /**
  * The single API surface. The hub serves it over HTTP, the CLI and MCP server call it locally or
@@ -65,10 +66,46 @@ export function activityLogPath(runId: string): string {
   return join(paths.logs(), `${runId}.log`);
 }
 
+/** What the owner is being asked to do. Clients choose the main action from this instead of parsing the sentence. */
+export type AttentionKind = 'approval' | 'question' | 'stuck' | 'scope' | 'failure' | 'other';
+
+const ASKED = /^The agent stopped to ask a question: "([\s\S]*)"\. Answer it by adding details/;
+const STUCK = /^(?:The agent ran longer than the|The agent has been silent for)/;
+
+function attentionKind(t: Task): AttentionKind {
+  if (t.status === 'ready') return 'approval';
+  const why = t.attention ?? t.last_error ?? '';
+  if (ASKED.test(why)) return 'question';
+  if (t.error_fp?.startsWith('stuck:') || STUCK.test(why)) return 'stuck';
+  if (/Changed files outside its declared scope/.test(t.last_error ?? '')) return 'scope';
+  if (t.status === 'failed' || t.error_fp || t.last_error) return 'failure';
+  return 'other';
+}
+
 function attentionItems(coord: Coordinator, tasks: Task[]) {
   return tasks
     .filter((t) => t.status === 'needs_human' || t.status === 'failed' || (t.status === 'ready' && t.attention))
-    .map((t) => ({ id: t.id, title: t.title, status: t.status, why: t.attention ?? t.last_error ?? 'Needs a decision' }));
+    .map((t) => {
+      const why = t.attention ?? t.last_error ?? 'Needs a decision';
+      return { id: t.id, title: t.title, status: t.status, why, kind: attentionKind(t), question: ASKED.exec(why)?.[1] ?? null };
+    });
+}
+
+/** A running agent's last reported words, when they ask something and nothing has happened since. */
+function askingText(lastActivity: string | null | undefined): string | null {
+  if (!lastActivity?.startsWith('says ')) return null;
+  const text = lastActivity.slice(5).trim();
+  return QUESTION.test(text.slice(-300)) ? text : null;
+}
+
+/** Projects paused one by one. A pause of all projects is reported by `paused`, as before. */
+function pausedProjects(coord: Coordinator) {
+  return coord.listProjects().flatMap((p) => {
+    const raw = coord.getMeta(`paused:${p.id}`);
+    if (!raw) return [];
+    const pause = JSON.parse(raw) as { by: string; at: number };
+    return [{ id: p.id, name: p.name, by: pause.by, since: pause.at }];
+  });
 }
 
 export function boardSummary(coord: Coordinator, projectId?: string | null, supervisor?: Supervisor) {
@@ -103,6 +140,7 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
         readyAt: t.ready_at,
         needsApproval: t.status === 'ready' && !!t.attention,
         lastActivity: t.status === 'running' ? run?.last_activity ?? null : null,
+        asking: t.status === 'running' ? askingText(run?.last_activity) : null,
         waiting: t.status === 'queued' ? coord.blocker(t, now) : null,
         scope: t.scope,
       };
@@ -121,7 +159,8 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
     totalSpent: totals.spent,
     machines: coord.listMachines().map((m) => ({ id: m.id, name: m.name, online: now - m.last_seen < 60_000, isHub: m.is_hub, agents: m.info.agents, running: m.info.running, maxParallel: m.info.maxParallel, diskFreeGb: m.info.diskFreeGb ?? null, worktreesGb: m.info.worktreesGb ?? null, loadPerCpu: m.info.loadPerCpu, freeMemMb: m.info.freeMemMb })),
     paused: coord.pausedState(projectId),
-    warnings: (supervisor?.current(projectId) ?? []).map((w) => ({ taskId: w.taskId, message: w.message, since: w.since })),
+    pausedProjects: pausedProjects(coord).filter((p) => !projectId || p.id === projectId),
+    warnings: (supervisor?.current(projectId) ?? []).map((w) => ({ taskId: w.taskId, message: w.message, since: w.since, kind: w.kind, detail: w.detail ?? null })),
     budgetRunsOutAt: supervisor?.projectedBudgetOut() ?? null,
     sessions: coord.listSessions(projectId ?? undefined).filter((s) => now - s.last_seen < 30 * 60_000).map((s) => ({ id: s.id, agent: s.agent, cwd: s.cwd })),
   };

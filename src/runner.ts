@@ -537,6 +537,7 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   let resultOk: boolean | null = null;
   let lastText = '';
   let stderrTail = '';
+  let errorText = '';
   let stop: { reason: StopReason; message: string } | null = null;
   let lastActivity = '';
   let acknowledgedActivity: string | null = null;
@@ -569,6 +570,7 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
       return;
     }
     if (ev.type === 'text') lastText = ev.text;
+    if (ev.type === 'error') errorText = ev.text;
     if (ev.type === 'result') {
       resultText = ev.text;
       resultOk = ev.ok;
@@ -721,7 +723,8 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   }
 
   // ---- agent exited by itself ----
-  const failureText = [stderrTail, resultOk === false ? resultText : ''].join('\n');
+  // An agent may report its error only as an event; empty parts must not stand in for a reason.
+  const failureText = [stderrTail, resultOk === false ? resultText : '', errorText].filter((part) => part.trim()).join('\n');
   if ((code !== 0 || resultOk === false) && resumeId && toolCalls === 0) {
     // The session couldn't be continued (expired, cleaned up, or the CLI refused): start fresh, without charging an attempt.
     await finishRun('failed', 'resume_failed');
@@ -740,7 +743,8 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
       return { status: 'queued', message: 'rate limited' };
     }
     if (code === 127 || /ENOENT|command not found/i.test(failureText)) return finishNeedsHuman(ctx, `${adapter.label} is not installed on this machine. ${adapter.setupHint ?? ''}`, undefined, totals);
-    return retryOrStop(ctx, totals, `The agent exited with an error: ${clip(tail(failureText || lastText, 12), 900)}`, errorFingerprint(failureText || lastText));
+    const reason = clip(tail(failureText || lastText, 12), 900).trim();
+    return retryOrStop(ctx, totals, reason ? `The agent exited with an error: ${reason}` : 'The agent exited with an error and gave no reason. Its activity log shows what it did last.', errorFingerprint(failureText || lastText));
   }
 
   // ---- collect the work ----

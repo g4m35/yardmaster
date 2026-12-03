@@ -3,8 +3,14 @@ import { routingFor } from './config.ts';
 import { clip, formatUsd } from './text.ts';
 import { fromLiteralPattern, scopesOverlap } from './scope.ts';
 
+/** What a warning is about, so a page can fold many of one kind into one line. */
+export type WarningKind = 'integration_hold' | 'slow_progress' | 'queue_stall' | 'budget';
+
 export interface Warning {
   key: string;
+  kind: WarningKind;
+  /** The part of the message that warnings of the same kind share, such as why queued work has not started. */
+  detail?: string;
   taskId: string | null;
   projectId: string | null;
   message: string;
@@ -52,7 +58,7 @@ export class Supervisor {
       if (integrationProcess && /"held"\s*:\s*true/.test(integrationProcess)) {
         const key = `integration-process:${project.id}`;
         keep(key);
-        this.raise({ key, projectId: project.id, taskId: null, message: `Integration for ${project.name} is held until its previous process is confirmed stopped. Work is preserved. Restart the hub for identity-proven recovery; only for an unregistered spawning window, inspect the processes and use ym recover --confirm-stopped ${project.id} --note "how exit was verified".` }, now);
+        this.raise({ key, kind: 'integration_hold', projectId: project.id, taskId: null, message: `Integration for ${project.name} is held until its previous process is confirmed stopped. Work is preserved. Restart the hub for identity-proven recovery; only for an unregistered spawning window, inspect the processes and use ym recover --confirm-stopped ${project.id} --note "how exit was verified".` }, now);
       }
 
       // Running agents that are burning time and money without touching any files.
@@ -63,7 +69,7 @@ export class Supervisor {
         const key = `slow:${run.id}`;
         if (minutes >= cfg.slowProgressMinutes && run.touched.length === 0) {
           keep(key);
-          this.raise({ key, taskId: t.id, projectId: project.id, message: `"${clip(t.title, 60)}" has run ${minutes < 1 ? 'for under a minute' : `${Math.round(minutes)} min`} without changing any files (${formatUsd(run.cost_usd)} so far). Check its activity, redirect it, or stop it.` }, now);
+          this.raise({ key, kind: 'slow_progress', taskId: t.id, projectId: project.id, message: `"${clip(t.title, 60)}" has run ${minutes < 1 ? 'for under a minute' : `${Math.round(minutes)} min`} without changing any files (${formatUsd(run.cost_usd)} so far). Check its activity, redirect it, or stop it.` }, now);
         }
       }
 
@@ -90,7 +96,7 @@ export class Supervisor {
             : capable.every((m) => m.info.running >= m.info.maxParallel)
               ? 'every agent slot is busy. It will start when one frees up, or raise maxParallel.'
               : 'machines are holding new work (low disk, high load, or low memory). See Machines.';
-        this.raise({ key, taskId: t.id, projectId: project.id, message: `"${clip(t.title, 60)}" is ready but hasn't started: ${why}` }, now, 'info');
+        this.raise({ key, kind: 'queue_stall', detail: why, taskId: t.id, projectId: project.id, message: `"${clip(t.title, 60)}" is ready but hasn't started: ${why}` }, now, 'info');
       }
 
       // Reservations held by sessions that went away, blocking queued work.
@@ -116,7 +122,7 @@ export class Supervisor {
       const key = `budget:${new Date(now).toDateString()}`;
       if (mins > 0 && mins <= this.coord.configFor(first.id).supervision.budgetWarnMinutes) {
         keep(key);
-        this.raise({ key, taskId: null, projectId: null, message: `At the current pace, today's $${daily} budget runs out around ${new Date(projected).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. Raise budget.dailyUsd, switch to the "frugal" preset, or pause.` }, now);
+        this.raise({ key, kind: 'budget', taskId: null, projectId: null, message: `At the current pace, today's $${daily} budget runs out around ${new Date(projected).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. Raise budget.dailyUsd, switch to the "frugal" preset, or pause.` }, now);
       }
     }
 
