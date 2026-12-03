@@ -55,6 +55,8 @@ try {
   // The install above skips scripts, which also skips npm's install-script policy. This is the install people run:
   // global, scripts allowed, and strict, so an install script slipping into the tarball fails here.
   const globalPrefix = join(root, 'global');
+  // npm 11 stops with ENOENT unless the prefix's lib directory already exists.
+  mkdirSync(join(globalPrefix, 'lib'), { recursive: true });
   command('npm', ['install', '-g', '--prefix', globalPrefix, '--strict-allow-scripts', '--no-audit', '--no-fund', join(final, filename)], root);
   for (const name of ['ym', 'yardmaster']) {
     assert.equal(command(join(globalPrefix, 'bin', name), ['--version'], root, { ...env, PATH: pathWithNode }).trim(), version);
