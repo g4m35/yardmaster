@@ -50,8 +50,7 @@ export type T3Overview =
 
 export function t3ActionState(thread: T3Thread, annotation?: T3NextAction): T3ActionState {
   if (!annotation) return 'unknown';
-  if (thread.settled && (annotation.nextAction || annotation.blocker || annotation.state === 'blocked' || annotation.state === 'working')) {
-    return 'follow-up';
-  }
+  if (annotation.state === 'done' && annotation.blocker) return thread.settled ? 'follow-up' : 'blocked';
+  if (thread.settled && (annotation.state === 'blocked' || annotation.state === 'working')) return 'follow-up';
   return annotation.state;
 }

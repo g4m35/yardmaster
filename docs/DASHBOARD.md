@@ -212,6 +212,7 @@ Use a regular file owned by the hub user, with mode 0600 or stricter. Keep it un
 **Refresh from T3** runs the installed T3 CLI on the hub host for the listed project IDs and overlays
 the fresh metadata with the file's annotations. It leaves the import file untouched. An import older than
 30 minutes, or an import shown after refresh fails, is marked stale. A thread without an annotation shows
-Unknown. A settled thread with remaining work shows Follow-up.
+Unknown. A settled working or blocked thread shows Follow-up. A Done annotation stays Done unless
+it has an open blocker.
 
 Keep messages, commands, access keys, and credentials out of the snapshot.

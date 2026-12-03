@@ -15,9 +15,12 @@ const data: T3Overview = {
       settled: true, pinned: false, updatedAt: at, openPullRequestCount: 1 },
     { id: 'unknown-thread', projectId: 'p-two', title: 'Unassessed thread', link: null, runState: 'waiting',
       settled: false, pinned: false, updatedAt: at, openPullRequestCount: 0 },
+    { id: 'complete-thread', projectId: 'p-two', title: 'Maintenance thread', link: null, runState: 'completed',
+      settled: true, pinned: false, updatedAt: at, openPullRequestCount: 0 },
   ],
   nextActions: [{ threadId: 'mcp:launch:fixture', state: 'blocked', goal: 'Ship the release', nextAction: 'Review the device run',
-    owner: 'Release owner', blocker: 'Simulator CI pending', recommendation: 'Finish the check in T3', verifiedAt: at }],
+    owner: 'Release owner', blocker: 'Simulator CI pending', recommendation: 'Finish the check in T3', verifiedAt: at },
+    { threadId: 'complete-thread', state: 'done', nextAction: 'Review annually', verifiedAt: at }],
 };
 
 afterEach(() => { vi.unstubAllGlobals(); location.hash = ''; });
@@ -39,6 +42,10 @@ test('T3 Overview shows settled work with an open gate as follow-up and preserve
     expect(unassessed.getByText('Unknown')).toBeTruthy();
     expect(unassessed.getByText('Waiting reason unrecorded.')).toBeTruthy();
     expect(unassessed.queryByRole('link')).toBeNull();
+    const complete = within(screen.getByRole('heading', { name: 'Maintenance thread' }).closest('li')!);
+    expect(complete.getByText('Done')).toBeTruthy();
+    expect(complete.getByText(/Review annually/)).toBeTruthy();
+    expect(complete.queryByText('Follow-up')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Add work' })).toBeNull();
     const state = screen.getByRole('combobox', { name: 'State' });
     state.focus();
@@ -46,6 +53,7 @@ test('T3 Overview shows settled work with an open gate as follow-up and preserve
     await userEvent.click(await screen.findByRole('option', { name: 'Follow-up' }));
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Unassessed thread' })).toBeNull());
     expect(screen.getByRole('heading', { name: 'Ship the release' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Maintenance thread' })).toBeNull();
   } finally {
     page.unmount();
   }

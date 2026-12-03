@@ -65,6 +65,9 @@ test('snapshot keeps only allowed metadata and links that identify the same T3 t
   assert.equal(JSON.stringify(read).includes('fixture command'), false);
   assert.equal(JSON.stringify(read).includes('secret fixture'), false);
   assert.equal(t3ActionState(read.threads[0]!, read.nextActions[0]), 'follow-up');
+  const done = { ...annotation, state: 'done' as const, nextAction: 'Check annually' };
+  assert.equal(t3ActionState(read.threads[0]!, { ...done, blocker: null }), 'done');
+  assert.equal(t3ActionState(read.threads[0]!, done), 'follow-up');
   assert.equal(t3ActionState(read.threads[1]!), 'unknown');
 });
 
