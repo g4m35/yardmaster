@@ -131,6 +131,7 @@ function contextFromEnv(env, payload) {
     event: env.GITHUB_EVENT_NAME ?? "",
     payload,
     workflowPath: m?.[1] ?? env.GITHUB_WORKFLOW ?? "workflow",
+    workflowSha: env.GITHUB_WORKFLOW_SHA,
     runId: Number(env.GITHUB_RUN_ID ?? 0),
     runAttempt: Number(env.GITHUB_RUN_ATTEMPT ?? 0),
     serverUrl: env.GITHUB_SERVER_URL ?? "https://github.com",
@@ -152,12 +153,13 @@ var validSha = (sha) => !!sha && SHA.test(sha) && !/^0+$/.test(sha);
 function verifiedRun(run, ctx) {
   return Number.isSafeInteger(run.id) && run.id > 0 && run.id !== ctx.runId && run.repository?.full_name?.toLowerCase() === ctx.repo.toLowerCase() && run.path === ctx.workflowPath && run.status === "completed" && run.conclusion === "success" && Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0 && validSha(run.head_sha);
 }
-async function jobsPassed(gh, repo, run, inputs, posted) {
+async function jobsPassed(gh, ctx, run, inputs, posted) {
   const required = new Set(inputs.requiredJobs);
-  if (!required.size) return false;
+  if (!required.size || !validSha(ctx.workflowSha)) return false;
+  const evidenceStep = `Yardmaster evidence ${ctx.sha} ${ctx.workflowSha} ${run.run_attempt}`;
   const optional = new Set(inputs.allowSkipped);
   const page = await gh.get(
-    `/repos/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`,
+    `/repos/${ctx.repo}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`,
     { per_page: 100 }
   ).catch(() => null);
   if (!Array.isArray(page?.jobs) || page.total_count !== page.jobs.length || !page.jobs.length) return false;
@@ -168,6 +170,10 @@ async function jobsPassed(gh, repo, run, inputs, posted) {
     const completed = Date.parse(job.completed_at ?? "");
     if (job.conclusion !== "success" || !Number.isFinite(completed)) return false;
     if (completed > posted && (job.name !== inputs.recorderJob || !required.has(job.name) || !(Date.parse(job.started_at ?? "") <= posted))) return false;
+    if (required.has(job.name)) {
+      const steps = Array.isArray(job.steps) ? job.steps.filter((step) => step.name === evidenceStep) : [];
+      if (steps.length !== 1 || steps[0]?.status !== "completed" || steps[0].conclusion !== "success") return false;
+    }
     if (seen.has(job.name)) return false;
     seen.add(job.name);
   }
@@ -194,7 +200,7 @@ async function backingRun(gh, ctx, status, head, tree, inputs) {
   ]);
   if (!run || run.id !== id || !verifiedRun(run, ctx) || run.run_attempt !== Number(claim[4]) || run.event !== "pull_request" || run.head_sha !== head || !(posted >= Date.parse(run.run_started_at ?? "")) || !linkedBase(run, ctx, base, head)) return null;
   if (tested?.tree?.sha !== tree || tested.parents?.length !== 2 || tested.parents[0]?.sha !== base.sha || tested.parents[1]?.sha !== head) return null;
-  return await jobsPassed(gh, ctx.repo, run, inputs, posted) ? run : null;
+  return await jobsPassed(gh, ctx, run, inputs, posted) ? run : null;
 }
 function makeTrust(trustedUsers) {
   const listed = new Set(trustedUsers.map((u) => u.toLowerCase()).filter((u) => !u.endsWith("[bot]")));
@@ -204,7 +210,7 @@ async function decide(gh, ctx, inputs) {
   const guarded = GUARDED_EVENTS.has(ctx.event);
   const head = ctx.payload.pull_request?.head?.sha;
   const wantsLocal = inputs.trustLocal && inputs.trustedUsers.length > 0;
-  const canReuseRun = ctx.event === "pull_request" && !!inputs.requiredJobs?.length;
+  const canReuseRun = ctx.event === "pull_request" && !!inputs.requiredJobs?.length && validSha(ctx.workflowSha);
   const [tree, headTree] = await Promise.all([
     knownTree(ctx) ?? treeFor(gh, ctx.repo, ctx.sha),
     wantsLocal && head ? treeFor(gh, ctx.repo, head).catch(() => "") : ""
@@ -245,7 +251,7 @@ async function decide(gh, ctx, inputs) {
       if (again) return again;
     }
   }
-  const why = ctx.event !== "pull_request" ? "no previous event base is available to verify" : rejected ? "an earlier run lacks exact completed evidence for the required jobs" : canReuseRun ? "no earlier pass with exact commit and base evidence" : "required job names are missing";
+  const why = ctx.event !== "pull_request" ? "no previous event base is available to verify" : rejected ? "an earlier run lacks exact completed evidence for the required jobs" : canReuseRun ? "no earlier pass with exact commit and base evidence" : "required job names or workflow SHA are missing";
   const local = inputs.trustLocal && !inputs.trustedUsers.length ? " (trust-local is on but ignored: it needs trusted-users)" : "";
   return { skip: false, reason: `${why}${local}`, tree };
 }
