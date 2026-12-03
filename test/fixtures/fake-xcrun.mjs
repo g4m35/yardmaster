@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Stand-in for Xcode's xcrun (simctl + xcodebuild -version). State and an invocation log live beside this file,
 // so concurrent callers in different processes share one simulated machine. Never touches real simulators.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -62,7 +62,13 @@ try {
         writeFileSync(rest[2], 'partial image');
         process.stderr.write(`display busy on ${rest[0]} (${process.env.SCREENSHOT_TOKEN})\n`);
         code = 7;
-      } else writeFileSync(rest[2], Buffer.from('89504e470d0a1a0a', 'hex'));
+      } else {
+        writeFileSync(rest[2], Buffer.from('89504e470d0a1a0a', 'hex'));
+        if (process.env.SCREENSHOT_UNREADABLE && rest[2].endsWith('/launch.png')) {
+          appendFileSync(rest[2], process.env.SCREENSHOT_UNREADABLE);
+          chmodSync(rest[2], 0);
+        }
+      }
     }
     else if (cmd === 'shutdown') {
       const d = device(rest[0]);

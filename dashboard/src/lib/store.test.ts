@@ -218,6 +218,28 @@ describe('live, stale and offline', () => {
 });
 
 describe('the activity feed', () => {
+  test('a reconnect hello still catches up after the prior stream ended mid-UTF-8', async () => {
+    const hub = fakeHub((m) => m === 'events.since' ? [] : m === 'board.status' ? board() : registry([]));
+    const store = make();
+    const encode = new TextEncoder();
+    const event = { id: 1, ts: 1, level: 'info', kind: 'task.created', message: 'Résumé task', project_id: 'p-one' };
+    store.start(); await settle();
+    hub.streams[0]!.push(encode.encode('data: [{"message":"é').slice(0, -1));
+    await settle();
+    hub.streams[0]!.end();
+    await settle();
+    hub.respond((m) => m === 'events.since' ? [event] : m === 'board.status' ? board() : registry([]));
+    await vi.advanceTimersByTimeAsync(RECONNECT_MS);
+    await settle();
+    const stream = hub.streams[1]!;
+    stream.push(encode.encode('event: hello\ndata: {"last":1}\n\n'));
+    await settle();
+    expect(store.getState().feed).toEqual([event]);
+    stream.push(encode.encode('data: ' + JSON.stringify([event]) + '\n\n'));
+    await settle();
+    expect(store.getState().feed).toEqual([event]);
+  });
+
   test('an event written after empty history and before the stream hello is fetched', async () => {
     const hub = fakeHub((m) => m === 'events.since' ? [] : m === 'board.status' ? board() : registry([]));
     const store = make();

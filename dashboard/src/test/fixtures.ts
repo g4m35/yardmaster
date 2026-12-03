@@ -36,16 +36,16 @@ export type Respond = (method: string, params: Record<string, unknown>) => unkno
 export function fakeHub(initial: Respond = defaults) {
   let respond = initial;
   const calls: { method: string; params: Record<string, unknown> }[] = [];
-  const streams: { push(text: string): void; end(): void; fail(): void; aborted: boolean }[] = [];
+  const streams: { push(value: string | Uint8Array): void; end(): void; fail(): void; aborted: boolean }[] = [];
   let streamStatus = 200;
   const fetch = vi.fn(async (url: string, init: { body?: string; signal?: AbortSignal } = {}) => {
     if (url.startsWith('/api/stream')) {
       if (streamStatus !== 200) return { status: streamStatus, ok: false, body: null };
-      const queue: { value?: string; done: boolean; error?: Error }[] = [];
+      const queue: { value?: string | Uint8Array; done: boolean; error?: Error }[] = [];
       let wake: (() => void) | null = null;
       const handle = {
         aborted: false,
-        push(text: string) { queue.push({ value: text, done: false }); wake?.(); },
+        push(value: string | Uint8Array) { queue.push({ value, done: false }); wake?.(); },
         end() { queue.push({ done: true }); wake?.(); },
         fail() { queue.push({ done: true, error: new Error('dropped') }); wake?.(); },
       };

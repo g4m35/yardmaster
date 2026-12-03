@@ -412,6 +412,15 @@ describe('the rest of the work', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Load more tasks' }));
     expect(await screen.findByRole('button', { name: 'More queued work' })).toBeTruthy();
     expect(hub.calls.find(call => call.method === 'board.queue')?.params).toEqual({ projectId: null, after: cursor });
+    const started = { id: 'q2', title: 'More queued work', status: 'running' as const };
+    hub.respond((method) => method === 'board.status' ? board({ active: [first, started], queuedTotal: 2, queueAfter: cursor })
+      : method === 'board.queue' ? { httpStatus: 500 } : registry([]));
+    await act(() => store.refresh());
+    const queued = screen.getByRole('region', { name: /Queued/ });
+    expect(await within(queued).findByRole('alert')).toBeTruthy();
+    expect(within(queued).queryByRole('button', { name: 'More queued work' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: /Working/ })).getByRole('button', { name: /More queued work/ })).toBeTruthy();
+    expect(await within(queued).findByRole('button', { name: 'Retry loading queue' })).toBeTruthy();
     hub.respond((method) => method === 'board.status' ? board({ active: [first], queuedTotal: 2, queueAfter: cursor })
       : method === 'board.queue' ? { items: [{ id: 'q3', title: 'Replacement queued work', status: 'queued' }], next: null } : registry([]));
     await act(() => store.refresh());

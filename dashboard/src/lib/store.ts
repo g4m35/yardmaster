@@ -249,7 +249,6 @@ export class HubStore {
 
   async runStream() {
     await this.loadFeed();
-    const decoder = new TextDecoder();
     while (this.authed) {
       const controller = new AbortController();
       this.stream = controller;
@@ -259,6 +258,7 @@ export class HubStore {
         if (!res.ok || !res.body) throw new Error('Stream unavailable');
         this.lastByteAt = Date.now();
         const reader = res.body.getReader();
+        const decoder = new TextDecoder();
         let buffer = '';
         for (;;) {
           const { value, done } = await reader.read();

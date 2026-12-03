@@ -383,6 +383,16 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   const feedback = task.feedback_sha;
   const firstFeedback = !!feedback && !task.feedback_started;
   const atReviewedCommit = (cwd: string, ref: string) => firstFeedback ? revParse(cwd, ref).then(sha => sha === feedback) : isAncestor(cwd, feedback!, ref);
+  const headRef = async () => (await git(wt, ['symbolic-ref', '-q', 'HEAD'], { allowFail: true })).stdout.trim();
+  const taskRef = `refs/heads/${branch}`;
+  const checkoutProblem = async () => {
+    if (!feedback) return null;
+    if (!(await atReviewedCommit(wt, 'HEAD')) || (firstFeedback && !(await isClean(wt)))) {
+      return 'Review feedback needs a clean checkout of the reviewed commit. Preserve the local changes and retry.';
+    }
+    if (await headRef() !== taskRef) return `Review feedback needs the task branch ${branch} checked out in ${wt}. Preserve the other checkout and retry.`;
+    return null;
+  };
   try {
     if (feedback && await revParse(ctx.repoPath, feedback) !== feedback) {
       return finishNeedsHuman(ctx, `The reviewed commit ${feedback.slice(0, 12)} is missing on this worker. Bring the branch here or retry on the worker that prepared it.`, runId);
@@ -400,12 +410,14 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
         if (merge.code !== 0) conflicts.push(...(await conflictedFiles(wt)));
       }
       baseSha = feedback ? baseSha : ctx.startPoint;
-    } else if (feedback && !(await atReviewedCommit(wt, 'HEAD'))) {
-      return finishNeedsHuman(ctx, `The worktree is not at the reviewed version ${feedback.slice(0, 12)}. Preserve the local work and retry from the reviewed version.`, runId);
-    } else if (task.pending_rebase && !firstFeedback) {
-      const merge = await git(wt, ['merge', '--no-edit', ctx.startPoint], { allowFail: true });
-      if (merge.code !== 0) conflicts.push(...(await conflictedFiles(wt)));
-      baseSha = ctx.startPoint;
+    } else {
+      const problem = await checkoutProblem();
+      if (problem) return finishNeedsHuman(ctx, problem, runId);
+      if (task.pending_rebase && !firstFeedback) {
+        const merge = await git(wt, ['merge', '--no-edit', ctx.startPoint], { allowFail: true });
+        if (merge.code !== 0) conflicts.push(...(await conflictedFiles(wt)));
+        baseSha = ctx.startPoint;
+      }
     }
     baseSha ??= (await revParse(wt, 'HEAD')) ?? ctx.startPoint;
   } catch (err) {
@@ -535,9 +547,8 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
       return stopped;
     }
   }
-  if (firstFeedback && (!(await atReviewedCommit(wt, 'HEAD')) || !(await isClean(wt)))) {
-    return finishNeedsHuman(ctx, 'Review feedback needs a clean checkout of the reviewed commit. Preserve the local changes and retry.', runId);
-  }
+  const preparedCheckoutProblem = await checkoutProblem();
+  if (preparedCheckoutProblem) return finishNeedsHuman(ctx, preparedCheckoutProblem, runId);
   let sessionId: string | null = resumeId ?? pinned;
   let toolCalls = 0;
 
@@ -620,9 +631,10 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   if (releaseAgent) ctx.cleanup?.(releaseAgent);
   await api['run.update']({ runId, patch: {}, launch: true });
   await api['run.update']({ runId, patch: { phase: 'agent:spawning' } });
-  if (firstFeedback && (!(await atReviewedCommit(wt, 'HEAD')) || !(await isClean(wt)))) {
+  const launchCheckoutProblem = await checkoutProblem();
+  if (launchCheckoutProblem) {
     await api['run.update']({ runId, patch: { phase: 'prepare' } });
-    return finishNeedsHuman(ctx, 'Review feedback needs a clean checkout of the reviewed commit. Preserve the local changes and retry.', runId);
+    return finishNeedsHuman(ctx, launchCheckoutProblem, runId);
   }
   attemptReaped = false;
   finalUsageRecorded = false;
@@ -773,10 +785,10 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   }
 
   // ---- collect the work ----
-  const onBranch = (await git(wt, ['symbolic-ref', '-q', 'HEAD'], { allowFail: true })).stdout.trim();
-  if (onBranch !== `refs/heads/${branch}`) {
+  const onBranch = await headRef();
+  if (onBranch !== taskRef) {
     // The agent switched branches or detached HEAD. Adopt its commits if they build on our branch; never drop them.
-    if (await isAncestor(wt, branch, 'HEAD')) await git(wt, ['checkout', '-B', branch]);
+    if (!feedback && await isAncestor(wt, branch, 'HEAD')) await git(wt, ['checkout', '-B', branch]);
     else {
       await finishRun('failed');
       return finishNeedsHuman(ctx, `The agent left its worktree on ${onBranch || 'a detached HEAD'} instead of ${branch}. Nothing was deleted: inspect ${wt} and retry.`);

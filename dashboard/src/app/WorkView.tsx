@@ -124,16 +124,16 @@ function Queue({ queued, board, paused }: { queued: ActiveTask[]; board: Board; 
   const store = useStore();
   const [extraPages, setExtraPages] = useState(0);
   const [loaded, setLoaded] = useState<{ board: Board; pages: number; page: QueuePage }>();
-  const [error, setError] = useState('');
+  const [failed, setFailed] = useState<{ board: Board; message: string }>();
   const [retry, setRetry] = useState(0);
   const offline = useHub(s => linkOf(s) === 'offline');
   const reason = paused ? null : queueReason(board.warnings, queued);
   const first = queued[0]!;
   const total = board.queuedTotal ?? queued.length;
-  const page = loaded?.page;
-  const ids = new Set(queued.map(t => t.id));
-  const items = [...queued, ...(page?.items.filter(t => !ids.has(t.id)) ?? [])];
   const currentPage = loaded?.board === board ? loaded : undefined;
+  const ids = new Set(queued.map(t => t.id));
+  const items = [...queued, ...(currentPage?.page.items.filter(t => !ids.has(t.id)) ?? [])];
+  const error = failed?.board === board ? failed.message : '';
   const next = currentPage ? currentPage.page.next : board.queueAfter;
   const pending = extraPages > 0 && currentPage?.pages !== extraPages && !error;
   useEffect(() => {
@@ -151,8 +151,8 @@ function Queue({ queued, board, paused }: { queued: ActiveTask[]; board: Board; 
       }
       if (current && projectId === store.scope) setLoaded({ board, pages: extraPages, page: { items: [...new Map(items.map(t => [t.id, t])).values()], next: after } });
     };
-    setError('');
-    void load().catch(e => { if (current) setError((e as Error).message); });
+    setFailed(undefined);
+    void load().catch(e => { if (current) setFailed({ board, message: (e as Error).message }); });
     return () => { current = false; };
   }, [board, currentPage, extraPages, offline, retry, store]);
   return (

@@ -72,7 +72,7 @@ export async function captureScreenshot(file: string, capture: (file: string, ti
     const { r, error } = await capture(file, timeoutMs);
     if (r.ok && existsSync(file)) return keep(file, 'screenshot') ? null : 'omitted';
     // A partial image from this attempt must not be mistaken for the next attempt's output.
-    rmSync(file, { force: true });
+    rmSync(file, { force: true, recursive: true });
     if (r.ok) return 'tool returned successfully without writing an image';
     const outcome = r.end === 'exit' && r.code !== null ? `exit ${r.code}` : r.end;
     // Redact before picking a line and before shortening: a cut through a credential or identifier leaves a piece

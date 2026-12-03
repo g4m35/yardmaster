@@ -1,12 +1,13 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { sandbox, sh, until } from './helpers.ts';
 import { Hub } from '../src/hub.ts';
 import { openDb } from '../src/db.ts';
 import { boardSummary, buildMethods, localClient } from '../src/api.ts';
 import { Supervisor } from '../src/supervisor.ts';
+import { runAttempt, Semaphore, worktreePathFor } from '../src/runner.ts';
 
 /** The data the dashboard needs to tell the truth: what is paused, what kind of decision each item is, and why work stopped. */
 
@@ -136,6 +137,49 @@ test('first line feedback holds a worker whose branch has moved past the reviewe
   assert.match(held.attention!, /local branch is not at the reviewed version/);
   assert.equal(held.feedback_started, false);
   assert.equal(sh(s.repo, 'git', ['rev-parse', branch]), moved);
+});
+
+for (const kind of ['sibling branch', 'detached HEAD', 'branch switched before launch'] as const) test(`line feedback holds a ${kind} at the reviewed commit`, async () => {
+  const s = await startHub({}, { autostart: false });
+  const [task] = s.add([{ title: 'Review isolated checkout', prompt: '@mock write unexpected.txt unsafe', agent: 'mock' }]);
+  const base = sh(s.repo, 'git', ['rev-parse', 'HEAD']);
+  writeFileSync(join(s.repo, 'isolated.txt'), 'Review this line\n');
+  sh(s.repo, 'git', ['add', 'isolated.txt']);
+  sh(s.repo, 'git', ['commit', '-qm', 'Reviewed work']);
+  const reviewed = sh(s.repo, 'git', ['rev-parse', 'HEAD']);
+  const branch = `yardmaster/${task!.id}`;
+  sh(s.repo, 'git', ['branch', branch, reviewed]);
+  const config = s.coord.configFor(s.project.id);
+  const worktree = worktreePathFor(config, s.project, task!.id);
+  mkdirSync(dirname(worktree), { recursive: true });
+  if (kind === 'branch switched before launch') {
+    sh(s.repo, 'git', ['branch', 'sibling', reviewed]);
+    sh(s.repo, 'git', ['worktree', 'add', worktree, branch]);
+  } else {
+    sh(s.repo, 'git', ['worktree', 'add', ...(kind === 'sibling branch' ? ['-b', 'sibling'] : ['--detach']), worktree, reviewed]);
+  }
+  s.coord.updateTask(task!.id, { status: 'ready', branch, worktree, base_sha: base, head_sha: reviewed, attention: 'Waiting for approval' });
+  await s.hub.client['task.requestChanges']({ id: task!.id, commit: reviewed, path: 'isolated.txt', line: 1, note: 'Revise this line.' });
+  if (kind === 'branch switched before launch') {
+    const machineId = 'm-fixture';
+    const claim = s.coord.claimNext({ machineId, agents: ['mock'], repos: { [s.project.id]: s.repo }, runningByAgent: {}, reviewFeedback: true })!;
+    let reserved = false;
+    const outcome = await runAttempt({ api: s.hub.client, task: claim.task, project: s.project, machineId, repoPath: s.repo,
+      agent: 'mock', model: null, config, startPoint: base, verifySlots: new Semaphore(1), reserveAgent: async () => {
+        reserved = true;
+        sh(worktree, 'git', ['switch', 'sibling']);
+        return () => undefined;
+      } });
+    assert.equal(reserved, true);
+    assert.equal(outcome.status, 'needs_human');
+  } else await s.hub.start();
+  const held = await until(() => s.coord.getTask(task!.id)!, t => t.status === 'needs_human', 10_000, 'wrong worktree hold');
+  assert.match(held.attention!, /needs the task branch/);
+  assert.equal(held.feedback_started, false);
+  assert.equal(existsSync(join(worktree, 'unexpected.txt')), false);
+  assert.equal(sh(s.repo, 'git', ['rev-parse', branch]), reviewed);
+  assert.equal(sh(worktree, 'git', ['rev-parse', '--abbrev-ref', 'HEAD']), kind === 'detached HEAD' ? 'HEAD' : 'sibling');
+  if (kind !== 'detached HEAD') assert.equal(sh(s.repo, 'git', ['rev-parse', 'sibling']), reviewed);
 });
 
 test('each item waiting on the owner says what kind of decision it is, and a question carries its text', async () => {
