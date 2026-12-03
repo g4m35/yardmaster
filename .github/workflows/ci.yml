@@ -175,6 +175,6 @@ jobs:
           (github.event_name == 'pull_request' && needs.performance.result != 'success'))
         run: exit 1
       - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
-        if: needs.guard.outputs.skip != 'true' && needs.test.result == 'success' && needs.binary.result == 'success' && needs.devices.result == 'success'
-        uses: g4m35/yardmaster@c32f498679fe535257356cf1292064b9ce6229df # v0.5.1
+        if: github.event_name == 'pull_request' && needs.guard.outputs.skip != 'true' && needs.test.result == 'success' && needs.binary.result == 'success' && needs.devices.result == 'success'
+        uses: g4m35/yardmaster@25671420a676f247ef34880a6b607f651b8eb63c # v0.9.12
         with: { mode: record }
