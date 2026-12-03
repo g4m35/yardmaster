@@ -14,7 +14,6 @@ const QUIET_MS = 8000;
 export function StateBand({ paused }: { paused: PauseView | null }) {
   const link = useHub(linkOf);
   const boardAt = useHub((s) => s.boardAt);
-  const boardError = useHub((s) => s.boardError);
   const now = useNow(1000);
   // Said once the stream has been quiet a while, so a page that is still connecting does not flash a warning.
   const [quietSince, setQuietSince] = useState<number | null>(null);
@@ -22,7 +21,7 @@ export function StateBand({ paused }: { paused: PauseView | null }) {
   const quiet = link === 'stale' && quietSince !== null && now - quietSince > QUIET_MS;
   return (
     <div className={styles.band}>
-      {link === 'offline' && <Offline error={boardError} />}
+      {link === 'offline' && <Offline />}
       {quiet && boardAt && (
         <Alert tone="warning" title="Live updates are not arriving">
           {`The page reads the hub every ${POLL_MS / 1000} seconds instead. The top bar shows how old the data is.`}
@@ -33,12 +32,12 @@ export function StateBand({ paused }: { paused: PauseView | null }) {
   );
 }
 
-function Offline({ error }: { error: string | null }) {
+function Offline() {
   const store = useStore();
   const [state, run] = useAction();
   return (
     <Alert tone="danger" title="The hub stopped answering">
-      <span className={styles.text}>Buttons that change work are off until it answers again. The page retries every few seconds. If this lasts, run ym doctor on the hub.{error && !/Cannot reach/.test(error) ? ` ${error}` : ''}</span>
+      <span className={styles.text}>Buttons that change work are off until it answers again. The page retries every few seconds. If this lasts, run ym doctor on the hub.</span>
       <Button size="sm" variant="secondary" loading={state.status === 'pending'} onClick={() => run(() => store.refresh())}>Retry now</Button>
     </Alert>
   );
