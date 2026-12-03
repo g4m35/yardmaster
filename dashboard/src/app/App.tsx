@@ -63,10 +63,10 @@ function Shell() {
           {!overview && <p className="sr-only" role="status">{lists ? (needs ? `${plural(needs, 'task needs', 'tasks need')} you` : 'Nothing needs you') : ''}</p>}
           <Tabs value={route.view} onValueChange={setView} className={styles.tabs}>
             <TabsList aria-label="Sections">
-              <TabsTrigger value="work">Work</TabsTrigger>
-              <TabsTrigger value="activity">Activity</TabsTrigger>
-              <TabsTrigger value="hub">Hub</TabsTrigger>
-              <TabsTrigger value="t3">T3 overview</TabsTrigger>
+              <TabsTrigger className={styles.sectionTab} value="work">Work</TabsTrigger>
+              <TabsTrigger className={styles.sectionTab} value="activity">Activity</TabsTrigger>
+              <TabsTrigger className={styles.sectionTab} value="hub">Hub</TabsTrigger>
+              <TabsTrigger className={styles.sectionTab} value="t3">T3 overview</TabsTrigger>
             </TabsList>
             <TabsContent value="work" className={styles.panel}><WorkView lists={lists} paused={paused} primaryNeed={primaryNeed} /></TabsContent>
             <TabsContent value="activity" className={styles.panel}><ActivityView /></TabsContent>

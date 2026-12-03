@@ -23,7 +23,7 @@ export function TopBar({ showWork = true, primaryAdd, paused, onAdd, onHelp }: {
   const name = projects.find((p) => p.id === project)?.name;
 
   return (
-    <header className={styles.bar}>
+    <header className={styles.bar} data-overview={!showWork || undefined}>
       <div className={styles.inner}>
         <div className={styles.identity}>
           <span className={styles.brand}>Yardmaster</span>
