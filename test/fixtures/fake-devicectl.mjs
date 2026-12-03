@@ -72,7 +72,8 @@ if (cmd === 'list devices') {
 } else if (cmd === 'device copy from') {
   const source = take('--source'), destination = take('--destination');
   if (!(state.crashes[phone.udid] ?? []).includes(source)) fail('no such file');
-  writeFileSync(destination, `{"crashReporterKey":"x","udid":"${phone.udid}","serial":"${phone.serial}"}\nException Type: EXC_CRASH\n`);
+  // Each report says which one it is, so a test can tell two reports apart after their names are redacted.
+  writeFileSync(destination, `{"crashReporterKey":"x","report":${state.crashes[phone.udid].indexOf(source)},"udid":"${phone.udid}","serial":"${phone.serial}"}\nException Type: EXC_CRASH\n`);
   write({ deviceIdentifier: phone.identifier });
 } else if (cmd === 'device install app') {
   const path = args[3];

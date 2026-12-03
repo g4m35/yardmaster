@@ -384,10 +384,41 @@ and build. `device.udid` holds a stable hashed key (`d-` and 20 hex digits, the
 same for that device on every machine), never the hardware UDID. The UDID,
 CoreDevice identifier, serial number, ECID and the device's own name (often a
 person's name) are redacted from every saved text file, test output included;
-the hashed key appears in their place in messages. A file or folder that a test
-tool named after one of them is renamed (the identifier becomes `redacted`), so
-evidence paths do not carry it either. `devicectl`'s own JSON, which
+the hashed key appears in their place in messages. `devicectl`'s own JSON, which
 contains them, stays in private scratch space and is deleted.
+
+Test output (everything under `tests/`) and crash reports (`crashes/`) are
+written by other programs, so the run makes them safe in one pass before it
+records anything. The pass runs however the run ends: a pass, a failed test, an
+error such as a log that could not be written, or a cancel. It covers every file
+and folder on disk there, at any depth, including files beyond the recording
+limits (80 files of test output, six folders deep), which stay on disk but are
+not listed in the evidence. Each file is judged once, from its original name and
+its content:
+
+- Text (as defined above) has declared values and hardware identifiers replaced
+  by `[redacted]`.
+- Anything else that contains a declared value is removed and listed under
+  `omitted`. Other files are kept byte-identical.
+- A file or folder whose name contains an identifier or a declared value gets a
+  new name with `redacted` in its place (and a number in front if that name is
+  taken). No entry replaces another, and `omitted` lists removed entries under
+  the new name.
+- Links are removed without being followed and listed under `omitted`. Their
+  targets are outside the evidence and are not touched.
+- Hashes in the evidence are taken last, from the final file at its final path.
+
+If an entry cannot be made safe (it cannot be read, scrubbed or renamed), it is
+removed and listed under `omitted`, and the run is not a pass: its status is
+`unknown` (or stays `failed`) and the summary names the entry. If it cannot even
+be removed, the summary says so. Test output from a test process that outlives
+cleanup can change after the pass; such a run is never a pass either.
+
+What the pass does not do: it does not look for identifiers inside files that
+are not text, such as screenshots, videos or binary reports, and it does not
+look for anything a screenshot shows. Values are matched exactly, so an
+identifier written in another form (for example the ECID in hexadecimal) is not
+found.
 
 `deviceApp` records the app as found on the device: name, version, build, and
 whether this run installed it. A run without `build` tested someone else's copy,
@@ -421,3 +452,5 @@ device discovery.
 - A run that crashes between installing and `install.uninstallAfter` leaves the
   app installed; nothing on the device is recorded for the reaper to remove.
 - Installed-app runs cannot accept a commit (above).
+- Hardware identifiers are removed from text and from file and folder names,
+  not from screenshots or other files that are not text (above).
