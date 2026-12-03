@@ -98,7 +98,7 @@ function Decision({ data, need, onRead }: { data: TaskDetail; need: NeedItem | n
   return (
     <>
       <section className={styles.decision} aria-label="Decision">
-        {!answers && item.kind !== 'approval' && <p className={styles.kind}>{KIND[item.kind].label}</p>}
+        {!answers && item.kind !== 'approval' && <p className={styles.kind}>{item.status === 'failed' ? 'Failed' : KIND[item.kind].label}</p>}
         {answers ? <Answer item={item} primary disabled={offline} />
           : item.kind === 'approval' ? <Approve item={item} primary disabled={offline} />
             : <Retry item={item} primary disabled={offline} onReview={onRead} />}

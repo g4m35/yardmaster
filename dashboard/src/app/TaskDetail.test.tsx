@@ -241,6 +241,9 @@ describe('a task in view', () => {
     expect(within(decision).getAllByRole('button').map((b) => b.textContent)).toEqual(['Try again', 'Cancel task']);
     expect(within(panel).queryByRole('textbox')).toBeNull();
     expect(within(decision).getByText('To give it new instructions, try it again, then send guidance here once it is queued.')).toBeTruthy();
+    // Named as its badge names it, not as a stop.
+    expect(within(decision).getByText('Failed')).toBeTruthy();
+    expect(within(decision).queryByText('Stopped')).toBeNull();
     await userEvent.click(within(decision).getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(hub.controls()).toEqual([['t-one', 'retry']]));
     // Queued again, it takes guidance in the same place.
