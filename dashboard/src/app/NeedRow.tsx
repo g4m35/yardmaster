@@ -2,7 +2,7 @@ import { Badge, type BadgeTone } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
 import { ConfirmMorph } from '@/components/arc/confirm-morph/confirm-morph';
 import { Textarea } from '@/components/arc/textarea/textarea';
-import { TAKES_GUIDANCE, type NeedItem } from '@/lib/derive';
+import { hasNeedAction, NATIVE_GUIDANCE, takesGuidance, type NeedItem } from '@/lib/derive';
 import { clearSent, takeDraft, useDraft } from '@/lib/drafts';
 import { clip, shortTitle } from '@/lib/format';
 import { choosePanel, type Panel } from '@/lib/panels';
@@ -26,17 +26,21 @@ export function NeedRow({ item, primary, disabled }: { item: NeedItem; primary: 
   const route = useRoute();
   const open = (panel?: Panel) => { if (panel) choosePanel(item.id, panel); go({ ...route, task: item.id, entry: null }); };
   const kind = KIND[item.kind];
+  const nativeQuestion = item.kind === 'question' && item.native && takesGuidance({ status: item.status });
   return (
     <li className={styles.need} data-kind={item.kind}>
       <div className={styles.head}>
         <Badge size="sm" tone={kind.tone}>{item.status === 'failed' ? 'Failed' : kind.label}</Badge>
         <button type="button" className={styles.title} data-item={item.id} onClick={() => open()}>{shortTitle(item.title)}</button>
       </div>
-      {item.kind === 'question' && TAKES_GUIDANCE.includes(item.status)
+      {item.kind === 'question' && takesGuidance(item)
         ? <Answer item={item} primary={primary} disabled={disabled} />
         : item.kind === 'approval'
           ? <Approve item={item} primary={primary} disabled={disabled} onRead={() => open('change')} />
-          : <Retry item={item} primary={primary} disabled={disabled} onReview={() => open('change')} />}
+          : !hasNeedAction(item)
+            ? <Why text={item.question ?? ''} />
+            : <Retry item={item} primary={primary} disabled={disabled} onReview={() => open('change')} />}
+      {nativeQuestion && <Why text={NATIVE_GUIDANCE} />}
     </li>
   );
 }
@@ -106,7 +110,7 @@ export function Retry({ item, primary, disabled, onReview }: { item: NeedItem; p
   const retry = () => run(() => store.act('task.control', { id: item.id, action: 'retry', by: 'dashboard' }));
   return (
     <>
-      <Why text={item.why} />
+      <Why text={item.native && item.kind === 'question' ? item.question ?? '' : item.why} />
       {state.status === 'error' && <Failed error={`It was not queued again. ${state.error}`} />}
       <div className={styles.actions}>
         {item.kind === 'scope' && <Button variant={primary ? 'primary' : 'secondary'} onClick={onReview}>Review allowed files</Button>}

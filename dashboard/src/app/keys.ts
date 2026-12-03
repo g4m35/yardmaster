@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react';
-import type { WorkLists } from '@/lib/derive';
+import { takesGuidance, type WorkLists } from '@/lib/derive';
 import { go, type Route } from '@/lib/route';
 import { armApproval, isArmed } from './approve';
+import { useStore } from './hub';
 
 /** Items in the order the page shows them, for J and K. */
 function itemsInOrder(): HTMLElement[] {
@@ -19,6 +20,7 @@ const typingIn = (target: EventTarget | null) => target instanceof HTMLElement &
  * open dialog keeps its keys. A held key repeats; only a fresh press counts, so holding A can never merge.
  */
 export function useShortcuts(o: { lists: WorkLists | null; route: Route; openAdd: () => void; openHelp: () => void; blocked: boolean }) {
+  const store = useStore();
   const options = useRef(o);
   options.current = o;
   useEffect(() => {
@@ -58,7 +60,9 @@ export function useShortcuts(o: { lists: WorkLists | null; route: Route; openAdd
       }
       if (key === 'r') {
         const id = route.task;
-        const box = id ? inView<HTMLTextAreaElement>(`[data-note="${CSS.escape(id)}"]`) : null;
+        const detail = store.getState().detail;
+        if (!id || detail?.id !== id || !detail.data || !takesGuidance(detail.data.task)) return;
+        const box = document.querySelector<HTMLTextAreaElement>(`[role="dialog"] [data-note="${CSS.escape(id)}"]`);
         if (!box) return;
         event.preventDefault();
         box.focus();
@@ -66,5 +70,5 @@ export function useShortcuts(o: { lists: WorkLists | null; route: Route; openAdd
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, []);
+  }, [store]);
 }

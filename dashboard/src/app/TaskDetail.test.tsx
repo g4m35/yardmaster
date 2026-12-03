@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { board, detail, entry, fakeHub, now, registry, settle, type Respond } from '@/test/fixtures';
+import { board, detail, entry, fakeHub, nativeHandoff, now, registry, settle, type Respond } from '@/test/fixtures';
 import { renderApp } from '@/test/render';
 import { setMedia } from '@/test/setup';
 import type { TaskDetail } from '@/lib/types';
@@ -232,6 +232,24 @@ describe('a task in view', () => {
     await userEvent.click(within(panel).getByRole('button', { name: 'Send guidance' }));
     expect(await within(panel).findByRole('button', { name: 'Guidance sent' })).toBeTruthy();
     expect(hub.controls()).toEqual([['t-one', 'redirect', 'Run the tests with the fake clock']]);
+  });
+
+  test.each(['needs_human', 'queued', 'running', 'verifying'] as const)('a native task in %s points to the native client instead of offering guidance', async (status) => {
+    const task = { status, native_handoff: nativeHandoff };
+    const { panel } = await openTask((m) => m === 'task.get' ? detail('t-one', task) : undefined);
+    expect(within(panel).queryByRole('textbox', { name: /Guidance|Redirect/ })).toBeNull();
+    expect(within(panel).getAllByText(/make the change in your native client, then take the task again by its ID and resubmit/i)).toHaveLength(1);
+    expect(within(panel).getByRole('button', { name: 'Cancel task' })).toBeTruthy();
+  });
+
+  test('a failed native task tells the owner to retry and resubmit from the native client', async () => {
+    const task = { status: 'failed' as const, native_handoff: nativeHandoff, last_error: 'Gave up after 3 attempts.' };
+    const { panel } = await openTask((m) => m === 'task.get' ? detail('t-one', task) : undefined);
+    const decision = within(panel).getByRole('region', { name: 'Decision' });
+    expect(within(decision).queryByText(/try it again, then send guidance/i)).toBeNull();
+    expect(within(decision).getByText(/choose Try again.*take the task again by its ID and resubmit/i)).toBeTruthy();
+    expect(within(decision).getAllByRole('button').map((b) => b.textContent)).toEqual(['Try again', 'Cancel task']);
+    expect(within(panel).queryByRole('textbox')).toBeNull();
   });
 
   test('a failed task offers Try again and Cancel task, says how to give new instructions, and has no box', async () => {

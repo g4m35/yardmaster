@@ -6,7 +6,7 @@ import { CodeBlock } from '@/components/arc/code-block/code-block';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/arc/tabs/tabs';
 import { Textarea } from '@/components/arc/textarea/textarea';
-import { TAKES_GUIDANCE, type NeedItem, type WorkLists } from '@/lib/derive';
+import { hasNeedAction, NATIVE_GUIDANCE, takesGuidance, type NeedItem, type WorkLists } from '@/lib/derive';
 import { clearSent, takeDraft, useDraft } from '@/lib/drafts';
 import { ago, clip, clock, costOf, elapsed, LABEL, phaseOf, shortQuoted, shortTitle, tidyPaths, usd } from '@/lib/format';
 import { chosenPanel, choosePanel, type Panel } from '@/lib/panels';
@@ -20,6 +20,7 @@ import { Answer, Approve, CancelTask, KIND, Retry } from './NeedRow';
 import styles from './TaskDetail.module.css';
 
 const TONE: Partial<Record<TaskRecord['status'], BadgeTone>> = { done: 'success', failed: 'danger', needs_human: 'warning', ready: 'info' };
+const NATIVE_RETRY = 'Your editor’s agent holds this work. Make the change in your native client. Choose Try again, then take the task again by its ID and resubmit.';
 
 /** Where a task opens: where the owner left it, otherwise where its state makes the answer. */
 export function defaultPanel(t: TaskRecord): Panel {
@@ -94,19 +95,26 @@ function Decision({ data, need, onRead }: { data: TaskDetail; need: NeedItem | n
     ? { id: t.id, title: t.title, status: t.status, kind: t.status === 'ready' ? 'approval' : 'failure', why: t.attention ?? t.last_error ?? '', question: null }
     : null);
   if (!item) return t.status === 'done' ? null : <Steer task={t} />;
-  const answers = item.kind === 'question' && TAKES_GUIDANCE.includes(item.status);
+  const native = Boolean(t.native_handoff || item.native);
+  const current = { ...item, status: t.status, native };
+  const canGuide = takesGuidance(current);
+  const guidanceStatus = takesGuidance({ status: t.status });
+  const answers = item.kind === 'question' && canGuide && takesGuidance(item);
+  const mustRetry = t.status === 'failed' || t.status === 'canceled';
+  const note = native ? (mustRetry ? NATIVE_RETRY : guidanceStatus ? NATIVE_GUIDANCE : null)
+    : 'To give it new instructions, try it again, then send guidance here once it is queued.';
   return (
     <>
       <section className={styles.decision} aria-label="Decision">
         {!answers && item.kind !== 'approval' && <p className={styles.kind}>{item.status === 'failed' ? 'Failed' : KIND[item.kind].label}</p>}
         {answers ? <Answer item={item} primary disabled={offline} />
           : item.kind === 'approval' ? <Approve item={item} primary disabled={offline} />
-            : <Retry item={item} primary disabled={offline} onReview={onRead} />}
-        {!answers && item.kind !== 'approval' && !TAKES_GUIDANCE.includes(t.status) && (
-          <p className={styles.note}>To give it new instructions, try it again, then send guidance here once it is queued.</p>
-        )}
+            : !hasNeedAction(current)
+              ? <p className={styles.prose}>{item.question}</p>
+              : <Retry item={current} primary disabled={offline} onReview={onRead} />}
+        {!answers && item.kind !== 'approval' && !canGuide && note && <p className={styles.note}>{note}</p>}
       </section>
-      {!answers && item.kind !== 'approval' && TAKES_GUIDANCE.includes(t.status) && (
+      {!answers && item.kind !== 'approval' && canGuide && (
         <section className={styles.decision} aria-label="Guide this task"><Guidance task={t} disabled={offline} /></section>
       )}
     </>
@@ -122,7 +130,7 @@ function Steer({ task: t }: { task: TaskRecord }) {
   const running = t.status === 'running' || t.status === 'verifying';
   const stoppable = running && canStop(state, t.id) && !offline;
   return (
-    <section className={styles.decision} aria-label={TAKES_GUIDANCE.includes(t.status) ? 'Guide this task' : 'Task actions'}>
+    <section className={styles.decision} aria-label={takesGuidance(t) ? 'Guide this task' : 'Task actions'}>
       <Guidance task={t} disabled={offline}>
         {stoppable && <Button variant="secondary" loading={stop.status === 'pending'} onClick={() => runStop(() => store.requestStop(t.id))}>{stop.status === 'done' ? 'Stop requested' : 'Request stop'}</Button>}
         <CancelTask id={t.id} disabled={offline} />
@@ -146,7 +154,7 @@ function Guidance({ task: t, disabled, children }: { task: TaskRecord; disabled:
   const key = 'guide:' + t.id;
   const [text, setText] = useDraft(key);
   const [send, runSend] = useAction();
-  const copy = TAKES_GUIDANCE.includes(t.status) ? GUIDANCE[t.status] : undefined;
+  const copy = takesGuidance(t) ? GUIDANCE[t.status] : undefined;
   const submit = () => {
     const sent = takeDraft(key);
     return runSend(async () => {
@@ -161,6 +169,7 @@ function Guidance({ task: t, disabled, children }: { task: TaskRecord; disabled:
           placeholder="For example: use the existing date helper instead of adding a library"
           onChange={(e) => setText(e.target.value)} />
       )}
+      {t.native_handoff && takesGuidance({ status: t.status }) && <p className={styles.note}>{NATIVE_GUIDANCE}</p>}
       {copy && send.status === 'error' && <p className={styles.error} role="alert">{`The guidance was not sent. ${send.error}`}</p>}
       <div className={styles.actions}>
         {copy && (

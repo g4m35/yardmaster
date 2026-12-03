@@ -10,6 +10,7 @@ export interface ActiveTask {
   id: string;
   title: string;
   status: TaskStatus;
+  native?: boolean;
   label?: string;
   agent?: string | null;
   model?: string | null;
@@ -33,6 +34,7 @@ export interface AttentionItem {
   id: string;
   title: string;
   status: TaskStatus;
+  native?: boolean;
   why: string;
   kind?: AttentionKind;
   question?: string | null;
@@ -129,6 +131,7 @@ export interface TaskRecord {
   id: string;
   title: string;
   status: TaskStatus;
+  native_handoff?: string | null;
   prompt?: string | null;
   scope: string[];
   scope_inferred?: boolean | number;

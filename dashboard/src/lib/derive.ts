@@ -6,6 +6,7 @@ export interface NeedItem {
   id: string;
   title: string;
   status: TaskStatus;
+  native?: boolean;
   kind: AttentionKind;
   why: string;
   question: string | null;
@@ -25,12 +26,12 @@ function kindOf(item: Board['attention'][number]): AttentionKind {
 export function needsYou(board: Board): NeedItem[] {
   const items: NeedItem[] = board.attention.map((a) => ({
     id: a.id, title: a.title, status: a.status, kind: kindOf(a), why: a.why,
-    question: a.question ?? ASKED.exec(a.why)?.[1] ?? null,
+    native: a.native, question: a.question ?? ASKED.exec(a.why)?.[1] ?? null,
   }));
   // A running agent that asks something is waiting on the owner before the watchdog stops it.
   const listed = new Set(items.map((i) => i.id));
   for (const t of board.active) {
-    if (t.asking && !listed.has(t.id)) items.push({ id: t.id, title: t.title, status: t.status, kind: 'question', why: '', question: t.asking });
+    if (t.asking && !listed.has(t.id)) items.push({ id: t.id, title: t.title, status: t.status, native: t.native, kind: 'question', why: '', question: t.asking });
   }
   // Questions first (an agent is blocked), then approvals (finished work waits), then everything stopped.
   const order: AttentionKind[] = ['question', 'approval', 'scope', 'failure', 'stuck', 'other'];
@@ -39,12 +40,19 @@ export function needsYou(board: Board): NeedItem[] {
 
 export const WORKING: TaskStatus[] = ['running', 'verifying', 'ready', 'merging'];
 
-/**
- * States in which the hub acts on guidance (task.control redirect). It refuses a finished, failed or canceled task, and a
- * task that is ready or merging has done its work, so guidance would never be read. A failed task takes guidance only
- * after it is tried again and queued.
- */
-export const TAKES_GUIDANCE: TaskStatus[] = ['queued', 'running', 'verifying', 'needs_human'];
+const GUIDANCE_STATES: TaskStatus[] = ['queued', 'running', 'verifying', 'needs_human'];
+
+/** The board sends a flag and task detail sends the record. The hub rejects redirects for either native case. */
+export function takesGuidance(task: { status: TaskStatus; native?: boolean; native_handoff?: string | null }): boolean {
+  return !task.native && !task.native_handoff && GUIDANCE_STATES.includes(task.status);
+}
+
+/** A native question can only offer a retry after the task stops. */
+export function hasNeedAction(item: NeedItem): boolean {
+  return !(item.kind === 'question' && item.native && item.status !== 'needs_human' && takesGuidance({ status: item.status }));
+}
+
+export const NATIVE_GUIDANCE = 'Your editor’s agent holds this work. Make the change in your native client, then take the task again by its ID and resubmit.';
 
 export interface WorkLists {
   needs: NeedItem[];

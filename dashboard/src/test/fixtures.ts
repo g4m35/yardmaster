@@ -2,6 +2,10 @@ import { vi } from 'vitest';
 import type { Board, Registry, RegistryEntry, TaskDetail } from '@/lib/types';
 
 export const now = Date.now();
+export const nativeHandoff = JSON.stringify({
+  sessionId: 'session:fixture', sessionGeneration: 1, machineId: 'm-one', agent: 'native',
+  cwd: '/fixture/repo', branch: 'editor-change', sha: 'a'.repeat(40),
+});
 
 export function board(overrides: Partial<Board> = {}): Board {
   return {

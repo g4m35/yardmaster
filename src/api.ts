@@ -87,7 +87,7 @@ function attentionItems(coord: Coordinator, tasks: Task[]) {
     .filter((t) => t.status === 'needs_human' || t.status === 'failed' || (t.status === 'ready' && t.attention))
     .map((t) => {
       const why = t.attention ?? t.last_error ?? 'Needs a decision';
-      return { id: t.id, title: t.title, status: t.status, why, kind: attentionKind(t), question: ASKED.exec(why)?.[1] ?? null };
+      return { id: t.id, title: t.title, status: t.status, native: Boolean(t.native_handoff), why, kind: attentionKind(t), question: ASKED.exec(why)?.[1] ?? null };
     });
 }
 
@@ -140,6 +140,7 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
         id: t.id,
         title: t.title,
         status: t.status,
+        native: Boolean(t.native_handoff),
         label: STATUS_LABEL[t.status],
         agent: run?.agent ?? t.agent,
         model: run?.model ?? t.model,

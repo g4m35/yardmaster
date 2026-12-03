@@ -12,7 +12,7 @@ import { useHub, useNow } from './hub';
 import { NeedRow } from './NeedRow';
 import styles from './WorkView.module.css';
 
-export function WorkView({ lists, paused }: { lists: WorkLists | null; paused: PauseView | null }) {
+export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | null; paused: PauseView | null; primaryNeed: string | undefined }) {
   const board = useHub((s) => s.board);
   const registry = useHub((s) => s.registry);
   const offline = useHub((s) => linkOf(s) === 'offline');
@@ -32,7 +32,7 @@ export function WorkView({ lists, paused }: { lists: WorkLists | null; paused: P
       {needs.length > 0 && (
         <Section id="needs" title="Needs you" count={needs.length}>
           <ul className={styles.group}>
-            {needs.map((item, i) => <NeedRow key={item.id} item={item} primary={i === 0} disabled={offline} />)}
+            {needs.map((item) => <NeedRow key={item.id} item={item} primary={item.id === primaryNeed} disabled={offline} />)}
           </ul>
         </Section>
       )}

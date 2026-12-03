@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/arc/tabs/tabs';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
-import { pauseView, statusSentence, workLists } from '@/lib/derive';
+import { hasNeedAction, pauseView, statusSentence, workLists } from '@/lib/derive';
 import { plural, when } from '@/lib/format';
 import { go, useRoute, type View } from '@/lib/route';
 import { linkOf } from '@/lib/store';
@@ -38,6 +38,7 @@ function Shell() {
   const paused = useMemo(() => board ? pauseView(board, store.actionProject) : null, [board, store, choice]);
   const sentence = board && lists ? statusSentence(board, lists, paused) : null;
   const needs = lists?.needs.length ?? 0;
+  const primaryNeed = lists?.needs.find(hasNeedAction)?.id;
 
   useEffect(() => { document.title = needs ? `(${needs}) Yardmaster` : 'Yardmaster'; }, [needs]);
   useEffect(() => { store.openTask(route.task); }, [store, route.task]);
@@ -48,7 +49,7 @@ function Shell() {
   return (
     <>
       <a className="skip" href="#main">Skip to work</a>
-      <TopBar primaryAdd={!needs} paused={!!paused} onAdd={() => setAdding(true)} onHelp={() => setHelp(true)} />
+      <TopBar primaryAdd={!primaryNeed} paused={!!paused} onAdd={() => setAdding(true)} onHelp={() => setHelp(true)} />
       <div className={styles.page}>
         <StateBand paused={paused} />
         <main id="main" className={styles.main} tabIndex={-1} aria-busy={!board}>
@@ -64,7 +65,7 @@ function Shell() {
               <TabsTrigger value="activity">Activity</TabsTrigger>
               <TabsTrigger value="hub">Hub</TabsTrigger>
             </TabsList>
-            <TabsContent value="work" className={styles.panel}><WorkView lists={lists} paused={paused} /></TabsContent>
+            <TabsContent value="work" className={styles.panel}><WorkView lists={lists} paused={paused} primaryNeed={primaryNeed} /></TabsContent>
             <TabsContent value="activity" className={styles.panel}><ActivityView /></TabsContent>
             <TabsContent value="hub" className={styles.panel}><HubView /></TabsContent>
           </Tabs>

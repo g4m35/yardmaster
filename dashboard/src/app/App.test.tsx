@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { board, detail, entry, fakeHub, now, registry, settle } from '@/test/fixtures';
+import { board, detail, entry, fakeHub, nativeHandoff, now, registry, settle } from '@/test/fixtures';
 import { renderApp } from '@/test/render';
 import type { Board } from '@/lib/types';
 
@@ -99,6 +99,29 @@ describe('one list of what needs the owner', () => {
     expect(await screen.findByRole('button', { name: 'Answer sent' })).toBeTruthy();
   });
 
+  test.each(['attention', 'active'] as const)('a native question from the %s list points to the native client', async (source) => {
+    const native = { ...question, native: true };
+    const asking = { ...native, status: 'running' as const, asking: native.question };
+    withBoard(source === 'attention' ? board({ attention: [native] }) : board({ active: [asking] }));
+    page();
+    const row = (await screen.findByRole('button', { name: question.title })).closest('li')!;
+    expect(within(row).queryByRole('textbox', { name: 'Your answer' })).toBeNull();
+    expect(within(row).getByText(question.question)).toBeTruthy();
+    expect(within(row).getByText(/take the task again by its ID and resubmit/i)).toBeTruthy();
+    expect(within(row).queryByText(/answer it by adding details/i)).toBeNull();
+  });
+
+  test('an active native question leaves the first available primary action visible', async () => {
+    const active = [{ id: question.id, title: question.title, status: 'running' as const, native: true, asking: question.question }];
+    const hub = withBoard(board({ active }));
+    const { store } = page();
+    await screen.findByRole('button', { name: question.title });
+    expect(primaries()).toEqual(['Add work']);
+    hub.respond((m) => m === 'board.status' ? board({ active, attention: [approval] }) : registry([]));
+    await act(() => store.refresh());
+    expect(primaries()).toEqual(['Approve and merge']);
+  });
+
   test('a stopped task and a failed task offer Try again and Cancel task, with no note box', async () => {
     const hub = withBoard(board({ attention: [failure, stuck] }));
     page();
@@ -188,6 +211,32 @@ describe('one list of what needs the owner', () => {
     expect(row.value).toBe('correct answer');
     await userEvent.click(screen.getByRole('button', { name: 'Answer and restart' }));
     expect(hub.controls()).toEqual([['t-ask', 'redirect', 'correct answer']]);
+  });
+
+  test('the task detail hides the answer box when the task has a native handoff', async () => {
+    const task = { status: 'needs_human' as const, title: question.title, native_handoff: nativeHandoff };
+    withTask(board({ attention: [question] }), task);
+    page();
+    await screen.findByRole('button', { name: question.title });
+    const panel = await openFromRow(question.title);
+    await within(panel).findByRole('tab', { name: 'Details' });
+    expect(within(panel).queryByRole('textbox')).toBeNull();
+    expect(within(panel).getByText(question.question)).toBeTruthy();
+    expect(within(panel).getByText(/take the task again by its ID and resubmit/i)).toBeTruthy();
+    expect(within(panel).queryByText(/answer it by adding details/i)).toBeNull();
+  });
+
+  test('R leaves focus in the native task detail even when an older board row still has an answer box', async () => {
+    const task = { status: 'needs_human' as const, title: question.title, native_handoff: nativeHandoff };
+    const hub = withTask(board({ attention: [question] }), task);
+    page();
+    await screen.findByRole('textbox', { name: 'Your answer' });
+    const panel = await openFromRow(question.title);
+    const details = await within(panel).findByRole('tab', { name: 'Details' });
+    details.focus();
+    press('r');
+    expect(hub.controls()).toEqual([]);
+    expect(document.activeElement).toBe(details);
   });
 
   test('typed text, its caret and focus survive a live update', async () => {
