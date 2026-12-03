@@ -196,6 +196,34 @@ describe('live, stale and offline', () => {
   });
 });
 
+describe('the activity feed', () => {
+  test('only the latest feed read answers, and events the stream delivered while it was out are kept', async () => {
+    const reads: ((v: unknown) => void)[] = [];
+    const hub = fakeHub((m) => m === 'events.since' ? new Promise((r) => reads.push(r)) : board());
+    const storage = memory(); storage.setItem('ym-project', 'p-one');
+    const store = make(storage);
+    const ev = (id: number, message: string) => ({ id, ts: id, level: 'info', message, project_id: 'p-one' });
+    const messages = () => store.getState().feed.map((e) => e.message);
+    store.start(); await settle();
+    // Away and back while the first read is still out: the first and the second are both older than the third.
+    store.setProject('p-two');
+    store.setProject('p-one');
+    expect(reads).toHaveLength(3);
+    reads[2]!([ev(1, 'Old'), ev(2, 'Newer')]); await settle();
+    expect(messages()).toEqual(['Newer', 'Old']);
+    reads[1]!([{ ...ev(9, 'Other project'), project_id: 'p-two' }]); await settle();
+    reads[0]!([ev(1, 'Old')]); await settle();
+    expect(messages()).toEqual(['Newer', 'Old']);
+    // Once the stream is open, an event can arrive before the read that the project change started.
+    await vi.advanceTimersByTimeAsync(0); await settle();
+    store.setProject('p-two');
+    store.setProject('p-one');
+    hub.streams[0]!.push('data: ' + JSON.stringify([ev(3, 'Live')]) + '\n\n'); await settle();
+    reads[4]!([ev(1, 'Old'), ev(2, 'Newer')]); await settle();
+    expect(messages()).toEqual(['Live', 'Newer', 'Old']);
+  });
+});
+
 describe('owner actions', () => {
   test('a stop is checked again at the moment of the click and refused for a record that went stale', async () => {
     const hub = fakeHub((m) => m === 'registry.list' ? registry([entry({ state: 'stale', capabilities: { inspect: true, requestStop: false } })]) : board());

@@ -113,6 +113,26 @@ test('a running agent that keeps working after a long message is not reported as
   s.coord.control(t!.id, 'cancel', 'test');
 });
 
+test('a run that ends any way, through its worker or the coordinator, stops asking, and an ended run never starts asking again', async () => {
+  const s = await startHub({}, { autostart: false });
+  const [t] = s.add([{ title: 'Ask, then end', prompt: 'Ask, then end', agent: 'mock' }]);
+  const machineId = 'm-asking';
+  const claim = s.coord.claimNext({ machineId, agents: ['mock'], repos: { [s.project.id]: s.repo }, runningByAgent: {} })!;
+  const run = s.coord.startRun(claim.task, machineId, 'mock', null, '');
+  const owner = { generation: claim.task.generation, assignee: claim.task.assignee! };
+  const asking = () => boardSummary(s.coord, null).active.find((a) => a.id === t!.id)?.asking ?? null;
+  await s.hub.client['run.update']({ runId: run.id, owner, patch: { last_activity: 'says Should I also update the schema?' }, asking: 'Should I also update the schema?' });
+  assert.equal(asking(), 'Should I also update the schema?');
+  // The worker's exit is acknowledged by the coordinator, which ends the run itself. The task is still running.
+  s.coord.confirmRunExit(run.id, t!.id, owner);
+  assert.equal(s.coord.getTask(t!.id)!.status, 'running');
+  assert.ok(s.coord.getRun(run.id)!.ended_at);
+  assert.equal(asking(), null);
+  // A late report from the ended run's worker does not bring the question back, and neither does an old worker's activity line.
+  await s.hub.client['run.update']({ runId: run.id, owner, patch: { last_activity: 'says Should I also update the schema?' }, asking: 'Should I also update the schema?' });
+  assert.equal(asking(), null);
+});
+
 test('supervisor warnings carry a kind and a shared reason so the page can group them', async () => {
   const s = await startHub({}, { autostart: false });
   s.add(['First waiting task', 'Second waiting task'].map((title) => ({ title, prompt: title, agent: 'mock' })));

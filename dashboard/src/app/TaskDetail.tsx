@@ -7,7 +7,8 @@ import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/arc/tabs/tabs';
 import { Textarea } from '@/components/arc/textarea/textarea';
 import type { NeedItem, WorkLists } from '@/lib/derive';
-import { useDraft } from '@/lib/drafts';
+import { clearSent, takeDraft, useDraft } from '@/lib/drafts';
+import { noteAttempt, noteReached } from '@/lib/notes';
 import { ago, clip, clock, costOf, elapsed, LABEL, phaseOf, shortQuoted, shortTitle, tidyPaths, usd } from '@/lib/format';
 import { chosenPanel, choosePanel, type Panel } from '@/lib/panels';
 import { canStop, linkOf } from '@/lib/store';
@@ -111,7 +112,8 @@ function Steer({ task: t }: { task: TaskRecord }) {
   const store = useStore();
   const state = useHub((s) => s);
   const offline = linkOf(state) === 'offline';
-  const [text, setText] = useDraft('guide:' + t.id);
+  const key = 'guide:' + t.id;
+  const [text, setText] = useDraft(key);
   const [send, runSend] = useAction();
   const [stop, runStop] = useAction();
   const running = t.status === 'running' || t.status === 'verifying';
@@ -126,7 +128,15 @@ function Steer({ task: t }: { task: TaskRecord }) {
       {stop.status === 'error' && <p className={styles.error} role="alert">{stop.error}</p>}
       <div className={styles.actions}>
         <Button variant="secondary" disabled={offline || !text.trim()} loading={send.status === 'pending'}
-          onClick={() => runSend(async () => { await store.act('task.control', { id: t.id, action: 'redirect', note: text.trim(), by: 'dashboard' }); setText(''); })}>
+          onClick={() => {
+            const sent = takeDraft(key);
+            const attempt = noteAttempt();
+            return runSend(async () => {
+              await store.act('task.control', { id: t.id, action: 'redirect', note: sent.text.trim(), by: 'dashboard' });
+              clearSent(sent);
+              noteReached(t.id, attempt);
+            });
+          }}>
           {send.status === 'done' && !text ? 'Sent' : running ? 'Redirect now' : 'Save guidance'}
         </Button>
         {stoppable && <Button variant="secondary" loading={stop.status === 'pending'} onClick={() => runStop(() => store.requestStop(t.id))}>{stop.status === 'done' ? 'Stop requested' : 'Request stop'}</Button>}

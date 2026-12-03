@@ -30,4 +30,4 @@ Element.prototype.releasePointerCapture ??= () => {};
 window.HTMLElement.prototype.scrollTo ??= function scrollTo() {};
 window.scrollTo = () => {};
 
-afterEach(() => { cleanup(); clearDrafts(); forgetUnsentNotes(); forgetPanels(); forgetChanges(); media.clear(); localStorage.clear(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); clearDrafts(); forgetUnsentNotes(); forgetPanels(); forgetChanges(); media.clear(); localStorage.clear(); sessionStorage.clear(); vi.useRealTimers(); });

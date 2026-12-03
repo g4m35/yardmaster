@@ -36,9 +36,10 @@ export function TaskPanel({ route, lists }: { route: Route; lists: WorkLists | n
     title = entry ? `${unknown(entry.agent)}, ${entry.state}` : 'Record no longer reported';
   }
 
+  // Keyed by what is shown, so an action still out for one task or record never reports on the next one opened.
   const body = !shown ? <Skeleton lines={4} />
-    : shown.kind === 'task' ? <TaskDetailView id={shown.id} lists={lists} />
-      : <EntryDetail id={shown.id} />;
+    : shown.kind === 'task' ? <TaskDetailView key={key} id={shown.id} lists={lists} />
+      : <EntryDetail key={key} id={shown.id} />;
 
   if (phone) {
     return (

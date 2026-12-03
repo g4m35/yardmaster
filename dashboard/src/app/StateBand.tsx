@@ -40,9 +40,11 @@ function Offline() {
   const error = useHub((s) => s.boardError);
   const streaming = useHub((s) => s.streamAlive);
   const [state, run] = useAction();
+  // The hub's own errors for an unreachable or failing hub already say to run ym doctor; say it once.
+  const advice = /ym doctor/.test(error ?? '') ? '' : ' If this lasts, run ym doctor on the hub.';
   return (
     <Alert tone="danger" title={streaming ? 'The hub is not returning your work' : 'The hub stopped answering'}>
-      <span className={styles.text}>{error ? error + ' ' : ''}Buttons that change work are off until a read works again. The page tries again every few seconds. If this lasts, run ym doctor on the hub.</span>
+      <span className={styles.text}>{error ? error + ' ' : ''}Buttons that change work are off until a read works again. The page tries again every few seconds.{advice}</span>
       <Button size="sm" variant="secondary" loading={state.status === 'pending'} onClick={() => run(() => store.refresh())}>Retry now</Button>
     </Alert>
   );

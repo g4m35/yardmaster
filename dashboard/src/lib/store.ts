@@ -57,6 +57,7 @@ export class HubStore {
   private lastByteAt = 0;
   private lastEventId = 0;
   private detailSequence = 0;
+  private feedSequence = 0;
   private stopped = false;
 
   constructor(private readonly token: string | null, private readonly storage: Storage) {
@@ -169,20 +170,30 @@ export class HubStore {
 
   // ---------- events ----------
 
-  pushEvents(events: YardEvent[]) {
+  private mine(events: YardEvent[]) {
     const scope = this.scope;
-    const mine = events.filter((e) => !scope || !e.project_id || e.project_id === scope);
+    return events.filter((e) => !scope || !e.project_id || e.project_id === scope);
+  }
+
+  pushEvents(events: YardEvent[]) {
+    const mine = this.mine(events);
     if (!mine.length) return;
     this.set({ feed: [...mine.slice().reverse(), ...this.state.feed].slice(0, FEED_MAX) });
   }
 
+  /**
+   * The recent events for the project in view. Only the latest read may answer: leaving a project and coming back
+   * starts a new one, and an older read for the same project would put back a shorter history. Events the stream
+   * delivered while the read was out are newer than its answer, so they stay.
+   */
   private async loadFeed() {
     const scope = this.scope;
+    const request = ++this.feedSequence;
     try {
       const events = await this.rpc<YardEvent[]>('events.since', { after: 0, limit: 60, projectId: scope });
-      if (scope !== this.scope) return;
-      this.set({ feed: [] });
-      this.pushEvents(events);
+      if (request !== this.feedSequence || scope !== this.scope) return;
+      const byId = new Map([...this.mine(events), ...this.state.feed].map((e) => [e.id, e]));
+      this.set({ feed: [...byId.values()].sort((a, b) => b.id - a.id).slice(0, FEED_MAX) });
       if (events.length) this.lastEventId = Math.max(this.lastEventId, events.at(-1)!.id);
     } catch { /* The stream replays from the hub's latest event; the feed fills as events arrive. */ }
   }

@@ -4,6 +4,7 @@ import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { pauseView, statusSentence, workLists } from '@/lib/derive';
 import { plural, when } from '@/lib/format';
 import { go, useRoute, type View } from '@/lib/route';
+import { restoreUnsentNotes, retireNotes, useUnsentNotes } from '@/lib/notes';
 import { linkOf } from '@/lib/store';
 import { ActivityView } from './ActivityView';
 import { AddWork } from './AddWork';
@@ -30,6 +31,7 @@ function Shell() {
   const choice = useHub((s) => s.choice);
   const offline = useHub((s) => linkOf(s) === 'offline');
   const boardAt = useHub((s) => s.boardAt);
+  const notes = useUnsentNotes();
   const route = useRoute();
   const [adding, setAdding] = useState(false);
   const [help, setHelp] = useState(false);
@@ -41,6 +43,9 @@ function Shell() {
 
   useEffect(() => { document.title = needs ? `(${needs}) Yardmaster` : 'Yardmaster'; }, [needs]);
   useEffect(() => { store.openTask(route.task); }, [store, route.task]);
+  // Notes that missed their task come back after a reload, and leave once the board shows they can no longer apply.
+  useEffect(() => { restoreUnsentNotes(); }, []);
+  useEffect(() => { if (board && boardAt) retireNotes(choice, board, boardAt); }, [board, boardAt, choice, notes]);
   useShortcuts({ lists, route, openAdd: () => setAdding(true), openHelp: () => setHelp(true), blocked: adding || help });
 
   const setView = (view: string) => go({ view: view as View, task: null, entry: null });

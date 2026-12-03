@@ -91,17 +91,15 @@ function attentionItems(coord: Coordinator, tasks: Task[]) {
     });
 }
 
-/** Where the hub keeps what a run's worker reported as the question in its agent's latest message ('' for none). */
-const askingKey = (runId: string) => `asking:${runId}`;
-
 /**
  * A running agent's question, when its latest message asks one and nothing has happened since. Workers report it from
  * the whole message, because the activity line keeps only the message's start and the question usually comes last.
  * Workers from before 0.9.9 report only the activity line, so for them the question is read from that line.
  */
-function runAsking(coord: Coordinator, run: { id: string; last_activity: string | null } | null | undefined): string | null {
-  if (!run) return null;
-  const reported = coord.getMeta(askingKey(run.id));
+function runAsking(coord: Coordinator, run: { id: string; last_activity: string | null; ended_at: number | null } | null | undefined): string | null {
+  // A task can still read as running for a moment after its run ended; the ended run asks nothing.
+  if (!run || run.ended_at != null) return null;
+  const reported = coord.runAsking(run.id);
   if (reported !== null) return reported || null;
   if (!run.last_activity?.startsWith('says ')) return null;
   const text = run.last_activity.slice(5).trim();
@@ -613,9 +611,9 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
             coord.updateRun(p.runId, p.patch as never);
             markUsed(coord, added);
           } else coord.updateRun(p.runId, p.patch as never);
-          // Recorded only once the update itself was accepted; an ended run asks nothing.
-          if (p.patch.ended_at != null) coord.setMeta(askingKey(p.runId), null);
-          else if (p.asking !== undefined) coord.setMeta(askingKey(p.runId), p.asking);
+          // Recorded only once the update itself was accepted. updateRun forgets it when the run ends, and an ended run
+          // records none.
+          if (p.asking !== undefined) coord.setRunAsking(p.runId, p.asking);
         });
     }),
     'run.log': method(z.object({ runId: RunId, lines: z.array(z.string()).max(500), owner: Owner.optional() }), (p) => {

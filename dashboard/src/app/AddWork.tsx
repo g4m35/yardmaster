@@ -8,7 +8,7 @@ import { RadioGroup } from '@/components/arc/radio-group/radio-group';
 import { Select } from '@/components/arc/select/select';
 import { Textarea } from '@/components/arc/textarea/textarea';
 import { pauseView } from '@/lib/derive';
-import { draft, setDraft } from '@/lib/drafts';
+import { clearSent, takeDraft, useDraft, type Sent } from '@/lib/drafts';
 import { shortTitle } from '@/lib/format';
 import { linkOf } from '@/lib/store';
 import { mainRegion, useReturnFocus } from './focus';
@@ -22,15 +22,16 @@ const TIERS = [
   { value: 'strong', label: 'Best quality', description: 'Tricky or risky work' },
 ];
 const SOON = 'now';
+const DRAFT = 'add:text';
 
-type Result = { kind: 'idle' } | { kind: 'pending' } | { kind: 'queued'; title: string } | { kind: 'duplicate'; title: string } | { kind: 'error'; message: string };
+type Result = { kind: 'idle' } | { kind: 'pending' } | { kind: 'queued'; title: string; sent: Sent } | { kind: 'duplicate'; title: string } | { kind: 'error'; message: string };
 
 /** A short form in a dialog. The result shows in place; nothing relies on a toast. */
 export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const store = useStore();
   const board = useHub((s) => s.board);
   const offline = useHub((s) => linkOf(s) === 'offline');
-  const [text, setText] = useState(() => draft('add:text'));
+  const [text, setText] = useDraft(DRAFT);
   const [files, setFiles] = useState('');
   const [tier, setTier] = useState('auto');
   const [after, setAfter] = useState(SOON);
@@ -43,12 +44,14 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
   const paused = board ? !!pauseView(board, target || null) : false;
   useReturnFocus(open, mainRegion);
 
-  const reset = () => { setText(''); setDraft('add:text', ''); setFiles(''); setTier('auto'); setAfter(SOON); setResult({ kind: 'idle' }); setProblem(null); };
+  // Text typed while the work was being queued is the start of the next request, so only what was queued is cleared.
+  const reset = () => { if (result.kind === 'queued') clearSent(result.sent); setFiles(''); setTier('auto'); setAfter(SOON); setResult({ kind: 'idle' }); setProblem(null); };
   const change = (next: boolean) => { if (!next && result.kind === 'queued') reset(); onOpenChange(next); };
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    const request = text.trim();
+    const sent = takeDraft(DRAFT);
+    const request = sent.text.trim();
     if (request.length < 3) { setProblem('Describe the change in a few words.'); return; }
     if (!target) { setProblem('Choose the project this work belongs to.'); return; }
     setProblem(null);
@@ -60,7 +63,7 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
     setResult({ kind: 'pending' });
     try {
       const r = await store.act<{ created: { title: string }[]; duplicates: { existingTitle: string }[] }>('task.add', { projectId: target, tasks: [task], createdBy: 'dashboard' });
-      if (r.created.length) setResult({ kind: 'queued', title: r.created[0]!.title });
+      if (r.created.length) setResult({ kind: 'queued', title: r.created[0]!.title, sent });
       else setResult({ kind: 'duplicate', title: r.duplicates[0]?.existingTitle ?? request });
     } catch (e) {
       setResult({ kind: 'error', message: (e as Error).message });
@@ -84,7 +87,7 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
           <form className={styles.form} onSubmit={submit} noValidate>
             <Textarea label="What should be done?" value={text} rows={4} required autoFocus error={problem && text.trim().length < 3 ? problem : undefined}
               placeholder="Add a dark mode toggle to the settings page and remember the choice"
-              onChange={(e) => { setText(e.target.value); setDraft('add:text', e.target.value); }} />
+              onChange={(e) => setText(e.target.value)} />
             {!fixed && projects.length > 1 && (
               <Select label="Project" placeholder="Choose a project" value={project || undefined} onValueChange={setProject} options={projects.map((p) => ({ value: p.id, label: p.name }))} />
             )}

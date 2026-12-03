@@ -32,10 +32,15 @@ const isLive = (t: TaskRecord) => t.status === 'running' || t.status === 'verify
 /**
  * Reads the change once per version. An answer for an earlier version is never shown next to a newer one's
  * actions; the newer version is read instead. Live work is read again at most every ten seconds.
+ *
+ * Every call is for the version now in view, so a read still out for any other version is obsolete from here on,
+ * even when this version is served from the cache: a task the merge train returns to ready must keep showing the
+ * change already read, not wait for an answer about the merge.
  */
 async function loadDiff(store: HubStore, t: TaskRecord, again = false) {
   if (!t.base_sha) return;
   const key = diffKey(t);
+  if (pending.has(t.id) && pending.get(t.id)!.key !== key) pending.delete(t.id);
   const cached = cache.get(t.id);
   if (!again && cached && cached.key === key && (!isLive(t) || Date.now() - cached.at < REREAD_MS)) return;
   if (pending.get(t.id)?.key === key) return;

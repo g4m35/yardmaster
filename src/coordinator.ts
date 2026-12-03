@@ -100,6 +100,9 @@ export interface AddResult {
 /** Every status a task can still leave. */
 const OPEN_STATUSES: TaskStatus[] = TASK_STATUSES.filter((s: TaskStatus) => !TERMINAL_STATUSES.includes(s));
 
+/** Where the hub keeps what a run's worker reported as the question in its agent's latest message. */
+const askingKey = (runId: string) => `asking:${runId}`;
+
 export class Coordinator {
   readonly db: Db;
   private readonly processHoldQuery: ReturnType<Db['prepare']>;
@@ -1253,7 +1256,27 @@ export class Coordinator {
     }
     if (!sets.length) return;
     this.db.prepare(`UPDATE runs SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
+    // Every way a run ends (its worker, exit confirmation, recovery, an owner's attestation) sets ended_at here, so
+    // this is the one place that forgets the question its agent was asking.
+    if (validated.ended_at != null) this.setMeta(askingKey(id), null);
     this.invalidate();
+  }
+
+  /**
+   * What the worker last reported as the question in a running agent's latest message: '' for none, null when it
+   * never reported one (workers from before 0.9.9). An ended run asks nothing, and a late report from its worker is
+   * not recorded.
+   */
+  runAsking(runId: string): string | null {
+    const run = this.getRun(runId);
+    if (!run || run.ended_at != null) return null;
+    return this.getMeta(askingKey(runId));
+  }
+
+  setRunAsking(runId: string, asking: string): void {
+    const run = this.getRun(runId);
+    if (!run || run.ended_at != null) return;
+    this.setMeta(askingKey(runId), asking);
   }
 
   // ---------- locks ----------
