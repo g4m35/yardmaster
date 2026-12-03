@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createReadStream, existsSync, readFileSync, rmSync, statSync, writeFileSync, createWriteStream } from 'node:fs';
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -406,6 +406,13 @@ export class Hub {
     res.setHeader('x-content-type-options', 'nosniff');
     try {
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) return this.serveDashboard(res);
+      // Public text, like the page itself: the dashboard links here so its bundled code's notices are one click away.
+      if (req.method === 'GET' && url.pathname === '/licenses') {
+        const text = readNotices();
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(text);
+        return;
+      }
       if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true, name: 'yardmaster', version: VERSION });
       if (req.method === 'POST' && url.pathname === '/api/pair') {
         try {
@@ -465,12 +472,13 @@ export class Hub {
       const here = inSea ? '' : fileURLToPath(new URL('.', import.meta.url));
       html = readAsset('dashboard.html', inSea ? [] : [join(here, 'dashboard', 'index.html'), join(here, '..', 'src', 'dashboard', 'index.html')]);
     } catch {
-      return json(res, 500, { ok: false, error: 'dashboard missing from install' });
+      // Running from a source checkout before the dashboard was built is the usual cause.
+      return json(res, 500, { ok: false, error: inSea ? 'dashboard missing from install' : 'The dashboard is not built. Run npm run build in the Yardmaster checkout, then reload.' });
     }
     res.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
-      'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'",
+      'content-security-policy': dashboardPolicy(html),
       'referrer-policy': 'no-referrer',
     });
     res.end(html);
@@ -600,6 +608,41 @@ export function readHubInfo(): { url: string; pid: number; startedAt: number } |
   }
 }
 
+/**
+ * The third-party notices for the code and fonts bundled into the dashboard. Their licenses ask for the copyright and
+ * permission notices to travel with every copy, and the built page strips them, so the hub serves this file and
+ * `ym licenses` prints it, from the package, the binary or a source checkout.
+ */
+export function readNotices(): string {
+  const here = inSea ? '' : fileURLToPath(new URL('.', import.meta.url));
+  return readAsset('THIRD_PARTY_NOTICES.md', inSea ? [] : [join(here, '..', 'THIRD_PARTY_NOTICES.md')]);
+}
+
 export function clearHubInfo(): void {
   rmSync(paths.hubInfo(), { force: true });
+}
+
+
+/**
+ * The dashboard's Content-Security-Policy. It is one self-contained document: its scripts run only if their bytes
+ * hash to what this hub serves, so no inline script can be injected beside them. Styles stay inline-capable because
+ * the overlays add a style element at runtime to lock page scrolling. Fonts are inlined as data URIs. Requests go
+ * only to this hub.
+ */
+export function dashboardPolicy(html: string): string {
+  const hashes = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)]
+    .filter((m) => !/\bsrc\s*=/.test(m[1]!))
+    .map((m) => `'sha256-${createHash('sha256').update(m[2]!, 'utf8').digest('base64')}'`);
+  return [
+    "default-src 'self'",
+    `script-src ${hashes.length ? hashes.join(' ') : "'none'"}`,
+    "style-src 'self' 'unsafe-inline'",
+    "font-src data:",
+    "img-src 'self' data:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join('; ');
 }

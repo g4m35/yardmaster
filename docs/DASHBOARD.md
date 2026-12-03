@@ -1,6 +1,53 @@
 # Dashboard
 
-The dashboard serves one trusted owner from their personal hub. Open it with `ym dashboard`. Three design iterations are recorded here, newest first. Each later iteration replaced the layout of the one before it; earlier data and interaction contracts still hold unless a later section says otherwise.
+The dashboard serves one trusted owner from their personal hub. Open it with `ym dashboard`. Four design iterations are recorded here, newest first. Each later iteration replaced the layout of the one before it; earlier data and interaction contracts still hold unless a later section says otherwise.
+
+## Iteration 4: Arc (0.9.9)
+
+**Evidence.** An audit of the 0.9.7 page (34 rendered captures against two sandbox hubs) found it misread state in ways that matter: a paused project looked idle and running, a stopped hub looked live, "Live" stayed green behind a buffering proxy while nothing updated, an agent's question had no answer box, Heads up printed one sentence per queued task, Needs you had three different counts, housekeeping cards outranked the work, failure reasons could be empty, phones buried the work list under a tall pinned header, and the first Tab stop was "Pause". The owner asked for the dashboard to be redone with Arc UI, simpler and smoother, keeping the look calm rather than new for its own sake.
+
+**Direction.** One column that answers "does anything need me, and what is running", in reading order, with honest connection state above everything. Built from Arc UI's free components so controls, overlays, motion and both themes come from one system.
+
+**Architecture.**
+- Source in `dashboard/` (React, TypeScript, Vite, shadcn with the `@uiarc` registry). `npm run build:dashboard` writes one self-contained `src/dashboard/index.html`: script, styles and the Latin subsets of Geist and Inter are inlined. The hub, the binary and the package serve that file as before. It makes no request to any origin but the hub.
+- The hub sends a Content-Security-Policy with the sha256 of the page's script (no `'unsafe-inline'` for scripts), `font-src data:`, `connect-src 'self'`, `frame-ancestors 'none'`. Styles keep `'unsafe-inline'` because overlays add a style element at runtime.
+- The API and stream are unchanged. `board.status` gained additive fields: `pausedProjects`, `paused.since`, attention `kind` and `question`, active `asking`, warning `kind` and `detail`, and a `native` flag on attention and active rows.
+- `asking` comes from the whole message. The activity line (`last_activity`) keeps a message's first 240 characters, and a question usually comes last, so the worker checks the whole message with the watchdog's own test and sends the question's last 300 characters (or '') as an optional `asking` field on `run.update`. The hub keeps it beside the run. Every way a run ends (its worker, exit confirmation, recovery, an owner's attestation) goes through one run update in the coordinator, which forgets the question there, and an ended run reports no question even when a late report from its worker arrives. Workers from before 0.9.9 send no `asking`; for them the hub reads the activity line as before.
+- The page's bundled code and fonts keep their notices: the hub serves `THIRD_PARTY_NOTICES.md` as plain text at `/licenses` (no key needed, like the page itself), the Hub tab links to it, and `ym licenses` prints the same file from the package, the binary or a source checkout.
+
+**What changed.**
+- Top bar: product name, the project (a switcher only with several), the live status, spend today against budget, Pause (asks beside the button; not offered while paused), the theme switch, keyboard help and Add work. It scrolls away on phones.
+- State band, when it applies: the hub stopped answering (actions off, machines say "last reported"), live updates not arriving (the data's age, polled every 10 seconds), work paused (who and since when, with Resume).
+- The status sentence is the only h1. Tabs: Work, Activity, Hub.
+- Work, in order: Needs you (an answer box for an eligible question, native client instructions for a question on a native handoff, "Approve and merge" for approvals, and "Try again" and "Cancel task" for stopped or failed work), Heads up (warnings folded by kind), Working (phase, agent, activity, elapsed time that ticks, cost against budget), Queued (one line with the next task and the shared reason; the full list folds open), Finished recently.
+- One primary button per surface: the first available Needs you action, or Add work when no decision can be made from the page.
+- A task opens in a drawer beside the page, or a bottom sheet below 640px, with its decision at the top and three panels: Change (allowed files and the diff; long lines scroll inside each file), What happened (the agent's summary, its activity log, history), Details (facts, the full request, the `git diff` command, device evidence). The chosen panel is kept per task. Routes are in the fragment (`#/work/task/<id>`), so reload and back keep it open.
+- Add work is a dialog; its result (queued, already queued, refused) shows in the dialog.
+- Hub: spend against the daily budget, machines, agent connections with the `ym connect all` command, cleanup with an in-place confirmation.
+- Light and dark themes follow the system until the owner picks one; `?theme=light|dark` forces one.
+- Guidance is its own box and its own call (`task.control` redirect), available for queued, running, verifying and needs-human tasks without a native handoff. Its help text says when the agent reads it. Answers in Needs you use the same call and follow the same rule. For a native handoff, make the change in the native client, then take the task again by ID and resubmit.
+- Keyboard: J and K move through the work (with a task open they move the open task), A twice approves (a held key never does), R focuses the open task's answer or guidance box when available, N opens Add work, ? lists the keys, Escape closes overlays and returns focus.
+
+**Live, stale, offline.** Live only while bytes arrive on the stream (a keepalive counts) and the last board read worked. After 5 seconds of silence the stream is dropped and reopened, the top bar shows the data's age, and the board is read every 10 seconds. When a board read fails the page is offline, whatever the stream does, since keepalives prove the connection and not the board: the last board stays, marked as old, the band gives the hub's error, buttons that change work are disabled, and the board is read every 10 seconds until a read works.
+
+**A request changes only what it was started for.** A completion may change the exact thing it was started for and does nothing once that thing has been replaced. Each place that applies it:
+
+- Drafts. An answer or guidance box has one draft per task and box, shared by the row and the task's detail, so whichever is sent carries the latest edit. Every edit is a new revision; a send that finishes clears the box only if it still holds the revision that was sent, so words typed on either surface while the send was out stay. Add work keeps its request the same way.
+- The change. Each read belongs to the version (status, saved commit, attempt) it asked about. Showing a version, from the cache or by reading it, makes any read still out for another version obsolete, so a late answer is dropped and is never stored or shown as another version. A task the merge train returns to ready shows the change already read. While a running task's change is in view it is read again every 10 seconds, updating the same file boxes so the scroll position stays. A failed read is shown with "Read the change again" and is not kept as the change.
+- Buttons. A button's pending, done and error state belongs to its latest press. A task or agent record opened in the side panel starts with its own buttons, so an action still out for the one shown before never reports on it.
+- Snapshots, the open task and the feed. Board reads for a project the owner has left are dropped; a task read answers only while that task is open; only the latest feed read answers, and events the stream delivered while it was out are kept.
+
+Closing Add work, the keyboard help or a task puts focus back on what opened it (or on the task's row, or the page, when that is gone).
+
+**Contracts kept.** One row per task with a short name, plain phase, cleaned activity, time and cost; approval counted once and offered where asked; two-press keyboard approval that ignores a held key; drafts, caret and focus across live updates; the chosen panel per task; a change read once per task version and never shown next to a newer version; the allowed-files repair; connection records named literally, stop offered only when the hub reports it and checked again at the click; unconfirmed exits kept in the default view; device evidence as three separate answers; an expired key clears itself without a reload loop; one serialized snapshot pair with one trailing refresh; fallback polling that stops while live and pauses while hidden.
+
+**Dropped.** The work-list filter (`/`): the queue folds to one line and the remaining lists are short. The stage track and stage counts: the section a task is in says the same thing.
+
+**Known limits.**
+- No retry with a note. Trying a failed task again with new instructions took two hub calls (retry, then guidance), and a note whose second call failed could not be kept reliably, so 0.9.9 does not offer it; a single hub call for both is separate later work. Choose "Try again" to queue the task. A task without a native handoff can then receive guidance in its detail. For a native handoff, take the queued task again by ID in the native client and resubmit the change.
+- The page stores nothing in `sessionStorage`; its settings (access key, project, theme) are in `localStorage`.
+
+**Verification.** Component and behavior tests run with Vitest in jsdom (`npm run test:dashboard`); hub-side tests check the build has no external origin and that the served policy matches the page's script (`test/dashboard.test.ts`). Rendered in a cloud browser at 390, 768, 1024 and 1440 px, light and dark, against two sandbox hubs run from source: one project paused with nothing queued and no agent connected, and `ym demo` with the mock agent (a question, approvals, a failure that gives its real reason, a stuck loop, 22 queued tasks). The hub was stopped with the page open and restarted to check the offline band and recovery. A quick tunnel holds back the event stream, so those captures show the honest "Not live" state; live updates are proven by the store tests instead.
 
 ## Iteration 3: console (0.9.2)
 
@@ -37,7 +84,7 @@ Hypothesis: an owner supervising a handful of tasks should be able to answer "wh
 1. **Departure board (selected).** A plain status sentence, then "Needs you", then one list of tasks. Each row carries its status and phase, a short name, who is working, a five-stop stage track, time and cost against budget. The five stages keep their counts in a compact line above the list. Connection records fold into "Agents and connections", which opens itself once when a record is stale or the registry cannot refresh. Activity, machines and cleanup sit in a side rail. Wrong if the core job becomes comparing many machines, or if stage throughput matters more than individual tasks.
 2. **Refined five-column board (rejected).** Keep a column per stage and polish the cards. With one or a few tasks, four of five columns are empty, the cards are narrow, and below 1000px it already collapsed into a list. It answers "how many are in each stage", which the count line now does in one row.
 
-The owner's earlier override stands: one framework-free HTML file, no external assets, native `button`, `dialog`, `details`, `select` and form controls; no component library is used for this utility surface. Both color schemes are authored (`prefers-color-scheme`), and every text and background pair is checked against WCAG AA in the rendered page.
+The owner's earlier override stood until iteration 4 replaced it: one framework-free HTML file, no external assets, native `button`, `dialog`, `details`, `select` and form controls; no component library is used for this utility surface. Both color schemes are authored (`prefers-color-scheme`), and every text and background pair is checked against WCAG AA in the rendered page.
 
 ### What changed
 

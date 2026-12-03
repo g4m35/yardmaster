@@ -14,7 +14,7 @@ import { escalate } from './router.ts';
 import { inScope, matches } from './scope.ts';
 import { activityText, clip, errorFingerprint, formatUsd, tail } from './text.ts';
 import type { Project, Task } from './types.ts';
-import { Watchdog, type Verdict } from './watchdog.ts';
+import { askingTail, Watchdog, type Verdict } from './watchdog.ts';
 import type { Client } from './api.ts';
 import type { TaskPatch } from './coordinator.ts';
 import { changedLineCount, formatIssues, runReview, shouldReview } from './review.ts';
@@ -537,8 +537,12 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   let resultOk: boolean | null = null;
   let lastText = '';
   let stderrTail = '';
+  let errorText = '';
   let stop: { reason: StopReason; message: string } | null = null;
   let lastActivity = '';
+  // The question in the agent's latest message, taken from the whole message before the activity line clips it to
+  // its start; '' when the latest activity does not ask. The hub shows it in Needs you while the agent waits.
+  let lastAsking = '';
   let acknowledgedActivity: string | null = null;
   const budget = reservation.amountUsd;
 
@@ -569,6 +573,7 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
       return;
     }
     if (ev.type === 'text') lastText = ev.text;
+    if (ev.type === 'error') errorText = ev.text;
     if (ev.type === 'result') {
       resultText = ev.text;
       resultOk = ev.ok;
@@ -577,6 +582,7 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
     if (line) {
       log.push(line);
       lastActivity = line;
+      lastAsking = ev.type === 'text' ? askingTail(ev.text) ?? '' : '';
     }
     const verdict = watchdog.feed(ev);
     if (verdict) requestStop(verdict.kind, verdict.message);
@@ -625,8 +631,10 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
     if (v) requestStop(v.kind, v.message);
     await recordUsage(meter.snapshot()).catch(() => undefined);
     const activity = lastActivity;
-    if (activity !== acknowledgedActivity) {
-      await api['run.update']({ runId, patch: { last_activity: activity } }).then(() => { acknowledgedActivity = activity; }).catch(() => undefined);
+    const asking = lastAsking;
+    const reported = activity + '\n' + asking;
+    if (reported !== acknowledgedActivity) {
+      await api['run.update']({ runId, patch: { last_activity: activity }, asking }).then(() => { acknowledgedActivity = reported; }).catch(() => undefined);
     }
     try {
       if (Date.now() - lastTouchedCheck > config.liveOverlapIntervalSeconds * 1000 && !stop) {
@@ -671,7 +679,8 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   const { tokensIn, tokensOut } = meter;
   await recordUsage(meter.snapshot());
   finalUsageRecorded = true;
-  await api['run.update']({ runId, patch: { exit_code: code, last_activity: lastActivity, phase: 'collect', pid: null, proc_started: null } }).catch((err) => { if (!isStale(err)) throw err; });
+  // The agent has exited, so it is no longer waiting on an answer.
+  await api['run.update']({ runId, patch: { exit_code: code, last_activity: lastActivity, phase: 'collect', pid: null, proc_started: null }, asking: '' }).catch((err) => { if (!isStale(err)) throw err; });
   if (result.end === 'hook_failed' || result.end === 'spawn_failed') return finishNeedsHuman(ctx, `The agent could not be safely started/registered: ${result.error || stderrTail}`, runId);
   const totals: TaskPatch = {};
   const summary = clip(resultText || lastText, 1200);
@@ -721,7 +730,8 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   }
 
   // ---- agent exited by itself ----
-  const failureText = [stderrTail, resultOk === false ? resultText : ''].join('\n');
+  // An agent may report its error only as an event; empty parts must not stand in for a reason.
+  const failureText = [stderrTail, resultOk === false ? resultText : '', errorText].filter((part) => part.trim()).join('\n');
   if ((code !== 0 || resultOk === false) && resumeId && toolCalls === 0) {
     // The session couldn't be continued (expired, cleaned up, or the CLI refused): start fresh, without charging an attempt.
     await finishRun('failed', 'resume_failed');
@@ -740,7 +750,8 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
       return { status: 'queued', message: 'rate limited' };
     }
     if (code === 127 || /ENOENT|command not found/i.test(failureText)) return finishNeedsHuman(ctx, `${adapter.label} is not installed on this machine. ${adapter.setupHint ?? ''}`, undefined, totals);
-    return retryOrStop(ctx, totals, `The agent exited with an error: ${clip(tail(failureText || lastText, 12), 900)}`, errorFingerprint(failureText || lastText));
+    const reason = clip(tail(failureText || lastText, 12), 900).trim();
+    return retryOrStop(ctx, totals, reason ? `The agent exited with an error: ${reason}` : 'The agent exited with an error and gave no reason. Its activity log shows what it did last.', errorFingerprint(failureText || lastText));
   }
 
   // ---- collect the work ----

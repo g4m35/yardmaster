@@ -32,8 +32,8 @@ jobs:
         os: [ubuntu-latest, macos-latest]
         node: [22, 24]
     runs-on: ${{ matrix.os }}
-    # The suite usually takes 2–3 minutes; a stuck job should not bill (or hold) 20 minutes.
-    timeout-minutes: 10
+    # The suite takes about 6.5 minutes on Linux and 8 to 10 on macOS runners; 20 leaves room without letting a stuck job run long.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -43,8 +43,11 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci --ignore-scripts
-      # Build performs the job's single type check and produces the assets used by tests.
+      # Build performs the job's single type check and produces the assets used by tests, the dashboard included.
       - run: npm run build
+      # The dashboard's component tests are plain browser JavaScript: one leg is enough.
+      - if: matrix.os == 'ubuntu-latest' && matrix.node == 24
+        run: npm run test:dashboard
       - run: npm test
   performance:
     needs: guard

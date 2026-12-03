@@ -27,6 +27,7 @@ import { planService, providerInventory } from './providers.ts';
 import { beginService, finishService, resolveService, serviceHolds } from './service-holds.ts';
 import { DeviceEvidenceSchema, bindingProblem, deviceEvidence, recordDeviceEvidence } from './device-evidence.ts';
 import { listLeases, queuePosition } from './leases.ts';
+import { QUESTION } from './watchdog.ts';
 
 /**
  * The single API surface. The hub serves it over HTTP, the CLI and MCP server call it locally or
@@ -65,10 +66,61 @@ export function activityLogPath(runId: string): string {
   return join(paths.logs(), `${runId}.log`);
 }
 
+/** What the owner is being asked to do. Clients choose the main action from this instead of parsing the sentence. */
+export type AttentionKind = 'approval' | 'question' | 'stuck' | 'scope' | 'failure' | 'other';
+
+const ASKED = /^The agent stopped to ask a question: "([\s\S]*)"\. Answer it by adding details/;
+const STUCK = /^(?:The agent ran longer than the|The agent has been silent for)/;
+
+function attentionKind(t: Task): AttentionKind {
+  if (t.status === 'ready') return 'approval';
+  const why = t.attention ?? t.last_error ?? '';
+  if (ASKED.test(why)) return 'question';
+  if (t.error_fp?.startsWith('stuck:') || STUCK.test(why)) return 'stuck';
+  if (/Changed files outside its declared scope/.test(t.last_error ?? '')) return 'scope';
+  if (t.status === 'failed' || t.error_fp || t.last_error) return 'failure';
+  return 'other';
+}
+
 function attentionItems(coord: Coordinator, tasks: Task[]) {
   return tasks
     .filter((t) => t.status === 'needs_human' || t.status === 'failed' || (t.status === 'ready' && t.attention))
-    .map((t) => ({ id: t.id, title: t.title, status: t.status, why: t.attention ?? t.last_error ?? 'Needs a decision' }));
+    .map((t) => {
+      const why = t.attention ?? t.last_error ?? 'Needs a decision';
+      return { id: t.id, title: t.title, status: t.status, native: Boolean(t.native_handoff), why, kind: attentionKind(t), question: ASKED.exec(why)?.[1] ?? null };
+    });
+}
+
+/**
+ * A running agent's question, when its latest message asks one and nothing has happened since. Workers report it from
+ * the whole message, because the activity line keeps only the message's start and the question usually comes last.
+ * Workers from before 0.9.9 report only the activity line, so for them the question is read from that line.
+ */
+function runAsking(coord: Coordinator, run: { id: string; last_activity: string | null; ended_at: number | null } | null | undefined): string | null {
+  // A task can still read as running for a moment after its run ended; the ended run asks nothing.
+  if (!run || run.ended_at != null) return null;
+  const reported = coord.runAsking(run.id);
+  if (reported !== null) return reported || null;
+  if (!run.last_activity?.startsWith('says ')) return null;
+  const text = run.last_activity.slice(5).trim();
+  return QUESTION.test(text.slice(-300)) ? text : null;
+}
+
+/** The pause in view, plus when it began, so a page can say since when. */
+function pausedNow(coord: Coordinator, projectId?: string | null) {
+  const state = coord.pausedState(projectId);
+  const raw = state.scope === 'all' ? coord.getMeta('paused:*') : state.scope === 'project' && projectId ? coord.getMeta(`paused:${projectId}`) : null;
+  return { ...state, since: raw ? (JSON.parse(raw) as { at?: number }).at ?? null : null };
+}
+
+/** Projects paused one by one. A pause of all projects is reported by `paused`, as before. */
+function pausedProjects(coord: Coordinator) {
+  return coord.listProjects().flatMap((p) => {
+    const raw = coord.getMeta(`paused:${p.id}`);
+    if (!raw) return [];
+    const pause = JSON.parse(raw) as { by: string; at: number };
+    return [{ id: p.id, name: p.name, by: pause.by, since: pause.at }];
+  });
 }
 
 export function boardSummary(coord: Coordinator, projectId?: string | null, supervisor?: Supervisor) {
@@ -88,6 +140,7 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
         id: t.id,
         title: t.title,
         status: t.status,
+        native: Boolean(t.native_handoff),
         label: STATUS_LABEL[t.status],
         agent: run?.agent ?? t.agent,
         model: run?.model ?? t.model,
@@ -103,6 +156,7 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
         readyAt: t.ready_at,
         needsApproval: t.status === 'ready' && !!t.attention,
         lastActivity: t.status === 'running' ? run?.last_activity ?? null : null,
+        asking: t.status === 'running' ? runAsking(coord, run) : null,
         waiting: t.status === 'queued' ? coord.blocker(t, now) : null,
         scope: t.scope,
       };
@@ -120,8 +174,9 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
     })(),
     totalSpent: totals.spent,
     machines: coord.listMachines().map((m) => ({ id: m.id, name: m.name, online: now - m.last_seen < 60_000, isHub: m.is_hub, agents: m.info.agents, running: m.info.running, maxParallel: m.info.maxParallel, diskFreeGb: m.info.diskFreeGb ?? null, worktreesGb: m.info.worktreesGb ?? null, loadPerCpu: m.info.loadPerCpu, freeMemMb: m.info.freeMemMb })),
-    paused: coord.pausedState(projectId),
-    warnings: (supervisor?.current(projectId) ?? []).map((w) => ({ taskId: w.taskId, message: w.message, since: w.since })),
+    paused: pausedNow(coord, projectId),
+    pausedProjects: pausedProjects(coord).filter((p) => !projectId || p.id === projectId),
+    warnings: (supervisor?.current(projectId) ?? []).map((w) => ({ taskId: w.taskId, message: w.message, since: w.since, kind: w.kind, detail: w.detail ?? null })),
     budgetRunsOutAt: supervisor?.projectedBudgetOut() ?? null,
     sessions: coord.listSessions(projectId ?? undefined).filter((s) => now - s.last_seen < 30 * 60_000).map((s) => ({ id: s.id, agent: s.agent, cwd: s.cwd })),
   };
@@ -538,9 +593,10 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       for (const issue of p.reviewIssues) addLesson(coord, task.project_id, `A reviewer flagged, and the fix was accepted: ${issue}`, 'review', task.scope, task.id);
       return null;
     }),
-    'run.update': method(z.object({ runId: RunId, patch: RunPatchSchema, owner: Owner.optional(), launch: z.boolean().optional() }), (p) => {
+    // `asking` is the question in the agent's latest message, worked out by the worker from the whole message ('' for none).
+    'run.update': method(z.object({ runId: RunId, patch: RunPatchSchema, owner: Owner.optional(), launch: z.boolean().optional(), asking: z.string().max(1000).optional() }), (p) => {
       if (p.launch) {
-        if (Object.keys(p.patch).length) throw new Error('Launch authorization cannot update a run.');
+        if (Object.keys(p.patch).length || p.asking !== undefined) throw new Error('Launch authorization cannot update a run.');
         return coord.launchBudget(p.runId, p.owner);
       }
       return coord.withRunOwner(p.runId, p.owner && { ...p.owner, statuses: WORKER_FINALIZE_STATUSES },
@@ -555,9 +611,10 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
             if ((p.patch.lessons as string[]).length > 20) throw new Error('A run may use at most 20 lessons.');
             coord.updateRun(p.runId, p.patch as never);
             markUsed(coord, added);
-            return;
-          }
-          return coord.updateRun(p.runId, p.patch as never);
+          } else coord.updateRun(p.runId, p.patch as never);
+          // Recorded only once the update itself was accepted. updateRun forgets it when the run ends, and an ended run
+          // records none.
+          if (p.asking !== undefined) coord.setRunAsking(p.runId, p.asking);
         });
     }),
     'run.log': method(z.object({ runId: RunId, lines: z.array(z.string()).max(500), owner: Owner.optional() }), (p) => {

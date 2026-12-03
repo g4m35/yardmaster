@@ -1,0 +1,35 @@
+import { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react';
+import type { HubState, HubStore } from '@/lib/store';
+
+export const HubContext = createContext<HubStore | null>(null);
+
+export function useStore(): HubStore {
+  const store = useContext(HubContext);
+  if (!store) throw new Error('useStore needs a HubContext provider');
+  return store;
+}
+
+/** Reads one part of the hub state; the component renders again only when that part changes. */
+export function useHub<T>(select: (state: HubState) => T): T {
+  const store = useStore();
+  return useSyncExternalStore(store.subscribe, () => select(store.getState()));
+}
+
+/** A clock for elapsed times and ages, so they keep counting between hub events. */
+export function useNow(intervalMs = 1000): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(timer);
+  }, [intervalMs]);
+  return now;
+}
+
+export function useMedia(query: string): boolean {
+  const subscribe = (onChange: () => void) => {
+    const list = matchMedia(query);
+    list.addEventListener('change', onChange);
+    return () => list.removeEventListener('change', onChange);
+  };
+  return useSyncExternalStore(subscribe, () => matchMedia(query).matches);
+}

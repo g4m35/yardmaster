@@ -13,6 +13,8 @@ cleanup() {
 trap cleanup EXIT
 "$bin" --version
 "$bin" help > /dev/null
+# The third-party notices travel inside the binary.
+"$bin" licenses | grep -q "Arc UI"
 "$bin" providers list --json | grep -q '"browserbase"'
 test "$("$bin" recover --json)" = '{"replayed":[],"pending":[],"skippedLive":[]}'
 echo "local recovery ok"

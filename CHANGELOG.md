@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+## 0.9.9
+
+### A dashboard that tells the truth, rebuilt on React and Arc UI
+- One screen answers "does anything need me, and what is running". A status sentence on top, then Needs you, Heads up, Working, Queued and Finished recently. Activity and Hub (machines, agent connections, spend, cleanup) are their own tabs, so housekeeping no longer competes with the work.
+- Needs you is one list with one count, used by the sentence, the section and the page title. Each item is answered where it is shown: approve and merge, an answer box right under an agent's question ("Answer and restart"), try again, cancel. A running agent that asks something appears there before the watchdog stops it.
+- Honest live status: "Live" only while the event stream delivers bytes and the last board read worked. When the stream goes quiet for 5 seconds (a buffering proxy, a sleeping laptop) the page says how old its data is, polls every 10 seconds and reconnects. When a board read fails, even while the stream still sends keepalives, a band says so with the hub's error, buttons that change work turn off, machines read "last reported" instead of "online", and the board is read again every 10 seconds until a read works. Elapsed times keep counting between events.
+- An answer or guidance typed for a task is one draft, shared by its row and its detail, so the text sent is always the latest edit. Finishing a send clears only what was sent; words typed while it was on its way stay.
+- A task's guidance box shows only while the hub acts on guidance (queued, running, or stopped for you), with a line that says when it applies. To try a failed task again with new instructions, try it again, then send guidance once it is queued.
+- The change in a task's detail: an answer for one version of a task is never stored or shown as another (a task the merge train returns to ready keeps showing the change already read), a running task's working copy is read again every 10 seconds while its change is in view (in place, keeping the scroll position), and a read that fails is shown with "Read the change again" instead of being kept as the change.
+- Closing Add work, the keyboard help or a task returns focus to what opened it.
+- A paused project is shown as paused, with who paused it and when, and "Resume project". With one project, Pause and Resume act on that project rather than on every project.
+- Warnings fold by kind with a count. Queued tasks fold into one line with the shared reason; the list in start order opens in place.
+- A task opens beside the page (a sheet on phones) with its decision at the top and three panels: the change with its diff and allowed files, what happened, and details with device evidence. Routes live in the URL, so reload and back keep the open task.
+- Light and dark themes follow the system and can be switched and remembered; `?theme=light` or `?theme=dark` forces one.
+- Keyboard: J and K move through the work, A twice approves (a held key never does), R jumps to the answer or guidance box, N adds work, ? lists the keys.
+- The hub reports more for the page: paused projects with who and since when, the kind of each item waiting on the owner and a question's text, a running agent's question, and a kind for each warning. The running agent's question is found in the whole message, so a question at the end of a long explanation shows in Needs you at once instead of when the watchdog stops the task; workers report it alongside the activity line (an optional `asking` field on `run.update`), and the activity line itself is unchanged. An agent that exits with an error now reports the error it gave instead of ending at "with an error:".
+
+### Build and packaging
+- The dashboard source lives in `dashboard/` and is built into one self-contained HTML file (scripts, styles and the Geist and Inter fonts inlined, about 0.9 MB). The hub, the binary and the npm package serve it exactly as before, and the page makes no request to any other origin.
+- The page's Content-Security-Policy now allows only its own script by hash instead of `'unsafe-inline'`.
+- `npm run build` builds the dashboard; `npm ci` does it through the `prepare` script. Installing from a git URL (`npm install -g github:g4m35/yardmaster`) now installs the dashboard's build tools as well, which takes longer. The release tarball is unchanged in this respect: it ships the built page and installs only the three runtime dependencies.
+- Third-party notices for Arc UI, Geist, Inter and the bundled libraries are in `THIRD_PARTY_NOTICES.md`, which now reaches every install: the npm package ships it, the standalone binary embeds it, `ym licenses` prints it, and the dashboard's Hub tab links to it, served by the hub at `/licenses`.
+- CI: the test job's time limit is 20 minutes (the suite takes about 6.5 minutes on Linux and 8 to 10 on macOS).
+
+### Devices
 - Retry a missed screenshot once on simulators and paired devices, and record why it is missing if the retry fails.
 
 ## 0.9.8

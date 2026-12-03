@@ -1,0 +1,3 @@
+/* A change reads better wider than Arc's default side panel; the drawer's own size token sets it. */
+.drawer.drawer { --drawer-size: min(48rem, calc(100vw - var(--space-4))); }
+.body { min-width: 0; padding-bottom: var(--space-8); }

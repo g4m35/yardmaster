@@ -1,0 +1,221 @@
+import { useState, type ReactNode } from 'react';
+import { Accordion } from '@/components/arc/accordion/accordion';
+import { Alert } from '@/components/arc/alert/alert';
+import { Badge, type BadgeTone } from '@/components/arc/badge/badge';
+import { Button } from '@/components/arc/button/button';
+import { ConfirmMorph } from '@/components/arc/confirm-morph/confirm-morph';
+import { CopyButton } from '@/components/arc/copy-button/copy-button';
+import { Skeleton } from '@/components/arc/skeleton/skeleton';
+import { Switch } from '@/components/arc/switch/switch';
+import { UsageMeter } from '@/components/arc/usage-meter/usage-meter';
+import { ago, clip, plural, shortTitle, tidyActivity, unknown, usd, when } from '@/lib/format';
+import { go } from '@/lib/route';
+import { canStop, linkOf } from '@/lib/store';
+import type { CleanPlan, Machine, RegistryEntry } from '@/lib/types';
+import { useAction } from './action';
+import { useHub, useNow, useStore } from './hub';
+import styles from './HubView.module.css';
+
+/** Machines, agent connections, spend and cleanup: housekeeping, kept off the work. */
+export function HubView() {
+  const board = useHub((s) => s.board);
+  if (!board) return <Skeleton lines={8} label="Loading the hub" />;
+  return (
+    <div className={styles.hub}>
+      <Spend />
+      <Machines machines={board.machines} />
+      <Connections />
+      <Cleanup />
+      <Licenses />
+      <p className={styles.privacy}>Data and logs come from this hub only. Nothing is sent anywhere else. Remote access needs your own private HTTPS or encrypted network; this page does not set it up.</p>
+    </div>
+  );
+}
+
+function Section({ id, title, children, description }: { id: string; title: string; description?: string; children: ReactNode }) {
+  return (
+    <section className={styles.section} aria-labelledby={id}>
+      <div className={styles.sectionHead}>
+        <h2 id={id} className={styles.heading}>{title}</h2>
+        {description && <p className={styles.description}>{description}</p>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function Spend() {
+  const board = useHub((s) => s.board)!;
+  const now = useNow(60_000);
+  const out = board.budgetRunsOutAt;
+  return (
+    <Section id="spend-h" title="Spend">
+      <div className={styles.card}>
+        {board.dailyBudget
+          ? <UsageMeter label="Spent today" unit="USD" decimals={2} segments={[{ id: 'spent', label: 'Agent runs', value: board.spentToday }]} limit={board.dailyBudget} warnAt={0.75} />
+          : <p>{usd(board.spentToday)} spent today. No daily budget is set.</p>}
+        {out && <p className={styles.note}>At the pace of the last few runs, today's budget runs out around {when(out, now)}. New work stops then until tomorrow or until you raise budget.dailyUsd.</p>}
+      </div>
+    </Section>
+  );
+}
+
+function Machines({ machines }: { machines: Machine[] }) {
+  const offline = useHub((s) => linkOf(s) === 'offline');
+  if (!machines.length) {
+    return (
+      <Section id="machines-h" title="Machines">
+        <p className={styles.description}>No machine has reported in yet. Check the hub with ym doctor; start a configured worker to add another machine.</p>
+      </Section>
+    );
+  }
+  return (
+    <Section id="machines-h" title="Machines">
+      <ul className={styles.group}>
+        {machines.map((m) => {
+          const low = m.diskFreeGb !== null && m.diskFreeGb !== undefined && m.diskFreeGb < 5;
+          const used = m.worktreesGb ?? 0;
+          // While the hub is unreachable, a machine's last state is history, not a reading.
+          const state = offline ? { tone: 'neutral' as BadgeTone, text: m.online ? 'Last reported online' : 'Last reported offline' } : m.online ? { tone: 'success' as BadgeTone, text: 'Online' } : { tone: 'neutral' as BadgeTone, text: 'Offline' };
+          return (
+            <li key={m.id ?? m.name} className={styles.item}>
+              <div className={styles.itemHead}>
+                <span className={styles.name}>{m.name}</span>
+                <Badge size="sm" dot={!offline} tone={state.tone}>{state.text}</Badge>
+                {m.online && !offline && <span className={styles.meta}>{m.running ? `${m.running} of ${m.maxParallel} busy` : 'Idle'}</span>}
+              </div>
+              <p className={styles.meta}>{m.agents.length ? `${m.agents.join(', ')} · ${plural(m.maxParallel, 'task', 'tasks')} at a time` : 'No coding agents found on this machine'}</p>
+              {m.diskFreeGb !== null && m.diskFreeGb !== undefined && (
+                <p className={styles.meta} data-low={low || undefined}>
+                  {m.diskFreeGb.toFixed(1)} GB free · worktrees use {used < 1 ? Math.round(used * 1000) + ' MB' : used.toFixed(1) + ' GB'}{low ? ' · new work is on hold until more space is free' : ''}
+                </p>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </Section>
+  );
+}
+
+const STATE_TONE: Record<string, BadgeTone> = { stale: 'warning' };
+
+/** Records the default view keeps: live work, and exits the hub could not confirm. */
+const current = (e: RegistryEntry) => e.source !== 'run' || e.status === 'running' || e.exitUnconfirmed === true || ['lost', 'cleanup_failed'].includes(e.status ?? '') || (e.utilityChildren ?? []).length > 0;
+
+function Connections() {
+  const registry = useHub((s) => s.registry);
+  const registryError = useHub((s) => s.registryError);
+  const registryAt = useHub((s) => s.registryAt);
+  const board = useHub((s) => s.board);
+  const [all, setAll] = useState(false);
+  const now = useNow(5000);
+  const entries = (registry?.entries ?? []).filter((e) => all || current(e));
+  const names = new Map([...(board?.active ?? []), ...(board?.attention ?? []), ...(board?.recentDone ?? [])].map((t) => [t.id, shortTitle(t.title)]));
+  const c = registry?.coverage ?? {};
+  return (
+    <Section id="agents-h" title="Agent connections" description="Coding clients connected to this hub, and the agent runs it manages.">
+      {registryError && (
+        <Alert tone="warning" title="Connections could not refresh">
+          {registry ? `Showing the list from ${ago(registryAt, now)}. ` : ''}{registryError} The page tries again with the next update.
+        </Alert>
+      )}
+      <div className={styles.connect}>
+        <p>Connect Claude Code, Codex and other clients from your repository:</p>
+        <span className={styles.command}><code>ym connect all</code><CopyButton value="ym connect all" label="Copy command" iconOnly /></span>
+      </div>
+      <Switch label="Include recent runs" checked={all} onCheckedChange={setAll} />
+      {!registry && !registryError ? <Skeleton lines={3} label="Loading connections" />
+        : entries.length === 0 ? <p className={styles.description}>No connected agents reported. Run ym connect all in an initialized repository; an installed client alone does not report work.</p>
+          : (
+            <ul className={styles.group}>
+              {entries.map((e) => <EntryRow key={e.id} entry={e} task={e.taskId ? names.get(e.taskId) ?? e.taskId : null} now={now} />)}
+            </ul>
+          )}
+      <Accordion defaultOpen={-1} items={[{
+        title: 'What this view can see',
+        content: (
+          <div className={styles.coverage}>
+            <p>Managed: Yardmaster run records. Observed: connected sessions. Stale: connection or ownership evidence is out of date. Unconnected: a machine reports an installed client without a connected session. A heartbeat does not prove a process is alive.</p>
+            <p>Unavailable signals: {(c.unknownSignals ?? []).join(', ') || 'none reported'}.{c.sessionsTruncated || c.machinesTruncated ? ' The inventory is truncated; this is not a complete list.' : ''} Recent run history is limited to {unknown(c.historyLimit)} records.</p>
+          </div>
+        ),
+      }]} />
+    </Section>
+  );
+}
+
+function EntryRow({ entry: e, task, now }: { entry: RegistryEntry; task: string | null; now: number }) {
+  const store = useStore();
+  const state = useHub((s) => s);
+  const offline = linkOf(state) === 'offline';
+  const [stop, runStop] = useAction();
+  const stoppable = !!e.taskId && e.capabilities?.requestStop === true && canStop(state, e.taskId) && !offline;
+  return (
+    <li className={styles.item} data-state={e.state}>
+      <div className={styles.itemHead}>
+        <span className={styles.name}>{unknown(e.agent)}</span>
+        <Badge size="sm" tone={STATE_TONE[e.state] ?? 'neutral'}>{e.state}</Badge>
+      </div>
+      <p className={styles.meta}>{[unknown(e.machineName || e.machineId), e.model, e.role].filter(Boolean).join(' · ')}</p>
+      <p className={styles.meta}>{unknown(e.status)} · {unknown(e.freshness)} · {offline ? 'last reported' : 'last seen'} {ago(e.lastSeenAt, now)}</p>
+      {task && <p className={styles.meta}>{clip(task, 120)}</p>}
+      {e.lastActivity && <p className={styles.meta}>{clip(tidyActivity(e.lastActivity), 150)}</p>}
+      {stop.status === 'error' && <p className={styles.error} role="alert">{stop.error}</p>}
+      <div className={styles.actions}>
+        <Button size="sm" variant="secondary" aria-label={`Inspect ${unknown(e.agent)} on ${unknown(e.machineName || e.machineId)}`} onClick={() => go({ view: 'hub', task: null, entry: e.id })}>Inspect</Button>
+        {stoppable && <Button size="sm" variant="secondary" loading={stop.status === 'pending'} onClick={() => runStop(() => store.requestStop(e.taskId!))}>{stop.status === 'done' ? 'Stop requested' : 'Request stop'}</Button>}
+      </div>
+    </li>
+  );
+}
+
+/** The notices the bundled code's licenses ask to travel with it, served by this hub. */
+function Licenses() {
+  return (
+    <Section id="licenses-h" title="Licenses">
+      <p className={styles.description}>
+        This page is built with open source code and fonts, each under its own license.{' '}
+        <a className={styles.link} href="/licenses" target="_blank" rel="noreferrer">Read the third-party notices</a>{' '}
+        here, or print them with ym licenses.
+      </p>
+    </Section>
+  );
+}
+
+function Cleanup() {
+  const store = useStore();
+  const offline = useHub((s) => linkOf(s) === 'offline');
+  const [plan, setPlan] = useState<CleanPlan | null>(null);
+  const [result, setResult] = useState<string | null>(null);
+  const [check, runCheck] = useAction();
+  const scope = store.scope;
+  const read = () => runCheck(async () => { setResult(null); setPlan(await store.rpc<CleanPlan>('clean.plan', scope ? { projectId: scope } : {})); });
+  const freed = plan ? plan.remove.reduce((n, i) => n + (i.bytes || 0), 0) : 0;
+  const size = freed >= 1e9 ? (freed / 1e9).toFixed(1) + ' GB' : Math.round(freed / 1e6) + ' MB';
+  return (
+    <Section id="clean-h" title="Cleanup" description="Finished worktrees, merged branches and expired reservations can be removed. Changed or unmerged work is kept when the hub cannot confirm it is safe to remove.">
+      <div className={styles.cleanup}>
+        {check.status === 'error' && <p className={styles.error} role="alert">{check.error}</p>}
+        {result && <p role="status">{result}</p>}
+        {plan && !result && (
+          <div className={styles.plan}>
+            <p>{plan.remove.length ? `${plural(plan.remove.length, 'item', 'items')} can be removed${freed > 1e6 ? `, freeing about ${size}` : ''}:` : 'Nothing to remove. Everything is tidy.'}</p>
+            {plan.remove.length > 0 && <ul>{plan.remove.slice(0, 12).map((i, n) => <li key={n}>{i.reason}</li>)}</ul>}
+            {plan.keep.length > 0 && <><p>Kept on purpose ({plan.keep.length}):</p><ul>{plan.keep.slice(0, 12).map((i, n) => <li key={n}>{clip(i.target.split('/').pop(), 40)}: {i.reason}</li>)}</ul></>}
+          </div>
+        )}
+        <div className={styles.actions}>
+          <Button variant="secondary" disabled={offline} loading={check.status === 'pending'} onClick={read}>{plan ? 'Check again' : 'Check what can be removed'}</Button>
+          {plan && plan.remove.length > 0 && !result && (
+            <ConfirmMorph label="Clean up now" prompt={`Remove ${plural(plan.remove.length, 'item', 'items')}?`} confirmLabel="Remove" cancelLabel="Keep them" pendingLabel="Removing" doneLabel="Removed" disabled={offline}
+              onConfirm={async () => {
+                const r = await store.rpc<{ removed: unknown[]; failed: unknown[] }>('clean.run', scope ? { projectId: scope } : {});
+                setResult(`Removed ${plural(r.removed.length, 'item', 'items')}${r.failed.length ? `; kept ${r.failed.length} that changed since the check` : ''}.`);
+              }} />
+          )}
+        </div>
+      </div>
+    </Section>
+  );
+}
