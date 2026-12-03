@@ -152,7 +152,7 @@ var validSha = (sha) => !!sha && SHA.test(sha) && !/^0+$/.test(sha);
 function verifiedRun(run, ctx) {
   return Number.isSafeInteger(run.id) && run.id > 0 && run.id !== ctx.runId && run.repository?.full_name?.toLowerCase() === ctx.repo.toLowerCase() && run.path === ctx.workflowPath && run.status === "completed" && run.conclusion === "success" && Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0 && validSha(run.head_sha);
 }
-async function jobsPassed(gh, repo, run, inputs, posted = Infinity) {
+async function jobsPassed(gh, repo, run, inputs, posted) {
   const required = new Set(inputs.requiredJobs);
   if (!required.size) return false;
   const optional = new Set(inputs.allowSkipped);
@@ -174,19 +174,12 @@ async function jobsPassed(gh, repo, run, inputs, posted = Infinity) {
   return [...required].every((name) => seen.has(name));
 }
 function expectedBase(ctx) {
-  if (ctx.event === "pull_request") {
-    const pr = ctx.payload.pull_request;
-    return pr?.number && pr.base?.ref && validSha(pr.base.sha) ? { number: pr.number, ref: pr.base.ref, sha: pr.base.sha } : null;
-  }
-  if (ctx.event === "merge_group") {
-    const group = ctx.payload.merge_group;
-    return group?.head_sha === ctx.sha && group.base_ref?.startsWith("refs/heads/") && validSha(group.base_sha) ? { ref: group.base_ref.slice("refs/heads/".length), sha: group.base_sha } : null;
-  }
-  return ctx.ref?.startsWith("refs/heads/") && ctx.payload.after === ctx.sha && validSha(ctx.payload.before) ? { ref: ctx.ref.slice("refs/heads/".length), sha: ctx.payload.before } : null;
+  const pr = ctx.payload.pull_request;
+  return ctx.event === "pull_request" && pr?.number && pr.base?.ref && validSha(pr.base.sha) ? { number: pr.number, ref: pr.base.ref, sha: pr.base.sha } : null;
 }
 var readCommit = (gh, ctx, sha) => gh.get(`/repos/${ctx.repo}/git/commits/${sha}`).catch(() => null);
 function linkedBase(run, ctx, base, head) {
-  return (run.pull_requests ?? []).some((pr) => (base.number === void 0 || pr.number === base.number) && pr.head?.sha === head && pr.base?.ref === base.ref && pr.base.sha === base.sha && pr.base.repo?.url?.toLowerCase().endsWith(`/repos/${ctx.repo.toLowerCase()}`));
+  return (run.pull_requests ?? []).some((pr) => pr.number === base.number && pr.head?.sha === head && pr.base?.ref === base.ref && pr.base.sha === base.sha && pr.base.repo?.url?.toLowerCase().endsWith(`/repos/${ctx.repo.toLowerCase()}`));
 }
 var stamp = /^v2 ([a-f0-9]{40}) ([a-f0-9]{40}) ([a-f0-9]{40}) ([1-9][0-9]*)$/;
 async function backingRun(gh, ctx, status, head, tree, inputs) {
@@ -209,40 +202,26 @@ function makeTrust(trustedUsers) {
 }
 async function decide(gh, ctx, inputs) {
   const guarded = GUARDED_EVENTS.has(ctx.event);
-  const file = ctx.workflowPath.split("/").pop();
-  const runsOf = (query) => gh.get(`/repos/${ctx.repo}/actions/workflows/${encodeURIComponent(file)}/runs`, { status: "success", ...query }).then((r) => r.workflow_runs, () => []);
   const head = ctx.payload.pull_request?.head?.sha;
   const wantsLocal = inputs.trustLocal && inputs.trustedUsers.length > 0;
-  const hasRequirements = !!inputs.requiredJobs?.length;
-  const [tree, sameShaRuns, headTree] = await Promise.all([
+  const canReuseRun = ctx.event === "pull_request" && !!inputs.requiredJobs?.length;
+  const [tree, headTree] = await Promise.all([
     knownTree(ctx) ?? treeFor(gh, ctx.repo, ctx.sha),
-    hasRequirements && (ctx.event === "push" || ctx.event === "merge_group") ? runsOf({ head_sha: ctx.sha, per_page: 20 }) : [],
     wantsLocal && head ? treeFor(gh, ctx.repo, head).catch(() => "") : ""
   ]);
   if (!guarded) return { skip: false, reason: `${ctx.event || "this"} runs always run (the guard only skips push, pull_request and merge_group runs)`, tree };
+  if (ctx.event !== "pull_request" && !wantsLocal) return { skip: false, reason: "no previous event base is available to verify", tree };
   const shas = [.../* @__PURE__ */ new Set([ctx.sha, ...head ? [head] : []])];
-  const statusesP = wantsLocal || hasRequirements && ctx.event === "pull_request" ? Promise.all(shas.map((sha) => statusesOf(gh, ctx.repo, sha))) : Promise.resolve([]);
-  let runChecks = 0;
+  const statusesP = wantsLocal || canReuseRun ? Promise.all(shas.map((sha) => statusesOf(gh, ctx.repo, sha))) : Promise.resolve([]);
   let statusChecks = 0;
   let rejected = false;
-  const base = expectedBase(ctx);
-  const branch = ctx.ref?.startsWith("refs/heads/") ? ctx.ref.slice("refs/heads/".length) : null;
-  const candidates = sameShaRuns.filter((run) => branch && run.head_branch === branch && verifiedRun(run, ctx) && run.event === ctx.event && run.head_sha === ctx.sha && run.head_commit?.tree_id === tree);
-  if (base && candidates.length) {
-    const commit = await readCommit(gh, ctx, ctx.sha);
-    if (commit?.tree?.sha === tree && commit.parents?.[0]?.sha === base.sha) for (const run of candidates) {
-      if (runChecks++ >= MAX_VALIDATIONS) break;
-      if (await jobsPassed(gh, ctx.repo, run, inputs)) return { skip: true, reason: "this exact commit and base already passed this workflow", tree, url: run.html_url };
-      rejected = true;
-    }
-  }
   const tested = testedContext(ctx.workflowPath);
   const trust = makeTrust(inputs.trustedUsers);
   const lookup = async (lists, local2) => {
     for (let i = 0; i < lists.length; i++) {
       for (const s of lists[i]) {
         if (s.state !== "success") continue;
-        if (hasRequirements && ctx.event === "pull_request" && s.context === tested && s.creator?.login === ACTIONS_BOT && stamp.exec(s.description ?? "")?.[1] === tree) {
+        if (canReuseRun && s.context === tested && s.creator?.login === ACTIONS_BOT && stamp.exec(s.description ?? "")?.[1] === tree) {
           if (statusChecks++ >= MAX_VALIDATIONS) continue;
           const run = await backingRun(gh, ctx, s, shas[i], tree, inputs);
           if (run) return { skip: true, reason: "this exact file tree already passed this workflow (recorded pass)", tree, url: run.html_url };
@@ -266,7 +245,7 @@ async function decide(gh, ctx, inputs) {
       if (again) return again;
     }
   }
-  const why = rejected ? "an earlier run lacks exact completed evidence for the required jobs" : hasRequirements ? "no earlier pass with exact commit and base evidence" : "required job names are missing";
+  const why = ctx.event !== "pull_request" ? "no previous event base is available to verify" : rejected ? "an earlier run lacks exact completed evidence for the required jobs" : canReuseRun ? "no earlier pass with exact commit and base evidence" : "required job names are missing";
   const local = inputs.trustLocal && !inputs.trustedUsers.length ? " (trust-local is on but ignored: it needs trusted-users)" : "";
   return { skip: false, reason: `${why}${local}`, tree };
 }
