@@ -33,7 +33,7 @@ try {
       devices: { [RUNTIME]: state.devices.map(({ udid, name, state: s }) => ({ udid, name, state: s, isAvailable: true })) },
     }));
     else if (cmd === 'create') {
-      const udid = randomUUID().toUpperCase();
+      const udid = state.config.createUdid ?? randomUUID().toUpperCase();
       state.devices.push({ udid, name: rest[0], state: 'Shutdown', type: rest[1], runtime: rest[2], installed: [] });
       out(udid + '\n');
     } else if (cmd === 'boot') {

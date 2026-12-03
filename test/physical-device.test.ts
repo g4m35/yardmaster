@@ -108,6 +108,19 @@ test('an installed app is launched, smoke-tested, screenshotted and stopped on t
   } finally { db.close(); }
 });
 
+test('a credential that overlaps the device ID leaves no piece of either in a screenshot reason', async () => {
+  const s = appRepo(), p = fakePhone({ config: { screenshotFailures: 4 } });
+  // The first eight characters of the UDID: redacting the credential first would break the UDID apart.
+  const ctx = context(s, p, { env: { PATH: p.PATH, HOME: s.home, SCREENSHOT_TOKEN: PHONE.udid.slice(0, 8) } });
+  const run = await runAppleDevice(options({ requiredEnv: ['SCREENSHOT_TOKEN'] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  for (const text of [e.checks.find(c => c.name === 'launch')!.detail, e.summary]) {
+    assert.match(text, /missing after 2 attempts/);
+    for (const piece of [PHONE.udid.slice(0, 8), PHONE.udid.slice(9)]) assert(!text.includes(piece), text);
+  }
+});
+
 for (const screenshotFailures of [1, 4]) test(`physical device evidence handles ${screenshotFailures} screenshot failures`, async () => {
   const s = appRepo(), p = fakePhone({ config: { screenshotFailures } });
   // Long enough that a cut at 300 characters would land inside it; no fragment may survive.

@@ -79,7 +79,8 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
   const secrets = options.requiredEnv.map(name => ctx.env[name]).filter((v): v is string => !!v).sort((a, b) => b.length - a.length);
   // Hardware identifiers (UDID, serial, ECID) leave saved text; unlike credentials they never cause a file to be dropped.
   const identifiers: string[] = [options.device.udid, options.device.name].filter((v): v is string => !!v);
-  const redact = (text: string) => redactText(redactText(text, secrets), identifiers);
+  // One pass over both lists: redacting credentials first can break an identifier apart before it is matched.
+  const redact = (text: string) => redactText(text, [...secrets, ...identifiers]);
   const omitted: DeviceEvidence['omitted'] = [];
   const keep = (file: string, kind: Files[number]['kind']) => {
     if (sanitizeEvidenceFile(file, secrets) === 'omitted') { omitted.push({ path: file, reason: 'omitted: contains a declared credential' }); return; }

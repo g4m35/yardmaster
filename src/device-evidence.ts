@@ -75,9 +75,10 @@ export async function captureScreenshot(file: string, capture: (file: string, ti
     rmSync(file, { force: true });
     if (r.ok) return 'tool returned successfully without writing an image';
     const outcome = r.end === 'exit' && r.code !== null ? `exit ${r.code}` : r.end;
-    const output = (r.stderr || r.stdout).trim().split('\n').at(-1);
-    // Redact the whole text before shortening it: a cut through a credential or identifier leaves a piece no redaction matches.
-    return redact(error || `${outcome}${output ? `: ${output}` : ''}`).slice(0, 300);
+    // Redact the whole text before picking a line or shortening it: a cut through a credential or identifier
+    // leaves a piece no redaction matches.
+    const output = redact((r.stderr || r.stdout).trim()).split('\n').at(-1);
+    return (error ? redact(error) : `${outcome}${output ? `: ${output}` : ''}`).slice(0, 300);
   };
   const first = await attempt();
   if (first === null) return null;

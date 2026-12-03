@@ -203,7 +203,7 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
     } else {
       const held = slot.lease;
       leaseRecord = { id: held.id, pool: 'simulator', queuedAt: held.queuedAt, acquiredAt: held.acquiredAt, releasedAt: null, waitedMs: slot.waitedMs, cleanup: 'released' };
-      const outcome = await onSimulator(options, ctx, { ...tool, signal: AbortSignal.any([held.lost, ...(ctx.signal ? [ctx.signal] : [])]) }, held, artifact, installPath, sha, checks, saveLog, track, keep, redact);
+      const outcome = await onSimulator(options, ctx, { ...tool, signal: AbortSignal.any([held.lost, ...(ctx.signal ? [ctx.signal] : [])]) }, held, artifact, installPath, sha, checks, saveLog, track, keep, secrets);
       device = outcome.device;
       problem = outcome.problem;
       missingScreenshots = outcome.missingScreenshots;
@@ -247,7 +247,7 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
 
 async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext, tool: ToolContext, lease: LeaseHandle, artifact: NonNullable<DeviceEvidence['artifact']>,
   installPath: string, sha: string | null, checks: Check[], saveLog: (name: string, text: string) => string, track: (r: ExecResult) => ExecResult,
-  keep: (file: string, kind: Files[number]['kind']) => void, redact: (text: string) => string) {
+  keep: (file: string, kind: Files[number]['kind']) => void, secrets: string[]) {
   const owned: SimulatorResource[] = [];
   const result = { device: null as DeviceEvidence['device'], problem: null as string | null, missingScreenshots: [] as string[], owned };
   const step = (name: string, runner: string, r: ExecResult, detail: string) => {
@@ -257,8 +257,9 @@ async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext
     return r.ok;
   };
   const screenshot = async (sim: OwnedSimulator, name: string) => {
+    // One pass over credentials and the simulator's ID together: redacting one first can break the other apart.
     const missing = await captureScreenshot(join(ctx.evidenceDir, `${name}.png`),
-      async (file, timeoutMs) => ({ r: track(await sim.screenshot(file, timeoutMs)) }), keep, text => redactText(redact(text), [sim.udid]), tool.signal);
+      async (file, timeoutMs) => ({ r: track(await sim.screenshot(file, timeoutMs)) }), keep, text => redactText(text, [...secrets, sim.udid]), tool.signal);
     if (missing) result.missingScreenshots.push(missing);
     return missing;
   };
