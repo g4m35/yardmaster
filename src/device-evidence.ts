@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, writeSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import * as z from 'zod/v4';
 import type { Db } from './db.ts';
+import type { ExecResult } from './simctl.ts';
 
 const Sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 const Text = (max: number) => z.string().max(max);
@@ -63,6 +65,29 @@ export const DeviceEvidenceSchema = z.object({
   summary: Text(2000),
 });
 export type DeviceEvidence = z.infer<typeof DeviceEvidenceSchema>;
+
+export async function captureScreenshot(file: string, capture: (file: string, timeoutMs?: number) => Promise<{ r: ExecResult; error?: string | null }>,
+  keep: (file: string, kind: 'screenshot') => void, redact: (text: string) => string, signal?: AbortSignal): Promise<string | null> {
+  const attempt = async (timeoutMs?: number) => {
+    const { r, error } = await capture(file, timeoutMs);
+    if (r.ok && existsSync(file)) { keep(file, 'screenshot'); return null; }
+    // A partial image from this attempt must not be mistaken for the next attempt's output.
+    rmSync(file, { force: true });
+    if (r.ok) return 'tool returned successfully without writing an image';
+    const outcome = r.end === 'exit' && r.code !== null ? `exit ${r.code}` : r.end;
+    // Redact before picking a line and before shortening: a cut through a credential or identifier leaves a piece
+    // no redaction matches. Then redact the assembled reason as a whole, so no part of it is ever outside redaction.
+    const output = redact((r.stderr || r.stdout).trim()).split('\n').at(-1);
+    return redact(error || `${outcome}${output ? `: ${output}` : ''}`).slice(0, 300);
+  };
+  const first = await attempt();
+  if (first === null) return null;
+  if (!signal?.aborted) await delay(750);
+  if (signal?.aborted) return `${basename(file)} missing after 1 attempt (${first}).`;
+  // Shorter than the first try so a dead display costs little, but long enough for a slow machine to answer.
+  const second = await attempt(20_000);
+  return second === null ? null : `${basename(file)} missing after 2 attempts (${second}).`;
+}
 
 export function fileSha256(file: string): string {
   return createHash('sha256').update(readFileSync(file)).digest('hex');

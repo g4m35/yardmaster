@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Stand-in for `xcrun devicectl` (and `xcrun --find devicectl`, `xcrun xcodebuild -version`): a simulated paired phone.
 // State and an invocation log live beside this file. Results go to --json-output like the real tool. Never touches hardware.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -14,7 +14,10 @@ function withState(fn) {
   try {
     const state = JSON.parse(readFileSync(stateFile, 'utf8'));
     const out = fn(state);
-    writeFileSync(stateFile, JSON.stringify(state, null, 2));
+    // Replaced in one step: the launched app's console loop reads this file without the lock, and a half-written
+    // file would kill it mid-run (seen in CI as "app-running unknown").
+    writeFileSync(`${stateFile}.${process.pid}`, JSON.stringify(state, null, 2));
+    renameSync(`${stateFile}.${process.pid}`, stateFile);
     return out;
   } finally { rmdirSync(lock); }
 }
@@ -96,7 +99,12 @@ if (cmd === 'list devices') {
   if (!found) fail(`no process ${pid}`);
   write({ deviceIdentifier: phone.identifier, signal: { name: 'SIGTERM', value: 15 } });
 } else if (cmd === 'device capture screenshot') {
-  writeFileSync(take('--destination'), Buffer.from('89504e470d0a1a0a', 'hex'));
+  const file = take('--destination');
+  if (state.config.screenshotFailures > 0 && withState(s => s.config.screenshotFailures-- > 0)) {
+    writeFileSync(file, 'partial image');
+    fail(`display busy on ${phone.udid} (${phone.name}, ${phone.serial}, ${process.env.SCREENSHOT_TOKEN})`, 7);
+  }
+  writeFileSync(file, Buffer.from('89504e470d0a1a0a', 'hex'));
   write({ deviceIdentifier: phone.identifier, imageFormat: 'png' });
 } else if (cmd === 'device process launch') {
   const bundle = args.at(-1);

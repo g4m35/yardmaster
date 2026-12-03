@@ -4,7 +4,7 @@ import { arch, platform, release } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import * as z from 'zod/v4';
 import { loadConfig, type Config } from './config.ts';
-import { artifactSha256, fileSha256, redactText, sanitizeEvidenceFile, type DeviceEvidence } from './device-evidence.ts';
+import { artifactSha256, captureScreenshot, fileSha256, redactText, sanitizeEvidenceFile, type DeviceEvidence } from './device-evidence.ts';
 import { mainRepoRoot, projectIdFor } from './git.ts';
 import { acquireLease, type LeaseHandle, type LeaseOutcome, type SimulatorResource } from './leases.ts';
 import { memoryHold, sampleMemory, type MemorySampler } from './machine-pressure.ts';
@@ -101,6 +101,7 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
   let simulator: DeviceEvidence['status']['simulator'] = 'not-run';
   let failedBuild = false;
   let problem: string | null = null;
+  let missingScreenshots: string[] = [];
   // Commands not confirmed stopped, per lease phase: their slot stays held until the reaper confirms them gone.
   let unreaped: { pid: number; startedAt: number | null }[] = [];
   const track = (r: ExecResult) => { if (!r.reaped) { reaped = false; if (r.process) unreaped.push(r.process); } return r; };
@@ -202,9 +203,10 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
     } else {
       const held = slot.lease;
       leaseRecord = { id: held.id, pool: 'simulator', queuedAt: held.queuedAt, acquiredAt: held.acquiredAt, releasedAt: null, waitedMs: slot.waitedMs, cleanup: 'released' };
-      const outcome = await onSimulator(options, ctx, { ...tool, signal: AbortSignal.any([held.lost, ...(ctx.signal ? [ctx.signal] : [])]) }, held, artifact, installPath, sha, checks, saveLog, track, keep);
+      const outcome = await onSimulator(options, ctx, { ...tool, signal: AbortSignal.any([held.lost, ...(ctx.signal ? [ctx.signal] : [])]) }, held, artifact, installPath, sha, checks, saveLog, track, keep, secrets);
       device = outcome.device;
       problem = outcome.problem;
+      missingScreenshots = outcome.missingScreenshots;
       const cleanup = await finishLease(held, tool, outcome.owned, unreaped);
       leaseRecord = { ...leaseRecord, releasedAt: Date.now(), cleanup: cleanup.ok ? 'released' : 'cleanup_failed' };
       if (!cleanup.ok) problem = `Simulator cleanup was not confirmed (${cleanup.detail}). Its slot stays held; inspect it and run "ym devices reap" or "ym devices release".`;
@@ -223,7 +225,7 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
   const overall: DeviceEvidence['status']['overall'] = failedBuild || simulator === 'failed' ? 'failed'
     : canceled || !reaped || problem || requirement === 'physical' || simulator !== 'passed' ? 'unknown' : 'passed';
   const cleaned = !leaseRecord || leaseRecord.cleanup !== 'cleanup_failed';
-  const summary = canceled ? `Device verification was canceled. ${cleaned ? 'Its simulator was removed and its slot released' : 'Removing its simulator was not confirmed; its slot stays held'}. Inspect the receipt before retrying.`
+  let summary = canceled ? `Device verification was canceled. ${cleaned ? 'Its simulator was removed and its slot released' : 'Removing its simulator was not confirmed; its slot stays held'}. Inspect the receipt before retrying.`
     : failedBuild ? 'The app build failed; no device test ran.'
     : !reaped ? 'A device-test process survived cleanup. Inspect owned processes before retrying.'
     : problem ? redact(problem)
@@ -231,6 +233,8 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
     : simulator !== 'passed' ? `Simulator checks did not complete: ${ran.filter(c => c.status !== 'passed').map(c => `${c.name} ${c.status}`).join(', ') || 'none configured'}.`
     : requirement === 'physical' ? 'Simulator passed; physical device untested. A simulator pass does not satisfy this physical-device requirement.'
     : 'Simulator passed. Physical device untested.';
+  // Already redacted where they were recorded. The summary is what the CLI and dashboard show.
+  for (const missing of missingScreenshots) summary += ` ${missing}`;
   for (const check of checks) check.detail = redact(check.detail);
   const evidence: DeviceEvidence = { kind: 'yardmaster.device-evidence', version: 1, requestId: ctx.requestId,
     projectId: ctx.context.projectId ?? null, taskId: ctx.context.taskId ?? null, commit: sha, requirement,
@@ -243,9 +247,9 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
 
 async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext, tool: ToolContext, lease: LeaseHandle, artifact: NonNullable<DeviceEvidence['artifact']>,
   installPath: string, sha: string | null, checks: Check[], saveLog: (name: string, text: string) => string, track: (r: ExecResult) => ExecResult,
-  keep: (file: string, kind: Files[number]['kind']) => void) {
+  keep: (file: string, kind: Files[number]['kind']) => void, secrets: string[]) {
   const owned: SimulatorResource[] = [];
-  const result = { device: null as DeviceEvidence['device'], problem: null as string | null, owned };
+  const result = { device: null as DeviceEvidence['device'], problem: null as string | null, missingScreenshots: [] as string[], owned };
   const step = (name: string, runner: string, r: ExecResult, detail: string) => {
     track(r);
     const status = r.ok ? 'passed' : r.clean && name !== 'boot' && name !== 'install' ? 'failed' : 'unknown';
@@ -253,9 +257,11 @@ async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext
     return r.ok;
   };
   const screenshot = async (sim: OwnedSimulator, name: string) => {
-    const file = join(ctx.evidenceDir, `${name}.png`);
-    const r = track(await sim.screenshot(file));
-    if (r.ok && existsSync(file)) keep(file, 'screenshot');
+    // One pass over credentials and the simulator's ID together: redacting one first can break the other apart.
+    const missing = await captureScreenshot(join(ctx.evidenceDir, `${name}.png`),
+      async (file, timeoutMs) => ({ r: track(await sim.screenshot(file, timeoutMs)) }), keep, text => redactText(text, [...secrets, sim.udid]), tool.signal);
+    if (missing) result.missingScreenshots.push(missing);
+    return missing;
   };
   try {
     const target = chooseTarget(await listSimulators(tool), options.simulator);
@@ -276,7 +282,8 @@ async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext
       step('launch', 'simctl', { ...launched, ok: launched.ok && launched.pid !== null }, `Launched ${options.bundleId} (pid ${launched.pid}).`);
       // Give the app a moment to draw its first frame before the screenshot.
       await new Promise(resolve => setTimeout(resolve, 1500));
-      await screenshot(sim, 'launch');
+      const missing = await screenshot(sim, 'launch');
+      if (missing) checks.at(-1)!.detail += ` ${missing}`;
     }
     // Tests get the copy that was hashed and installed; the build output can be overwritten by another build meanwhile.
     const values = { udid: sim.udid, app: installPath, bundleId: options.bundleId, sha: sha ?? '' };

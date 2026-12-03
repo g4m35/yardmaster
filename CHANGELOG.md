@@ -25,6 +25,9 @@
 - Third-party notices for Arc UI, Geist, Inter and the bundled libraries are in `THIRD_PARTY_NOTICES.md`, which now reaches every install: the npm package ships it, the standalone binary embeds it, `ym licenses` prints it, and the dashboard's Hub tab links to it, served by the hub at `/licenses`.
 - CI: the test job's time limit is 20 minutes (the suite takes about 6.5 minutes on Linux and 8 to 10 on macOS).
 
+### Devices
+- Retry a missed screenshot once on simulators and paired devices, and record why it is missing if the retry fails.
+
 ## 0.9.8
 
 ### iPhone apps on a real device
