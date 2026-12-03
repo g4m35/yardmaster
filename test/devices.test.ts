@@ -95,6 +95,19 @@ test('the simulator smoke workflow leases, installs, launches, tests and records
   assert.equal(run.execution.reaped, true);
 });
 
+test('a credential that happens to equal the tool outcome text is redacted from a screenshot reason too', async () => {
+  const s = appRepo(), m = fakeMachine(4);
+  // The stand-in fails with exit code 7, so the reason Yardmaster writes itself contains this text.
+  const ctx = context(s, m, { env: { PATH: m.PATH, HOME: s.home, SCREENSHOT_TOKEN: 'exit 7' } });
+  const run = await runAppleSimulator(options({ requiredEnv: ['SCREENSHOT_TOKEN'] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  for (const text of [e.checks.find(c => c.name === 'launch')!.detail, e.summary]) {
+    assert.match(text, /missing after 2 attempts/);
+    assert(!text.includes('exit 7'), text);
+  }
+});
+
 test('a credential that overlaps the simulator ID leaves no piece of either in a screenshot reason', async () => {
   const udid = 'ABCDEF12-1234-4000-8000-000000000001';
   const s = appRepo(), m = fakeMachine(4, udid);
