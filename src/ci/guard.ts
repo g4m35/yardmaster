@@ -29,6 +29,7 @@ export interface GuardContext {
   /** GITHUB_REF: the branch a push landed on. */
   ref?: string;
   workflowPath: string;
+  workflowSha?: string;
   runId: number;
   runAttempt?: number;
   serverUrl: string;
@@ -86,6 +87,7 @@ interface Job {
   run_id?: number;
   head_sha?: string;
   completed_at: string | null;
+  steps?: { name: string; status: string; conclusion: string | null }[];
 }
 
 /** Events whose GITHUB_SHA is the code under test. Others (pull_request_target, workflow_run, ...) test main's sha. */
@@ -125,6 +127,7 @@ export function contextFromEnv(env: NodeJS.ProcessEnv, payload: GuardContext['pa
     event: env.GITHUB_EVENT_NAME ?? '',
     payload,
     workflowPath: m?.[1] ?? env.GITHUB_WORKFLOW ?? 'workflow',
+    workflowSha: env.GITHUB_WORKFLOW_SHA,
     runId: Number(env.GITHUB_RUN_ID ?? 0),
     runAttempt: Number(env.GITHUB_RUN_ATTEMPT ?? 0),
     serverUrl: env.GITHUB_SERVER_URL ?? 'https://github.com',
@@ -157,12 +160,13 @@ function verifiedRun(run: Run, ctx: GuardContext): boolean {
     Number.isSafeInteger(run.run_attempt) && run.run_attempt! > 0 && validSha(run.head_sha);
 }
 
-async function jobsPassed(gh: GitHub, repo: string, run: Run, inputs: GuardInputs, posted: number): Promise<boolean> {
+async function jobsPassed(gh: GitHub, ctx: GuardContext, run: Run, inputs: GuardInputs, posted: number): Promise<boolean> {
   const required = new Set(inputs.requiredJobs);
-  if (!required.size) return false;
+  if (!required.size || !validSha(ctx.workflowSha)) return false;
+  const evidenceStep = `Yardmaster evidence ${ctx.sha} ${ctx.workflowSha} ${run.run_attempt}`;
   const optional = new Set(inputs.allowSkipped);
   const page = await gh.get<{ total_count: number; jobs: Job[] }>(
-    `/repos/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`, { per_page: 100 },
+    `/repos/${ctx.repo}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`, { per_page: 100 },
   ).catch(() => null);
   // A partial listing cannot prove coverage of the whole attempt. Reuse only fully listed workflows.
   if (!Array.isArray(page?.jobs) || page.total_count !== page.jobs.length || !page.jobs.length) return false;
@@ -174,6 +178,11 @@ async function jobsPassed(gh: GitHub, repo: string, run: Run, inputs: GuardInput
     if (job.conclusion !== 'success' || !Number.isFinite(completed)) return false;
     if (completed > posted && (job.name !== inputs.recorderJob || !required.has(job.name) ||
         !(Date.parse(job.started_at ?? '') <= posted))) return false;
+    if (required.has(job.name)) {
+      // The PR link can reflect a newer base. Require the workflow's resolved checkout evidence from this attempt.
+      const steps = Array.isArray(job.steps) ? job.steps.filter(step => step.name === evidenceStep) : [];
+      if (steps.length !== 1 || steps[0]?.status !== 'completed' || steps[0].conclusion !== 'success') return false;
+    }
     if (seen.has(job.name)) return false;
     seen.add(job.name);
   }
@@ -199,7 +208,7 @@ function linkedBase(run: Run, ctx: GuardContext, base: NonNullable<ReturnType<ty
 
 const stamp = /^v2 ([a-f0-9]{40}) ([a-f0-9]{40}) ([a-f0-9]{40}) ([1-9][0-9]*)$/;
 
-/** A PR status names the tested merge, whose parents must be the base and PR head from the same run. */
+/** A PR status identifies a candidate. The completed attempt must also show the same merge in its jobs. */
 async function backingRun(gh: GitHub, ctx: GuardContext, status: Status, head: string, tree: string, inputs: GuardInputs): Promise<Run | null> {
   const id = runIdFromUrl(status.target_url, ctx.serverUrl, ctx.repo);
   const posted = Date.parse(status.created_at ?? '');
@@ -217,7 +226,7 @@ async function backingRun(gh: GitHub, ctx: GuardContext, status: Status, head: s
       !linkedBase(run, ctx, base, head)) return null;
   if (tested?.tree?.sha !== tree || tested.parents?.length !== 2 || tested.parents[0]?.sha !== base.sha ||
       tested.parents[1]?.sha !== head) return null;
-  return (await jobsPassed(gh, ctx.repo, run, inputs, posted)) ? run : null;
+  return (await jobsPassed(gh, ctx, run, inputs, posted)) ? run : null;
 }
 
 /** Who may sign off locally: only logins the workflow names. Bots never count; they aren't someone's machine. */
@@ -232,7 +241,7 @@ export async function decide(gh: GitHub, ctx: GuardContext, inputs: GuardInputs)
   const wantsLocal = inputs.trustLocal && inputs.trustedUsers.length > 0;
 
   // Push and merge queue run history does not record the base that triggered an earlier run.
-  const canReuseRun = ctx.event === 'pull_request' && !!inputs.requiredJobs?.length;
+  const canReuseRun = ctx.event === 'pull_request' && !!inputs.requiredJobs?.length && validSha(ctx.workflowSha);
   const [tree, headTree] = await Promise.all([
     knownTree(ctx) ?? treeFor(gh, ctx.repo, ctx.sha),
     wantsLocal && head ? treeFor(gh, ctx.repo, head).catch(() => '') : '',
@@ -283,7 +292,7 @@ export async function decide(gh: GitHub, ctx: GuardContext, inputs: GuardInputs)
   }
   const why = ctx.event !== 'pull_request' ? 'no previous event base is available to verify'
     : rejected ? 'an earlier run lacks exact completed evidence for the required jobs'
-    : canReuseRun ? 'no earlier pass with exact commit and base evidence' : 'required job names are missing';
+    : canReuseRun ? 'no earlier pass with exact commit and base evidence' : 'required job names or workflow SHA are missing';
   const local = inputs.trustLocal && !inputs.trustedUsers.length ? ' (trust-local is on but ignored: it needs trusted-users)' : '';
   return { skip: false, reason: `${why}${local}`, tree };
 }

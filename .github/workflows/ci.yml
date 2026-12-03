@@ -18,8 +18,10 @@ jobs:
       skip: ${{ steps.guard.outputs.skip }}
       docs-only: ${{ steps.scope.outputs.docs-only }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 2
       - id: scope
@@ -63,8 +65,10 @@ jobs:
     # The suite takes about 6.5 minutes on Linux and 8 to 10 on macOS runners; 20 leaves room without letting a stuck job run long.
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -83,8 +87,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24, cache: npm }
@@ -112,8 +118,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -132,8 +140,10 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24, cache: npm }
@@ -164,6 +174,7 @@ jobs:
           (needs.guard.outputs.docs-only != 'true' && needs.devices.result != 'success') ||
           (github.event_name == 'pull_request' && needs.performance.result != 'success'))
         run: exit 1
-      - if: needs.guard.outputs.skip != 'true' && needs.test.result == 'success' && needs.binary.result == 'success' && needs.devices.result == 'success'
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        if: needs.guard.outputs.skip != 'true' && needs.test.result == 'success' && needs.binary.result == 'success' && needs.devices.result == 'success'
         uses: g4m35/yardmaster@c32f498679fe535257356cf1292064b9ce6229df # v0.5.1
         with: { mode: record }

@@ -218,6 +218,7 @@ test('GitHub client retries server errors on reads, paginates, and never sends t
 
 const [BASE, HEAD, MERGE, TREE, PUSH, OTHER] = ['a', 'b', 'c', 'd', 'e', 'f'].map(ch => ch.repeat(40)) as [string, string, string, string, string, string];
 const WORKFLOW = '.github/workflows/ci.yml';
+const WORKFLOW_SHA = '1'.repeat(40);
 const REPO = 'acme/app';
 const RUN_URL = 'https://github.com/acme/app/actions/runs/7';
 const at = (sec: number) => new Date(Date.parse('2026-11-05T20:00:00Z') + sec * 1000).toISOString();
@@ -225,15 +226,19 @@ const at = (sec: number) => new Date(Date.parse('2026-11-05T20:00:00Z') + sec * 
 function guardCtx(p: Partial<GuardContext> = {}): GuardContext {
   return { repo: REPO, sha: MERGE, event: 'pull_request', ref: 'refs/pull/8/merge', runId: 99, runAttempt: 1,
     payload: { pull_request: { number: 8, head: { sha: HEAD }, base: { ref: 'main', sha: BASE } } },
-    workflowPath: WORKFLOW, serverUrl: 'https://github.com', ...p };
+    workflowPath: WORKFLOW, workflowSha: WORKFLOW_SHA, serverUrl: 'https://github.com', ...p };
 }
 function pushCtx(): GuardContext {
   return guardCtx({ sha: PUSH, event: 'push', ref: 'refs/heads/main', payload: { before: BASE, after: PUSH, head_commit: { tree_id: TREE } } });
 }
 const status = (context: string, description: string, login: string, extra: Record<string, unknown> = {}) =>
   ({ state: 'success', context, description, target_url: RUN_URL, created_at: at(100), creator: { login }, ...extra });
-const job = (name: string, sha = HEAD, conclusion = 'success') =>
-  ({ name, run_id: 7, head_sha: sha, status: 'completed', conclusion, started_at: at(name === 'done' ? 96 : 12), completed_at: at(name === 'done' ? 104 : 95) });
+const evidenceStep = (merge = MERGE, workflow = WORKFLOW_SHA, attempt = 1) =>
+  ({ name: `Yardmaster evidence ${merge} ${workflow} ${attempt}`, status: 'completed', conclusion: 'success' });
+const job = (name: string, sha = HEAD, conclusion = 'success') => ({
+  name, run_id: 7, head_sha: sha, status: 'completed', conclusion,
+  started_at: at(name === 'done' ? 96 : 12), completed_at: at(name === 'done' ? 104 : 95), steps: [evidenceStep()],
+});
 const requiredJobs = ['guard', 'test (ubuntu-latest, 22)', 'test (macos-latest, 22)', 'done'];
 const goodJobs = () => requiredJobs.map(name => job(name));
 const goodRun = () => ({
@@ -280,6 +285,14 @@ test('guard requires an exact successful PR merge, base, run attempt and every n
     ['different attempt', () => { run.run_attempt = 2; }],
     ['different PR', () => { run.pull_requests = [{ ...goodRun().pull_requests[0], number: 9 }]; }],
     ['missing GitHub base link', () => { run.pull_requests = []; }],
+    ['linked base reflects the current PR but the prior attempt checked out an older merge', () => {
+      jobs[2] = { ...job(requiredJobs[2]!), steps: [evidenceStep(OTHER)] };
+    }],
+    ['checkout happened under another workflow revision', () => { jobs[2] = { ...job(requiredJobs[2]!), steps: [evidenceStep(MERGE, OTHER)] }; }],
+    ['checkout happened on another attempt', () => { jobs[2] = { ...job(requiredJobs[2]!), steps: [evidenceStep(MERGE, WORKFLOW_SHA, 2)] }; }],
+    ['missing checkout evidence for one matrix job', () => { jobs[2] = { ...job(requiredJobs[2]!), steps: [] }; }],
+    ['evidence step was skipped', () => { jobs[2] = { ...job(requiredJobs[2]!), steps: [{ ...evidenceStep(), conclusion: 'skipped' }] }; }],
+    ['ambiguous evidence steps', () => { jobs[2] = { ...job(requiredJobs[2]!), steps: [evidenceStep(), evidenceStep()] }; }],
     ['wrong merge parents', () => { parents = [OTHER, HEAD]; }],
     ['failed run', () => { run.conclusion = 'failure'; }],
     ['open run', () => { run.status = 'in_progress'; }],
@@ -305,6 +318,7 @@ test('guard requires an exact successful PR merge, base, run attempt and every n
   count++;
   assert.equal((await decide(m.gh, guardCtx(), optional)).skip, true, 'an explicitly optional completed skip counts');
   assert.equal((await decide(m.gh, guardCtx(), { ...optional, requiredJobs: [] })).skip, false);
+  assert.equal((await decide(m.gh, guardCtx({ workflowSha: undefined }), optional)).skip, false);
   assert.equal((await decide(m.gh, guardCtx(), { ...optional, recorderJob: undefined })).skip, false, 'only a named, completed recorder may finish after the record');
 });
 

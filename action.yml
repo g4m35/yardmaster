@@ -18,7 +18,7 @@ inputs:
     description: Comma-separated logins whose signoffs count (required for trust-local; bot accounts never count).
     default: ''
   required-jobs:
-    description: Exact required job names, one per line, including matrix legs. Missing names or an incomplete run force full CI.
+    description: Exact required job names, one per line, including matrix legs. Each job needs the evidence step described in docs/CI.md.
     default: ''
   recorder-job:
     description: Exact name of the recorder job. It must complete successfully, though it may end after posting the status.

@@ -66,7 +66,8 @@ jobs:
     outputs:
       skip: \${{ steps.guard.outputs.skip }}
     steps:
-      - id: guard
+      - name: Yardmaster evidence \${{ github.sha }} \${{ github.workflow_sha }} \${{ github.run_attempt }}
+        id: guard
         uses: ${ref}
         with:
           trust-local: 'false'
@@ -79,7 +80,14 @@ jobs:
   test:                        # 2. every expensive job
     needs: guard
     if: needs.guard.outputs.skip != 'true'
-    # ...your existing job...
+    runs-on: ubuntu-latest
+    steps:
+      - name: Yardmaster evidence \${{ github.sha }} \${{ github.workflow_sha }} \${{ github.run_attempt }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: \${{ github.sha }}
+          persist-credentials: false
+      # ...your existing checks...
 
   done:                        # 3. the one check to require in branch protection; records what passed
     needs: [guard, test]       #    list every job here
@@ -90,7 +98,8 @@ jobs:
     steps:
       - if: needs.guard.result != 'success' || (needs.guard.outputs.skip != 'true' && needs.test.result != 'success')
         run: exit 1
-      - if: needs.guard.outputs.skip != 'true' && !contains(needs.*.result, 'skipped')
+      - name: Yardmaster evidence \${{ github.sha }} \${{ github.workflow_sha }} \${{ github.run_attempt }}
+        if: needs.guard.outputs.skip != 'true' && !contains(needs.*.result, 'skipped')
         uses: ${ref}
         with: { mode: record }`;
 }
@@ -245,6 +254,7 @@ async function cmdInit(a: CiArgs, ui: Ui): Promise<void> {
     console.log(guardSnippet(ref ?? `${ACTION_REPO}@${ACTION_TAG}`));
     if (!ref) console.log(ui.yellow(`  Couldn't look up the commit behind ${ACTION_TAG}. Replace the tag with that commit's full SHA (git ls-remote https://github.com/${ACTION_REPO} ${ACTION_TAG}): a tag can be moved, a commit can't.`));
     console.log(ui.dim('  List the exact names of all required jobs, including each matrix leg. For example, test (ubuntu-latest, 22).'));
+    console.log(ui.dim('  Put the Yardmaster evidence name on the exact checkout in each validation job.'));
     console.log(ui.dim('  Jobs that run only on some branches or events (say, deploy on main) must not depend on the guard, or must be listed in its allow-skipped input.'));
   }
 }

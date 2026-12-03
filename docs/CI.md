@@ -68,7 +68,8 @@ jobs:
     outputs:
       skip: ${{ steps.guard.outputs.skip }}
     steps:
-      - id: guard
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        id: guard
         uses: g4m35/yardmaster@<commit sha>
         with:
           trust-local: 'false'
@@ -81,7 +82,14 @@ jobs:
   test:                        # 2. every expensive job
     needs: guard
     if: needs.guard.outputs.skip != 'true'
-    # ...your existing job...
+    runs-on: ubuntu-latest
+    steps:
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # ...your existing checks...
 
   done:                        # 3. the one check to require in branch protection; records what passed
     needs: [guard, test]       #    list every job here
@@ -92,7 +100,8 @@ jobs:
     steps:
       - if: needs.guard.result != 'success' || (needs.guard.outputs.skip != 'true' && needs.test.result != 'success')
         run: exit 1
-      - if: needs.guard.outputs.skip != 'true' && !contains(needs.*.result, 'skipped')
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        if: needs.guard.outputs.skip != 'true' && !contains(needs.*.result, 'skipped')
         uses: g4m35/yardmaster@<commit sha>
         with: { mode: record }
 ```
@@ -106,8 +115,13 @@ be pinned to a full commit SHA (repository or organization Settings, Actions, Ge
   every named job as successful. An explicitly optional skipped job may be listed in `allow-skipped`; it
   cannot satisfy a required job name. Missing, incomplete or oversized job listings run the suite.
 - The PR recorder stores the tested merge commit, tree, base and run attempt on the head commit. Reuse needs
-  GitHub's own link to the same PR head and base, and the merge parents must match. An old tree-only status
-  or a status from someone other than the GitHub Actions bot leaves the suite enabled.
+  the same PR head and base and matching merge parents. GitHub's linked PR can reflect a newer base, so
+  the guard also checks each required job's successful evidence step in the recorded attempt. Put that
+  name on the exact checkout step in every job that tests code, and on the guard and recorder steps.
+  Use the workflow context expressions shown above. They expand to the merge SHA, workflow SHA and
+  attempt that GitHub reports in its job metadata. Keep control of the workflow and run tests on that checkout.
+  An old tree-only status, a missing or mismatched evidence step, or a status from someone other than the
+  GitHub Actions bot leaves the suite enabled.
 - Required tests must finish before the status is posted. The exact job named by `recorder-job` may finish
   after posting, but it must finish successfully before reuse. An unfinished workflow always runs the suite.
 - With local signoff disabled, pushes and merge queue runs run the suite. GitHub's run history does not
