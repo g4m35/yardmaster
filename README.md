@@ -77,6 +77,7 @@ When work is done, it waits on the `yardmaster/integration` branch. Bring it int
 | `ym doctor` | Check your setup |
 | `ym verify` | Run committed-artifact checks and optional provider checks; save service receipts |
 | `ym presets` | List the presets: `frugal`, `balanced`, `fast`, `careful` |
+| `ym licenses` | Licenses and notices for the third-party code and fonts in the dashboard |
 | `ym help` | Command reference |
 
 `ym add` options: `--files a,b` (what it will change), `--after t-123`, `--agent codex`, `--tier cheap|standard|strong`, `--verify "npm run e2e"` (extra checks, on top of the project's), `--budget 1.5`, `--best-of 2`, `--review always|never`, `--no-changes-ok` (for reviews and research). The first sentence of the request becomes the task's name; the whole request goes to the agent.

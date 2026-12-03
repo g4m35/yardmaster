@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { board, entry, fakeHub, now, registry, settle } from '@/test/fixtures';
+import { board, detail, entry, fakeHub, now, registry, settle } from '@/test/fixtures';
 import { renderApp } from '@/test/render';
 import type { Board } from '@/lib/types';
 
@@ -120,6 +120,72 @@ describe('one list of what needs the owner', () => {
     await waitFor(() => expect(hub.controls()).toEqual([['t-ready', 'approve'], ['t-ready', 'cancel']]));
   });
 
+  /** A pretend hub that also answers task.get for the items in `b`, so a row can open its task. */
+  const withTask = (b: Board, task: Parameters<typeof detail>[1]) => fakeHub((m, p) => m === 'board.status' ? b : m === 'registry.list' ? registry([]) : m === 'events.since' ? []
+    : m === 'task.get' ? detail(p.id as string, task, { label: 'Needs you' }) : m === 'task.logs' ? '' : m === 'task.diff' ? null : m === 'task.control' ? {} : null);
+  const openFromRow = async (title: string) => {
+    await userEvent.click(screen.getByRole('button', { name: title }));
+    return screen.findByRole('dialog');
+  };
+  const closePanel = async () => {
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  };
+
+  test('an answer changed in the task detail is the one the row sends', async () => {
+    const hub = withTask(board({ attention: [question] }), { status: 'needs_human', title: question.title });
+    page();
+    await userEvent.type(await screen.findByRole('textbox', { name: 'Your answer' }), 'old answer');
+    const panel = await openFromRow('Add a schema field');
+    const inPanel = await within(panel).findByRole('textbox', { name: 'Your answer' }) as HTMLTextAreaElement;
+    expect(inPanel.value).toBe('old answer');
+    await userEvent.clear(inPanel);
+    await userEvent.type(inPanel, 'correct answer');
+    await closePanel();
+    const row = screen.getByRole('textbox', { name: 'Your answer' }) as HTMLTextAreaElement;
+    expect(row.value).toBe('correct answer');
+    await userEvent.click(screen.getByRole('button', { name: 'Answer and restart' }));
+    expect(hub.controls()).toEqual([['t-ask', 'redirect', 'correct answer']]);
+  });
+
+  test('a note changed in the task detail is the one the row sends with the retry', async () => {
+    const hub = withTask(board({ attention: [failure] }), { status: 'failed', title: failure.title, last_error: failure.why });
+    page();
+    await userEvent.click(await screen.findByRole('button', { name: 'Add a note' }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Note for the next attempt' }), 'old note');
+    const panel = await openFromRow('Connect to the database');
+    const inPanel = await within(panel).findByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement;
+    await userEvent.clear(inPanel);
+    await userEvent.type(inPanel, 'correct note');
+    await closePanel();
+    expect((screen.getByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement).value).toBe('correct note');
+    await userEvent.click(screen.getByRole('button', { name: 'Try again with this note' }));
+    expect(hub.controls()).toEqual([['t-fail', 'retry'], ['t-fail', 'redirect', 'correct note']]);
+  });
+
+  test('a note that fails after the retry is kept, said where it stays visible, and can be sent again', async () => {
+    let noteFails = true;
+    const hub = fakeHub((m, p) => m === 'board.status' ? board({ attention: [failure] }) : m === 'registry.list' ? registry([]) : m === 'events.since' ? []
+      : m === 'task.control' ? (p.action === 'redirect' && noteFails ? new Error('down') : {}) : null);
+    const { store } = page();
+    await userEvent.click(await screen.findByRole('button', { name: 'Add a note' }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Note for the next attempt' }), 'The database runs on port 5433');
+    await userEvent.click(screen.getByRole('button', { name: 'Try again with this note' }));
+    // The retry's own event refreshes the board: the task left Needs you, and its row with it.
+    hub.respond((m) => m === 'board.status' ? board({ active: [{ id: 't-fail', title: failure.title, status: 'queued' }] }) : m === 'registry.list' ? registry([]) : m === 'task.control' ? {} : null);
+    noteFails = false;
+    await act(() => store.refresh());
+    expect(screen.queryByRole('textbox', { name: 'Note for the next attempt' })).toBeNull();
+    // Said with role="alert", so a screen reader hears it even though the row that sent it is gone.
+    const notice = (await screen.findByText(/tried again without your note/)).closest<HTMLElement>('[role="alert"]')!;
+    expect(notice).toBeTruthy();
+    expect(notice.textContent).toMatch(/The database runs on port 5433/);
+    expect(notice.textContent).toMatch(/Cannot reach your hub/);
+    await userEvent.click(within(notice).getByRole('button', { name: 'Send the note again' }));
+    expect(hub.controls()).toEqual([['t-fail', 'retry'], ['t-fail', 'redirect', 'The database runs on port 5433'], ['t-fail', 'redirect', 'The database runs on port 5433']]);
+    expect(await screen.findByText(/Your note reached/)).toBeTruthy();
+  });
+
   test('typed text, its caret and focus survive a live update', async () => {
     const hub = withBoard(board({ attention: [question] }));
     const { store } = page();
@@ -221,6 +287,30 @@ describe('live, stale and offline', () => {
     expect(shown('Online')).toEqual([]);
     expect(store.getState().board).not.toBeNull();
   });
+
+  test('keepalives on the stream do not make failed board reads look live, and reads are retried until they work', async () => {
+    useClock();
+    const hub = withBoard(board({ attention: [question] }));
+    page();
+    const box = await screen.findByRole('textbox', { name: 'Your answer' });
+    await userEvent.type(box, 'Yes');
+    await act(async () => { hub.streams[0]!.push(': keepalive\n\n'); await settle(); });
+    expect(screen.getByText('Live')).toBeTruthy();
+    hub.respond((m) => m === 'board.status' ? { httpStatus: 500 } : m === 'registry.list' ? registry([]) : null);
+    const reads = () => hub.calls.filter((c) => c.method === 'board.status').length;
+    // An event arrives, the board read fails, and the stream keeps sending keepalives.
+    await act(async () => { hub.streams[0]!.push('event: refresh\ndata: {}\n\n'); await vi.advanceTimersByTimeAsync(300); await settle(); });
+    const failedAt = reads();
+    expect(shown('Live')).toEqual([]);
+    expect(screen.getByText('Offline')).toBeTruthy();
+    expect(screen.getByText(/HTTP 500/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Answer and restart' }) as HTMLButtonElement).disabled).toBe(true);
+    hub.respond((m) => m === 'board.status' ? board({ attention: [question] }) : m === 'registry.list' ? registry([]) : null);
+    for (let i = 0; i < 11; i++) await act(async () => { hub.streams[0]!.push(': keepalive\n\n'); await vi.advanceTimersByTimeAsync(1000); await settle(); });
+    expect(reads()).toBeGreaterThan(failedAt);
+    expect(screen.getByText('Live')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Answer and restart' }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });
 
 describe('adding work', () => {
@@ -250,6 +340,17 @@ describe('adding work', () => {
     expect((within(dialog).getByRole('textbox', { name: /What should be done/ }) as HTMLTextAreaElement).value).toBe('');
   });
 
+  test('closing the form returns focus to the button that opened it', async () => {
+    add({});
+    page();
+    const opener = await screen.findByRole('button', { name: 'Add work' });
+    await userEvent.click(opener);
+    await screen.findByRole('dialog', { name: 'Add work' });
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.activeElement).toBe(opener);
+  });
+
   test('a duplicate and a refusal are said in the form', async () => {
     const hub = add({ created: [], duplicates: [{ existingTitle: 'Add a dark mode toggle' }] });
     page();
@@ -261,6 +362,19 @@ describe('adding work', () => {
     hub.respond((m) => { if (m === 'task.add') throw new Error('x'); return board(); });
     await userEvent.click(within(dialog).getByRole('button', { name: 'Queue work' }));
     expect(await within(dialog).findByText('The work was not queued')).toBeTruthy();
+  });
+});
+
+describe('licenses', () => {
+  test('the Hub view links to the third-party notices this hub serves, and names the command', async () => {
+    withBoard(board());
+    page();
+    act(() => { location.hash = '#/hub'; window.dispatchEvent(new HashChangeEvent('hashchange')); });
+    const section = await screen.findByRole('region', { name: 'Licenses' });
+    const link = within(section).getByRole('link', { name: 'Read the third-party notices' });
+    // Same origin: the notices come from the hub, never from another site.
+    expect(link.getAttribute('href')).toBe('/licenses');
+    expect(section.textContent).toMatch(/ym licenses/);
   });
 });
 

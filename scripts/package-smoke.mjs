@@ -63,6 +63,10 @@ try {
   }
   assert.match(command(node, [cli, '--help'], install, env), /Yardmaster|yardmaster/);
   assert.ok(existsSync(join(packageRoot, 'dist/dashboard/index.html')), 'dashboard asset packaged');
+  // The dashboard's bundled code and fonts keep their copyright and permission notices in every install.
+  const notices = readFileSync(join(packageRoot, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+  assert.equal(command(node, [cli, 'licenses'], install, env), notices, 'ym licenses prints the packaged notices');
+  assert.match(notices, /Arc UI.*Copyright \(c\) 2026 Elia Kuratli/);
   // One self-contained document: the hub serves it offline, so it must load nothing from anywhere else.
   const dashboard = readFileSync(join(packageRoot, 'dist/dashboard/index.html'), 'utf8');
   assert.match(dashboard, /<div id="root"><\/div>/, 'the built dashboard, not a source page');
@@ -88,5 +92,5 @@ try {
     }
   }
   console.log(JSON.stringify({ kind: 'package-smoke', version, node: command(node, ['--version'], install).trim(), sha256: sum, written,
-    checks: ['tarball install', 'version', 'linked ym command', 'strict global install', 'help', 'dashboard asset', 'public provider API', 'disabled built-in Browserbase', 'doctor without personal hub', 'local recovery'], result: 'pass' }));
+    checks: ['tarball install', 'version', 'linked ym command', 'strict global install', 'help', 'dashboard asset', 'third-party notices', 'public provider API', 'disabled built-in Browserbase', 'doctor without personal hub', 'local recovery'], result: 'pass' }));
 } finally { rmSync(root, { recursive: true, force: true }); }

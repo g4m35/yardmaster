@@ -49,3 +49,4 @@
 .del { background: color-mix(in oklab, var(--danger) 11%, transparent); }
 .meta { color: var(--text-muted); }
 .context { color: var(--foreground); }
+.failed { display: block; margin-bottom: var(--space-3); overflow-wrap: anywhere; }

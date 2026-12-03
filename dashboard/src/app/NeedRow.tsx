@@ -4,12 +4,13 @@ import { Button } from '@/components/arc/button/button';
 import { ConfirmMorph } from '@/components/arc/confirm-morph/confirm-morph';
 import { Textarea } from '@/components/arc/textarea/textarea';
 import type { NeedItem } from '@/lib/derive';
-import { draft, setDraft } from '@/lib/drafts';
+import { useDraft } from '@/lib/drafts';
+import { keepUnsentNote } from '@/lib/notes';
 import { clip, shortTitle } from '@/lib/format';
 import { choosePanel, type Panel } from '@/lib/panels';
 import { go, useRoute } from '@/lib/route';
 import type { HubStore } from '@/lib/store';
-import type { AttentionKind, TaskStatus } from '@/lib/types';
+import type { AttentionKind } from '@/lib/types';
 import { useAction } from './action';
 import { useArmed } from './approve';
 import { useStore } from './hub';
@@ -26,13 +27,23 @@ export const KIND: Record<AttentionKind, { label: string; tone: BadgeTone }> = {
 
 /**
  * Restart with the owner's words. A stopped task takes them as guidance and goes back in the queue; a running agent
- * restarts with them and keeps its work; a task that gave up is first put back in the queue.
+ * restarts with them and keeps its work; a task that gave up is first put back in the queue. When that retry works
+ * and the note then fails, the task has already restarted without it: the note is kept where the page can show it
+ * after this row is gone, and the retry is reported as done.
  */
-export async function restartWithNote(store: HubStore, id: string, status: TaskStatus, note: string) {
+export async function restartWithNote(store: HubStore, item: Pick<NeedItem, 'id' | 'title' | 'status'>, note: string) {
+  const { id, status } = item;
   const text = note.trim();
   if (!text) return store.act('task.control', { id, action: 'retry', by: 'dashboard' });
-  if (status === 'failed' || status === 'canceled') await store.rpc('task.control', { id, action: 'retry', by: 'dashboard' });
-  return store.act('task.control', { id, action: 'redirect', note: text, by: 'dashboard' });
+  if (status !== 'failed' && status !== 'canceled') return store.act('task.control', { id, action: 'redirect', note: text, by: 'dashboard' });
+  await store.rpc('task.control', { id, action: 'retry', by: 'dashboard' });
+  try {
+    return await store.act('task.control', { id, action: 'redirect', note: text, by: 'dashboard' });
+  } catch (e) {
+    keepUnsentNote({ id, title: item.title, note: text, error: (e as Error).message });
+    void store.refresh();
+    return null;
+  }
 }
 
 export function NeedRow({ item, primary, disabled }: { item: NeedItem; primary: boolean; disabled: boolean }) {
@@ -66,17 +77,16 @@ function Failed({ error }: { error: string }) {
 /** The question, the box for the answer right under it, and the one button that sends it. */
 export function Answer({ item, primary, disabled }: { item: NeedItem; primary: boolean; disabled: boolean }) {
   const store = useStore();
-  const key = 'answer:' + item.id;
-  const [text, setText] = useState(() => draft(key));
+  const [text, setText] = useDraft('answer:' + item.id);
   const [state, run] = useAction();
-  const send = () => run(async () => { await restartWithNote(store, item.id, item.status, text); setDraft(key, ''); });
+  const send = () => run(async () => { await restartWithNote(store, item, text); setText(''); });
   const running = item.status === 'running';
   return (
     <>
       <blockquote className={styles.question}>{item.question || clip(item.why, 600)}</blockquote>
       <Textarea label="Your answer" data-note={item.id} value={text} rows={2} maxLength={4000}
         description={running ? 'The agent restarts with your answer and keeps its work so far.' : 'The task goes back in the queue with your answer.'}
-        onChange={(e) => { setText(e.target.value); setDraft(key, e.target.value); }} />
+        onChange={(e) => setText(e.target.value)} />
       {state.status === 'error' && <Failed error={state.error} />}
       <div className={styles.actions}>
         <Button variant={primary ? 'primary' : 'secondary'} disabled={disabled || !text.trim()} loading={state.status === 'pending'} onClick={send}>
@@ -112,24 +122,27 @@ export function Approve({ item, primary, disabled, onRead }: { item: NeedItem; p
 /** Stopped work: the real reason, then try again, with a note for the next attempt when the owner has one. */
 export function Retry({ item, primary, disabled, onReview }: { item: NeedItem; primary: boolean; disabled: boolean; onReview: () => void }) {
   const store = useStore();
-  const key = 'note:' + item.id;
-  const [text, setText] = useState(() => draft(key));
-  const [noting, setNoting] = useState(() => !!draft(key));
+  const [text, setText] = useDraft('note:' + item.id);
+  // A note typed on the other surface (the row or the task detail) opens the box here too, and emptying the box
+  // does not take it away from under the caret.
+  const [asked, setAsked] = useState(false);
+  if (text && !asked) setAsked(true);
+  const noting = asked || !!text;
   const [state, run] = useAction();
-  const retry = () => run(async () => { await restartWithNote(store, item.id, item.status, noting ? text : ''); setDraft(key, ''); });
+  const retry = () => run(async () => { await restartWithNote(store, item, noting ? text : ''); setText(''); });
   const label = state.status === 'done' ? 'Queued again' : noting && text.trim() ? 'Try again with this note' : 'Try again';
   return (
     <>
       <Why text={item.why} />
       {noting && (
-        <Textarea label="Note for the next attempt" data-note={item.id} value={text} rows={2} maxLength={4000} autoFocus
-          onChange={(e) => { setText(e.target.value); setDraft(key, e.target.value); }} />
+        <Textarea label="Note for the next attempt" data-note={item.id} value={text} rows={2} maxLength={4000} autoFocus={asked && !text}
+          onChange={(e) => setText(e.target.value)} />
       )}
       {state.status === 'error' && <Failed error={state.error} />}
       <div className={styles.actions}>
         {item.kind === 'scope' && <Button variant={primary ? 'primary' : 'secondary'} onClick={onReview}>Review allowed files</Button>}
         <Button variant={primary && item.kind !== 'scope' ? 'primary' : 'secondary'} disabled={disabled || state.status === 'done'} loading={state.status === 'pending'} onClick={retry}>{label}</Button>
-        {!noting && <Button variant="ghost" onClick={() => setNoting(true)}>Add a note</Button>}
+        {!noting && <Button variant="ghost" onClick={() => setAsked(true)}>Add a note</Button>}
         <CancelTask id={item.id} disabled={disabled} />
       </div>
     </>

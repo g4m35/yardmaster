@@ -3,10 +3,11 @@ import type { Board, Registry, TaskDetail, YardEvent } from './types';
 /**
  * Everything the page knows about the hub, and how it keeps that honest.
  *
- * Live means bytes are arriving on the event stream. The hub writes a keepalive every 0.7 s, so five seconds of
- * silence means the stream is buffered by a proxy, the laptop slept, or the connection is half open. Then the page
- * says how old its data is, polls every ten seconds and reconnects. When the hub cannot be reached at all, the page
- * says so and keeps showing what it last heard, marked as old.
+ * Live means bytes are arriving on the event stream and the last board read worked. The hub writes a keepalive every
+ * 0.7 s, so five seconds of silence means the stream is buffered by a proxy, the laptop slept, or the connection is half
+ * open. Then the page says how old its data is, polls every ten seconds and reconnects. When a board read fails the
+ * page is offline, whatever the stream does: keepalives prove the connection, not that the board shown is current. It
+ * keeps showing what it last read, marked as old, and reads again every ten seconds until a read works.
  */
 
 export type Link = 'connecting' | 'live' | 'stale' | 'offline';
@@ -37,8 +38,8 @@ export class HubError extends Error {
 }
 
 export function linkOf(s: Pick<HubState, 'streamAlive' | 'boardError' | 'boardAt'>): Link {
-  if (s.streamAlive) return 'live';
   if (s.boardError) return 'offline';
+  if (s.streamAlive && s.boardAt) return 'live';
   return s.boardAt ? 'stale' : 'connecting';
 }
 
@@ -136,6 +137,7 @@ export class HubStore {
       if (registry.status === 'fulfilled') { patch.registry = registry.value; patch.registryAt = now; }
       if (board.status === 'fulfilled') { patch.board = board.value; patch.boardAt = now; }
       this.set(patch);
+      this.updatePolling();
       const open = this.state.detail?.id;
       if (open) await this.loadDetail(open);
     } finally {
@@ -264,9 +266,9 @@ export class HubStore {
   }
   private stopWatchdog() { if (this.watchdog !== null) { clearInterval(this.watchdog); this.watchdog = null; } }
 
-  /** Ten-second snapshots while the stream is not live, never while the page is hidden. */
+  /** Ten-second snapshots while the stream is quiet or the last board read failed, never while the page is hidden. */
   updatePolling = () => {
-    const enabled = this.authed && !this.state.streamAlive && !document.hidden;
+    const enabled = this.authed && (!this.state.streamAlive || !!this.state.boardError) && !document.hidden;
     if (enabled && this.pollTimer === null) this.pollTimer = setInterval(() => void this.refresh(), POLL_MS);
     else if (!enabled && this.pollTimer !== null) { clearInterval(this.pollTimer); this.pollTimer = null; }
   };

@@ -11,7 +11,7 @@ import { openDb } from './db.ts';
 import { expandHome, hubToken, machineId, paths, yardHome } from './paths.ts';
 import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, writeProjectConfig, type Tier } from './config.ts';
 import { detectAgents, getAdapter } from './adapters/index.ts';
-import { clearHubInfo, Hub, readHubInfo, writeHubInfo } from './hub.ts';
+import { clearHubInfo, Hub, readHubInfo, readNotices, writeHubInfo } from './hub.ts';
 import { planCleanup, runCleanup, type CleanPlan } from './janitor.ts';
 import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, revParse } from './git.ts';
 import { isAlive, run, which } from './proc.ts';
@@ -214,6 +214,7 @@ ${bold('Machines')}
 ${bold('Extend')}
   ym plugin new <name> [--kind adapter|notifier|provider] [--describe "..."] [--with claude]
   ym plugin test <name>   ym plugin list   ym presets   ym doctor   ym demo
+  ym licenses                  licenses and notices for the third-party code and fonts in the dashboard
   ym providers list [--json]              configured service providers and routing
   ym providers plan <capability> [--input file.json] [--json]  explain selection without dispatch
   ym providers run <capability> [--input file.json] [--json]  explicitly execute once
@@ -1273,12 +1274,13 @@ async function main() {
     case 'dashboard': return cmdDashboard(a);
     case 'demo': return cmdDemo(a);
     case 'ci': return (await import('./ci/cli.ts')).runCi(a._[1], { positional: a._.slice(2), flag: (k) => flag(a, k), has: (k) => a.flags[k] !== undefined }, { bold, dim, red, green, yellow, cyan });
+    case 'licenses': return void process.stdout.write(readNotices());
     case 'version': case '--version': return console.log(VERSION);
     default: die(`Unknown command "${cmd}". Run "ym help".`);
   }
 }
 
-const QUIET_COMMANDS = new Set(['hook', 'mcp', '__mock-agent', 'version', '--version']);
+const QUIET_COMMANDS = new Set(['hook', 'mcp', '__mock-agent', 'version', '--version', 'licenses']);
 
 /** Typos in config files are reported once per command, after its output, so they never go unnoticed. */
 function reportConfigWarnings(): void {

@@ -13,6 +13,23 @@ export interface Verdict {
 /** Words that end a turn by asking the owner something. The hub reports a running agent as asking with the same test. */
 export const QUESTION = /(\?\s*$)|\b(should i|do you want|would you like|please confirm|let me know|waiting for (your )?(input|approval|confirmation)|approve|permission to)\b/i;
 
+/** Whether a message ends by asking the owner something: the question words in its last 300 characters. */
+export const asksOwner = (text: string): boolean => QUESTION.test(text.trim().slice(-300));
+
+/**
+ * The end of a message that asks the owner something, for showing the question; null when it does not ask. Activity
+ * lines keep a message's start, and a question usually comes last, after the explanation, so this keeps the end:
+ * at most `max` characters, starting at a word where it can.
+ */
+export function askingTail(text: string, max = 300): string | null {
+  if (!asksOwner(text)) return null;
+  const said = text.replace(/\s+/g, ' ').trim();
+  if (said.length <= max) return said;
+  const cut = said.slice(-(max - 1));
+  const space = cut.indexOf(' ');
+  return '…' + (space > 0 && space < 60 ? cut.slice(space + 1) : cut);
+}
+
 /**
  * Deterministic supervision. No model is consulted, so watching a fleet costs zero tokens:
  * this is the main difference from orchestrators that run an LLM "deacon" to kick stalled agents.
@@ -76,7 +93,7 @@ export class Watchdog {
       return { kind: 'timeout', message: `The agent ran longer than the ${this.cfg.maxRuntimeMinutes}-minute limit.` };
     }
     const idle = now - this.lastEventAt;
-    if (!this.sawToolSinceText && this.lastTextAt && QUESTION.test(this.lastText.trim().slice(-300)) && idle > this.cfg.awaitingInputMinutes * 60_000) {
+    if (!this.sawToolSinceText && this.lastTextAt && asksOwner(this.lastText) && idle > this.cfg.awaitingInputMinutes * 60_000) {
       return { kind: 'awaiting_input', message: `The agent stopped to ask a question: "${this.lastText.trim().slice(-200)}". Answer it by adding details to the task and retrying.` };
     }
     if (idle > this.cfg.stallMinutes * 60_000) {

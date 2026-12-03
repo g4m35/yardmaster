@@ -26,6 +26,7 @@ export function HubView() {
       <Machines machines={board.machines} />
       <Connections />
       <Cleanup />
+      <Licenses />
       <p className={styles.privacy}>Data and logs come from this hub only. Nothing is sent anywhere else. Remote access needs your own private HTTPS or encrypted network; this page does not set it up.</p>
     </div>
   );
@@ -166,6 +167,19 @@ function EntryRow({ entry: e, task, now }: { entry: RegistryEntry; task: string 
         {stoppable && <Button size="sm" variant="secondary" loading={stop.status === 'pending'} onClick={() => runStop(() => store.requestStop(e.taskId!))}>{stop.status === 'done' ? 'Stop requested' : 'Request stop'}</Button>}
       </div>
     </li>
+  );
+}
+
+/** The notices the bundled code's licenses ask to travel with it, served by this hub. */
+function Licenses() {
+  return (
+    <Section id="licenses-h" title="Licenses">
+      <p className={styles.description}>
+        This page is built with open source code and fonts, each under its own license.{' '}
+        <a className={styles.link} href="/licenses" target="_blank" rel="noreferrer">Read the third-party notices</a>{' '}
+        here, or print them with ym licenses.
+      </p>
+    </Section>
   );
 }
 

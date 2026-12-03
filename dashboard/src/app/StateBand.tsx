@@ -6,6 +6,7 @@ import { when } from '@/lib/format';
 import { linkOf, POLL_MS } from '@/lib/store';
 import { useAction } from './action';
 import { useHub, useNow, useStore } from './hub';
+import { UnsentNotes } from './UnsentNotes';
 import styles from './StateBand.module.css';
 
 const QUIET_MS = 8000;
@@ -28,16 +29,20 @@ export function StateBand({ paused }: { paused: PauseView | null }) {
         </Alert>
       )}
       {paused && link !== 'offline' && <Paused paused={paused} now={now} />}
+      <UnsentNotes />
     </div>
   );
 }
 
+/** The board could not be read. With the stream still open the hub is up but not answering reads, which needs its own words. */
 function Offline() {
   const store = useStore();
+  const error = useHub((s) => s.boardError);
+  const streaming = useHub((s) => s.streamAlive);
   const [state, run] = useAction();
   return (
-    <Alert tone="danger" title="The hub stopped answering">
-      <span className={styles.text}>Buttons that change work are off until it answers again. The page retries every few seconds. If this lasts, run ym doctor on the hub.</span>
+    <Alert tone="danger" title={streaming ? 'The hub is not returning your work' : 'The hub stopped answering'}>
+      <span className={styles.text}>{error ? error + ' ' : ''}Buttons that change work are off until a read works again. The page tries again every few seconds. If this lasts, run ym doctor on the hub.</span>
       <Button size="sm" variant="secondary" loading={state.status === 'pending'} onClick={() => run(() => store.refresh())}>Retry now</Button>
     </Alert>
   );

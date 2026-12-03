@@ -7,7 +7,7 @@ import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/arc/tabs/tabs';
 import { Textarea } from '@/components/arc/textarea/textarea';
 import type { NeedItem, WorkLists } from '@/lib/derive';
-import { draft, setDraft } from '@/lib/drafts';
+import { useDraft } from '@/lib/drafts';
 import { ago, clip, clock, costOf, elapsed, LABEL, phaseOf, shortQuoted, shortTitle, tidyPaths, usd } from '@/lib/format';
 import { chosenPanel, choosePanel, type Panel } from '@/lib/panels';
 import { canStop, linkOf } from '@/lib/store';
@@ -17,6 +17,7 @@ import { ChangeView, useChangeCount } from './ChangeView';
 import { DeviceEvidenceView } from './DeviceEvidence';
 import { useHub, useNow, useStore } from './hub';
 import { Answer, Approve, CancelTask, KIND, Retry } from './NeedRow';
+import { UnsentNotes } from './UnsentNotes';
 import styles from './TaskDetail.module.css';
 
 const TONE: Partial<Record<TaskRecord['status'], BadgeTone>> = { done: 'success', failed: 'danger', needs_human: 'warning', ready: 'info' };
@@ -68,6 +69,7 @@ function Loaded({ data, error, need }: { data: TaskDetail; error: string | null;
       {shortTitle(t.title) !== t.title.replace(/\s+/g, ' ').trim() && <p className={styles.fullTitle}>{t.title}</p>}
       <p className={styles.crumb}>{[project, t.id].filter(Boolean).join(' / ')}</p>
       {error && <Alert tone="warning" title="This task could not refresh">{error} Showing what it reported last.</Alert>}
+      <UnsentNotes taskId={t.id} />
       <Decision data={data} need={need} onRead={() => choose('change')} />
       <Tabs value={panel} onValueChange={choose}>
         <TabsList aria-label="Task sections">
@@ -109,8 +111,7 @@ function Steer({ task: t }: { task: TaskRecord }) {
   const store = useStore();
   const state = useHub((s) => s);
   const offline = linkOf(state) === 'offline';
-  const key = 'guide:' + t.id;
-  const [text, setText] = useState(() => draft(key));
+  const [text, setText] = useDraft('guide:' + t.id);
   const [send, runSend] = useAction();
   const [stop, runStop] = useAction();
   const running = t.status === 'running' || t.status === 'verifying';
@@ -120,12 +121,12 @@ function Steer({ task: t }: { task: TaskRecord }) {
       <Textarea label={running ? 'Redirect the agent' : 'Guidance for this task'} data-note={t.id} value={text} rows={2} maxLength={4000}
         description={running ? 'The agent restarts with this note and keeps its work so far.' : 'The agent reads this when it starts.'}
         placeholder="For example: use the existing date helper instead of adding a library"
-        onChange={(e) => { setText(e.target.value); setDraft(key, e.target.value); }} />
+        onChange={(e) => setText(e.target.value)} />
       {send.status === 'error' && <p className={styles.error} role="alert">{send.error}</p>}
       {stop.status === 'error' && <p className={styles.error} role="alert">{stop.error}</p>}
       <div className={styles.actions}>
         <Button variant="secondary" disabled={offline || !text.trim()} loading={send.status === 'pending'}
-          onClick={() => runSend(async () => { await store.act('task.control', { id: t.id, action: 'redirect', note: text.trim(), by: 'dashboard' }); setText(''); setDraft(key, ''); })}>
+          onClick={() => runSend(async () => { await store.act('task.control', { id: t.id, action: 'redirect', note: text.trim(), by: 'dashboard' }); setText(''); })}>
           {send.status === 'done' && !text ? 'Sent' : running ? 'Redirect now' : 'Save guidance'}
         </Button>
         {stoppable && <Button variant="secondary" loading={stop.status === 'pending'} onClick={() => runStop(() => store.requestStop(t.id))}>{stop.status === 'done' ? 'Stop requested' : 'Request stop'}</Button>}

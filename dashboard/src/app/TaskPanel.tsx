@@ -5,6 +5,7 @@ import type { WorkLists } from '@/lib/derive';
 import { shortTitle, unknown } from '@/lib/format';
 import { go, type Route } from '@/lib/route';
 import { EntryDetail } from './EntryDetail';
+import { mainRegion, useReturnFocus } from './focus';
 import { useHub, useMedia } from './hub';
 import { TaskDetailView } from './TaskDetail';
 import styles from './TaskPanel.module.css';
@@ -23,6 +24,8 @@ export function TaskPanel({ route, lists }: { route: Route; lists: WorkLists | n
   const key = useDrawerItem(route.task ? 'task:' + route.task : route.entry ? 'entry:' + route.entry : null);
   const shown = key ? { kind: key.startsWith('task:') ? 'task' as const : 'entry' as const, id: key.slice(key.indexOf(':') + 1) } : null;
   const close = () => go({ ...route, task: null, entry: null });
+  // Back to the row or button that opened it; if that left the page, to the row of the task last shown.
+  useReturnFocus(open, () => (shown?.kind === 'task' ? document.querySelector<HTMLElement>(`[data-item="${CSS.escape(shown.id)}"]`) : null) ?? mainRegion());
 
   let title = 'Task';
   if (shown?.kind === 'task') {

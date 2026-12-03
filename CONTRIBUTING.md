@@ -8,7 +8,7 @@ For anything larger than a small fix, open an issue first so we can agree on the
 
 ## Development setup
 
-Needs git and Node 24, or Node 22.18 or later (they run TypeScript directly). Yardmaster itself supports Node 22.16 and later.
+Needs git and Node 22.22.2 or later in Node 22, 24.15 or later in Node 24, or Node 26 and later. Node runs the TypeScript source directly, and the dashboard's test tools (jsdom) need those versions. People who only install and run Yardmaster need Node 22.16 or later.
 
 ```sh
 git clone https://github.com/g4m35/yardmaster.git

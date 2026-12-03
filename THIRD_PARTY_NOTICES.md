@@ -4,6 +4,9 @@ The dashboard (`dashboard/`) is built into one HTML file, `dist/dashboard/index.
 embedded asset in the standalone binary. That file contains code and fonts from the projects below, under their own
 licenses. Yardmaster itself is under the MIT license in `LICENSE`.
 
+This file ships in the npm package and is embedded in the standalone binary. `ym licenses` prints it, and the hub
+serves it at `/licenses`, linked from the dashboard's Hub tab.
+
 Only free, MIT-licensed Arc UI items are used. No Arc Pro source is in this repository.
 
 ## MIT License

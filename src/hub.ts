@@ -406,6 +406,13 @@ export class Hub {
     res.setHeader('x-content-type-options', 'nosniff');
     try {
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) return this.serveDashboard(res);
+      // Public text, like the page itself: the dashboard links here so its bundled code's notices are one click away.
+      if (req.method === 'GET' && url.pathname === '/licenses') {
+        const text = readNotices();
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(text);
+        return;
+      }
       if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true, name: 'yardmaster', version: VERSION });
       if (req.method === 'POST' && url.pathname === '/api/pair') {
         try {
@@ -599,6 +606,16 @@ export function readHubInfo(): { url: string; pid: number; startedAt: number } |
   } catch {
     return null;
   }
+}
+
+/**
+ * The third-party notices for the code and fonts bundled into the dashboard. Their licenses ask for the copyright and
+ * permission notices to travel with every copy, and the built page strips them, so the hub serves this file and
+ * `ym licenses` prints it, from the package, the binary or a source checkout.
+ */
+export function readNotices(): string {
+  const here = inSea ? '' : fileURLToPath(new URL('.', import.meta.url));
+  return readAsset('THIRD_PARTY_NOTICES.md', inSea ? [] : [join(here, '..', 'THIRD_PARTY_NOTICES.md')]);
 }
 
 export function clearHubInfo(): void {

@@ -1,5 +1,6 @@
 import { Dialog, DialogContent } from '@/components/arc/dialog/dialog';
 import { ShortcutList } from '@/components/arc/shortcut-recorder/shortcut-recorder';
+import { mainRegion, useReturnFocus } from './focus';
 
 const GROUPS = [
   { label: 'Work', items: [
@@ -16,6 +17,7 @@ const GROUPS = [
 ];
 
 export function Help({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  useReturnFocus(open, mainRegion);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent title="Keyboard shortcuts" description="Single keys work when no text field has focus.">

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Accordion } from '@/components/arc/accordion/accordion';
+import { Alert } from '@/components/arc/alert/alert';
 import { Button } from '@/components/arc/button/button';
 import { Input } from '@/components/arc/input/input';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
@@ -17,36 +18,53 @@ import styles from './ChangeView.module.css';
 export const diffKey = (t: TaskRecord) => [t.status, t.head_sha, t.attempts].join(':');
 
 const cache = new Map<string, { key: string; at: number; data: TaskDiff }>();
-const pending = new Map<string, string>();
+/** Reads that failed, by task. They are shown with a retry and never stand in for the change. */
+const failures = new Map<string, { key: string; message: string }>();
+/** The latest read asked for each task. Only it may write an answer; an older one that answers later is dropped. */
+const pending = new Map<string, { key: string }>();
 const listeners = new Set<() => void>();
 const emit = () => { for (const l of listeners) l(); };
+
+/** Live work changes as the agent saves; it is read again at most this often while its change is in view. */
+export const REREAD_MS = 10_000;
+const isLive = (t: TaskRecord) => t.status === 'running' || t.status === 'verifying';
 
 /**
  * Reads the change once per version. An answer for an earlier version is never shown next to a newer one's
  * actions; the newer version is read instead. Live work is read again at most every ten seconds.
  */
-async function loadDiff(store: HubStore, t: TaskRecord) {
+async function loadDiff(store: HubStore, t: TaskRecord, again = false) {
   if (!t.base_sha) return;
   const key = diffKey(t);
   const cached = cache.get(t.id);
-  const live = t.status === 'running' || t.status === 'verifying';
-  if (cached && cached.key === key && (!live || Date.now() - cached.at < 10000)) return;
-  if (pending.get(t.id) === key) return;
-  pending.set(t.id, key);
-  let data: TaskDiff;
+  if (!again && cached && cached.key === key && (!isLive(t) || Date.now() - cached.at < REREAD_MS)) return;
+  if (pending.get(t.id)?.key === key) return;
+  const request = { key };
+  pending.set(t.id, request);
+  let data: TaskDiff | null = null;
+  let failed: string | null = null;
   try { data = (await store.rpc<TaskDiff | null>('task.diff', { id: t.id })) ?? { source: null, files: [], patch: '', truncated: false, note: null }; }
-  catch (e) { data = { source: null, files: [], patch: '', truncated: false, note: 'Could not read the change. ' + (e as Error).message }; }
-  if (pending.get(t.id) === key) pending.delete(t.id);
-  cache.set(t.id, { key, at: Date.now(), data });
+  catch (e) { failed = (e as Error).message; }
+  if (pending.get(t.id) !== request) return;
+  pending.delete(t.id);
+  if (data) { cache.set(t.id, { key, at: Date.now(), data }); failures.delete(t.id); }
+  else failures.set(t.id, { key, message: failed! });
   emit();
 }
 
-function useDiff(t: TaskRecord): TaskDiff | null {
+const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
+
+function useDiff(t: TaskRecord): { data: TaskDiff | null; error: string | null } {
   const key = diffKey(t);
-  return useSyncExternalStore((l) => { listeners.add(l); return () => { listeners.delete(l); }; }, () => {
+  const data = useSyncExternalStore(subscribe, () => {
     const cached = cache.get(t.id);
     return cached && cached.key === key ? cached.data : null;
   });
+  const error = useSyncExternalStore(subscribe, () => {
+    const failure = failures.get(t.id);
+    return failure && failure.key === key ? failure.message : null;
+  });
+  return { data, error };
 }
 
 /**
@@ -67,18 +85,41 @@ export function useChangeCount(t: TaskRecord, touched: string[]): number | null 
 
 export function ChangeView({ task: t, touched, active }: { task: TaskRecord; touched: string[]; active: boolean }) {
   const store = useStore();
-  const data = useDiff(t);
+  const { data, error } = useDiff(t);
   const key = diffKey(t);
-  useEffect(() => { if (active) void loadDiff(store, t); }, [store, active, t.id, key]);
+  const latest = useRef(t);
+  latest.current = t;
+  useEffect(() => { if (active) void loadDiff(store, latest.current); }, [store, active, t.id, key]);
+  // A working copy changes without a new version. While it is in view it is read again, and the new answer replaces
+  // the old one in the same boxes, so nothing jumps and the panel keeps its scroll position.
+  const live = isLive(t);
+  useEffect(() => {
+    if (!active || !live) return;
+    const timer = setInterval(() => { if (!document.hidden) void loadDiff(store, latest.current); }, REREAD_MS / 2);
+    return () => clearInterval(timer);
+  }, [store, active, live, t.id]);
   const finished = ['done', 'ready', 'merging'].includes(t.status);
   const editable = ['queued', 'running', 'verifying', 'needs_human', 'failed'].includes(t.status);
   return (
     <div className={styles.change}>
       {editable && <ScopeEditor task={t} />}
+      {/* A failed re-read keeps the change already shown, and says it is the last one read. */}
+      {data && error && <p className={styles.error} role="status">This change could not be read again. {error} Showing the last read.</p>}
       {data ? <Diff data={data} touched={finished ? [] : touched} finished={finished} />
+        : error ? <ReadFailed message={error} onRetry={() => loadDiff(store, t, true)} />
         : t.base_sha ? <><Touched files={finished ? [] : touched} finished={finished} /><Skeleton lines={5} label="Loading the change" /></>
           : <p className={styles.note}>Nothing changed yet. The change appears here once an agent starts.</p>}
     </div>
+  );
+}
+
+function ReadFailed({ message, onRetry }: { message: string; onRetry: () => Promise<void> }) {
+  const [state, run] = useAction();
+  return (
+    <Alert tone="danger" title="The change could not be read">
+      <span className={styles.failed}>{message}</span>
+      <Button size="sm" variant="secondary" loading={state.status === 'pending'} onClick={() => run(onRetry)}>Read the change again</Button>
+    </Alert>
   );
 }
 
@@ -168,4 +209,4 @@ function ScopeEditor({ task: t }: { task: TaskRecord }) {
 const scopeDrafts = new Map<string, string>();
 
 /** Forgets every read change and unsaved list; a fresh page starts with none. */
-export function forgetChanges() { cache.clear(); pending.clear(); scopeDrafts.clear(); }
+export function forgetChanges() { cache.clear(); failures.clear(); pending.clear(); scopeDrafts.clear(); }

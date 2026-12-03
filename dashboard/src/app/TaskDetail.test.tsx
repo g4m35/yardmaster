@@ -88,6 +88,76 @@ describe('a task in view', () => {
     expect(await within(panel).findByText('+from the saved commit')).toBeTruthy();
   });
 
+  test('an older read that answers after the newer one never replaces the current change', async () => {
+    let version = detail('t-one', { status: 'needs_human', base_sha: 'b'.repeat(40), attempts: 1, last_error: 'boom' }, { label: 'Needs you', runs: [{ role: 'implement', agent: 'claude', touched: ['src/a.ts'] }] });
+    const replies: ((v: unknown) => void)[] = [];
+    const { store, panel } = await openTask((m) => m === 'task.get' ? version : m === 'task.diff' ? new Promise((r) => replies.push(r)) : undefined);
+    await userEvent.click(await within(panel).findByRole('tab', { name: /Change/ }));
+    await waitFor(() => expect(replies).toHaveLength(1));
+    version = detail('t-one', { status: 'ready', attention: 'Waiting.', base_sha: 'b'.repeat(40), head_sha: 'c'.repeat(40), attempts: 2 }, { label: 'Ready to merge', runs: version.runs });
+    await act(() => store.refresh());
+    await waitFor(() => expect(replies).toHaveLength(2));
+    const file = (path: string, line: string) => ({ source: 'artifact', files: [{ path, added: 1, removed: 0 }], patch: `diff --git a/${path} b/${path}\n@@ -0,0 +1 @@\n${line}\n`, truncated: false, note: null });
+    await act(async () => { replies[1]!(file('src/a.ts', '+from the saved commit')); await settle(); });
+    expect(await within(panel).findByText('+from the saved commit')).toBeTruthy();
+    await act(async () => { replies[0]!(file('src/old.ts', '+from the working copy')); await settle(); });
+    expect(within(panel).getByText('+from the saved commit')).toBeTruthy();
+    expect(within(panel).queryByText('+from the working copy')).toBeNull();
+    expect(within(panel).queryByLabelText('Loading the change')).toBeNull();
+  });
+
+  test('an open change on a running task is read again while it is in view, in place', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    let line = '+first version';
+    const patch = () => ({ source: 'working copy', files: [{ path: 'src/a.ts', added: 1, removed: 0 }], patch: `diff --git a/src/a.ts b/src/a.ts\n@@ -0,0 +1 @@\n${line}\n`, truncated: false, note: null });
+    const running = detail('t-one', { status: 'running', base_sha: 'b'.repeat(40), started_at: now }, { runs: [{ role: 'implement', agent: 'claude', touched: ['src/a.ts'] }] });
+    const { hub, panel } = await openTask((m) => m === 'task.get' ? running : m === 'task.diff' ? patch() : undefined);
+    await userEvent.click(within(panel).getByRole('tab', { name: /Change/ }));
+    const lines = await within(panel).findByRole('group', { name: 'Lines changed in src/a.ts' });
+    expect(lines.textContent).toMatch(/first version/);
+    line = '+second version';
+    await act(async () => { await vi.advanceTimersByTimeAsync(11_000); await settle(); });
+    await waitFor(() => expect(lines.textContent).toMatch(/second version/));
+    // The same file box is updated, so the panel keeps its scroll position.
+    expect(within(panel).getByRole('group', { name: 'Lines changed in src/a.ts' })).toBe(lines);
+    const reads = () => hub.calls.filter((c) => c.method === 'task.diff').length;
+    const before = reads();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); await settle(); });
+    expect(reads() - before).toBeLessThanOrEqual(3);
+    // Not while another panel is in view.
+    await userEvent.click(within(panel).getByRole('tab', { name: 'Details' }));
+    // The change panel leaves once its exit animation ends.
+    await waitFor(() => expect(within(panel).queryByRole('group', { name: 'Lines changed in src/a.ts' })).toBeNull());
+    const hidden = reads();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); await settle(); });
+    expect(reads()).toBe(hidden);
+  });
+
+  test('a change that could not be read says so beside a retry, and is not remembered as the change', async () => {
+    let fail = true;
+    const ready = detail('t-one', { status: 'ready', attention: 'Waiting.', base_sha: 'b'.repeat(40), head_sha: 'c'.repeat(40), branch: 'yardmaster/t-one' }, { label: 'Ready to merge' });
+    const { hub, panel } = await openTask((m) => m === 'task.get' ? ready : m === 'task.diff' ? (fail ? new Error('down') : { source: 'artifact', files: [{ path: 'src/a.ts', added: 1, removed: 0 }], patch: 'diff --git a/src/a.ts b/src/a.ts\n@@ -0,0 +1 @@\n+read the second time\n', truncated: false, note: null }) : undefined);
+    expect(await within(panel).findByText('The change could not be read')).toBeTruthy();
+    expect(within(panel).getByText(/Cannot reach your hub/)).toBeTruthy();
+    fail = false;
+    await userEvent.click(within(panel).getByRole('button', { name: 'Read the change again' }));
+    expect(await within(panel).findByText('+read the second time')).toBeTruthy();
+    expect(within(panel).queryByText('The change could not be read')).toBeNull();
+    expect(hub.calls.filter((c) => c.method === 'task.diff')).toHaveLength(2);
+  });
+
+  test('closing the task returns focus to the row that opened it', async () => {
+    fakeHub((m) => m === 'board.status' ? board({ active: [{ id: 't-one', title: 'Exact t-one', status: 'running', startedAt: now }] }) : m === 'registry.list' ? registry([]) : m === 'events.since' ? [] : m === 'task.get' ? detail('t-one') : m === 'task.logs' ? '' : null);
+    const r = renderApp();
+    cleanupApp = r.unmount;
+    const row = await screen.findByRole('button', { name: /Exact t-one/ });
+    await userEvent.click(row);
+    await screen.findByRole('dialog');
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.activeElement).toBe(row);
+  });
+
   test('a task stopped for touching other files can have its allowed files widened', async () => {
     let stopped = detail('t-one', { status: 'needs_human', scope: ['src/chat/**', 'docs/ledger.json'], started_at: now - 60_000,
       last_error: 'Changed files outside its declared scope: docs/ledger.md, src/chat/new.ts, src/privacy/map.ts. Only change src/chat/**, docs/ledger.json.' }, { label: 'Needs you', runs: [{ role: 'implement', agent: 'claude', phase: 'agent' }] });

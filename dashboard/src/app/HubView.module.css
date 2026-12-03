@@ -29,3 +29,5 @@
 .plan { display: grid; gap: var(--space-2); }
 .plan ul { margin: 0; padding-left: var(--space-5); color: var(--text-secondary); overflow-wrap: anywhere; }
 .privacy { color: var(--text-muted); font-size: var(--text-sm); max-width: 65ch; }
+.link { color: var(--foreground); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; overflow-wrap: anywhere; }
+@media (hover: hover) and (pointer: fine) { .link:hover { text-decoration-color: var(--foreground); } }

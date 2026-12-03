@@ -91,10 +91,20 @@ function attentionItems(coord: Coordinator, tasks: Task[]) {
     });
 }
 
-/** A running agent's last reported words, when they ask something and nothing has happened since. */
-function askingText(lastActivity: string | null | undefined): string | null {
-  if (!lastActivity?.startsWith('says ')) return null;
-  const text = lastActivity.slice(5).trim();
+/** Where the hub keeps what a run's worker reported as the question in its agent's latest message ('' for none). */
+const askingKey = (runId: string) => `asking:${runId}`;
+
+/**
+ * A running agent's question, when its latest message asks one and nothing has happened since. Workers report it from
+ * the whole message, because the activity line keeps only the message's start and the question usually comes last.
+ * Workers from before 0.9.9 report only the activity line, so for them the question is read from that line.
+ */
+function runAsking(coord: Coordinator, run: { id: string; last_activity: string | null } | null | undefined): string | null {
+  if (!run) return null;
+  const reported = coord.getMeta(askingKey(run.id));
+  if (reported !== null) return reported || null;
+  if (!run.last_activity?.startsWith('says ')) return null;
+  const text = run.last_activity.slice(5).trim();
   return QUESTION.test(text.slice(-300)) ? text : null;
 }
 
@@ -147,7 +157,7 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
         readyAt: t.ready_at,
         needsApproval: t.status === 'ready' && !!t.attention,
         lastActivity: t.status === 'running' ? run?.last_activity ?? null : null,
-        asking: t.status === 'running' ? askingText(run?.last_activity) : null,
+        asking: t.status === 'running' ? runAsking(coord, run) : null,
         waiting: t.status === 'queued' ? coord.blocker(t, now) : null,
         scope: t.scope,
       };
@@ -584,9 +594,10 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       for (const issue of p.reviewIssues) addLesson(coord, task.project_id, `A reviewer flagged, and the fix was accepted: ${issue}`, 'review', task.scope, task.id);
       return null;
     }),
-    'run.update': method(z.object({ runId: RunId, patch: RunPatchSchema, owner: Owner.optional(), launch: z.boolean().optional() }), (p) => {
+    // `asking` is the question in the agent's latest message, worked out by the worker from the whole message ('' for none).
+    'run.update': method(z.object({ runId: RunId, patch: RunPatchSchema, owner: Owner.optional(), launch: z.boolean().optional(), asking: z.string().max(1000).optional() }), (p) => {
       if (p.launch) {
-        if (Object.keys(p.patch).length) throw new Error('Launch authorization cannot update a run.');
+        if (Object.keys(p.patch).length || p.asking !== undefined) throw new Error('Launch authorization cannot update a run.');
         return coord.launchBudget(p.runId, p.owner);
       }
       return coord.withRunOwner(p.runId, p.owner && { ...p.owner, statuses: WORKER_FINALIZE_STATUSES },
@@ -601,9 +612,10 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
             if ((p.patch.lessons as string[]).length > 20) throw new Error('A run may use at most 20 lessons.');
             coord.updateRun(p.runId, p.patch as never);
             markUsed(coord, added);
-            return;
-          }
-          return coord.updateRun(p.runId, p.patch as never);
+          } else coord.updateRun(p.runId, p.patch as never);
+          // Recorded only once the update itself was accepted; an ended run asks nothing.
+          if (p.patch.ended_at != null) coord.setMeta(askingKey(p.runId), null);
+          else if (p.asking !== undefined) coord.setMeta(askingKey(p.runId), p.asking);
         });
     }),
     'run.log': method(z.object({ runId: RunId, lines: z.array(z.string()).max(500), owner: Owner.optional() }), (p) => {

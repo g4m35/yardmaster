@@ -87,6 +87,32 @@ test('a running agent whose last word is a question is reported as asking, with 
   s.coord.control(t!.id, 'cancel', 'test');
 });
 
+test('a question at the end of a long message is reported as asking at once, with the question, while the activity line keeps its meaning', async () => {
+  const s = await startHub();
+  // The mock agent says "unknown directive <word>" for a word it does not know: one message over 240 characters
+  // whose question comes last, like an explanation followed by "Should I go ahead?".
+  const word = 'Explained-the-whole-change-in-detail-' + 'and-then-some-more-detail-'.repeat(9) + 'shall-I-go-ahead?';
+  const [t] = s.add([{ title: 'Ask after explaining', prompt: `@mock ${word}\n@mock sleep 600000`, agent: 'mock' }]);
+  const row = await until(() => boardSummary(s.coord, null).active.find((a) => a.id === t!.id), (a) => !!a?.asking, 20_000, 'asking');
+  assert.equal(row!.status, 'running');
+  assert.match(row!.asking!, /shall-I-go-ahead\?$/);
+  assert.ok(row!.asking!.length <= 301, 'a bounded tail of the message');
+  // Other readers still get the start of the message, as before.
+  assert.equal(row!.lastActivity, `says ${`unknown directive ${word}`.slice(0, 239)}…`);
+  s.coord.control(t!.id, 'cancel', 'test');
+});
+
+test('a running agent that keeps working after a long message is not reported as asking', async () => {
+  const s = await startHub();
+  const word = 'Asked-you-to-approve-the-plan-earlier-' + 'kept-working-on-the-change-'.repeat(14) + 'done.';
+  const [t] = s.add([{ title: 'Talk then work', prompt: `@mock ${word}\n@mock sleep 600000`, agent: 'mock' }]);
+  await until(() => s.coord.latestRun(t!.id), (r) => !!r?.last_activity?.startsWith('says unknown directive'), 20_000, 'spoke');
+  // The start of the message reads like a question ("approve"); its end does not, so the agent is not waiting on the owner.
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(boardSummary(s.coord, null).active.find((a) => a.id === t!.id)!.asking, null);
+  s.coord.control(t!.id, 'cancel', 'test');
+});
+
 test('supervisor warnings carry a kind and a shared reason so the page can group them', async () => {
   const s = await startHub({}, { autostart: false });
   s.add(['First waiting task', 'Second waiting task'].map((title) => ({ title, prompt: title, agent: 'mock' })));

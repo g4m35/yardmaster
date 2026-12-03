@@ -11,6 +11,7 @@ import { pauseView } from '@/lib/derive';
 import { draft, setDraft } from '@/lib/drafts';
 import { shortTitle } from '@/lib/format';
 import { linkOf } from '@/lib/store';
+import { mainRegion, useReturnFocus } from './focus';
 import { useHub, useStore } from './hub';
 import styles from './AddWork.module.css';
 
@@ -40,6 +41,7 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
   const fixed = store.actionProject;
   const target = fixed ?? project;
   const paused = board ? !!pauseView(board, target || null) : false;
+  useReturnFocus(open, mainRegion);
 
   const reset = () => { setText(''); setDraft('add:text', ''); setFiles(''); setTier('auto'); setAfter(SOON); setResult({ kind: 'idle' }); setProblem(null); };
   const change = (next: boolean) => { if (!next && result.kind === 'queued') reset(); onOpenChange(next); };
