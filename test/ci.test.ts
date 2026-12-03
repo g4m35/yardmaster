@@ -215,191 +215,200 @@ test('GitHub client retries server errors on reads, paginates, and never sends t
 
 // ---------- the guard Action ----------
 
-function guardCtx(p: Partial<GuardContext> = {}): GuardContext {
-  return { repo: 'acme/app', sha: 'S1', event: 'push', payload: {}, workflowPath: '.github/workflows/ci.yml', runId: 99, serverUrl: 'https://github.com', ref: 'refs/heads/main', ...p };
-}
 
+const [BASE, HEAD, MERGE, TREE, PUSH, OTHER] = ['a', 'b', 'c', 'd', 'e', 'f'].map(ch => ch.repeat(40)) as [string, string, string, string, string, string];
+const WORKFLOW = '.github/workflows/ci.yml';
+const REPO = 'acme/app';
 const RUN_URL = 'https://github.com/acme/app/actions/runs/7';
 const at = (sec: number) => new Date(Date.parse('2026-11-05T20:00:00Z') + sec * 1000).toISOString();
+
+function guardCtx(p: Partial<GuardContext> = {}): GuardContext {
+  return { repo: REPO, sha: MERGE, event: 'pull_request', ref: 'refs/pull/8/merge', runId: 99, runAttempt: 1,
+    payload: { pull_request: { number: 8, head: { sha: HEAD }, base: { ref: 'main', sha: BASE } } },
+    workflowPath: WORKFLOW, serverUrl: 'https://github.com', ...p };
+}
+function pushCtx(): GuardContext {
+  return guardCtx({ sha: PUSH, event: 'push', ref: 'refs/heads/main', payload: { before: BASE, after: PUSH, head_commit: { tree_id: TREE } } });
+}
 const status = (context: string, description: string, login: string, extra: Record<string, unknown> = {}) =>
   ({ state: 'success', context, description, target_url: RUN_URL, created_at: at(100), creator: { login }, ...extra });
-const job = (name: string, started: number, completed: number | null, conclusion: string | null = 'success') =>
-  ({ name, status: completed === null ? 'in_progress' : 'completed', conclusion: completed === null ? null : conclusion, started_at: at(started), completed_at: completed === null ? null : at(completed) });
-/** A pull request run for H1 that really ran: guard, tests, then the job that posted the status at t=100. */
-const goodJobs = () => [job('guard', 0, 10), job('test (ubuntu-latest, 22)', 12, 80), job('test (macos-latest, 22)', 12, 95), job('done', 96, 104)];
-const goodRun = () => ({ id: 7, path: '.github/workflows/ci.yml', event: 'pull_request', status: 'completed', conclusion: 'success', head_sha: 'H1', run_started_at: at(0), html_url: RUN_URL, repository: { full_name: 'acme/app' } });
+const job = (name: string, sha = HEAD, conclusion = 'success') =>
+  ({ name, run_id: 7, head_sha: sha, status: 'completed', conclusion, started_at: at(name === 'done' ? 96 : 12), completed_at: at(name === 'done' ? 104 : 95) });
+const requiredJobs = ['guard', 'test (ubuntu-latest, 22)', 'test (macos-latest, 22)', 'done'];
+const goodJobs = () => requiredJobs.map(name => job(name));
+const goodRun = () => ({
+  id: 7, path: WORKFLOW, event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1, head_sha: HEAD,
+  run_started_at: at(0), html_url: RUN_URL, repository: { full_name: REPO },
+  pull_requests: [{ number: 8, head: { sha: HEAD }, base: { ref: 'main', sha: BASE, repo: { url: 'https://api.github.com/repos/acme/app' } } }],
+});
+const evidence = (tree = TREE, merge = MERGE, base = BASE, attempt = 1) => ['v2', tree, merge, base, attempt].join(' ');
+const inputs = { trustLocal: false, trustedUsers: [], waitSeconds: 0, requiredJobs, recorderJob: 'done' };
 
-test('guard skips a push whose exact tree passed on its pull request, only when that run backs the claim', async () => {
-  const tested = testedContext('.github/workflows/ci.yml');
-  let headStatuses: unknown[] = [];
-  let run: Record<string, unknown> = goodRun();
-  let jobs = goodJobs();
-  const m = await mockGitHub({
-    'GET /repos/acme/app/git/commits/S1': () => ({ body: { tree: { sha: 'T1' } } }),
-    'GET /repos/acme/app/actions/workflows/ci.yml/runs': () => ({ body: { workflow_runs: [] } }),
-    'GET /repos/acme/app/commits/S1/pulls': () => ({ body: [{ head: { sha: 'H1' } }] }),
-    'GET /repos/acme/app/commits/S1/statuses': () => ({ body: [] }),
-    'GET /repos/acme/app/commits/H1/statuses': () => ({ body: headStatuses }),
-    'GET /repos/acme/app/actions/runs/7': () => ({ body: run }),
-    'GET /repos/acme/app/actions/runs/7/jobs': () => ({ body: { total_count: jobs.length, jobs } }),
-    'GET /repos/acme/app/git/commits/M1': () => ({ body: { tree: { sha: 'T1' } } }),
-    'GET /repos/acme/app/commits/M1/statuses': () => ({ body: [] }),
-  });
-  const inputs = { trustLocal: false, trustedUsers: [], waitSeconds: 0 };
-  // The first argument only names the case; the assertion message says what it proves.
-  const skips = async (_case: string, ctx = guardCtx(), inp: Parameters<typeof decide>[2] = inputs) => (await decide(m.gh, ctx, inp)).skip;
+test('guard requires an exact successful PR merge, base, run attempt and every named job', async () => {
+  const context = testedContext(WORKFLOW);
+  let statuses: unknown[], run: Record<string, unknown>, jobs: unknown[], count: number, parents: string[];
   const reset = () => {
-    headStatuses = [status(tested, 'tree T1', 'github-actions[bot]')];
+    statuses = [status(context, evidence(), 'github-actions[bot]')];
     run = goodRun();
     jobs = goodJobs();
+    count = jobs.length;
+    parents = [BASE, HEAD];
   };
+  reset();
+  const m = await mockGitHub({
+    ['GET /repos/acme/app/git/commits/' + MERGE]: () => ({ body: { tree: { sha: TREE }, parents: parents.map(sha => ({ sha })) } }),
+    ['GET /repos/acme/app/git/commits/' + HEAD]: () => ({ body: { tree: { sha: TREE } } }),
+    ['GET /repos/acme/app/commits/' + HEAD + '/statuses']: () => ({ body: statuses }),
+    ['GET /repos/acme/app/commits/' + MERGE + '/statuses']: () => ({ body: [] }),
+    'GET /repos/acme/app/actions/runs/7': () => ({ body: run }),
+    'GET /repos/acme/app/actions/runs/7/attempts/1/jobs': () => ({ body: { total_count: count, jobs } }),
+  });
+  const decision = () => decide(m.gh, guardCtx(), inputs);
+  assert.deepEqual(await decision(), { skip: true, reason: 'this exact file tree already passed this workflow (recorded pass)', tree: TREE, url: RUN_URL });
+
+  for (const [name, mutate] of [
+    ['legacy tree-only claim', () => { statuses = [status(context, 'tree ' + TREE, 'github-actions[bot]')]; }],
+    ['different tree', () => { statuses = [status(context, evidence(OTHER), 'github-actions[bot]')]; }],
+    ['different merge', () => { statuses = [status(context, evidence(TREE, OTHER), 'github-actions[bot]')]; }],
+    ['different base', () => { statuses = [status(context, evidence(TREE, MERGE, OTHER), 'github-actions[bot]')]; }],
+    ['user claim', () => { statuses = [status(context, evidence(), 'alice')]; }],
+    ['other host', () => { statuses = [status(context, evidence(), 'github-actions[bot]', { target_url: 'https://example.invalid/acme/app/actions/runs/7' })]; }],
+    ['claim before start', () => { statuses = [status(context, evidence(), 'github-actions[bot]', { created_at: at(-10) })]; }],
+    ['other workflow', () => { run.path = '.github/workflows/other.yml'; }],
+    ['other repo', () => { run.repository = { full_name: 'other/app' }; }],
+    ['different head', () => { run.head_sha = OTHER; }],
+    ['different attempt', () => { run.run_attempt = 2; }],
+    ['different PR', () => { run.pull_requests = [{ ...goodRun().pull_requests[0], number: 9 }]; }],
+    ['missing GitHub base link', () => { run.pull_requests = []; }],
+    ['wrong merge parents', () => { parents = [OTHER, HEAD]; }],
+    ['failed run', () => { run.conclusion = 'failure'; }],
+    ['open run', () => { run.status = 'in_progress'; }],
+    ['unfinished required job after the other jobs', () => { jobs[jobs.length - 1] = { ...job('done'), status: 'in_progress', started_at: at(103), completed_at: null }; }],
+    ['queued recorder', () => { jobs[jobs.length - 1] = { ...job('done'), status: 'queued', completed_at: null }; }],
+    ['required matrix leg missing', () => { jobs.splice(2, 1); count = jobs.length; }],
+    ['late finished test cannot impersonate recorder', () => { jobs[1] = { ...job(requiredJobs[1]!), completed_at: at(101) }; }],
+    ['recorder started after the claim', () => { jobs[jobs.length - 1] = { ...job('done'), started_at: at(102) }; }],
+    ['incomplete listing', () => { count++; }],
+    ['jobs from a different run', () => { jobs[1] = { ...job(requiredJobs[1]!), run_id: 8 }; }],
+  ] as const) {
+    reset();
+    mutate();
+    assert.equal((await decision()).skip, false, name);
+  }
 
   reset();
-  const d = await decide(m.gh, guardCtx(), inputs);
-  assert.equal(d.skip, true, d.reason);
-  assert.equal(d.tree, 'T1');
-  assert.equal(d.url, RUN_URL);
-
-  headStatuses = [status(tested, 'tree T2', 'github-actions[bot]')];
-  assert.equal(await skips('tree'), false, 'a different tree never counts');
-
+  jobs[1] = job(requiredJobs[1]!, HEAD, 'skipped');
+  const optional = { ...inputs, allowSkipped: ['test', 'performance'] };
+  assert.equal((await decide(m.gh, guardCtx(), optional)).skip, false, 'allow-skipped cannot override a named requirement');
   reset();
-  headStatuses = [status(tested, 'tree T1', 'alice')];
-  assert.equal(await skips('person'), false, 'a pass posted by a person never counts, whatever their access');
-
-  reset();
-  headStatuses = [status(tested, 'tree T1', 'github-actions[bot]', { target_url: 'https://evil.example/acme/app/actions/runs/7' })];
-  assert.equal(await skips('url'), false, 'the status must point at a run of this repo');
-
-  reset();
-  run = { ...goodRun(), path: '.github/workflows/other.yml' };
-  assert.equal(await skips('path'), false, 'a run of another workflow file vouches for nothing (any workflow can post as github-actions[bot])');
-
-  reset();
-  run = { ...goodRun(), head_sha: 'H9' };
-  assert.equal(await skips('sha'), false, 'the run must be for the commit the status is on');
-
-  reset();
-  run = { ...goodRun(), conclusion: 'failure' };
-  assert.equal(await skips('failed'), false, 'a failed run vouches for nothing');
-
-  reset();
-  jobs = [job('guard', 0, 10), job('test (ubuntu-latest, 22)', 11, 11, 'skipped'), job('done', 12, 20)];
-  assert.equal(await skips('chained'), false, 'a run that skipped its own suite (say, on a forged pass) cannot vouch for a tree');
-  assert.equal(await skips('allowed', guardCtx(), { ...inputs, allowSkipped: ['test'] }), true, 'unless the adopter says that job may be skipped');
-
-  reset();
-  run = { ...goodRun(), status: 'in_progress', conclusion: null };
-  jobs = [job('guard', 0, 10), job('test (ubuntu-latest, 22)', 12, 80), job('test (macos-latest, 22)', 12, null)];
-  assert.equal(await skips('early'), false, 'posted while a test job was still running: not a pass');
-
-  reset();
-  run = { ...goodRun(), status: 'in_progress', conclusion: null };
-  jobs = [...goodJobs().slice(0, 3), job('done', 96, null)];
-  assert.equal(await skips('recorder still finishing'), true, 'the recording job itself may still be finishing (auto-merge right after green)');
-
-  reset();
-  headStatuses = [status(tested, 'tree T1', 'github-actions[bot]', { created_at: at(-50) })];
-  assert.equal(await skips('before run'), false, 'a status older than the run it cites was not posted by it');
-
-  // A decoy: the same commit opened as a pull request into a branch whose workflow does nothing.
-  const linked = (number: number, ref: string) => [{ number, base: { ref, repo: { url: 'https://api.github.com/repos/acme/app' } } }];
-  reset();
-  run = { ...goodRun(), pull_requests: linked(12, 'evil') };
-  assert.equal(await skips('open decoy'), false, 'a run of a pull request into another branch vouches for nothing on main');
-  reset();
-  run = { ...goodRun(), pull_requests: linked(8, 'main') };
-  assert.equal(await skips('linked to main'), true);
-
-  const prCtx = guardCtx({ sha: 'M1', event: 'pull_request', payload: { pull_request: { number: 8, head: { sha: 'H1' }, base: { ref: 'main' } } } });
-  reset();
-  run = { ...goodRun(), pull_requests: linked(8, 'main') };
-  assert.equal(await skips('same PR', prCtx), true, 'an earlier run of this same pull request counts');
-  run = { ...goodRun(), pull_requests: linked(12, 'evil') };
-  assert.equal(await skips('decoy PR', prCtx), false, 'on a pull request, a run of another pull request never counts');
-  run = { ...goodRun(), pull_requests: [] };
-  assert.equal(await skips('closed decoy', prCtx), false, 'nor does a run GitHub no longer links to this pull request');
-
-  reset();
-  run = { ...goodRun(), event: 'push', head_commit: { tree_id: 'T5' } };
-  assert.equal(await skips('push tree'), false, 'a push run vouches only for the tree it tested');
-  run = { ...goodRun(), event: 'push', head_commit: { tree_id: 'T1' } };
-  assert.equal(await skips('push tree ok'), true);
-
-  reset();
-  headStatuses = [status('yardmaster/verified', 'tree T1 (npm test)', 'alice')];
-  assert.equal(await skips('no trust-local'), false, 'local signoffs only count with trust-local');
-  assert.equal(await skips('no list', guardCtx(), { ...inputs, trustLocal: true }), false, 'trust-local needs trusted-users');
-  assert.equal(await skips('listed', guardCtx(), { ...inputs, trustLocal: true, trustedUsers: ['alice'] }), true);
-  assert.equal(await skips('not listed', guardCtx(), { ...inputs, trustLocal: true, trustedUsers: ['bob'] }), false);
-  headStatuses = [status('yardmaster/verified', 'tree T1 (npm test)', 'renovate[bot]')];
-  assert.equal(await skips('bot', guardCtx(), { ...inputs, trustLocal: true, trustedUsers: ['renovate[bot]'] }), false, 'bots never sign off');
-
-  reset();
-  assert.equal(await skips('manual', guardCtx({ event: 'workflow_dispatch' })), false, 'manual runs always run');
-  assert.equal(await skips('prt', guardCtx({ event: 'pull_request_target' })), false, 'pull_request_target tests main\'s sha, so it never skips');
+  jobs.push(job('performance', HEAD, 'skipped'));
+  count++;
+  assert.equal((await decide(m.gh, guardCtx(), optional)).skip, true, 'an explicitly optional completed skip counts');
+  assert.equal((await decide(m.gh, guardCtx(), { ...optional, requiredJobs: [] })).skip, false);
+  assert.equal((await decide(m.gh, guardCtx(), { ...optional, recorderJob: undefined })).skip, false, 'only a named, completed recorder may finish after the record');
 });
 
-test('guard skips when a push run really passed the same tree, and waits only for a signoff that can match', async () => {
-  let polls = 0;
-  let headPolls = 0;
-  let pushJobs = [job('guard', 0, 5), job('test', 6, 60)];
+test('push reuse requires the same workflow, commit, branch and base; PR claims cannot establish a push pass', async () => {
+  const pushRun = { ...goodRun(), event: 'push', head_sha: PUSH, head_branch: 'main', head_commit: { tree_id: TREE } };
+  let run = { ...pushRun }, base = BASE;
+  const jobs = requiredJobs.map(name => job(name, PUSH));
   const m = await mockGitHub({
-    'GET /repos/acme/app/actions/workflows/ci.yml/runs': () => ({ body: { workflow_runs: [{ id: 5, event: 'push', html_url: 'https://github.com/acme/app/actions/runs/5', head_commit: { tree_id: 'T9' } }] } }),
-    'GET /repos/acme/app/actions/runs/5/jobs': () => ({ body: { jobs: pushJobs } }),
-    'GET /repos/acme/app/git/commits/S3': () => ({ body: { tree: { sha: 'T3' } } }),
-    'GET /repos/acme/app/commits/S3/pulls': () => ({ body: [] }),
-    'GET /repos/acme/app/commits/S3/statuses': () => ({ body: ++polls >= 3 ? [status('yardmaster/verified', 'tree T3', 'alice')] : [] }),
-    'GET /repos/acme/app/git/commits/M4': () => ({ body: { tree: { sha: 'TM4' } } }),
-    'GET /repos/acme/app/git/commits/H4': () => ({ body: { tree: { sha: 'TH4' } } }),
-    'GET /repos/acme/app/commits/M4/statuses': () => ({ body: [] }),
-    'GET /repos/acme/app/commits/H4/statuses': () => ({ body: (headPolls++, []) }),
+    ['GET /repos/acme/app/git/commits/' + PUSH]: () => ({ body: { tree: { sha: TREE }, parents: [{ sha: base }] } }),
+    'GET /repos/acme/app/actions/workflows/ci.yml/runs': () => ({ body: { workflow_runs: [run] } }),
+    'GET /repos/acme/app/actions/runs/7/attempts/1/jobs': () => ({ body: { jobs, total_count: jobs.length } }),
+    ['GET /repos/acme/app/commits/' + PUSH + '/statuses']: () => ({ body: [status(testedContext(WORKFLOW), evidence(), 'github-actions[bot]')] }),
   });
-  // The push's own payload names its tree: no commit lookup needed.
-  const push = guardCtx({ sha: 'S2', payload: { after: 'S2', head_commit: { tree_id: 'T9' } } });
-  const d = await decide(m.gh, push, { trustLocal: false, trustedUsers: [], waitSeconds: 0 });
-  assert.equal(d.skip, true, d.reason);
-  assert.equal(d.url, 'https://github.com/acme/app/actions/runs/5');
-  assert.ok(!m.calls.includes('GET /repos/acme/app/git/commits/S2'));
-
-  // A merge queue run of the same tree, under another sha, counts too.
-  const queued = await mockGitHub({
-    'GET /repos/acme/app/actions/workflows/ci.yml/runs': (_r, _b, url) => ({ body: { workflow_runs: url.searchParams.get('event') === 'merge_group' ? [{ id: 6, event: 'merge_group', html_url: 'https://github.com/acme/app/actions/runs/6', head_commit: { tree_id: 'T9' } }] : [] } }),
-    'GET /repos/acme/app/actions/runs/6/jobs': () => ({ body: { jobs: [job('guard', 0, 5), job('test', 6, 60)] } }),
-  });
-  assert.equal((await decide(queued.gh, push, { trustLocal: false, trustedUsers: [], waitSeconds: 0 })).url, 'https://github.com/acme/app/actions/runs/6');
-
-  pushJobs = [job('guard', 0, 5), job('test', 6, 6, 'skipped')];
-  const chained = await decide(m.gh, push, { trustLocal: false, trustedUsers: [], waitSeconds: 0 });
-  assert.equal(chained.skip, false, 'a push run that skipped its suite is not a pass');
-  assert.match(chained.reason, /skipped or failed jobs/);
-
-  const late = await decide(m.gh, guardCtx({ sha: 'S3' }), { trustLocal: true, trustedUsers: ['alice'], waitSeconds: 2, pollMs: 20 });
-  assert.equal(late.skip, true, late.reason);
-
-  // A PR whose head is behind its base tests a merge tree no signoff can carry: don't sit out the wait.
-  const t0 = Date.now();
-  const pr = await decide(m.gh, guardCtx({ sha: 'M4', event: 'pull_request', payload: { pull_request: { head: { sha: 'H4' } } } }), { trustLocal: true, trustedUsers: ['alice'], waitSeconds: 5, pollMs: 20 });
-  assert.equal(pr.skip, false);
-  assert.ok(Date.now() - t0 < 2000, 'no wait when the signoff could never match');
-  assert.equal(headPolls, 1);
+  const decision = () => decide(m.gh, pushCtx(), inputs);
+  assert.equal((await decision()).skip, true);
+  base = OTHER;
+  assert.equal((await decision()).skip, false);
+  base = BASE;
+  run = { ...pushRun, head_sha: OTHER };
+  assert.equal((await decision()).skip, false, 'a different commit with the same tree does not count');
+  run = { ...pushRun, head_branch: 'side' };
+  assert.equal((await decision()).skip, false);
+  run = { ...pushRun, status: 'in_progress' };
+  assert.equal((await decision()).skip, false);
 });
 
-test('guard record stores the tested merge tree on the pull request head, and never for other events', async () => {
+test('trust-local remains explicit and waits only for a signoff on the tested tree', async () => {
+  let signer = 'alice', reads = 0;
   const m = await mockGitHub({
-    'GET /repos/acme/app/git/commits/M1': () => ({ body: { tree: { sha: 'TM' } } }),
-    'POST /repos/acme/app/statuses/H1': () => ({ status: 201, body: {} }),
-    'GET /repos/acme/app/git/commits/M2': () => ({ body: { tree: { sha: 'TX' } } }),
-    'POST /repos/acme/app/statuses/H2': () => ({ status: 403, body: { message: 'Resource not accessible by integration' } }),
+    ['GET /repos/acme/app/git/commits/' + MERGE]: () => ({ body: { tree: { sha: TREE } } }),
+    ['GET /repos/acme/app/git/commits/' + HEAD]: () => ({ body: { tree: { sha: OTHER } } }),
+    ['GET /repos/acme/app/commits/' + HEAD + '/statuses']: () => ({ body: (reads++, []) }),
+    ['GET /repos/acme/app/commits/' + MERGE + '/statuses']: () => ({ body: [] }),
+    ['GET /repos/acme/app/commits/' + PUSH + '/statuses']: () => ({ body: [
+      status('yardmaster/verified', 'tree ' + TREE, signer),
+    ] }),
   });
-  const r = await record(m.gh, guardCtx({ sha: 'M1', event: 'pull_request', payload: { pull_request: { head: { sha: 'H1' } } } }));
-  assert.equal(r.posted, true);
-  assert.deepEqual(m.posts[0], { path: '/repos/acme/app/statuses/H1', body: { state: 'success', context: 'yardmaster/tested (ci.yml)', description: 'tree TM', target_url: 'https://github.com/acme/app/actions/runs/99' } });
-  const fork = await record(m.gh, guardCtx({ sha: 'M2', event: 'pull_request', payload: { pull_request: { head: { sha: 'H2' } } } }));
-  assert.equal(fork.posted, false, 'fork PR tokens cannot write statuses; that is not an error');
-  const prt = await record(m.gh, guardCtx({ sha: 'M1', event: 'pull_request_target', payload: { pull_request: { head: { sha: 'H1' } } } }));
-  assert.equal(prt.posted, false, 'pull_request_target would vouch for main\'s tree on the PR head');
+  assert.equal((await decide(m.gh, pushCtx(), inputs)).skip, false);
+  const local = { ...inputs, trustLocal: true, trustedUsers: ['alice', 'renovate[bot]'] };
+  assert.equal((await decide(m.gh, pushCtx(), local)).skip, true);
+  assert.equal((await decide(m.gh, pushCtx(), { ...local, trustedUsers: [] })).skip, false);
+  signer = 'renovate[bot]';
+  assert.equal((await decide(m.gh, pushCtx(), local)).skip, false);
+  assert.equal((await decide(m.gh, guardCtx(), { ...local, waitSeconds: 2, pollMs: 20 })).skip, false);
+  assert.equal(reads, 1, 'no wait when the signoff could never match');
+  assert.equal((await decide(m.gh, guardCtx({ event: 'pull_request_target' }), local)).skip, false);
+});
+
+test('recorder writes the exact merge, base and attempt, and rejects a different merge', async () => {
+  let blocked = false, parents = [BASE, HEAD];
+  const m = await mockGitHub({
+    ['GET /repos/acme/app/git/commits/' + MERGE]: () => ({ body: { tree: { sha: TREE }, parents: parents.map(sha => ({ sha })) } }),
+    ['POST /repos/acme/app/statuses/' + HEAD]: () => ({ status: blocked ? 403 : 201, body: {} }),
+  });
+  const ctx = guardCtx({ runAttempt: 2 });
+  assert.equal((await record(m.gh, ctx)).posted, true);
+  assert.deepEqual(m.posts[0], { path: '/repos/acme/app/statuses/' + HEAD, body: {
+    state: 'success', context: testedContext(WORKFLOW), description: evidence(TREE, MERGE, BASE, 2),
+    target_url: 'https://github.com/acme/app/actions/runs/99',
+  } });
+  blocked = true;
+  assert.equal((await record(m.gh, ctx)).posted, false, 'fork PR tokens cannot write statuses');
+  parents = [OTHER, HEAD];
+  assert.equal((await record(m.gh, ctx)).posted, false);
+  assert.equal((await record(m.gh, pushCtx())).posted, false);
+  assert.equal((await record(m.gh, guardCtx({ event: 'pull_request_target' }))).posted, false);
   assert.equal(m.posts.length, 2);
+});
+
+test('simulator scope recognizes only edited standalone docs on the exact tested base', () => {
+  const { repo } = sandbox();
+  const base = sh(repo, 'git', ['rev-parse', 'HEAD']);
+  const commit = () => sh(repo, 'git', ['commit', '-qam', 'fixture change']);
+  const scope = (parent: string, head = sh(repo, 'git', ['rev-parse', 'HEAD'])) => {
+    const output = join(tempDir('ym-simulator-scope-'), 'github-output');
+    const script = new URL('../scripts/simulator-scope.mjs', import.meta.url);
+    const result = spawnSync(process.execPath, [decodeURIComponent(script.pathname), parent, head], {
+      cwd: repo, env: { ...process.env, GITHUB_OUTPUT: output }, encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return readFileSync(output, 'utf8').trim();
+  };
+  sh(repo, 'mkdir', ['-p', 'docs']);
+  writeFileSync(join(repo, 'docs/DASHBOARD.md'), 'fixture docs');
+  writeFileSync(join(repo, 'native.swift'), 'fixture input');
+  sh(repo, 'git', ['add', '-A']);
+  commit();
+  const previous = sh(repo, 'git', ['rev-parse', 'HEAD']);
+
+  writeFileSync(join(repo, 'docs/DASHBOARD.md'), 'edited docs');
+  commit();
+  const docs = sh(repo, 'git', ['rev-parse', 'HEAD']);
+  assert.equal(scope(previous), 'docs-only=true');
+  assert.equal(scope(base), 'docs-only=false', 'base moved');
+  assert.equal(scope(previous, previous), 'docs-only=false', 'checked out the wrong commit');
+
+  writeFileSync(join(repo, 'native.swift'), 'native behavior changed');
+  writeFileSync(join(repo, 'docs/DASHBOARD.md'), 'docs edited with native code');
+  commit();
+  assert.equal(scope(docs), 'docs-only=false');
+  const native = sh(repo, 'git', ['rev-parse', 'HEAD']);
+  chmodSync(join(repo, 'docs/DASHBOARD.md'), 0o755);
+  commit();
+  assert.equal(scope(native), 'docs-only=false', 'mode change');
 });
 
 test('the bundled Action is up to date with its source', () => {

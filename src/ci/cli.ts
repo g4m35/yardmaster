@@ -62,12 +62,19 @@ jobs:
   guard:                       # 1. decide (one 1-core job, about $0.002)
     runs-on: ubuntu-slim
     timeout-minutes: 5
-    permissions: { actions: read, contents: read, pull-requests: read, statuses: read }
+    permissions: { actions: read, contents: read, statuses: read }
     outputs:
       skip: \${{ steps.guard.outputs.skip }}
     steps:
       - id: guard
         uses: ${ref}
+        with:
+          trust-local: 'false'
+          recorder-job: done
+          required-jobs: |
+            guard
+            test
+            done
 
   test:                        # 2. every expensive job
     needs: guard
@@ -81,7 +88,7 @@ jobs:
     timeout-minutes: 5
     permissions: { contents: read, statuses: write }
     steps:
-      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+      - if: needs.guard.result != 'success' || (needs.guard.outputs.skip != 'true' && needs.test.result != 'success')
         run: exit 1
       - if: needs.guard.outputs.skip != 'true' && !contains(needs.*.result, 'skipped')
         uses: ${ref}
@@ -232,11 +239,12 @@ async function cmdInit(a: CiArgs, ui: Ui): Promise<void> {
   if (!workflows.length) console.log(ui.dim('No GitHub Actions workflows in this repo.'));
   else if (!unguarded.length) console.log(ui.green('✔ Your workflows already use the Yardmaster guard.'));
   else {
-    console.log(`${ui.bold('Last step, in your workflow file')} (${unguarded.map((w) => w.path).join(', ')}): skip the suite when this exact tree already passed.`);
+    console.log(`${ui.bold('Last step, in your workflow file')} (${unguarded.map((w) => w.path).join(', ')}): reuse only complete evidence for this exact commit and base.`);
     console.log(ui.dim('Yardmaster does not edit workflow files for you. Add:'));
     const ref = await pinnedActionRef(await githubClient().catch(() => null));
     console.log(guardSnippet(ref ?? `${ACTION_REPO}@${ACTION_TAG}`));
     if (!ref) console.log(ui.yellow(`  Couldn't look up the commit behind ${ACTION_TAG}. Replace the tag with that commit's full SHA (git ls-remote https://github.com/${ACTION_REPO} ${ACTION_TAG}): a tag can be moved, a commit can't.`));
+    console.log(ui.dim('  List the exact names of all required jobs, including each matrix leg. For example, test (ubuntu-latest, 22).'));
     console.log(ui.dim('  Jobs that run only on some branches or events (say, deploy on main) must not depend on the guard, or must be listed in its allow-skipped input.'));
   }
 }

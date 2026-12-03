@@ -6,12 +6,10 @@ import { GitHubError, type GitHub } from './github.ts';
  *
  * Why record instead of trusting run history: a pull request run tests the merge of the PR into its base, not the
  * PR head, so the head's tree says nothing about what passed. The record step stores the tree that was really tested
- * (as a commit status on the PR head), and the run after merging finds it through the commit's pull request.
+ * (as a commit status on the PR head). Only a PR event with GitHub's original merge SHA can reuse that record.
  *
- * A status is only a claim, and anything holding `statuses: write` can post one. So a recorded pass counts only when
- * the run it points to backs it up: a run of this same workflow file, for the commit the status is on, in which every
- * job had passed (none skipped, failed or unfinished) by the time the status was posted. A run that skipped its own
- * suite therefore can't vouch for anything, and neither can a person or another workflow.
+ * A status only identifies a candidate. Reuse requires GitHub's completed run and job evidence and a
+ * verified commit, base and workflow. Old tree-only statuses cannot establish what the run tested.
  *
  * Opt-in "trust local": a "yardmaster/verified" status posted from a developer machine (by `ym ci signoff` after
  * local checks) also counts, if a login named in `trusted-users` posted it and the tree matches exactly.
@@ -22,11 +20,16 @@ export interface GuardContext {
   sha: string;
   event: string;
   /** The webhook payload (GITHUB_EVENT_PATH). */
-  payload: { pull_request?: { number?: number; head?: { sha?: string }; base?: { ref?: string } }; after?: string; head_commit?: { tree_id?: string } | null };
+  payload: {
+    pull_request?: { number?: number; head?: { sha?: string }; base?: { ref?: string; sha?: string } };
+    merge_group?: { head_sha?: string; base_ref?: string; base_sha?: string };
+    before?: string; after?: string; head_commit?: { tree_id?: string } | null;
+  };
   /** GITHUB_REF: the branch a push landed on. */
   ref?: string;
   workflowPath: string;
   runId: number;
+  runAttempt?: number;
   serverUrl: string;
 }
 
@@ -36,6 +39,9 @@ export interface GuardInputs {
   waitSeconds: number;
   /** Jobs that may be skipped in a recorded run without voiding it (say, a deploy job that only runs on main). */
   allowSkipped?: string[];
+  /** Exact GitHub job names, including each required matrix leg. */
+  requiredJobs?: string[];
+  recorderJob?: string;
   /** Poll interval while waiting for a local signoff (tests shorten it). */
   pollMs?: number;
 }
@@ -64,18 +70,22 @@ interface Run {
   conclusion?: string | null;
   head_sha?: string;
   run_started_at?: string;
+  run_attempt?: number;
+  head_branch?: string;
   html_url: string;
   repository?: { full_name?: string };
   head_commit?: { tree_id?: string } | null;
   /** The open pull requests GitHub links to this run (empty once they close, and for forks). */
-  pull_requests?: { number: number; base?: { ref?: string; repo?: { url?: string } } }[];
+  pull_requests?: { number: number; head?: { sha?: string }; base?: { ref?: string; sha?: string; repo?: { url?: string } } }[];
 }
 
 interface Job {
   name: string;
   status: string;
   conclusion: string | null;
-  started_at: string | null;
+  started_at?: string | null;
+  run_id?: number;
+  head_sha?: string;
   completed_at: string | null;
 }
 
@@ -117,6 +127,7 @@ export function contextFromEnv(env: NodeJS.ProcessEnv, payload: GuardContext['pa
     payload,
     workflowPath: m?.[1] ?? env.GITHUB_WORKFLOW ?? 'workflow',
     runId: Number(env.GITHUB_RUN_ID ?? 0),
+    runAttempt: Number(env.GITHUB_RUN_ATTEMPT ?? 0),
     serverUrl: env.GITHUB_SERVER_URL ?? 'https://github.com',
     ref: env.GITHUB_REF,
   };
@@ -137,70 +148,86 @@ async function statusesOf(gh: GitHub, repo: string, sha: string): Promise<Status
 
 const baseName = (job: string) => job.replace(/ \(.*\)$/, '');
 
-/**
- * Every job of the run had passed by `before` (ms), except at most one that finished later or is still going: the job
- * that posted the status. That one must have started after all the others finished, as a job that needs them all
- * does, so a test job still running can't stand in for it. Skipped jobs void the run, unless listed in `allowSkipped`.
- */
-async function jobsPassed(gh: GitHub, repo: string, runId: number, before: number, allowSkipped: Set<string>): Promise<boolean> {
-  const jobs = await gh.paginate<Job>(`/repos/${repo}/actions/runs/${runId}/jobs`, 'jobs', { filter: 'latest' }, 500).catch(() => null);
-  if (!jobs?.length) return false;
-  const open: Job[] = [];
-  let lastDone = 0;
-  for (const j of jobs) {
-    if (j.conclusion === 'skipped' && allowSkipped.has(baseName(j.name))) continue;
-    const done = j.status === 'completed' && !!j.completed_at && Date.parse(j.completed_at) <= before;
-    if (done && j.conclusion !== 'success') return false;
-    if (done) lastDone = Math.max(lastDone, Date.parse(j.completed_at!));
-    else open.push(j);
-  }
-  if (open.length > 1) return false;
-  const last = open[0];
-  if (!last) return true;
-  if (last.status === 'completed' && last.conclusion !== 'success') return false;
-  return Date.parse(last.started_at ?? '') >= lastDone;
+const SHA = /^[a-f0-9]{40}$/;
+const validSha = (sha: string | undefined): sha is string => !!sha && SHA.test(sha) && !/^0+$/.test(sha);
+
+function verifiedRun(run: Run, ctx: GuardContext): boolean {
+  return Number.isSafeInteger(run.id) && run.id > 0 && run.id !== ctx.runId &&
+    run.repository?.full_name?.toLowerCase() === ctx.repo.toLowerCase() &&
+    run.path === ctx.workflowPath && run.status === 'completed' && run.conclusion === 'success' &&
+    Number.isSafeInteger(run.run_attempt) && run.run_attempt! > 0 && validSha(run.head_sha);
 }
 
-/**
- * Which pull request and base this run's pass must come from, when that can be known. A pull request run uses the
- * workflow file of its merge with the base, so a run of a pull request into some other branch may have run any
- * workflow at all: it vouches for nothing here.
- */
-function expectedBase(ctx: GuardContext): { number?: number; ref: string } | null {
+async function jobsPassed(gh: GitHub, repo: string, run: Run, inputs: GuardInputs, posted = Infinity): Promise<boolean> {
+  const required = new Set(inputs.requiredJobs);
+  if (!required.size) return false;
+  const optional = new Set(inputs.allowSkipped);
+  const page = await gh.get<{ total_count: number; jobs: Job[] }>(
+    `/repos/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`, { per_page: 100 },
+  ).catch(() => null);
+  // A partial listing cannot prove coverage of the whole attempt. Reuse only fully listed workflows.
+  if (!Array.isArray(page?.jobs) || page.total_count !== page.jobs.length || !page.jobs.length) return false;
+  const seen = new Set<string>();
+  for (const job of page.jobs) {
+    if (job.run_id !== run.id || job.head_sha !== run.head_sha || job.status !== 'completed') return false;
+    if (job.conclusion === 'skipped' && !required.has(job.name) && optional.has(baseName(job.name))) continue;
+    const completed = Date.parse(job.completed_at ?? '');
+    if (job.conclusion !== 'success' || !Number.isFinite(completed)) return false;
+    if (completed > posted && (job.name !== inputs.recorderJob || !required.has(job.name) ||
+        !(Date.parse(job.started_at ?? '') <= posted))) return false;
+    if (seen.has(job.name)) return false;
+    seen.add(job.name);
+  }
+  return [...required].every(name => seen.has(name));
+}
+
+function expectedBase(ctx: GuardContext): { number?: number; ref: string; sha: string } | null {
   if (ctx.event === 'pull_request') {
     const pr = ctx.payload.pull_request;
-    return pr?.base?.ref ? { number: pr.number, ref: pr.base.ref } : null;
+    return pr?.number && pr.base?.ref && validSha(pr.base.sha)
+      ? { number: pr.number, ref: pr.base.ref, sha: pr.base.sha } : null;
   }
-  const branch = ctx.ref?.startsWith('refs/heads/') ? ctx.ref.slice('refs/heads/'.length) : null;
-  return branch ? { ref: branch } : null;
+  if (ctx.event === 'merge_group') {
+    const group = ctx.payload.merge_group;
+    return group?.head_sha === ctx.sha && group.base_ref?.startsWith('refs/heads/') && validSha(group.base_sha)
+      ? { ref: group.base_ref.slice('refs/heads/'.length), sha: group.base_sha } : null;
+  }
+  return ctx.ref?.startsWith('refs/heads/') && ctx.payload.after === ctx.sha && validSha(ctx.payload.before)
+    ? { ref: ctx.ref.slice('refs/heads/'.length), sha: ctx.payload.before } : null;
 }
 
-function sameBase(run: Run, ctx: GuardContext): boolean {
-  const want = expectedBase(ctx);
-  const linked = run.pull_requests ?? [];
-  const ours = (p: (typeof linked)[number]) =>
-    (p.base?.repo?.url ?? '').toLowerCase().endsWith(`/repos/${ctx.repo.toLowerCase()}`) && p.base?.ref === want?.ref && (want?.number === undefined || p.number === want.number);
-  // While a pull request is open GitHub links its runs to it, so a pull request run must show it's this one.
-  if (ctx.event === 'pull_request') return !!want && linked.some(ours);
-  // After a merge the link is gone. A run still linked to an open pull request into another branch is a decoy.
-  return !linked.length || (!!want && linked.some(ours));
+interface GitCommit { tree: { sha: string }; parents: { sha: string }[] }
+const readCommit = (gh: GitHub, ctx: GuardContext, sha: string) =>
+  gh.get<GitCommit>(`/repos/${ctx.repo}/git/commits/${sha}`).catch(() => null);
+
+function linkedBase(run: Run, ctx: GuardContext, base: NonNullable<ReturnType<typeof expectedBase>>, head: string): boolean {
+  return (run.pull_requests ?? []).some(pr =>
+    (base.number === undefined || pr.number === base.number) &&
+    pr.head?.sha === head && pr.base?.ref === base.ref && pr.base.sha === base.sha &&
+    pr.base.repo?.url?.toLowerCase().endsWith(`/repos/${ctx.repo.toLowerCase()}`));
 }
 
-/** The run behind a recorded pass, if it really backs the claim; null otherwise. */
-async function backingRun(gh: GitHub, ctx: GuardContext, s: Status, onSha: string, tree: string, allowSkipped: Set<string>): Promise<Run | null> {
-  const id = runIdFromUrl(s.target_url, ctx.serverUrl, ctx.repo);
-  const posted = Date.parse(s.created_at ?? '');
-  if (!id || id === ctx.runId || !Number.isFinite(posted)) return null;
-  const run = await gh.get<Run>(`/repos/${ctx.repo}/actions/runs/${id}`).catch(() => null);
-  if (!run) return null;
-  if ((run.repository?.full_name ?? '').toLowerCase() !== ctx.repo.toLowerCase()) return null;
-  if (run.path !== ctx.workflowPath || !GUARDED_EVENTS.has(run.event) || run.head_sha !== onSha) return null;
-  if (!(posted >= Date.parse(run.run_started_at ?? ''))) return null;
-  if (run.status === 'completed' && run.conclusion !== 'success') return null;
-  // A push or merge queue run tests its own commit, whose tree GitHub reports: the claim must be that tree.
-  if (run.event !== 'pull_request' && run.head_commit?.tree_id !== tree) return null;
-  if (run.event === 'pull_request' && !sameBase(run, ctx)) return null;
-  return (await jobsPassed(gh, ctx.repo, id, posted, allowSkipped)) ? run : null;
+const stamp = /^v2 ([a-f0-9]{40}) ([a-f0-9]{40}) ([a-f0-9]{40}) ([1-9][0-9]*)$/;
+
+/** A PR status names the tested merge, whose parents must be the base and PR head from the same run. */
+async function backingRun(gh: GitHub, ctx: GuardContext, status: Status, head: string, tree: string, inputs: GuardInputs): Promise<Run | null> {
+  const id = runIdFromUrl(status.target_url, ctx.serverUrl, ctx.repo);
+  const posted = Date.parse(status.created_at ?? '');
+  const base = expectedBase(ctx);
+  const claim = stamp.exec(status.description ?? '');
+  if (ctx.event !== 'pull_request' || !id || id === ctx.runId || !base || !claim ||
+      claim[1] !== tree || claim[2] !== ctx.sha || claim[3] !== base.sha || !Number.isFinite(posted)) return null;
+
+  const [run, tested] = await Promise.all([
+    gh.get<Run>(`/repos/${ctx.repo}/actions/runs/${id}`).catch(() => null),
+    readCommit(gh, ctx, claim[2]!),
+  ]);
+  if (!run || run.id !== id || !verifiedRun(run, ctx) || run.run_attempt !== Number(claim[4]) ||
+      run.event !== 'pull_request' || run.head_sha !== head || !(posted >= Date.parse(run.run_started_at ?? '')) ||
+      !linkedBase(run, ctx, base, head)) return null;
+  if (tested?.tree?.sha !== tree || tested.parents?.length !== 2 || tested.parents[0]?.sha !== base.sha ||
+      tested.parents[1]?.sha !== head) return null;
+  return (await jobsPassed(gh, ctx.repo, run, inputs, posted)) ? run : null;
 }
 
 /** Who may sign off locally: only logins the workflow names. Bots never count; they aren't someone's machine. */
@@ -217,49 +244,50 @@ export async function decide(gh: GitHub, ctx: GuardContext, inputs: GuardInputs)
   const head = ctx.payload.pull_request?.head?.sha;
   const wantsLocal = inputs.trustLocal && inputs.trustedUsers.length > 0;
 
-  // Everything this decision may need, at once: one round trip in the common case.
-  const [tree, pushRuns, queueRuns, sameShaRuns, prHeads, headTree] = await Promise.all([
+  // Read the current tree and any direct run evidence together.
+  const hasRequirements = !!inputs.requiredJobs?.length;
+  const [tree, sameShaRuns, headTree] = await Promise.all([
     knownTree(ctx) ?? treeFor(gh, ctx.repo, ctx.sha),
-    guarded ? runsOf({ event: 'push', per_page: 50 }) : [],
-    // Merge queue runs test their own commit too; the same tree may come back under another sha.
-    guarded ? runsOf({ event: 'merge_group', per_page: 20 }) : [],
-    ctx.event === 'push' || ctx.event === 'merge_group' ? runsOf({ head_sha: ctx.sha, per_page: 20 }) : [],
-    ctx.event === 'push' || ctx.event === 'merge_group'
-      ? gh.get<{ head: { sha: string } }[]>(`/repos/${ctx.repo}/commits/${ctx.sha}/pulls`).then((p) => p.slice(0, 5).map((x) => x.head.sha), () => [] as string[])
-      : [],
+    hasRequirements && (ctx.event === 'push' || ctx.event === 'merge_group') ? runsOf({ head_sha: ctx.sha, per_page: 20 }) : [],
     wantsLocal && head ? treeFor(gh, ctx.repo, head).catch(() => '') : '',
   ]);
   if (!guarded) return { skip: false, reason: `${ctx.event || 'this'} runs always run (the guard only skips push, pull_request and merge_group runs)`, tree };
 
-  const shas = [...new Set([ctx.sha, ...(head ? [head] : []), ...prHeads])];
-  const allowSkipped = new Set(inputs.allowSkipped ?? []);
-  const statusesP = Promise.all(shas.map((sha) => statusesOf(gh, ctx.repo, sha)));
+  const shas = [...new Set([ctx.sha, ...(head ? [head] : [])])];
+  const statusesP = wantsLocal || (hasRequirements && ctx.event === 'pull_request')
+    ? Promise.all(shas.map(sha => statusesOf(gh, ctx.repo, sha))) : Promise.resolve([]);
   let runChecks = 0;
   let statusChecks = 0;
   let rejected = false;
 
-  // 1. A push (or merge queue) run of this workflow already tested exactly this tree, and really ran its jobs.
-  const sameTree = [...pushRuns, ...queueRuns, ...sameShaRuns].filter((r) => r.id !== ctx.runId && (r.event === 'push' || r.event === 'merge_group') && r.head_commit?.tree_id === tree);
-  for (const r of [...new Map(sameTree.map((r) => [r.id, r])).values()]) {
-    if (runChecks++ >= MAX_VALIDATIONS) break;
-    if (await jobsPassed(gh, ctx.repo, r.id, Infinity, allowSkipped)) return { skip: true, reason: 'this exact file tree already passed this workflow', tree, url: r.html_url };
-    rejected = true;
+  // Same-commit push and merge-group runs also need exact repository, workflow, branch and base evidence.
+  const base = expectedBase(ctx);
+  const branch = ctx.ref?.startsWith('refs/heads/') ? ctx.ref.slice('refs/heads/'.length) : null;
+  const candidates = sameShaRuns.filter(run => branch && run.head_branch === branch && verifiedRun(run, ctx) &&
+    run.event === ctx.event && run.head_sha === ctx.sha && run.head_commit?.tree_id === tree);
+  if (base && candidates.length) {
+    const commit = await readCommit(gh, ctx, ctx.sha);
+    if (commit?.tree?.sha === tree && commit.parents?.[0]?.sha === base.sha) for (const run of candidates) {
+      if (runChecks++ >= MAX_VALIDATIONS) break;
+      if (await jobsPassed(gh, ctx.repo, run, inputs)) return { skip: true, reason: 'this exact commit and base already passed this workflow', tree, url: run.html_url };
+      rejected = true;
+    }
   }
 
-  // 2. A recorded pass (pull request runs record the merge result they tested), backed by its run.
+  // Only a PR event provides GitHub's authoritative merge SHA. A status cannot attest one for a push.
   const tested = testedContext(ctx.workflowPath);
   const trust = makeTrust(inputs.trustedUsers);
   const lookup = async (lists: Status[][], local: boolean): Promise<Decision | null> => {
     for (let i = 0; i < lists.length; i++) {
       for (const s of lists[i]!) {
-        if (s.state !== 'success' || !mentionsTree(s, tree)) continue;
-        if (s.context === tested && s.creator?.login === ACTIONS_BOT) {
+        if (s.state !== 'success') continue;
+        if (hasRequirements && ctx.event === 'pull_request' && s.context === tested && s.creator?.login === ACTIONS_BOT && stamp.exec(s.description ?? '')?.[1] === tree) {
           if (statusChecks++ >= MAX_VALIDATIONS) continue;
-          const run = await backingRun(gh, ctx, s, shas[i]!, tree, allowSkipped);
+          const run = await backingRun(gh, ctx, s, shas[i]!, tree, inputs);
           if (run) return { skip: true, reason: 'this exact file tree already passed this workflow (recorded pass)', tree, url: run.html_url };
           rejected = true;
         }
-        if (local && s.context === VERIFIED_CONTEXT && trust(s.creator?.login)) {
+        if (local && s.context === VERIFIED_CONTEXT && mentionsTree(s, tree) && trust(s.creator?.login)) {
           return { skip: true, reason: `checks passed on ${s.creator?.login}'s machine for this exact file tree (trust-local)`, tree };
         }
       }
@@ -280,7 +308,8 @@ export async function decide(gh: GitHub, ctx: GuardContext, inputs: GuardInputs)
       if (again) return again;
     }
   }
-  const why = rejected ? 'an earlier pass of this tree was found, but its run skipped or failed jobs, so it does not count' : 'no earlier pass of this exact file tree';
+  const why = rejected ? 'an earlier run lacks exact completed evidence for the required jobs'
+    : hasRequirements ? 'no earlier pass with exact commit and base evidence' : 'required job names are missing';
   const local = inputs.trustLocal && !inputs.trustedUsers.length ? ' (trust-local is on but ignored: it needs trusted-users)' : '';
   return { skip: false, reason: `${why}${local}`, tree };
 }
@@ -291,23 +320,30 @@ export interface RecordResult {
   reason: string;
 }
 
-/** After the gated jobs pass: remember which tree passed, on the commit a later run will look at. */
+/** Record only a verifiable PR merge. Push runs have their own commit evidence in Actions. */
 export async function record(gh: GitHub, ctx: GuardContext): Promise<RecordResult> {
   const target = ctx.payload.pull_request?.head?.sha ?? ctx.sha;
-  // Other events test some other commit than GITHUB_SHA, so their tree would be the wrong one to vouch for.
-  if (!GUARDED_EVENTS.has(ctx.event)) return { posted: false, sha: target, reason: `${ctx.event || 'this'} runs are never recorded` };
-  const tree = knownTree(ctx) ?? (await treeFor(gh, ctx.repo, ctx.sha));
+  const base = expectedBase(ctx);
+  if (ctx.event !== 'pull_request' || !base || !validSha(target) || !validSha(ctx.sha) ||
+      !Number.isSafeInteger(ctx.runAttempt) || !ctx.runAttempt || ctx.runAttempt < 1) {
+    return { posted: false, sha: target, reason: 'no exact pull request merge and base to record' };
+  }
+  const tested = await readCommit(gh, ctx, ctx.sha);
+  const tree = tested?.tree?.sha;
+  if (!validSha(tree) || tested?.parents?.length !== 2 || tested.parents[0]?.sha !== base.sha || tested.parents[1]?.sha !== target) {
+    return { posted: false, sha: target, reason: 'the tested commit does not match the pull request merge and base' };
+  }
   try {
     await gh.post(`/repos/${ctx.repo}/statuses/${target}`, {
       state: 'success',
       context: testedContext(ctx.workflowPath),
-      description: treeDescription(tree),
+      description: `v2 ${tree} ${ctx.sha} ${base.sha} ${ctx.runAttempt}`,
       target_url: `${ctx.serverUrl}/${ctx.repo}/actions/runs/${ctx.runId}`,
     });
-    return { posted: true, sha: target, reason: `recorded that tree ${tree.slice(0, 12)} passed` };
+    return { posted: true, sha: target, reason: `recorded the tested merge tree ${tree.slice(0, 12)}` };
   } catch (err) {
     if (err instanceof GitHubError && (err.status === 403 || err.status === 404)) {
-      return { posted: false, sha: target, reason: 'the token cannot write commit statuses (a fork pull request, or the job lacks "permissions: statuses: write"); nothing recorded' };
+      return { posted: false, sha: target, reason: 'the job token cannot write commit statuses' };
     }
     throw err;
   }
