@@ -1,6 +1,6 @@
 name: release
-# Push a tag like v0.3.0 (or run manually) to build standalone binaries, attach them to a GitHub release,
-# and publish to npm when an NPM_TOKEN repository secret is set.
+# Push a tag like v0.3.0 (or run manually) to build the standalone binaries and the npm package tarball and attach
+# them to a GitHub release. Publishing to the npm registry is optional and runs only when an NPM_TOKEN secret is set.
 on:
   push:
     tags: ['v*']
@@ -71,8 +71,31 @@ jobs:
         with:
           name: bin-${{ matrix.os }}
           path: release/yardmaster-*
+  # The npm package as a tarball attached to the release, so people with Node install it with
+  # `npm install -g <release URL>` and no registry account is involved. The smoke test writes out the exact bytes
+  # it installed and checked.
+  package:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      # npm ci builds dist through the prepare script.
+      - run: npm ci
+      - run: node scripts/package-smoke.mjs --out package
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: package
+          path: package/yardmaster*.tgz*
+          if-no-files-found: error
   github-release:
-    needs: [check, binaries]
+    needs: [check, binaries, package]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -109,7 +132,9 @@ jobs:
               fi ;;
           esac
   npm:
-    # Only after the GitHub release exists: npm publishes can't be undone either.
+    # Optional: the GitHub release above is how Yardmaster is distributed, and this job skips itself unless an
+    # NPM_TOKEN secret is set (see docs/PUBLISHING.md). Only after the GitHub release exists: npm publishes can't be
+    # undone either.
     needs: [check, github-release]
     runs-on: ubuntu-latest
     permissions:
