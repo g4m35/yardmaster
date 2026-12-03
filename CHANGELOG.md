@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix a critical Windows command injection advisory in the development dependency `cross-spawn`.
+- Test Node 26 on Linux in CI, alongside Node 22 and 24 and the existing macOS checks.
+- Add bug report and feature request forms with diagnostic details and a private security reporting link.
+
 ## 0.9.9
 
 ### A dashboard that tells the truth, rebuilt on React and Arc UI
