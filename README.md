@@ -4,7 +4,7 @@ Yardmaster runs several coding agents at once (Claude Code, Codex, Cursor, OpenC
 
 It is for developers who already use a coding agent and want to give it parallel work. You drive it from inside your agent or from the terminal, and see everything on one local dashboard. One person runs one private hub; other machines can join it as workers with project-scoped credentials.
 
-**Try it in a few minutes:** [install](#install), then run `ym demo`. It starts a sandbox with a fake agent and spends no tokens. Yardmaster is early software (0.9.9); see [Status](#status) for what is and isn't tested.
+**Try it in a few minutes:** [install](#install), then run `ym demo`. It starts a sandbox with a fake agent and spends no tokens. Yardmaster is early software (0.9.10); see [Status](#status) for what is and isn't tested.
 
 - **Stay where you work.** Yardmaster adds a few tools to your agent over MCP. In Claude Code, Codex, Cursor, OpenCode, Gemini CLI, or T3 Code, say *"split this into parallel tasks with yardmaster"* and keep working.
 - **Coordinate file ownership.** Declared overlapping tasks wait; live checks pause conflicting managed work. Native edit hooks respect each session's reservations. Hooks fail open when the hub is unavailable, and unbridged clients are outside this coordination. Your own branch and checkout are preserved.
@@ -67,7 +67,8 @@ When work is done, it waits on the `yardmaster/integration` branch. Bring it int
 |---|---|
 | `ym status` | What's running, what's waiting and why, what needs you (`--watch`, `--all`) |
 | `ym show <id>` / `ym logs <id> -f` | One task's details and live activity |
-| `ym retry`, `stop`, `cancel`, `approve` `<id>` | Control a task |
+| `ym stop`, `cancel`, `approve` `<id>` | Control a task |
+| `ym retry <id> [--note "start the database first"]` | Queue stopped or failed work again; the note goes to its next attempt in the same call |
 | `ym land` | Fast-forward your branch to the finished work |
 | `ym tell <id> "use the existing date helper"` | Redirect a running agent; it restarts with your guidance and keeps its work |
 | `ym pause [--now]` / `ym resume` | Stop new work from starting (`--now` parks coding agents and saves their work; checks/reviews already running finish) |
@@ -267,7 +268,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). For the research behind it (Ga
 
 ## Status
 
-Early (0.9.9). Tested end to end with deterministic agents and real git repositories, including the CI gate, guard, budget and audit against a mock GitHub API and real git pushes, policies, cross-model review rounds, lessons, critical-path ordering, races, merge trains, import-graph coupling, hooks, the minimal MCP profile, parallel scheduling, scopes, dependencies, loops, budgets, retries, conflicts, edit-time overlap, approval, cleanup safety, two-machine execution (simulated on one host over real HTTP), the MCP server, pause/redirect, supervisor warnings, disk holds and artifact trimming. JEV tests cover routing, fallback, manual effort, retry escalation, shutdown/cancellation and worker-local configuration with fake subprocesses. Earlier releases were smoke-tested with real Claude Code and Codex; this JEV integration has no measured task-level savings claim.
+Early (0.9.10). Tested end to end with deterministic agents and real git repositories, including the CI gate, guard, budget and audit against a mock GitHub API and real git pushes, policies, cross-model review rounds, lessons, critical-path ordering, races, merge trains, import-graph coupling, hooks, the minimal MCP profile, parallel scheduling, scopes, dependencies, loops, budgets, retries, conflicts, edit-time overlap, approval, cleanup safety, two-machine execution (simulated on one host over real HTTP), the MCP server, pause/redirect, supervisor warnings, disk holds and artifact trimming. JEV tests cover routing, fallback, manual effort, retry escalation, shutdown/cancellation and worker-local configuration with fake subprocesses. Earlier releases were smoke-tested with real Claude Code and Codex; this JEV integration has no measured task-level savings claim.
 
 Known gaps:
 

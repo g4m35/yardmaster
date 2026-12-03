@@ -122,16 +122,15 @@ describe('one list of what needs the owner', () => {
     expect(primaries()).toEqual(['Approve and merge']);
   });
 
-  test('a stopped task and a failed task offer Try again and Cancel task, with no note box', async () => {
+  test('a stopped task and a failed task offer one optional note box, Try again and Cancel task', async () => {
     const hub = withBoard(board({ attention: [failure, stuck] }));
     page();
     for (const title of ['Connect to the database', 'Watch the build']) {
       const row = (await screen.findByRole('button', { name: title })).closest('li')!;
       expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual([title, 'Try again', 'Cancel task']);
-      expect(within(row).queryByRole('textbox')).toBeNull();
+      expect(within(row).getAllByRole('textbox')).toEqual([within(row).getByRole('textbox', { name: 'Note for the next attempt' })]);
     }
-    expect(screen.queryByText(/note/i)).toBeNull();
-    // One primary action for the whole list: the first item's.
+    // One primary action for the whole list: the first item's. An empty box does not hold Try again back.
     expect(primaries()).toEqual(['Try again']);
     expect(hub.controls()).toEqual([]);
   });
@@ -145,30 +144,119 @@ describe('one list of what needs the owner', () => {
     expect(hub.controls()).toEqual([['t-fail', 'retry']]);
   });
 
-  test('a Try again that fails says so beside the button, with how to fix it, and can be pressed again', async () => {
+  test('Try again with a note is still one call, carrying the note, and empties the box it sent', async () => {
+    const hub = withBoard(board({ attention: [failure] }));
+    page();
+    const box = await screen.findByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement;
+    await userEvent.type(box, '  Start the database container first ');
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('button', { name: 'Queued again' })).toBeTruthy();
+    await settle();
+    expect(hub.controls()).toEqual([['t-fail', 'retry', 'Start the database container first']]);
+    expect(hub.calls.filter((c) => c.method === 'task.control')[0]!.params).toEqual({ id: 't-fail', action: 'retry', by: 'dashboard', note: 'Start the database container first' });
+    expect(box.value).toBe('');
+  });
+
+  test('words typed while Try again is out are kept; only the sent revision is cleared', async () => {
+    let answer: (() => void) | null = null;
+    const hub = fakeHub((m) => m === 'board.status' ? board({ attention: [failure] }) : m === 'registry.list' ? registry([]) : m === 'events.since' ? []
+      : m === 'task.control' ? new Promise((resolve) => { answer = () => resolve({}); }) : null);
+    page();
+    const box = await screen.findByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement;
+    await userEvent.type(box, 'Use port 5433');
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await userEvent.type(box, ' and seed it');
+    await act(async () => { answer!(); await settle(); });
+    expect(await screen.findByRole('button', { name: 'Queued again' })).toBeTruthy();
+    expect(box.value).toBe('Use port 5433 and seed it');
+    expect(hub.controls()).toEqual([['t-fail', 'retry', 'Use port 5433']]);
+  });
+
+  test('pressing Try again twice while it is out makes one call', async () => {
+    let answer: (() => void) | null = null;
+    const hub = fakeHub((m) => m === 'board.status' ? board({ attention: [failure] }) : m === 'registry.list' ? registry([]) : m === 'events.since' ? []
+      : m === 'task.control' ? new Promise((resolve) => { answer = () => resolve({}); }) : null);
+    page();
+    const button = await screen.findByRole('button', { name: 'Try again' });
+    await userEvent.click(button);
+    await userEvent.click(button);
+    fireEvent.click(button);
+    await settle();
+    expect(hub.controls()).toEqual([['t-fail', 'retry']]);
+    await act(async () => { answer!(); await settle(); });
+    expect(await screen.findByRole('button', { name: 'Queued again' })).toBeTruthy();
+    expect(hub.controls()).toEqual([['t-fail', 'retry']]);
+  });
+
+  test('after Try again works it stays off until the board shows the task queued', async () => {
+    const hub = withBoard(board({ attention: [failure] }));
+    const { store } = page();
+    await userEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    const done = await screen.findByRole('button', { name: 'Queued again' }) as HTMLButtonElement;
+    expect(done.disabled).toBe(true);
+    await userEvent.click(done);
+    expect(hub.controls()).toEqual([['t-fail', 'retry']]);
+    hub.respond((m) => m === 'board.status' ? board({ active: [{ id: 't-fail', title: 'Connect to the database', status: 'queued' }] }) : m === 'registry.list' ? registry([]) : m === 'events.since' ? [] : {});
+    await act(() => store.refresh());
+    expect(screen.queryByRole('button', { name: /Queued again|Try again/ })).toBeNull();
+    expect(hub.controls()).toEqual([['t-fail', 'retry']]);
+  });
+
+  test('Try again is off while the hub is offline, and the typed note is kept', async () => {
+    const hub = withBoard(board({ attention: [failure] }));
+    page();
+    const box = await screen.findByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement;
+    await userEvent.type(box, 'Check the credentials');
+    await act(async () => { hub.streams[0]!.push(': keepalive\n\n'); await settle(); });
+    hub.respond(() => new Error('down'));
+    hub.setStream(503);
+    await act(async () => { hub.streams[0]!.fail(); await settle(); });
+    expect(await screen.findByText('The hub stopped answering')).toBeTruthy();
+    const button = screen.getByRole('button', { name: 'Try again' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    await userEvent.click(button);
+    expect(hub.controls()).toEqual([]);
+    expect(box.value).toBe('Check the credentials');
+  });
+
+  test('a Try again that fails says so beside the button, with how to fix it, keeps the note, and can be pressed again', async () => {
     let down = true;
     const hub = fakeHub((m) => m === 'board.status' ? board({ attention: [failure] }) : m === 'registry.list' ? registry([]) : m === 'events.since' ? []
       : m === 'task.control' ? (down ? new Error('down') : {}) : null);
     page();
     const button = await screen.findByRole('button', { name: 'Try again' });
+    const box = screen.getByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement;
+    await userEvent.type(box, 'Retry on the staging database');
     await userEvent.click(button);
     const error = await screen.findByRole('alert');
     expect(error.textContent).toBe('It was not queued again. Cannot reach your hub. Check that it is running with ym doctor.');
     expect(error.closest('li')).toBe(button.closest('li'));
-    expect(hub.controls()).toEqual([['t-fail', 'retry']]);
+    expect(box.value).toBe('Retry on the staging database');
+    expect(hub.controls()).toEqual([['t-fail', 'retry', 'Retry on the staging database']]);
     down = false;
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('button', { name: 'Queued again' })).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(hub.controls()).toEqual([['t-fail', 'retry'], ['t-fail', 'retry']]);
+    expect(hub.controls()).toEqual([['t-fail', 'retry', 'Retry on the staging database'], ['t-fail', 'retry', 'Retry on the staging database']]);
   });
 
-  test('a task that failed with a question is tried again, not answered: the hub takes no guidance for it', async () => {
+  test('a task that failed with a question is tried again, with the same optional note', async () => {
     withBoard(board({ attention: [{ ...question, status: 'failed' as const }] }));
     page();
     const row = (await screen.findByRole('button', { name: 'Add a schema field' })).closest('li')!;
-    expect(within(row).queryByRole('textbox')).toBeNull();
+    expect(within(row).getByRole('textbox', { name: 'Note for the next attempt' })).toBeTruthy();
+    expect(within(row).queryByRole('textbox', { name: 'Your answer' })).toBeNull();
     expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Add a schema field', 'Try again', 'Cancel task']);
+  });
+
+  test('a native handoff that stopped offers Try again with no note box', async () => {
+    const hub = withBoard(board({ attention: [{ ...failure, native: true }] }));
+    page();
+    const row = (await screen.findByRole('button', { name: 'Connect to the database' })).closest('li')!;
+    expect(within(row).queryByRole('textbox')).toBeNull();
+    await userEvent.click(within(row).getByRole('button', { name: 'Try again' }));
+    await settle();
+    expect(hub.controls()).toEqual([['t-fail', 'retry']]);
   });
 
   test('approving sends one approval; cancel takes a second press to confirm', async () => {
@@ -302,6 +390,44 @@ describe('the rest of the work', () => {
     page();
     const row = await screen.findByRole('button', { name: /Finished fixture/ });
     expect(row.textContent).toBe('Finished fixtureMerged cleanly.5m ago$0.20');
+  });
+
+  test('work finished under a minute ago reads just now, never a stale count of seconds', async () => {
+    useClock();
+    withBoard(board({ recentDone: [{ id: 't-done', title: 'Finished fixture', summary: 'Merged cleanly.', cost: 0.2, finishedAt: Date.now() - 25_000 }] }));
+    page();
+    const row = await screen.findByRole('button', { name: /Finished fixture/ });
+    expect(row.textContent).toBe('Finished fixtureMerged cleanly.just now$0.20');
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(row.textContent).toBe('Finished fixtureMerged cleanly.just now$0.20');
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(row.textContent).toBe('Finished fixtureMerged cleanly.1m ago$0.20');
+  });
+
+  test('a ready row says ready just now under a minute', async () => {
+    withBoard(board({ active: [{ id: 't-ready', title: 'Ready fixture', status: 'ready', readyAt: Date.now() - 20_000 }] }));
+    page();
+    const row = await screen.findByRole('button', { name: /Ready fixture/ });
+    expect(row.textContent).toMatch(/ready just now/);
+  });
+
+  test('a canceled task stays listed under Finished recently, said as canceled, newest first', async () => {
+    withBoard(board({
+      recentDone: [{ id: 't-done', title: 'Finished fixture', summary: 'Merged cleanly.', cost: 0.2, finishedAt: now - 5 * 60_000 }],
+      recentCanceled: [{ id: 't-gone', title: 'Dropped fixture', cost: 0.1, finishedAt: now - 2 * 60_000 }],
+    }));
+    page();
+    const section = (await screen.findByRole('heading', { name: /Finished recently/ })).closest('section')!;
+    expect(within(section).getByRole('heading').textContent).toBe('Finished recently2');
+    expect(within(section).getAllByRole('button').map((b) => b.textContent)).toEqual(['Dropped fixtureCanceled2m ago$0.10', 'Finished fixtureMerged cleanly.5m ago$0.20']);
+  });
+
+  test('an older hub that sends no canceled list still shows finished work', async () => {
+    const older = board({ recentDone: [{ id: 't-done', title: 'Finished fixture', summary: 'Merged cleanly.', cost: 0.2, finishedAt: now - 5 * 60_000 }] });
+    delete (older as Partial<Board>).recentCanceled;
+    withBoard(older);
+    page();
+    expect((await screen.findByRole('button', { name: /Finished fixture/ })).textContent).toBe('Finished fixtureMerged cleanly.5m ago$0.20');
   });
 });
 

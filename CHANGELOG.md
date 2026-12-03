@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 0.9.10
+
+### Retry a task with a note, in one call
+- `task.control` retry takes an optional `note`. With a note, the task is queued again and its next attempt starts with the note, in one transaction: both happen, or the call fails and nothing changes. Without a note, retry behaves exactly as before and the last attempt's notes are kept for the next one.
+- A note is checked at the RPC boundary: at most 4000 characters, as for a redirect, and not blank. It is trimmed and learned as a lesson, like a redirect.
+- A task with a native handoff refuses a retry with a note the same way it refuses a redirect, and nothing changes; make the change in your native client. A retry without a note works as before.
+- One code path for guidance: a redirect of a task stopped for you (`needs_human`) is now a retry with a note, so it gets the same checks and the same reset as "Try again". It is also refused, with nothing changed, while a provider request for the task is pending. A redirect of a done, failed or canceled task no longer records a lesson before it is refused.
+- `ym retry <id> --note "..."` sends the note. The MCP `yard_control` tool already passed a note; its description now says retry takes one.
+
+### Dashboard
+- A stopped, failed or canceled task offers one optional "Note for the next attempt" box and one "Try again" button, in Needs you and in the task's detail. The button makes one call with the note, with pending, success and error in place; a failed call keeps the note in its box. Native handoffs get no box and keep their native client instructions.
+- Finished rows and "ready ... ago" say "just now" under a minute instead of "0s ago" for up to 30 seconds.
+- Recently canceled tasks are listed in Finished recently as canceled. `board.status` sends them in a new `recentCanceled` field; `recentDone` is unchanged.
+- New tests for "Try again": a double press while the call is out makes one call, the button stays off after success until the board refreshes, and it is off while the hub is offline.
+
 ## 0.9.9
 
 ### A dashboard that tells the truth, rebuilt on React and Arc UI

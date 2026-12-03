@@ -41,6 +41,7 @@ export interface AttentionItem {
 }
 
 export interface DoneTask { id: string; title: string; summary?: string | null; cost?: number | null; finishedAt?: number | null }
+export interface CanceledTask { id: string; title: string; cost?: number | null; finishedAt?: number | null }
 
 export interface Machine {
   id?: string;
@@ -63,6 +64,8 @@ export interface Board {
   active: ActiveTask[];
   attention: AttentionItem[];
   recentDone: DoneTask[];
+  /** Sent by hubs from 0.9.10 on. */
+  recentCanceled?: CanceledTask[];
   spentToday: number;
   dailyBudget: number | null;
   machines: Machine[];

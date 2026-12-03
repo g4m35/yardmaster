@@ -191,7 +191,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     return msgs.length ? msgs.map((m) => `${m.from}: ${m.body}`).join('\n') : 'No new notes.';
   });
 
-  tool('yard_control', 'retry, cancel, stop, approve (merge), prioritize, or redirect a task (redirect needs a note: what to do differently).', z.object({ id: z.string(), action: z.enum(['retry', 'cancel', 'stop', 'approve', 'prioritize', 'redirect']), note: z.string().max(2000).optional() }), async (a) => {
+  tool('yard_control', 'retry, cancel, stop, approve (merge), prioritize, or redirect a task (redirect needs a note: what to do differently; retry takes an optional note for the next attempt).', z.object({ id: z.string(), action: z.enum(['retry', 'cancel', 'stop', 'approve', 'prioritize', 'redirect']), note: z.string().max(2000).optional() }), async (a) => {
     const t = await ctx.client['task.control']({ id: a.id, action: a.action, by: ctx.identity, note: a.note });
     return `${t.id} is now ${t.status}.`;
   });

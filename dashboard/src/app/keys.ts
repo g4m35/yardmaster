@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { takesGuidance, type WorkLists } from '@/lib/derive';
+import type { WorkLists } from '@/lib/derive';
 import { go, type Route } from '@/lib/route';
 import { armApproval, isArmed } from './approve';
 import { useStore } from './hub';
@@ -61,7 +61,8 @@ export function useShortcuts(o: { lists: WorkLists | null; route: Route; openAdd
       if (key === 'r') {
         const id = route.task;
         const detail = store.getState().detail;
-        if (!id || detail?.id !== id || !detail.data || !takesGuidance(detail.data.task)) return;
+        // A native handoff takes no note or guidance from the page, whatever box an older board row still shows.
+        if (!id || detail?.id !== id || !detail.data || detail.data.task.native_handoff) return;
         const box = document.querySelector<HTMLTextAreaElement>(`[role="dialog"] [data-note="${CSS.escape(id)}"]`);
         if (!box) return;
         event.preventDefault();

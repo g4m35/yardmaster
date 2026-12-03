@@ -2,10 +2,20 @@ import { describe, expect, test } from 'vitest';
 import { board, now } from '@/test/fixtures';
 import { pauseView, queueReason, statusSentence, warningGroups, workLists } from './derive';
 import { parsePatch } from './diff';
-import { elapsed, feedText, phaseOf, shortTitle, tidyActivity, tidyPaths } from './format';
+import { ago, elapsed, feedText, phaseOf, roughAgo, shortTitle, tidyActivity, tidyPaths } from './format';
 import { listed, outsideFiles } from './scope';
 
 describe('plain words for a row', () => {
+  test('a row on a slow clock says just now under a minute; exact ages keep their seconds', () => {
+    expect(roughAgo(now - 25_000, now)).toBe('just now');
+    expect(roughAgo(now, now)).toBe('just now');
+    expect(roughAgo(now - 59_999, now)).toBe('just now');
+    expect(roughAgo(now - 60_000, now)).toBe('1m ago');
+    expect(roughAgo(now - 3 * 3600_000, now)).toBe('3h ago');
+    expect(roughAgo(null, now)).toBe('age unknown');
+    expect(roughAgo(now + 5000, now)).toBe('age unknown');
+    expect(ago(now - 25_000, now)).toBe('25s ago');
+  });
   const wt = '/home/fixture/work/ym-managed/shop-1a2b3c/t-7837e47d0d4259a5';
   test('a long request becomes its first sentence, clipped', () => {
     expect(shortTitle("Shop issue #148: isolate the math stylesheet from plain chat. Today src/chat/message.tsx imports 'katex/dist/katex.min.css'")).toBe('Shop issue #148: isolate the math stylesheet from plain chat');

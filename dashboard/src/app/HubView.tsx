@@ -111,7 +111,7 @@ function Connections() {
   const [all, setAll] = useState(false);
   const now = useNow(5000);
   const entries = (registry?.entries ?? []).filter((e) => all || current(e));
-  const names = new Map([...(board?.active ?? []), ...(board?.attention ?? []), ...(board?.recentDone ?? [])].map((t) => [t.id, shortTitle(t.title)]));
+  const names = new Map([...(board?.active ?? []), ...(board?.attention ?? []), ...(board?.recentDone ?? []), ...(board?.recentCanceled ?? [])].map((t) => [t.id, shortTitle(t.title)]));
   const c = registry?.coverage ?? {};
   return (
     <Section id="agents-h" title="Agent connections" description="Coding clients connected to this hub, and the agent runs it manages.">

@@ -179,7 +179,8 @@ ${bold('Get started')}
   ym dashboard                 open the live dashboard
 
 ${bold('Manage work')}
-  ym show <id>   ym logs <id> [-f]   ym retry|cancel|stop|approve <id>
+  ym show <id>   ym logs <id> [-f]   ym cancel|stop|approve <id>
+  ym retry <id> [--note "..."] queue stopped work again; the note goes to its next attempt
   ym tell <id> "do X instead"  redirect a running agent (it keeps its work so far)
   ym recover                   replay saved planning usage before releasing budget
   ym recover --confirm-stopped <id> --note "exit verified"  attest a PID-less spawn hold stopped
@@ -422,9 +423,11 @@ async function cmdIntegration(a: Args) {
 
 async function cmdControl(a: Args, action: 'retry' | 'cancel' | 'stop' | 'approve') {
   const id = a._[1] ?? die(`Which task? ym ${action} <id>`);
+  if ('note' in a.flags && action !== 'retry') die(`--note goes with ym retry. To steer a task, use ym tell ${id} "what to do differently".`);
+  const note = 'note' in a.flags ? flag(a, 'note')?.trim() || die('Pass the note after --note, for example ym retry <id> --note "use the existing date helper".') : undefined;
   const client = await getClient(a);
-  const t = await client['task.control']({ id, action, by: 'you' });
-  console.log(green(`✔ ${t.id} is now ${STATUS_LABEL[t.status]}`));
+  const t = await client['task.control']({ id, action, by: 'you', ...(note ? { note } : {}) });
+  console.log(green(`✔ ${t.id} is now ${STATUS_LABEL[t.status]}${note ? ', with your note for its next attempt' : ''}`));
 }
 
 async function cmdPause(a: Args, pause: boolean) {

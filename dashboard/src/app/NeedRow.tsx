@@ -103,14 +103,32 @@ export function Approve({ item, primary, disabled, onRead }: { item: NeedItem; p
   );
 }
 
-/** Stopped work: the real reason, then one call that queues it again. */
+/**
+ * Stopped work: the real reason, an optional note for the next attempt, and one call that queues it again with the
+ * note (the hub applies both or neither). The box shares its draft with the task's guidance box, so words typed after
+ * the task is queued again are still there in its detail. A native handoff takes no note: the hub refuses it.
+ */
 export function Retry({ item, primary, disabled, onReview }: { item: NeedItem; primary: boolean; disabled: boolean; onReview: () => void }) {
   const store = useStore();
+  const key = 'guide:' + item.id;
+  const [text, setText] = useDraft(key);
   const [state, run] = useAction();
-  const retry = () => run(() => store.act('task.control', { id: item.id, action: 'retry', by: 'dashboard' }));
+  const notes = !item.native;
+  const retry = () => {
+    const sent = takeDraft(key);
+    const note = notes ? sent.text.trim() : '';
+    return run(async () => {
+      await store.act('task.control', { id: item.id, action: 'retry', by: 'dashboard', ...(note ? { note } : {}) });
+      if (notes) clearSent(sent);
+    });
+  };
   return (
     <>
       <Why text={item.native && item.kind === 'question' ? item.question ?? '' : item.why} />
+      {notes && (
+        <Textarea label="Note for the next attempt" data-note={item.id} value={text} rows={2} maxLength={4000}
+          description="Optional. The next attempt starts with it." onChange={(e) => setText(e.target.value)} />
+      )}
       {state.status === 'error' && <Failed error={`It was not queued again. ${state.error}`} />}
       <div className={styles.actions}>
         {item.kind === 'scope' && <Button variant={primary ? 'primary' : 'secondary'} onClick={onReview}>Review allowed files</Button>}
