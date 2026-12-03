@@ -4,6 +4,14 @@ import { forgetChanges } from '@/app/ChangeView';
 import { clearDrafts } from '@/lib/drafts';
 import { forgetPanels } from '@/lib/panels';
 
+// jsdom drives animation frames from an interval it starts on demand, with whatever setInterval is current, and stops
+// when no frame is pending. One started while a test fakes timers dies when real timers return, and jsdom never starts
+// another: Motion's exit animations then never finish and dialogs never leave for the rest of the file. A frame always
+// pending from here, where timers are real, keeps the one real interval alive for the whole file.
+const nextFrame = window.requestAnimationFrame.bind(window);
+const keepFramesRunning = () => { nextFrame(keepFramesRunning); };
+keepFramesRunning();
+
 // jsdom has no layout. These stand in for the browser APIs Arc's components measure with.
 class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
 globalThis.ResizeObserver ??= ResizeObserverStub as unknown as typeof ResizeObserver;

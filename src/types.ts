@@ -182,5 +182,3 @@ export const NewTaskSchema = z.object({
   review: z.enum(['always', 'never']).optional().describe('Force or skip a cross-model review before merging.'),
 });
 export type NewTask = z.infer<typeof NewTaskSchema>;
-
-export const TERMINAL_RUN_REASONS = ['loop', 'oscillation', 'stall', 'timeout', 'repeated_error', 'awaiting_input', 'budget', 'canceled', 'preempted', 'stopped'] as const;

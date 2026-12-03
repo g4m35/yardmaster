@@ -66,7 +66,7 @@ Done in 0.7.0: cheap-first routing, stopping the rescans of finished tasks, Code
 
 ## Remove or slim down
 
-- Dead code: `installClaudeHook`, `imports._test`, `TERMINAL_RUN_REASONS`, unused imports; the `--with-hook` and `ym up` aliases.
+- The `--with-hook` and `ym up` aliases.
 - `postject`, once binaries use Node's built-in single-executable builder.
 - `ym disk --dedupe` behind an experimental flag; `ym ci` loaded only when used.
 - Fewer messaging MCP tools, once usage shows which ones agents need.

@@ -1,5 +1,5 @@
 import { readFile, stat } from 'node:fs/promises';
-import { dirname, join, posix } from 'node:path';
+import { join, posix } from 'node:path';
 import { gitOut, revParse } from './git.ts';
 import { matches, normalizePattern } from './scope.ts';
 
@@ -155,5 +155,3 @@ export function coupling(graph: ImportGraph, mine: string[], theirs: string[]): 
   }
   return out.slice(0, 20);
 }
-
-export const _test = { resolveJs, resolvePy, dirname };
