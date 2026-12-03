@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Accordion } from '@/components/arc/accordion/accordion';
 import { Button } from '@/components/arc/button/button';
 import { CopyButton } from '@/components/arc/copy-button/copy-button';
@@ -9,7 +9,6 @@ import { clip, costOf, elapsed, LABEL, phaseOf, roughAgo, shortQuoted, shortTitl
 import { go, useRoute } from '@/lib/route';
 import { linkOf } from '@/lib/store';
 import type { ActiveTask, Board, CanceledTask, DoneTask, QueuePage, Warning } from '@/lib/types';
-import { useAction } from './action';
 import { useHub, useNow, useStore } from './hub';
 import { NeedRow } from './NeedRow';
 import styles from './WorkView.module.css';
@@ -57,8 +56,7 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
           <ul className={styles.group}>{working.map((t) => <WorkingRow key={t.id} task={t} />)}</ul>
         </Section>
       )}
-      {queued.length > 0 && <Queue key={queued.map(t => t.id).join(',') + ':' + board.queuedTotal}
-        queued={queued} board={board} paused={!!paused} />}
+      {queued.length > 0 && <Queue queued={queued} board={board} paused={!!paused} />}
       {finished.length > 0 && (
         <Section id="finished" title="Finished recently" count={finished.length}>
           <ul className={styles.group}>{finished.map((t) => <DoneRow key={t.id} task={t} />)}</ul>
@@ -124,18 +122,39 @@ function WorkingRow({ task: t }: { task: ActiveTask }) {
 function Queue({ queued, board, paused }: { queued: ActiveTask[]; board: Board; paused: boolean }) {
   const open = useOpen();
   const store = useStore();
-  const [page, setPage] = useState<QueuePage>({ items: [], next: board.queueAfter ?? null });
-  const [state, run] = useAction();
+  const [extraPages, setExtraPages] = useState(0);
+  const [loaded, setLoaded] = useState<{ board: Board; pages: number; page: QueuePage }>();
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
   const offline = useHub(s => linkOf(s) === 'offline');
   const reason = paused ? null : queueReason(board.warnings, queued);
   const first = queued[0]!;
   const total = board.queuedTotal ?? queued.length;
-  const items = [...queued, ...page.items];
-  const loadMore = () => run(async () => {
-    const next = await store.rpc<QueuePage>('board.queue', { projectId: store.scope, after: page.next });
-    const seen = new Set(items.map(t => t.id));
-    setPage({ items: [...page.items, ...next.items.filter(t => !seen.has(t.id))], next: next.next });
-  });
+  const page = loaded?.page;
+  const ids = new Set(queued.map(t => t.id));
+  const items = [...queued, ...(page?.items.filter(t => !ids.has(t.id)) ?? [])];
+  const currentPage = loaded?.board === board ? loaded : undefined;
+  const next = currentPage ? currentPage.page.next : board.queueAfter;
+  const pending = extraPages > 0 && currentPage?.pages !== extraPages && !error;
+  useEffect(() => {
+    if (!extraPages || offline || currentPage?.pages === extraPages) return;
+    const projectId = store.scope;
+    let current = true;
+    const load = async () => {
+      let after = currentPage ? currentPage.page.next : board.queueAfter ?? null;
+      const items = currentPage ? [...currentPage.page.items] : [];
+      for (let n = currentPage?.pages ?? 0; n < extraPages && after; n++) {
+        const next = await store.rpc<QueuePage>('board.queue', { projectId, after });
+        if (!current || projectId !== store.scope) return;
+        items.push(...next.items);
+        after = next.next;
+      }
+      if (current && projectId === store.scope) setLoaded({ board, pages: extraPages, page: { items: [...new Map(items.map(t => [t.id, t])).values()], next: after } });
+    };
+    setError('');
+    void load().catch(e => { if (current) setError((e as Error).message); });
+    return () => { current = false; };
+  }, [board, currentPage, extraPages, offline, retry, store]);
   return (
     <Section id="queued" title="Queued" count={total}>
       <div className={styles.queue}>
@@ -158,9 +177,9 @@ function Queue({ queued, board, paused }: { queued: ActiveTask[]; board: Board; 
                     </li>
                   ))}
                 </ol>
-                {state.status === 'error' && <p role="alert">{state.error}</p>}
-                {page.next && <Button size="sm" variant="secondary" loading={state.status === 'pending'} disabled={offline}
-                  onClick={loadMore}>Load more tasks</Button>}
+                {error && <p role="alert">{error}</p>}
+                {next && <Button size="sm" variant="secondary" loading={pending} disabled={offline}
+                  onClick={() => error ? setRetry(n => n + 1) : setExtraPages(n => n + 1)}>{error ? 'Retry loading queue' : 'Load more tasks'}</Button>}
               </>
             ),
           }]} />

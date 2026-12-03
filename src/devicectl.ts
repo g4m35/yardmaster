@@ -95,8 +95,10 @@ export function chooseDevice(devices: PhysicalDevice[], want: { udid?: string; n
 export class Devicectl {
   readonly tool: ToolContext;
   private readonly dir: string;
-  constructor(tool: ToolContext, scratch: string) {
+  private readonly redact: (text: string) => string;
+  constructor(tool: ToolContext, scratch: string, redact: (text: string) => string = text => text) {
     this.tool = tool;
+    this.redact = redact;
     // devicectl's JSON includes serial numbers and ECIDs: keep it in private scratch, never in the evidence folder.
     this.dir = join(scratch, `devicectl-${randomBytes(4).toString('hex')}`);
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
@@ -112,7 +114,7 @@ export class Devicectl {
       { timeoutMs, cancel: opts.cancel });
     let raw: unknown = null;
     try { raw = JSON.parse(readFileSync(file, 'utf8')); } catch { raw = null; } finally { rmSync(file, { force: true }); }
-    if (!r.ok || !schema) return { r, json: null, error: r.ok ? null : failure(r, raw, opts.clipError) };
+    if (!r.ok || !schema) return { r, json: null, error: r.ok ? null : failure(r, raw, this.redact, opts.clipError) };
     const parsed = schema.safeParse(raw);
     return parsed.success ? { r, json: parsed.data, error: null } : { r, json: null, error: 'devicectl returned JSON this version of Yardmaster does not understand' };
   }
@@ -165,10 +167,11 @@ export class Devicectl {
 }
 
 const ErrorSchema = z.object({ error: z.object({ userInfo: z.record(z.string(), z.unknown()).optional() }).optional() });
-function failure(r: ExecResult, raw: unknown, clip = 300): string {
+function failure(r: ExecResult, raw: unknown, redact: (text: string) => string, clip = 300): string {
   const info = ErrorSchema.safeParse(raw);
   const description = info.success ? info.data.error?.userInfo?.NSLocalizedDescription : undefined;
   const message = typeof description === 'object' && description && 'string' in description ? String((description as { string: unknown }).string)
-    : typeof description === 'string' ? description : (r.stderr || r.stdout).trim().split('\n').filter(Boolean).at(-1) ?? '';
-  return `devicectl ${r.end === 'exit' ? 'failed' : r.end}${r.code !== null ? ` (exit ${r.code})` : ''}${message ? `: ${message.slice(0, clip)}` : ''}`;
+    : typeof description === 'string' ? description : null;
+  const detail = message === null ? redact(r.stderr || r.stdout).trim().split('\n').filter(Boolean).at(-1) : redact(message);
+  return `devicectl ${r.end === 'exit' ? 'failed' : r.end}${r.code !== null ? ` (exit ${r.code})` : ''}${detail ? `: ${detail.slice(0, clip)}` : ''}`;
 }

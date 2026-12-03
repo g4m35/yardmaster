@@ -48,7 +48,7 @@ const fail = (message, code = 1) => {
 };
 const cmd = args.slice(0, 3).join(' ');
 const state = read();
-if (state.config.fail && cmd.startsWith(state.config.fail)) fail(`forced failure of ${state.config.fail}`);
+if (state.config.fail && cmd.startsWith(state.config.fail)) fail(state.config.failureMessage ?? `forced failure of ${state.config.fail}`);
 const phone = deviceArg ? state.devices.find(d => [d.udid, d.identifier, d.name].includes(deviceArg)) : null;
 if (deviceArg && !phone) fail(`The specified device was not found. (Name: ${deviceArg})`);
 const exeOf = app => app.url.replace(/\/$/, '') + '/' + app.url.replace(/\/$/, '').split('/').at(-1).replace(/\.app$/, '');
@@ -106,6 +106,7 @@ if (cmd === 'list devices') {
     fail(`display busy on ${phone.udid} (${phone.name}, ${phone.serial}, ${process.env.SCREENSHOT_TOKEN})`, 7);
   }
   writeFileSync(file, Buffer.from('89504e470d0a1a0a', 'hex'));
+  if (state.config.screenshotSecret && file.endsWith('/launch.png')) appendFileSync(file, state.config.screenshotSecret);
   write({ deviceIdentifier: phone.identifier, imageFormat: 'png' });
 } else if (cmd === 'device process launch') {
   const bundle = args.at(-1);

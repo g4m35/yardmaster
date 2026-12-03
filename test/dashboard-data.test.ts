@@ -89,10 +89,26 @@ test('line feedback requeues only the artifact waiting for approval and fences s
   const revised = await client['task.requestChanges'](note);
   assert.equal(revised.status, 'queued');
   assert.equal(revised.head_sha, head);
+  assert.equal(revised.feedback_sha, head);
   assert.equal(revised.needs_approval, true);
   assert.equal(revised.retry_note, `dashboard says: On new.txt:2 at ${head}: Change the second line.`);
   assert.throws(() => s.coord.control(task.id, 'approve', 'dashboard', undefined, { expectedCommit: head }), /change moved/);
   assert.equal(s.coord.getTask(task.id)!.approved, false);
+});
+
+test('a replacement commit requires fresh approval after verification requeues approved work', async () => {
+  const s = await startHub({}, { autostart: false });
+  const [task] = s.add([{ title: 'Approval binding', prompt: 'Approval binding', agent: 'mock' }]);
+  const before = 'a'.repeat(40), after = 'b'.repeat(40);
+  s.coord.updateTask(task!.id, { status: 'ready', head_sha: before, attention: 'Waiting for approval', needs_approval: true });
+  const approved = s.coord.control(task!.id, 'approve', 'dashboard', undefined, { expectedCommit: before });
+  assert.equal(approved.approved_sha, before);
+  s.coord.updateTask(task!.id, { status: 'queued', pending_rebase: true });
+  const claim = s.coord.claimNext({ machineId: 'm-worker', agents: ['mock'], repos: { [s.project.id]: s.repo }, runningByAgent: {} })!.task;
+  const ready = s.coord.updateTaskIfOwner(task!.id, { generation: claim.generation, assignee: claim.assignee! }, { status: 'ready', head_sha: after });
+  assert.equal(ready.approved, false);
+  assert.equal(ready.approved_sha, null);
+  assert.match(ready.attention!, /Waiting for your approval/);
 });
 
 test('each item waiting on the owner says what kind of decision it is, and a question carries its text', async () => {

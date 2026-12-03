@@ -111,8 +111,12 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
   /** Reports, screenshots and app logs written during tests can echo credentials too; no size is exempt. */
   const omitted: DeviceEvidence['omitted'] = [];
   const keep = (file: string, kind: Files[number]['kind']) => {
-    if (sanitizeEvidenceFile(file, secrets) === 'omitted') omitted.push({ path: file, reason: 'omitted: contains a declared credential' });
-    else files.push({ path: file, sha256: fileSha256(file), kind });
+    if (sanitizeEvidenceFile(file, secrets) === 'omitted') {
+      omitted.push({ path: file, reason: 'omitted: contains a declared credential' });
+      return false;
+    }
+    files.push({ path: file, sha256: fileSha256(file), kind });
+    return true;
   };
   const saveLog = (name: string, text: string) => {
     const file = freePath(ctx.evidenceDir, redactName(name, secrets), secrets);
@@ -255,7 +259,7 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
 
 async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext, tool: ToolContext, lease: LeaseHandle, artifact: NonNullable<DeviceEvidence['artifact']>,
   installPath: string, sha: string | null, checks: Check[], saveLog: (name: string, text: string) => string, track: (r: ExecResult) => ExecResult,
-  keep: (file: string, kind: Files[number]['kind']) => void, secrets: string[]) {
+  keep: (file: string, kind: Files[number]['kind']) => boolean, secrets: string[]) {
   const owned: SimulatorResource[] = [];
   const result = { device: null as DeviceEvidence['device'], problem: null as string | null, missingScreenshots: [] as string[], owned };
   const step = (name: string, runner: string, r: ExecResult, detail: string) => {

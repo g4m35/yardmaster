@@ -381,16 +381,25 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   const conflicts: string[] = [];
   let freshWorktree = false;
   try {
+    const feedback = task.feedback_sha;
+    if (feedback && await revParse(ctx.repoPath, feedback) !== feedback) {
+      return finishNeedsHuman(ctx, `The reviewed commit ${feedback.slice(0, 12)} is missing on this worker. Bring the branch here or retry on the worker that prepared it.`, runId);
+    }
     if (!existsSync(wt)) {
       freshWorktree = true;
       const hadBranch = await branchExists(ctx.repoPath, branch);
-      await addWorktree(ctx.repoPath, wt, branch, ctx.startPoint);
-      if (hadBranch) {
+      if (feedback && hadBranch && !(await isAncestor(ctx.repoPath, feedback, branch))) {
+        return finishNeedsHuman(ctx, `The local branch does not contain the reviewed commit ${feedback.slice(0, 12)}. Open the worker with that version and retry.`, runId);
+      }
+      await addWorktree(ctx.repoPath, wt, branch, feedback ?? ctx.startPoint);
+      if (hadBranch && !feedback) {
         // An older attempt's branch on this machine: bring it up to date with merged work first.
         const merge = await git(wt, ['merge', '--no-edit', ctx.startPoint], { allowFail: true });
         if (merge.code !== 0) conflicts.push(...(await conflictedFiles(wt)));
       }
-      baseSha = ctx.startPoint;
+      baseSha = feedback ? baseSha : ctx.startPoint;
+    } else if (feedback && !(await isAncestor(wt, feedback, 'HEAD'))) {
+      return finishNeedsHuman(ctx, `The worktree does not contain the reviewed commit ${feedback.slice(0, 12)}. Open the worker with that version and retry.`, runId);
     } else if (task.pending_rebase) {
       const merge = await git(wt, ['merge', '--no-edit', ctx.startPoint], { allowFail: true });
       if (merge.code !== 0) conflicts.push(...(await conflictedFiles(wt)));
@@ -1009,14 +1018,13 @@ async function acceptArtifact(ctx: RunContext, wt: string, baseSha: string, file
     await api['task.completeReport']({ taskId: task.id, runId, head: head!, summary: clip(summary + reviewNote, 1500) });
     return { status: 'done', message: summary };
   }
-  const needsApproval = (config.integration.requireApproval || task.needs_approval) && !task.approved;
-  await update(ctx, {
-    status: 'ready', ready_at: Date.now(), head_sha: head, summary: clip(summary + reviewNote, 1500), attention: needsApproval ? 'Waiting for your approval to merge' : null,
+  const ready = await update(ctx, {
+    status: 'ready', ready_at: Date.now(), head_sha: head, summary: clip(summary + reviewNote, 1500), attention: null,
     retry_note: null, lease_until: null,
     // A failure that only shows up at merge time is kept on record, so a repeat of it stops early.
     ...(task.error_fp?.startsWith('merge:') ? {} : { last_error: null, error_fp: null, same_error_count: 0 }),
   });
-  await event(ctx, 'success', 'task.ready', `"${task.title}" passed checks (${files.length} file${files.length === 1 ? '' : 's'} changed, ${formatUsd(task.cost_usd + cost)})${needsApproval ? '. Waiting for your approval to merge.' : ''}`);
+  await event(ctx, 'success', 'task.ready', `"${task.title}" passed checks (${files.length} file${files.length === 1 ? '' : 's'} changed, ${formatUsd(task.cost_usd + cost)})${ready.attention ? '. Waiting for your approval to merge.' : ''}`);
   return { status: 'ready', message: summary };
 }
 
@@ -1028,7 +1036,7 @@ function claimOwner(task: Task) {
 
 /** Every state change from a runner is fenced to this attempt (see Coordinator.updateTaskIfOwner). */
 async function update(ctx: RunContext, patch: TaskPatch) {
-  await ctx.api['task.update']({ id: ctx.task.id, patch, owner: claimOwner(ctx.task) });
+  return ctx.api['task.update']({ id: ctx.task.id, patch, owner: claimOwner(ctx.task) });
 }
 
 async function event(ctx: RunContext, level: 'info' | 'warn' | 'error' | 'success', kind: string, message: string, data?: unknown) {

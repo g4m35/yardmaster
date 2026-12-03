@@ -218,6 +218,18 @@ describe('live, stale and offline', () => {
 });
 
 describe('the activity feed', () => {
+  test('an event written after empty history and before the stream hello is fetched', async () => {
+    const hub = fakeHub((m) => m === 'events.since' ? [] : m === 'board.status' ? board() : registry([]));
+    const store = make();
+    store.start(); await settle();
+    const event = { id: 1, ts: 1, level: 'info', kind: 'task.created', message: 'New task', project_id: 'p-one' };
+    hub.respond((m) => m === 'events.since' ? [event] : m === 'board.status' ? board() : registry([]));
+    hub.streams[0]!.push('event: hello\ndata: {"last":1}\n\n');
+    await settle();
+    expect(linkOf(store.getState())).toBe('live');
+    expect(store.getState().feed).toEqual([event]);
+  });
+
   test('only the latest feed read answers, and events the stream delivered while it was out are kept', async () => {
     const reads: ((v: unknown) => void)[] = [];
     const hub = fakeHub((m) => m === 'events.since' ? new Promise((r) => reads.push(r)) : board());

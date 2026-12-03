@@ -19,7 +19,9 @@ interface PullRequest {
 const checkLabels: Record<string, string> = {
   completed: 'Completed', success: 'Passed', failure: 'Failed', error: 'Failed',
   in_progress: 'Running', pending: 'Pending', action_required: 'Action required',
-}[status] ?? status.replaceAll('_', ' '));
+};
+
+const checkLabel = (status: string) => Object.hasOwn(checkLabels, status) ? checkLabels[status] : status.replaceAll('_', ' ');
 
 export function PullRequestReview({ id, commit }: { id: string; commit: string }) {
   const store = useStore();

@@ -10,8 +10,10 @@ older comments and the complete GitHub review.
 
 While a managed task awaits approval, choose **Request changes** below a file
 and enter an added line number. Yardmaster queues another attempt with the file,
-line, commit and feedback. The revised task needs approval again. This action
-sends feedback to the Yardmaster agent without posting a GitHub review.
+line, commit and feedback. The attempt needs a worker that has the reviewed
+commit. If a worker is missing it, the task stops with instructions to retry
+on a worker that has it. Approve the revised commit when it is ready. Yardmaster
+sends this feedback to the coding agent without posting a GitHub review.
 
 The dashboard serves one trusted owner from their personal hub. Open it with `ym dashboard`. Four design iterations are recorded here, newest first. Each later iteration replaced the layout of the one before it; earlier data and interaction contracts still hold unless a later section says otherwise.
 

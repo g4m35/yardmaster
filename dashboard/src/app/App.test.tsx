@@ -401,13 +401,19 @@ describe('the rest of the work', () => {
     const hub = fakeHub((method) => method === 'board.status' ? board({ active: [first], queuedTotal: 2, queueAfter: cursor })
       : method === 'registry.list' ? registry([]) : method === 'board.queue'
         ? { items: [{ id: 'q2', title: 'More queued work', status: 'queued' }], next: null } : []);
-    page();
+    const { store } = page();
     expect(await screen.findByRole('heading', { level: 1, name: /2 tasks queued/ })).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Show queue' }));
     expect(hub.calls.some(call => call.method === 'board.queue')).toBe(false);
     await userEvent.click(screen.getByRole('button', { name: 'Load more tasks' }));
     expect(await screen.findByRole('button', { name: 'More queued work' })).toBeTruthy();
     expect(hub.calls.find(call => call.method === 'board.queue')?.params).toEqual({ projectId: null, after: cursor });
+    hub.respond((method) => method === 'board.status' ? board({ active: [first], queuedTotal: 2, queueAfter: cursor })
+      : method === 'board.queue' ? { items: [{ id: 'q3', title: 'Replacement queued work', status: 'queued' }], next: null } : registry([]));
+    await act(() => store.refresh());
+    expect(await screen.findByRole('button', { name: 'Replacement queued work' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Show queue' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.queryByRole('button', { name: 'More queued work' })).toBeNull();
   });
 
   test('elapsed times keep counting between hub events', async () => {

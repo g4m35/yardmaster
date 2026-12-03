@@ -64,6 +64,8 @@ export interface Task {
   conflict_rounds: number;
   attention: string | null;
   approved: boolean;
+  approved_sha: string | null;
+  feedback_sha: string | null;
   created_by: string;
   created_at: number;
   updated_at: number;

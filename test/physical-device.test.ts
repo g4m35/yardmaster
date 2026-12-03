@@ -486,6 +486,39 @@ test('allocating a device log neither recreates an identifier nor overwrites a t
   assert(paths.every(path => !path.includes(phone.name)));
 });
 
+test('physical output is redacted before shortening details and even in tool-owned root files', async () => {
+  const s = appRepo(), p = fakePhone();
+  const secret = 'credential-example-'.repeat(45);
+  const script = "fs.writeFileSync(path.resolve(d,'../../tool.log'),e.API_TOKEN);console.error(e.API_TOKEN);process.exit(3);";
+  const env = { PATH: p.PATH, HOME: s.home, API_TOKEN: secret };
+  const ctx = context(s, p, { env });
+  const run = await runAppleDevice(options({ requiredEnv: ['API_TOKEN'], tests: [smoke(script)] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  assert.equal(e.status.overall, 'failed');
+  assert.match(e.checks.find(c => c.name === 'smoke')!.detail, /\[redacted\]/);
+  assert.equal(readFileSync(join(ctx.evidenceDir, 'tool.log'), 'utf8'), '[redacted]');
+  assertNothingUnsafe(ctx.evidenceDir, ['credential-example']);
+  p.set({ fail: 'device info lockState', failureMessage: 'Could not connect: ' + secret });
+  const unavailable = await runAppleDevice(options({ requiredEnv: ['API_TOKEN'] }), context(s, p, { env }));
+  const receipt = DeviceEvidenceSchema.parse(unavailable.result.data.evidence);
+  assert.match(receipt.checks[0]!.detail, /Could not connect: \[redacted\]/);
+  assert(!receipt.summary.includes('credential-example'));
+});
+
+test('an omitted launch screenshot and a retained final screenshot have different paths', async () => {
+  const s = appRepo(), p = fakePhone({ config: { screenshotSecret: 'launch' } });
+  const ctx = context(s, p, { env: { PATH: p.PATH, HOME: s.home, LAUNCH_TOKEN: 'launch', FINAL_TOKEN: 'final' } });
+  const run = await runAppleDevice(options({ requiredEnv: ['LAUNCH_TOKEN', 'FINAL_TOKEN'] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  const kept = e.files.find(f => f.kind === 'screenshot');
+  assert.equal(e.omitted.length, 1);
+  assert.equal(e.status.overall, 'passed');
+  assert.match(e.summary, /was omitted by evidence redaction/);
+  assert(kept && e.omitted[0]!.path !== kept.path);
+  assert(!existsSync(e.omitted[0]!.path));
+  assertRecordedHonestly(e);
+});
+
 test('an unreadable output folder does not replace a failed physical check with an exception', { skip: process.getuid?.() === 0 }, async () => {
   const s = appRepo(), p = fakePhone();
   const ctx = context(s, p, withToken(s, p));

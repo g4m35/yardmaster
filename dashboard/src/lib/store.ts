@@ -62,6 +62,7 @@ export class HubStore {
   private feedSequence = 0;
   private feedCursor = 0;
   private feedReading = false;
+  private feedCatchUp = false;
   private stopped = false;
 
   constructor(private readonly token: string | null, private readonly storage: Storage) {
@@ -190,7 +191,8 @@ export class HubStore {
    * delivered while the read was out are newer than its answer, so they stay.
    */
   private async loadFeed(incremental = false) {
-    if (!this.authed || (incremental && this.feedReading)) return;
+    if (!this.authed) return;
+    if (incremental && this.feedReading) { this.feedCatchUp = true; return; }
     const scope = this.scope;
     const request = ++this.feedSequence;
     this.feedReading = true;
@@ -204,7 +206,10 @@ export class HubStore {
     } catch (error) {
       if (this.authed && request === this.feedSequence) this.set({ feedError: (error as Error).message });
     } finally {
-      if (request === this.feedSequence) this.feedReading = false;
+      if (request === this.feedSequence) {
+        this.feedReading = false;
+        if (this.feedCatchUp) { this.feedCatchUp = false; void this.loadFeed(true); }
+      }
     }
   }
 
@@ -262,7 +267,9 @@ export class HubStore {
             const chunk = buffer.slice(0, i); buffer = buffer.slice(i + 2);
             if (chunk.startsWith('event: refresh')) { this.scheduleRefresh(); continue; }
             const data = chunk.split('\n').filter((l) => l.startsWith('data: ')).map((l) => l.slice(6)).join('');
-            if (!data || chunk.startsWith('event: hello')) continue;
+            if (!data) continue;
+            // A first stream starts at the hub's current frontier. Read any event inserted since the initial history.
+            if (chunk.startsWith('event: hello')) { void this.loadFeed(true); continue; }
             const events = JSON.parse(data) as YardEvent[];
             if (Array.isArray(events) && events.length) {
               this.lastEventId = Math.max(this.lastEventId, events.at(-1)!.id);

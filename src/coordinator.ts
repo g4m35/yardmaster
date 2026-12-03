@@ -56,7 +56,7 @@ const TASK_COLUMNS = new Set([
   'status', 'priority', 'tier', 'agent', 'model', 'scope', 'verify', 'attempts', 'max_attempts', 'budget_usd', 'cost_usd',
   'tokens_in', 'tokens_out', 'assignee', 'machine_id', 'branch', 'worktree', 'base_sha', 'head_sha', 'lease_until',
   'not_before', 'wait_for', 'pending_rebase', 'control', 'summary', 'last_error', 'retry_note', 'error_fp',
-  'same_error_count', 'conflict_rounds', 'attention', 'approved', 'started_at', 'finished_at', 'ready_at', 'prompt', 'title',
+  'same_error_count', 'conflict_rounds', 'attention', 'approved', 'approved_sha', 'feedback_sha', 'started_at', 'finished_at', 'ready_at', 'prompt', 'title',
   'review', 'review_rounds', 'race_group', 'guidance', 'needs_approval', 'policies', 'scope_inferred',
   'agent_session', 'session_agent', 'session_cost', 'session_at', 'session_fingerprint',
 ]);
@@ -476,6 +476,12 @@ export class Coordinator {
     return tx(this.db, () => {
       const task = this.assertTaskOwner(id, owner);
       if ((patch.status === 'ready' || patch.status === 'done') && task.control) throw new Error(`Task control pending: ${task.control}`);
+      if (patch.status === 'ready' && patch.head_sha) {
+        const approved = task.approved && (!task.approved_sha || task.approved_sha === patch.head_sha);
+        const required = task.needs_approval || this.configFor(task.project_id).integration.requireApproval;
+        patch = { ...patch, approved, approved_sha: approved ? patch.head_sha : null, feedback_sha: null };
+        if (required) patch.attention = approved ? null : 'Waiting for your approval to merge';
+      }
       const updated = this.updateTask(id, patch);
       if (patch.status && !['running', 'verifying'].includes(patch.status)) {
         // An explicit owner handback with no attached run is conclusive no-launch proof. Lease recovery uses
@@ -594,7 +600,7 @@ export class Coordinator {
         status: 'queued', attention: null, not_before: null, same_error_count: 0, error_fp: null, control: null,
         assignee: null, machine_id: null, lease_until: null,
         max_attempts: Math.max(t.max_attempts, t.attempts + 1), wait_for: null, conflict_rounds: 0,
-        ...(review ? { ready_at: null, approved: false, needs_approval: true } : {}),
+        ...(review ? { ready_at: null, approved: false, approved_sha: null, feedback_sha: review.commit, needs_approval: true } : {}),
         ...(native ? { attention: 'Take this task again by id in your native client, then resubmit the intended commit.' } : {}),
       });
       if (review) this.event(t.project_id, id, 'info', 'task.review_changes', `${by} requested changes on ${review.path}:${review.line}`, review);
@@ -687,7 +693,8 @@ export class Coordinator {
         if (options.expectedCommit && (current.status !== 'ready' || current.head_sha !== options.expectedCommit)) {
           throw new Error('The change moved since you opened it. Review the latest version before approving.');
         }
-        const next = this.updateTask(id, { approved: true, attention: current.status === 'ready' ? null : current.attention });
+        const next = this.updateTask(id, { approved: true, approved_sha: current.status === 'ready' ? current.head_sha : current.approved_sha,
+          attention: current.status === 'ready' ? null : current.attention });
         this.event(current.project_id, id, 'info', 'task.approved', `${by} approved merging "${current.title}"`);
         return next;
       });

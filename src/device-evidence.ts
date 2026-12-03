@@ -67,10 +67,10 @@ export const DeviceEvidenceSchema = z.object({
 export type DeviceEvidence = z.infer<typeof DeviceEvidenceSchema>;
 
 export async function captureScreenshot(file: string, capture: (file: string, timeoutMs?: number) => Promise<{ r: ExecResult; error?: string | null }>,
-  keep: (file: string, kind: 'screenshot') => void, redact: (text: string) => string, signal?: AbortSignal): Promise<string | null> {
+  keep: (file: string, kind: 'screenshot') => boolean, redact: (text: string) => string, signal?: AbortSignal): Promise<string | null> {
   const attempt = async (timeoutMs?: number) => {
     const { r, error } = await capture(file, timeoutMs);
-    if (r.ok && existsSync(file)) { keep(file, 'screenshot'); return null; }
+    if (r.ok && existsSync(file)) return keep(file, 'screenshot') ? null : 'omitted';
     // A partial image from this attempt must not be mistaken for the next attempt's output.
     rmSync(file, { force: true });
     if (r.ok) return 'tool returned successfully without writing an image';
@@ -82,11 +82,13 @@ export async function captureScreenshot(file: string, capture: (file: string, ti
   };
   const first = await attempt();
   if (first === null) return null;
+  const omitted = `${basename(file)} was omitted by evidence redaction.`;
+  if (first === 'omitted') return omitted;
   if (!signal?.aborted) await delay(750);
   if (signal?.aborted) return `${basename(file)} missing after 1 attempt (${first}).`;
   // Shorter than the first try so a dead display costs little, but long enough for a slow machine to answer.
   const second = await attempt(20_000);
-  return second === null ? null : `${basename(file)} missing after 2 attempts (${second}).`;
+  return second === null ? null : second === 'omitted' ? omitted : `${basename(file)} missing after 2 attempts (${second}).`;
 }
 
 const hashChunk = Buffer.alloc(1024 * 1024);
@@ -288,10 +290,9 @@ export interface Sanitation { kept: KeptFile[]; omitted: DeviceEvidence['omitted
  * cannot be scrubbed. An entry that cannot be made safe is removed and listed in `failures`, which the caller must
  * not treat as a pass. Never throws for one entry; nothing replaces another entry.
  */
-export function sanitizeEvidence(roots: string[], redaction: Redaction, preserveRoots = false): Sanitation {
+export function sanitizeEvidence(roots: string[], redaction: Redaction, preserveRoots = false, omittedPaths = new Set<string>()): Sanitation {
   const out: Sanitation = { kept: [], omitted: [], failures: [] };
   const needles = [...new Set([...redaction.secrets, ...redaction.identifiers].filter(Boolean))].sort((a, b) => b.length - a.length);
-  const omittedPaths = new Set<string>();
   const pending: [string, string, boolean][] = roots.map(root => [dirname(root), basename(root), preserveRoots]);
   for (let index = 0; index < pending.length; index++) {
     const [dir, name, preserve] = pending[index]!;
@@ -310,12 +311,12 @@ function sanitizeEntry(dir: string, name: string, preserve: boolean, secrets: st
   let label = join(dir, carries(safe, needles) ? 'unnamed' : safe);
   const remove = (reason: string) => {
     rmSync(at, { recursive: true, force: true });
-    if (unsafe) label = freePath(dir, basename(label), needles, omittedPaths);
+    if (unsafe || omittedPaths.has(label)) label = freePath(dir, basename(label), needles, omittedPaths);
     omittedPaths.add(label);
     out.omitted.push({ path: label, reason });
   };
   const rename = () => {
-    if (!unsafe) return at;
+    if (!unsafe && !omittedPaths.has(at)) return at;
     const target = freePath(dir, safe, needles, omittedPaths);
     renameSync(at, target);
     return target;
