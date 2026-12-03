@@ -489,14 +489,15 @@ test('allocating a device log neither recreates an identifier nor overwrites a t
 test('physical output is redacted before shortening details and even in tool-owned root files', async () => {
   const s = appRepo(), p = fakePhone();
   const secret = 'credential-example-'.repeat(45);
-  const script = "fs.writeFileSync(path.resolve(d,'../../tool.log'),e.API_TOKEN);console.error(e.API_TOKEN);process.exit(3);";
+  const script = "fs.mkdirSync(path.resolve(d,'../../device-evidence.json'));fs.writeFileSync(path.resolve(d,'../../device-evidence.json/tool.log'),e.API_TOKEN);console.error(e.API_TOKEN); process.stderr.write(e.API_TOKEN+'x'.repeat(65000)); process.exitCode=3;";
   const env = { PATH: p.PATH, HOME: s.home, API_TOKEN: secret };
   const ctx = context(s, p, { env });
   const run = await runAppleDevice(options({ requiredEnv: ['API_TOKEN'], tests: [smoke(script)] }), ctx);
   const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
   assert.equal(e.status.overall, 'failed');
-  assert.match(e.checks.find(c => c.name === 'smoke')!.detail, /\[redacted\]/);
-  assert.equal(readFileSync(join(ctx.evidenceDir, 'tool.log'), 'utf8'), '[redacted]');
+  assert.equal(readFileSync(join(ctx.evidenceDir, 'tool-output.json/tool.log'), 'utf8'), '[redacted]');
+  assert(!e.files.some(f => f.path === join(ctx.evidenceDir, 'device-evidence.json')));
+  assertRecordedHonestly(e);
   assertNothingUnsafe(ctx.evidenceDir, ['credential-example']);
   p.set({ fail: 'device info lockState', failureMessage: 'Could not connect: ' + secret });
   const unavailable = await runAppleDevice(options({ requiredEnv: ['API_TOKEN'] }), context(s, p, { env }));

@@ -83,7 +83,7 @@ describe('a task in view', () => {
     expect(within(panel).getByRole('tab', { name: /Change/ }).getAttribute('aria-selected')).toBe('true');
     expect(within(panel).getByRole('button', { name: 'Approve and merge' })).toBeTruthy();
     const lines = await within(panel).findByRole('group', { name: 'Lines changed in src/a.ts' });
-    expect(lines.textContent).toBe('@@ -1,3 +1,3 @@ keep-old line--- counter;+new line+++ counter;');
+    expect(lines.textContent).toBe('@@ -1,3 +1,3 @@1 keep-old line--- counter;2+new line3+++ counter;');
     expect(within(panel).getByText('1 file ·', { exact: false })).toBeTruthy();
     expect(within(panel).getByRole('tab', { name: /Change/ }).textContent).toBe('Change1');
     expect(panel.textContent).not.toMatch(/994|f12\.ts/);

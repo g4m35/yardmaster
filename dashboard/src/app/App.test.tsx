@@ -58,7 +58,7 @@ describe('the owner\'s real situation', () => {
     withBoard(board({ projects: [] }));
     page();
     expect(await screen.findByRole('heading', { level: 1, name: 'No project yet' })).toBeTruthy();
-    expect(screen.getByText(/Run ym init in a repository, then ym connect all/)).toBeTruthy();
+    expect(screen.getByText('Run ym init in your repository.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
   });
 
@@ -355,9 +355,9 @@ describe('one list of what needs the owner', () => {
     const box = await screen.findByRole('textbox', { name: 'Your answer' }) as HTMLTextAreaElement;
     await userEvent.type(box, 'Keep my unsent answer');
     box.setSelectionRange(5, 12);
-    hub.respond((m) => m === 'board.status' ? board({ attention: [question], spentToday: 1.5 }) : registry([]));
+    hub.respond((m) => m === 'board.status' ? board({ attention: [{ ...question, question: 'Which schema should change?' }] }) : registry([]));
     await act(() => store.refresh());
-    expect(await screen.findByText('$1.50')).toBeTruthy();
+    expect(await screen.findByText('Which schema should change?')).toBeTruthy();
     const after = screen.getByRole('textbox', { name: 'Your answer' }) as HTMLTextAreaElement;
     expect(after).toBe(box);
     expect(after.value).toBe('Keep my unsent answer');
@@ -405,7 +405,7 @@ describe('the rest of the work', () => {
     expect(await screen.findByRole('heading', { level: 1, name: /2 tasks queued/ })).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Show queue' }));
     expect(hub.calls.some(call => call.method === 'board.queue')).toBe(false);
-    await userEvent.click(screen.getByRole('button', { name: 'Load more tasks' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Load more tasks' }));
     expect(await screen.findByRole('button', { name: 'More queued work' })).toBeTruthy();
     expect(hub.calls.find(call => call.method === 'board.queue')?.params).toEqual({ projectId: null, after: cursor });
     hub.respond((method) => method === 'board.status' ? board({ active: [first], queuedTotal: 2, queueAfter: cursor })
@@ -580,7 +580,7 @@ describe('adding work', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Add work' });
     await userEvent.type(within(dialog).getByRole('textbox', { name: /What should be done/ }), 'Add a dark mode toggle');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Queue work' }));
-    expect(await within(dialog).findByText(/This looks the same as/)).toBeTruthy();
+    expect(await within(dialog).findByText('Task already exists')).toBeTruthy();
     hub.respond((m) => { if (m === 'task.add') throw new Error('x'); return board(); });
     await userEvent.click(within(dialog).getByRole('button', { name: 'Queue work' }));
     expect(await within(dialog).findByText('The work was not queued')).toBeTruthy();

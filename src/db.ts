@@ -140,7 +140,10 @@ const MIGRATIONS: string[] = [
   `CREATE INDEX tasks_status_finished ON tasks(status, finished_at DESC);`,
   `ALTER TABLE tasks ADD COLUMN approved_sha TEXT;
    ALTER TABLE tasks ADD COLUMN feedback_sha TEXT;
-   UPDATE tasks SET approved_sha = head_sha WHERE approved = 1 AND head_sha IS NOT NULL;`,
+   ALTER TABLE tasks ADD COLUMN feedback_started INTEGER NOT NULL DEFAULT 0;
+   UPDATE tasks SET approved = 0, needs_approval = 1,
+     attention = CASE WHEN status = 'ready' THEN 'Waiting for your approval to merge' ELSE attention END
+     WHERE approved = 1 AND status NOT IN ('done', 'failed', 'canceled');`,
 ];
 
 export type Db = DatabaseSync;

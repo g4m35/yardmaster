@@ -131,9 +131,11 @@ function queueWaiting(coord: Coordinator, task: Task, now: number, machines: Mac
   const online = machines.filter(m => now - m.last_seen < 60_000);
   if (!online.length) return 'No worker online. Run ym doctor.';
   const routes = task.agent ? [task.agent] : routingFor(coord.configFor(task.project_id), task.tier);
-  if (!online.some(m => m.info.repos?.[task.project_id] && routes.some(a => m.info.agents.includes(a)))) {
+  const eligible = online.filter(m => m.info.repos?.[task.project_id] && routes.some(a => m.info.agents.includes(a)));
+  if (!eligible.length) {
     return 'No coding agent available for this project. Run ym doctor.';
   }
+  if (task.feedback_sha && !eligible.some(m => m.info.reviewFeedback === true)) return 'Waiting for an updated worker to handle review feedback.';
   return null;
 }
 
@@ -581,7 +583,8 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
     'machine.list': method(z.object({}), () => coord.listMachines()),
 
     'worker.claim': method(
-      z.object({ machineId: Id, agents: z.array(z.string()), repos: z.record(z.string(), z.string()), runningByAgent: z.record(z.string(), z.number()).default({}), activeTaskIds: z.array(TaskId).max(100).default([]) }),
+      z.object({ machineId: Id, agents: z.array(z.string()), repos: z.record(z.string(), z.string()), runningByAgent: z.record(z.string(), z.number()).default({}),
+        activeTaskIds: z.array(TaskId).max(100).default([]), reviewFeedback: z.boolean().default(false) }),
       async (p) => {
         const claim = coord.claimNext(p);
         if (!claim) return null;
@@ -663,6 +666,13 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
             coord.updateRun(p.runId, p.patch as never);
             markUsed(coord, added);
           } else coord.updateRun(p.runId, p.patch as never);
+          if (p.patch.phase === 'agent' && typeof p.patch.pid === 'number') {
+            const run = coord.getRun(p.runId)!;
+            const task = coord.getTask(run.task_id);
+            if (run.role === 'implement' && task?.status === 'running' && task.feedback_sha && !task.feedback_started) {
+              coord.updateTask(task.id, { feedback_started: true });
+            }
+          }
           // Recorded only once the update itself was accepted. updateRun forgets it when the run ends, and an ended run
           // records none.
           if (p.asking !== undefined) coord.setRunAsking(p.runId, p.asking);

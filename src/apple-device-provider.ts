@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, platform, release } from 'node:os';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import * as z from 'zod/v4';
@@ -84,6 +84,7 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
   const redaction = { secrets, identifiers };
   const omitted: DeviceEvidence['omitted'] = [];
   const omittedPaths = new Set<string>();
+  const receiptPath = join(ctx.evidenceDir, 'device-evidence.json');
   /** Saved output that could not be made safe (and was removed); any entry keeps the run from passing. */
   const unsafe: string[] = [];
   const admitted = (sanitation: Sanitation) => { omitted.push(...sanitation.omitted); unsafe.push(...sanitation.failures); return sanitation.kept; };
@@ -106,14 +107,15 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
     return file;
   };
   const xcrun = resolveTool('xcrun', ctx.cwd, ctx.env);
-  const tool: ToolContext = { xcrun: xcrun ?? 'xcrun', cwd: ctx.cwd, env: ctx.env, signal: ctx.signal, onSpawn: ctx.onSpawn };
+  const tool: ToolContext = { xcrun: xcrun ?? 'xcrun', cwd: ctx.cwd, env: ctx.env, signal: ctx.signal, onSpawn: ctx.onSpawn,
+    outputSecrets: () => [...secrets, ...identifiers] };
   const parsedInput = InputSchema.safeParse(ctx.input ?? {});
   if (!parsedInput.success) problem = 'Device check input accepts only {"requires": "simulator" | "physical"}.';
   else requirement = parsedInput.data.requires ?? requirement;
   if (!xcrun && !problem) problem = 'xcrun is not available; physical Apple devices need macOS with Xcode installed.';
   const xcodeVersion = xcrun && !problem ? await exec(tool, xcrun, ['xcodebuild', '-version'], { timeoutMs: 30_000 }).catch(() => null) : null;
   const environment = { machineId: machineId(), os: `${platform()} ${release()}`, arch: arch(),
-    xcode: xcodeVersion?.ok ? xcodeVersion.stdout.trim().split('\n').join(' ').slice(0, 200) : null };
+    xcode: xcodeVersion?.ok ? redact(xcodeVersion.stdout).trim().split('\n').join(' ').slice(0, 200) : null };
   if (xcrun && !problem) {
     const found = await exec(tool, xcrun, ['--find', 'devicectl'], { timeoutMs: 30_000 });
     if (!found.ok) problem = 'xcrun devicectl is not available. Physical devices need Xcode 15 or later (xcode-select -p must point at Xcode, not the Command Line Tools).';
@@ -204,6 +206,9 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
       }
     }
   } finally {
+    if (lstatSync(receiptPath, { throwIfNoEntry: false })) {
+      renameSync(receiptPath, freePath(ctx.evidenceDir, 'tool-output.json', [...secrets, ...identifiers], omittedPaths));
+    }
     const rootEntries = readdirSync(ctx.evidenceDir).filter(name => name !== 'tests' && name !== 'crashes').map(name => join(ctx.evidenceDir, name));
     const root = sanitize(rootEntries);
     const rootPaths = new Map(root.filter(f => !relative(ctx.evidenceDir, f.path).includes(sep)).map(f => [join(ctx.evidenceDir, f.name), f.path]));
@@ -256,9 +261,9 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
     status: { code: ctx.context.codeChecks === 'passed' ? 'passed' : 'not-run', simulator: 'not-run', physical, overall },
     artifact, environment, device, deviceApp, checks, files: files.slice(0, 100), omitted: omitted.slice(0, 100), lease: leaseRecord,
     startedAt, completedAt: new Date().toISOString(), summary };
-  writeFileSync(join(ctx.evidenceDir, 'device-evidence.json'), JSON.stringify(evidence, null, 2), { mode: 0o600 });
+  writeFileSync(receiptPath, JSON.stringify(evidence, null, 2), { mode: 0o600, flag: 'wx' });
   return { dispatched: !!xcrun && parsedInput.success, execution: { end: canceled ? 'aborted' : 'exit', code: canceled ? null : 0, reaped },
-    result: { status: overall, summary, artifacts: [join(ctx.evidenceDir, 'device-evidence.json'), ...files.map(f => f.path)].slice(0, 100), costUsd: null, data: { evidence } } };
+    result: { status: overall, summary, artifacts: [receiptPath, ...files.map(f => f.path)].slice(0, 100), costUsd: null, data: { evidence } } };
 }
 
 /** Read the identity of the exact snapshot that will be installed, before any device mutation. */

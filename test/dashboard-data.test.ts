@@ -74,7 +74,7 @@ test('dashboard queue is paged with stable ties and immediate routing reasons', 
 
 test('line feedback requeues only the artifact waiting for approval and fences stale approval', async () => {
   const s = await startHub({}, { autostart: false });
-  const task = s.add([{ title: 'Review this change', prompt: 'Review this change' }])[0]!;
+  const task = s.add([{ title: 'Review this change', prompt: 'Review this change', agent: 'mock' }])[0]!;
   const base = sh(s.repo, 'git', ['rev-parse', 'HEAD']);
   writeFileSync(join(s.repo, 'new.txt'), 'line one\nline two\n');
   sh(s.repo, 'git', ['add', 'new.txt']);
@@ -94,6 +94,10 @@ test('line feedback requeues only the artifact waiting for approval and fences s
   assert.equal(revised.retry_note, `dashboard says: On new.txt:2 at ${head}: Change the second line.`);
   assert.throws(() => s.coord.control(task.id, 'approve', 'dashboard', undefined, { expectedCommit: head }), /change moved/);
   assert.equal(s.coord.getTask(task.id)!.approved, false);
+  const claim = { machineId: 'm-worker', agents: ['mock'], repos: { [s.project.id]: s.repo } };
+  assert.equal(await client['worker.claim'](claim), null);
+  assert.throws(() => s.coord.claimForSession('session:fixture', s.project.id, task.id), /managed worker/);
+  assert.equal((await client['worker.claim']({ ...claim, reviewFeedback: true }))?.task.feedback_sha, head);
 });
 
 test('a replacement commit requires fresh approval after verification requeues approved work', async () => {
@@ -109,6 +113,28 @@ test('a replacement commit requires fresh approval after verification requeues a
   assert.equal(ready.approved, false);
   assert.equal(ready.approved_sha, null);
   assert.match(ready.attention!, /Waiting for your approval/);
+});
+
+test('first line feedback holds a worker whose branch has moved past the reviewed commit', async () => {
+  const s = await startHub({}, { autostart: false });
+  const [task] = s.add([{ title: 'Review checkout', prompt: '@mock write unexpected.txt unsafe', agent: 'mock' }]);
+  const branch = `yardmaster/${task!.id}`;
+  const base = sh(s.repo, 'git', ['rev-parse', 'HEAD']);
+  writeFileSync(join(s.repo, 'example.txt'), 'Reviewed line\n');
+  sh(s.repo, 'git', ['add', 'example.txt']);
+  sh(s.repo, 'git', ['commit', '-qm', 'Reviewed work']);
+  const reviewed = sh(s.repo, 'git', ['rev-parse', 'HEAD']);
+  writeFileSync(join(s.repo, 'example.txt'), 'Later line\nReviewed line\n');
+  sh(s.repo, 'git', ['commit', '-qam', 'Unreviewed work']);
+  const moved = sh(s.repo, 'git', ['rev-parse', 'HEAD']);
+  sh(s.repo, 'git', ['branch', branch, moved]);
+  s.coord.updateTask(task!.id, { status: 'ready', branch, base_sha: base, head_sha: reviewed, attention: 'Waiting for approval' });
+  await s.hub.client['task.requestChanges']({ id: task!.id, commit: reviewed, path: 'example.txt', line: 1, note: 'Revise the reviewed line.' });
+  await s.hub.start();
+  const held = await until(() => s.coord.getTask(task!.id)!, t => t.status === 'needs_human', 10_000, 'reviewed checkout hold');
+  assert.match(held.attention!, /local branch is not at the reviewed version/);
+  assert.equal(held.feedback_started, false);
+  assert.equal(sh(s.repo, 'git', ['rev-parse', branch]), moved);
 });
 
 test('each item waiting on the owner says what kind of decision it is, and a question carries its text', async () => {

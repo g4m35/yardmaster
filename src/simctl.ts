@@ -5,13 +5,17 @@ import { StringDecoder } from 'node:string_decoder';
 import * as z from 'zod/v4';
 import { cleanEnv, groupAlive, runOwnedProcess, terminateRecordedProcess, type OwnedRunOptions } from './proc.ts';
 import { SimulatorResourceSchema, type ResourceCleanup, type SimulatorResource } from './leases.ts';
+import { redactText } from './device-evidence.ts';
 
 /**
  * Apple simulators through Xcode's own `xcrun simctl`. Only simulators Yardmaster created under a lease are ever
  * booted, installed into, shut down or deleted: every mutation goes through an OwnedSimulator, and cleanup checks
  * the recorded unique name before touching a UDID. Existing simulators (another session's included) are read only.
  */
-export interface ToolContext { xcrun: string; cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal; onSpawn?: OwnedRunOptions['onSpawn'] }
+export interface ToolContext {
+  xcrun: string; cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal; onSpawn?: OwnedRunOptions['onSpawn'];
+  outputSecrets?: () => string[];
+}
 export interface ExecResult {
   ok: boolean; clean: boolean; reaped: boolean; code: number | null; end: string; stdout: string; stderr: string; durationMs: number;
   /** Why process cleanup is not confirmed; empty when it is. */
@@ -36,12 +40,17 @@ export function resolveTool(name: string, cwd: string, env: NodeJS.ProcessEnv): 
 export async function exec(ctx: Omit<ToolContext, 'xcrun'>, command: string, args: string[], opts: { timeoutMs: number; cancel?: boolean; reinspectDelayMs?: number }): Promise<ExecResult> {
   const started = Date.now();
   const out = new StringDecoder('utf8'), err = new StringDecoder('utf8');
+  const secrets = ctx.outputSecrets?.() ?? [];
+  // Keep enough private overlap to recognize a whole credential crossing the retained tail boundary.
+  const overlap = Math.max(0, ...secrets.map(secret => secret.length));
+  const stdoutLimit = 256 * 1024, stderrLimit = 64 * 1024;
   let stdout = '', stderr = '';
   const r = await runOwnedProcess(command, args, { cwd: ctx.cwd, env: ctx.env, timeoutMs: opts.timeoutMs,
     signal: opts.cancel === false ? undefined : ctx.signal, onSpawn: ctx.onSpawn,
-    onStdout: chunk => { stdout = (stdout + out.write(chunk)).slice(-256 * 1024); },
-    onStderr: chunk => { stderr = (stderr + err.write(chunk)).slice(-64 * 1024); } });
-  stdout += out.end(); stderr += err.end();
+    onStdout: chunk => { stdout = (stdout + out.write(chunk)).slice(-(stdoutLimit + overlap)); },
+    onStderr: chunk => { stderr = (stderr + err.write(chunk)).slice(-(stderrLimit + overlap)); } });
+  stdout = redactText(stdout + out.end(), secrets, stdoutLimit);
+  stderr = redactText(stderr + err.end(), secrets, stderrLimit);
   let reaped = r.reaped, reap = r.reap;
   // "Unverified" means the ownership inspection itself did not finish (its ps calls can miss their deadline on a
   // machine busy booting a simulator); it is not evidence that anything survived. Re-inspect with the same

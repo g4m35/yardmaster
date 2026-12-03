@@ -380,16 +380,18 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   let baseSha = task.base_sha;
   const conflicts: string[] = [];
   let freshWorktree = false;
+  const feedback = task.feedback_sha;
+  const firstFeedback = !!feedback && !task.feedback_started;
+  const atReviewedCommit = (cwd: string, ref: string) => firstFeedback ? revParse(cwd, ref).then(sha => sha === feedback) : isAncestor(cwd, feedback!, ref);
   try {
-    const feedback = task.feedback_sha;
     if (feedback && await revParse(ctx.repoPath, feedback) !== feedback) {
       return finishNeedsHuman(ctx, `The reviewed commit ${feedback.slice(0, 12)} is missing on this worker. Bring the branch here or retry on the worker that prepared it.`, runId);
     }
     if (!existsSync(wt)) {
       freshWorktree = true;
       const hadBranch = await branchExists(ctx.repoPath, branch);
-      if (feedback && hadBranch && !(await isAncestor(ctx.repoPath, feedback, branch))) {
-        return finishNeedsHuman(ctx, `The local branch does not contain the reviewed commit ${feedback.slice(0, 12)}. Open the worker with that version and retry.`, runId);
+      if (feedback && hadBranch && !(await atReviewedCommit(ctx.repoPath, branch))) {
+        return finishNeedsHuman(ctx, `The local branch is not at the reviewed version ${feedback.slice(0, 12)}. Preserve the local work and retry from the reviewed version.`, runId);
       }
       await addWorktree(ctx.repoPath, wt, branch, feedback ?? ctx.startPoint);
       if (hadBranch && !feedback) {
@@ -398,9 +400,9 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
         if (merge.code !== 0) conflicts.push(...(await conflictedFiles(wt)));
       }
       baseSha = feedback ? baseSha : ctx.startPoint;
-    } else if (feedback && !(await isAncestor(wt, feedback, 'HEAD'))) {
-      return finishNeedsHuman(ctx, `The worktree does not contain the reviewed commit ${feedback.slice(0, 12)}. Open the worker with that version and retry.`, runId);
-    } else if (task.pending_rebase) {
+    } else if (feedback && !(await atReviewedCommit(wt, 'HEAD'))) {
+      return finishNeedsHuman(ctx, `The worktree is not at the reviewed version ${feedback.slice(0, 12)}. Preserve the local work and retry from the reviewed version.`, runId);
+    } else if (task.pending_rebase && !firstFeedback) {
       const merge = await git(wt, ['merge', '--no-edit', ctx.startPoint], { allowFail: true });
       if (merge.code !== 0) conflicts.push(...(await conflictedFiles(wt)));
       baseSha = ctx.startPoint;
@@ -532,6 +534,9 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
       await api['run.update']({ runId, patch: { status: 'stopped', ended_at: Date.now(), stop_reason: 'before_launch' } });
       return stopped;
     }
+  }
+  if (firstFeedback && (!(await atReviewedCommit(wt, 'HEAD')) || !(await isClean(wt)))) {
+    return finishNeedsHuman(ctx, 'Review feedback needs a clean checkout of the reviewed commit. Preserve the local changes and retry.', runId);
   }
   let sessionId: string | null = resumeId ?? pinned;
   let toolCalls = 0;

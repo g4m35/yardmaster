@@ -236,13 +236,19 @@ function secretSpans(buf: Buffer, needles: Buffer[]): [number, number][] {
 }
 
 /** In-memory form of scrubFile: union of all matches, so overlapping secrets never leave a fragment. */
-export function redactText(text: string, secrets: string[]): string {
+export function redactText(text: string, secrets: string[], tailLimit = text.length): string {
   const needles = needlesOf(secrets);
-  if (!needles.length) return text;
+  const start = Math.max(0, text.length - tailLimit);
+  if (!needles.length) return text.slice(start);
   const buf = Buffer.from(text);
   const parts: Buffer[] = [];
-  let at = 0;
-  for (const [start, end] of secretSpans(buf, needles)) { parts.push(buf.subarray(at, start), REDACTED); at = end; }
+  let at = Buffer.byteLength(text.slice(0, start));
+  for (const [from, end] of secretSpans(buf, needles)) {
+    if (end <= at) continue;
+    if (from > at) parts.push(buf.subarray(at, from));
+    parts.push(REDACTED);
+    at = end;
+  }
   parts.push(buf.subarray(at));
   return Buffer.concat(parts).toString('utf8');
 }

@@ -182,7 +182,7 @@ export class HubStore {
 
   pushEvents(events: YardEvent[]) {
     const byId = new Map([...this.state.feed, ...this.mine(events)].map((event) => [event.id, event]));
-    this.set({ feed: [...byId.values()].sort((a, b) => b.id - a.id).slice(0, FEED_MAX), feedAt: Date.now(), feedError: null });
+    this.set({ feed: [...byId.values()].sort((a, b) => b.id - a.id).slice(0, FEED_MAX), feedAt: Date.now() });
   }
 
   /**
@@ -203,8 +203,13 @@ export class HubStore {
       if (!this.authed || request !== this.feedSequence || scope !== this.scope) return;
       this.feedCursor = Math.max(this.feedCursor, events.at(-1)?.id ?? 0);
       this.pushEvents(events);
+      if (this.state.feedError) this.set({ feedError: null });
+      this.updatePolling();
     } catch (error) {
-      if (this.authed && request === this.feedSequence) this.set({ feedError: (error as Error).message });
+      if (this.authed && request === this.feedSequence) {
+        this.set({ feedError: (error as Error).message });
+        this.updatePolling();
+      }
     } finally {
       if (request === this.feedSequence) {
         this.feedReading = false;
@@ -296,9 +301,9 @@ export class HubStore {
   }
   private stopWatchdog() { if (this.watchdog !== null) { clearInterval(this.watchdog); this.watchdog = null; } }
 
-  /** Ten-second snapshots while the stream is quiet or the last board read failed, never while the page is hidden. */
+  /** Ten-second snapshots while the stream is quiet or a read failed, never while the page is hidden. */
   updatePolling = () => {
-    const enabled = this.authed && (!this.state.streamAlive || !!this.state.boardError) && !document.hidden;
+    const enabled = this.authed && (!this.state.streamAlive || !!this.state.boardError || !!this.state.feedError) && !document.hidden;
     if (enabled && this.pollTimer === null) this.pollTimer = setInterval(() => {
       void this.refresh();
       void this.loadFeed(true);

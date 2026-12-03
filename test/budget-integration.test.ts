@@ -183,11 +183,15 @@ test('released schema5 upgrades preserve usage, live reservations and rows acros
     const columns = s.coord.db.prepare(`PRAGMA table_info(${table})`).all().map(c => String(c.name));
     for (const row of rows) s.coord.db.prepare(`INSERT INTO ${table} (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`).run(...columns.map(c => row[c] as string | number | null));
   }
+  s.coord.db.prepare("UPDATE tasks SET status = 'verifying', approved = 1, head_sha = ? WHERE id = ?").run('b'.repeat(40), task.id);
   s.coord.db.close();
   const db = openDb(s.file);
   try {
     assert.equal(SCHEMA_VERSION, 15); const coord = new Coordinator(db);
     assert.equal(coord.getTask(task.id)!.native_handoff, null);
+    assert.equal(coord.getTask(task.id)!.approved, false);
+    assert.equal(coord.getTask(task.id)!.approved_sha, null);
+    assert.equal(coord.getTask(task.id)!.needs_approval, true);
     assert.equal(coord.getRun(run.id)!.log_path, '/fixture/log'); assert.equal(coord.getTask(task.id)!.cost_usd, .7);
     assert.equal(coord.spentToday(), .7); assert.equal(listHeld(db)[0]!.amountUsd, 3);
     assert.equal(readAllowance(db, { taskId: task.id, taskCapUsd: 3, dailyCapUsd: 5 }).taskRemainingUsd, 0);
