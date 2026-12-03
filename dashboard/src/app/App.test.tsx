@@ -19,6 +19,11 @@ const shown = (text: string) => screen.queryAllByText(text).filter((n) => !n.clo
 const primaries = () => [...document.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.className.split(/\s+/).some((c) => /(^|_)primary(_|$)/.test(c))).map((b) => b.textContent);
 const press = (key: string, init: KeyboardEventInit = {}) => fireEvent.keyDown(document.activeElement ?? document.body, { key, ...init });
 
+const openRetryNote = async () => {
+  await userEvent.click(await screen.findByRole('button', { name: 'Add a note' }));
+  return screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Note for the next attempt' });
+};
+
 const question = { id: 't-ask', title: 'Add a schema field', status: 'needs_human' as const, kind: 'question' as const, question: 'Should I also update the schema?', why: 'The agent stopped to ask a question: "Should I also update the schema?". Answer it by adding details to the task and retrying.' };
 const approval = { id: 't-ready', title: 'Approval fixture', status: 'ready' as const, kind: 'approval' as const, why: 'Checks and review passed. Waiting for your approval to merge.' };
 const stuck = { id: 't-stuck', title: 'Watch the build', status: 'needs_human' as const, kind: 'stuck' as const, why: 'The agent has been silent for 10 minutes.' };
@@ -122,17 +127,34 @@ describe('one list of what needs the owner', () => {
     expect(primaries()).toEqual(['Approve and merge']);
   });
 
-  test('a stopped task and a failed task offer one optional note box, Try again and Cancel task', async () => {
+  test('a stopped task and a failed task start folded and offer one primary action in the list', async () => {
     const hub = withBoard(board({ attention: [failure, stuck] }));
     page();
     for (const title of ['Connect to the database', 'Watch the build']) {
       const row = (await screen.findByRole('button', { name: title })).closest('li')!;
-      expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual([title, 'Try again', 'Cancel task']);
-      expect(within(row).getAllByRole('textbox')).toEqual([within(row).getByRole('textbox', { name: 'Note for the next attempt' })]);
+      expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual([title, 'Try again', 'Add a note', 'Cancel task']);
+      expect(row.querySelector('textarea')).toBeNull();
+      expect(within(row).getByRole('button', { name: 'Add a note', expanded: false })).toBeTruthy();
     }
-    // One primary action for the whole list: the first item's. An empty box does not hold Try again back.
+    // Only the first item's Try again is primary.
     expect(primaries()).toEqual(['Try again']);
     expect(hub.controls()).toEqual([]);
+  });
+
+  test('Add a note opens and focuses the box and Remove note clears it', async () => {
+    const hub = withBoard(board({ attention: [failure] }));
+    page();
+    const box = await openRetryNote();
+    expect(document.activeElement).toBe(box);
+    expect(box.getAttribute('aria-describedby')).toBeTruthy();
+    expect(screen.getAllByText('Optional. The next attempt starts with it.').length).toBeGreaterThan(0);
+    await userEvent.type(box, 'Start the database first');
+    await userEvent.click(screen.getByRole('button', { name: 'Remove note', expanded: true }));
+    expect(box.isConnected).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add a note', expanded: false }));
+    expect((await openRetryNote()).value).toBe('');
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(hub.controls()).toEqual([['t-fail', 'retry']]);
   });
 
   test('Try again is one call to the hub, and the button says it worked in place', async () => {
@@ -147,7 +169,7 @@ describe('one list of what needs the owner', () => {
   test('Try again with a note is still one call, carrying the note, and empties the box it sent', async () => {
     const hub = withBoard(board({ attention: [failure] }));
     page();
-    const box = await screen.findByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement;
+    const box = await openRetryNote();
     await userEvent.type(box, '  Start the database container first ');
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('button', { name: 'Queued again' })).toBeTruthy();
@@ -162,7 +184,7 @@ describe('one list of what needs the owner', () => {
     const hub = fakeHub((m) => m === 'board.status' ? board({ attention: [failure] }) : m === 'registry.list' ? registry([]) : m === 'events.since' ? []
       : m === 'task.control' ? new Promise((resolve) => { answer = () => resolve({}); }) : null);
     page();
-    const box = await screen.findByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement;
+    const box = await openRetryNote();
     await userEvent.type(box, 'Use port 5433');
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await userEvent.type(box, ' and seed it');
@@ -205,7 +227,7 @@ describe('one list of what needs the owner', () => {
   test('Try again is off while the hub is offline, and the typed note is kept', async () => {
     const hub = withBoard(board({ attention: [failure] }));
     page();
-    const box = await screen.findByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement;
+    const box = await openRetryNote();
     await userEvent.type(box, 'Check the credentials');
     await act(async () => { hub.streams[0]!.push(': keepalive\n\n'); await settle(); });
     hub.respond(() => new Error('down'));
@@ -225,7 +247,7 @@ describe('one list of what needs the owner', () => {
       : m === 'task.control' ? (down ? new Error('down') : {}) : null);
     page();
     const button = await screen.findByRole('button', { name: 'Try again' });
-    const box = screen.getByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement;
+    const box = await openRetryNote();
     await userEvent.type(box, 'Retry on the staging database');
     await userEvent.click(button);
     const error = await screen.findByRole('alert');
@@ -244,9 +266,10 @@ describe('one list of what needs the owner', () => {
     withBoard(board({ attention: [{ ...question, status: 'failed' as const }] }));
     page();
     const row = (await screen.findByRole('button', { name: 'Add a schema field' })).closest('li')!;
-    expect(within(row).getByRole('textbox', { name: 'Note for the next attempt' })).toBeTruthy();
+    expect(row.querySelector('textarea')).toBeNull();
+    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Add a schema field', 'Try again', 'Add a note', 'Cancel task']);
+    expect(await openRetryNote()).toBeTruthy();
     expect(within(row).queryByRole('textbox', { name: 'Your answer' })).toBeNull();
-    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Add a schema field', 'Try again', 'Cancel task']);
   });
 
   test('a native handoff that stopped offers Try again with no note box', async () => {

@@ -51,10 +51,11 @@ function parseArgs(argv: string[]): Args {
       break;
     }
     if (a.startsWith('--')) {
-      const [k, v] = a.slice(2).split('=', 2) as [string, string | undefined];
+      const equals = a.indexOf('=');
+      const k = equals === -1 ? a.slice(2) : a.slice(2, equals);
       const next = argv[i + 1];
-      if (v !== undefined) out.flags[k] = v;
-      else if (next !== undefined && !next.startsWith('-') && !BOOLEAN_FLAGS.has(k)) {
+      if (equals !== -1) out.flags[k] = a.slice(equals + 1);
+      else if (!BOOLEAN_FLAGS.has(k) && next !== undefined && next !== '--' && !isBooleanOption(next)) {
         out.flags[k] = next;
         i++;
       } else out.flags[k] = true;
@@ -72,6 +73,12 @@ function parseArgs(argv: string[]): Args {
 
 const SHORT: Record<string, string> = { f: 'follow', n: 'lines', y: 'yes', j: 'json', h: 'help' };
 const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'experimental', 'no-skill', 'now', 'version', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network']);
+
+// Keep explicit switches available after a missing value. Use --flag=value when the value is itself a switch.
+function isBooleanOption(arg: string): boolean {
+  if (arg.startsWith('--')) return BOOLEAN_FLAGS.has(arg.slice(2).split('=', 1)[0]!);
+  return arg.length === 2 && arg.startsWith('-') && BOOLEAN_FLAGS.has(SHORT[arg[1]!] ?? arg[1]!);
+}
 
 const flag = (a: Args, k: string) => (typeof a.flags[k] === 'string' ? (a.flags[k] as string) : undefined);
 const list = (a: Args, k: string) => flag(a, k)?.split(',').map((s) => s.trim()).filter(Boolean);

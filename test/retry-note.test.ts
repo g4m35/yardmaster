@@ -2,14 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { getAdapter } from '../src/adapters/index.ts';
 import { buildMethods, localClient, type Client } from '../src/api.ts';
+import { loadConfig } from '../src/config.ts';
 import { Coordinator } from '../src/coordinator.ts';
 import { openDb, type Db } from '../src/db.ts';
 import { listLessons } from '../src/lessons.ts';
+import { runAttempt, Semaphore } from '../src/runner.ts';
 import type { Task } from '../src/types.ts';
-import { sandbox } from './helpers.ts';
+import { sandbox, sh } from './helpers.ts';
 
 const NOTE = 'Use the existing date helper instead of adding a library.';
+const cli = (box: ReturnType<typeof sandbox>, args: string[], cwd = box.repo) =>
+  spawnSync(process.execPath, [join(import.meta.dirname, '../src/cli.ts'), ...args], {
+    cwd, encoding: 'utf8', timeout: 30_000,
+    env: { ...process.env, YARDMASTER_HOME: box.home, YARDMASTER_HUB: '', YARDMASTER_TOKEN: '', NO_COLOR: '1' },
+  });
 const handoff = (repo: string) => JSON.stringify({
   sessionId: 'session:test', sessionGeneration: 1, machineId: 'm-hub', agent: 'native', cwd: repo, branch: 'editor-change', sha: 'a'.repeat(40),
 });
@@ -135,7 +143,7 @@ test('guidance for a stopped task takes the same path as a retry with a note', a
   } finally { f.db.close(); }
 });
 
-test('the note is checked at the RPC boundary like other free text', async () => {
+test('only valid notes pass the RPC boundary and all 4000 characters reach the next attempt', async (test) => {
   const f = await fixture();
   try {
     const t = f.stopped();
@@ -143,8 +151,27 @@ test('the note is checked at the RPC boundary like other free text', async () =>
     await assert.rejects(f.client['task.control']({ id: t.id, action: 'retry', by: 'you', note: ' \n ' }), /Write the note, or leave it out to try the task again without one/);
     await assert.rejects(f.client['task.control']({ id: t.id, action: 'retry', by: 'you', note: 'x'.repeat(4001) }), /Invalid input for task\.control/);
     assert.deepEqual(snapshot(f.coord, t, f.project.id), before);
-    const next = await f.client['task.control']({ id: t.id, action: 'retry', by: 'you', note: 'y'.repeat(4000) });
+    const lastSentence = 'Keep the original format when exporting invoices.';
+    const note = 'y'.repeat(3999 - lastSentence.length) + '\n' + lastSentence;
+    const next = await f.client['task.control']({ id: t.id, action: 'retry', by: 'you', note });
     assert.equal(next.status, 'queued');
+    const stored = f.coord.getTask(t.id)!.retry_note;
+    const adapter = getAdapter('mock')!;
+    const build = adapter.build;
+    let prompt = '';
+    test.mock.method(adapter, 'build', (input: Parameters<typeof build>[0]) => {
+      prompt = input.prompt;
+      return build(input);
+    });
+    const claim = f.coord.claimNext({ machineId: 'm-hub', agents: ['mock'], repos: { [f.project.id]: f.box.repo }, runningByAgent: {} });
+    assert.ok(claim);
+    await runAttempt({
+      api: f.client, task: claim.task, project: f.project, machineId: 'm-hub', agent: 'mock', model: null,
+      repoPath: f.box.repo, config: loadConfig(f.box.repo), startPoint: sh(f.box.repo, 'git', ['rev-parse', 'HEAD']),
+      verifySlots: new Semaphore(1),
+    });
+    assert.deepEqual({ storedInFull: stored === `you says: ${note}`, promptHasLastSentence: prompt.includes(lastSentence) },
+      { storedInFull: true, promptHasLastSentence: true });
   } finally { f.db.close(); }
 });
 
@@ -152,20 +179,45 @@ test('ym retry --note sends the note with the retry', async () => {
   const f = await fixture();
   const t = f.stopped();
   f.db.close();
-  const cli = (args: string[]) => spawnSync(process.execPath, [join(import.meta.dirname, '../src/cli.ts'), ...args], {
-    cwd: f.box.repo, encoding: 'utf8', timeout: 30_000,
-    env: { ...process.env, YARDMASTER_HOME: f.box.home, YARDMASTER_HUB: '', YARDMASTER_TOKEN: '', NO_COLOR: '1' },
-  });
-  const empty = cli(['retry', t.id, '--note']);
+  const empty = cli(f.box, ['retry', t.id, '--note']);
   assert.notEqual(empty.status, 0);
   assert.match(empty.stderr, /Pass the note after --note/);
-  const done = cli(['retry', t.id, '--note', NOTE]);
+  const done = cli(f.box, ['retry', t.id, '--note', NOTE]);
   assert.equal(done.status, 0, done.stderr);
   assert.match(done.stdout, /is now Waiting, with your note for its next attempt/);
   const db = openDb(join(f.box.home, 'yardmaster.db'));
   try {
     assert.equal(new Coordinator(db).getTask(t.id)!.retry_note, `you says: ${NOTE}`);
   } finally { db.close(); }
-  const help = cli(['help']);
+  const help = cli(f.box, ['retry', t.id, '--note', '--help']);
+  assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /ym retry <id> \[--note "\.\.\."\]/);
+});
+
+for (const [mode, note] of [
+  ['inline equals', 'Use FOO=bar for the test'],
+  ['several inline equals', 'Use FOO=BAR=BAZ and EMPTY='],
+  ['a leading dash', '-avoid the new API'],
+] as const) {
+  test(`ym retry preserves a note with ${mode}`, async () => {
+    const f = await fixture();
+    const t = f.stopped();
+    f.db.close();
+    const args = mode === 'a leading dash' ? ['--note', note] : [`--note=${note}`];
+    const done = cli(f.box, ['retry', t.id, ...args]);
+    assert.equal(done.status, 0, done.stderr);
+    const db = openDb(join(f.box.home, 'yardmaster.db'));
+    try {
+      assert.equal(new Coordinator(db).getTask(t.id)!.retry_note, `you says: ${note}`);
+    } finally { db.close(); }
+  });
+}
+
+test('an existing inline --repo value and boolean --json flag still work together', async () => {
+  const f = await fixture();
+  const t = f.stopped();
+  f.db.close();
+  const result = cli(f.box, ['--json', 'status', `--repo=${f.box.repo}`], f.box.home);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(JSON.parse(result.stdout).attention.some((item: Task) => item.id === t.id));
 });

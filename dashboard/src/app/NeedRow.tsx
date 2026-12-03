@@ -1,3 +1,4 @@
+import { useId, useState } from 'react';
 import { Badge, type BadgeTone } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
 import { ConfirmMorph } from '@/components/arc/confirm-morph/confirm-morph';
@@ -39,7 +40,7 @@ export function NeedRow({ item, primary, disabled }: { item: NeedItem; primary: 
           ? <Approve item={item} primary={primary} disabled={disabled} onRead={() => open('change')} />
           : !hasNeedAction(item)
             ? <Why text={item.question ?? ''} />
-            : <Retry item={item} primary={primary} disabled={disabled} onReview={() => open('change')} />}
+            : <Retry item={item} primary={primary} disabled={disabled} foldNote />}
       {nativeQuestion && <Why text={NATIVE_GUIDANCE} />}
     </li>
   );
@@ -108,12 +109,22 @@ export function Approve({ item, primary, disabled, onRead }: { item: NeedItem; p
  * note (the hub applies both or neither). The box shares its draft with the task's guidance box, so words typed after
  * the task is queued again are still there in its detail. A native handoff takes no note: the hub refuses it.
  */
-export function Retry({ item, primary, disabled, onReview }: { item: NeedItem; primary: boolean; disabled: boolean; onReview: () => void }) {
+export function Retry({ item, primary, disabled, foldNote = false, onReview }: {
+  item: NeedItem; primary: boolean; disabled: boolean; foldNote?: boolean; onReview?: () => void;
+}) {
   const store = useStore();
   const key = 'guide:' + item.id;
   const [text, setText] = useDraft(key);
   const [state, run] = useAction();
+  const [noteOpen, setNoteOpen] = useState(false);
+  const noteId = useId();
   const notes = !item.native;
+  const showNote = notes && (!foldNote || noteOpen || Boolean(text));
+  const review = item.kind === 'scope' ? onReview : undefined;
+  const toggleNote = () => {
+    if (showNote) setText('');
+    setNoteOpen(!showNote);
+  };
   const retry = () => {
     const sent = takeDraft(key);
     const note = notes ? sent.text.trim() : '';
@@ -125,16 +136,21 @@ export function Retry({ item, primary, disabled, onReview }: { item: NeedItem; p
   return (
     <>
       <Why text={item.native && item.kind === 'question' ? item.question ?? '' : item.why} />
-      {notes && (
-        <Textarea label="Note for the next attempt" data-note={item.id} value={text} rows={2} maxLength={4000}
+      {showNote && (
+        <Textarea id={noteId} label="Note for the next attempt" data-note={item.id} value={text} rows={2} maxLength={4000} autoFocus={noteOpen}
           description="Optional. The next attempt starts with it." onChange={(e) => setText(e.target.value)} />
       )}
       {state.status === 'error' && <Failed error={`It was not queued again. ${state.error}`} />}
       <div className={styles.actions}>
-        {item.kind === 'scope' && <Button variant={primary ? 'primary' : 'secondary'} onClick={onReview}>Review allowed files</Button>}
-        <Button variant={primary && item.kind !== 'scope' ? 'primary' : 'secondary'} disabled={disabled || state.status === 'done'} loading={state.status === 'pending'} onClick={retry}>
+        {review && <Button variant={primary ? 'primary' : 'secondary'} onClick={review}>Review allowed files</Button>}
+        <Button variant={primary && !review ? 'primary' : 'secondary'} disabled={disabled || state.status === 'done'} loading={state.status === 'pending'} onClick={retry}>
           {state.status === 'done' ? 'Queued again' : 'Try again'}
         </Button>
+        {foldNote && notes && (
+          <Button type="button" variant="ghost" aria-expanded={showNote} aria-controls={showNote ? noteId : undefined} onClick={toggleNote}>
+            {showNote ? 'Remove note' : 'Add a note'}
+          </Button>
+        )}
         <CancelTask id={item.id} disabled={disabled} />
       </div>
     </>

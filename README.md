@@ -68,7 +68,7 @@ When work is done, it waits on the `yardmaster/integration` branch. Bring it int
 | `ym status` | What's running, what's waiting and why, what needs you (`--watch`, `--all`) |
 | `ym show <id>` / `ym logs <id> -f` | One task's details and live activity |
 | `ym stop`, `cancel`, `approve` `<id>` | Control a task |
-| `ym retry <id> [--note "start the database first"]` | Queue stopped or failed work again; the note goes to its next attempt in the same call |
+| `ym retry <id> [--note "start the database first"]` | Queue stopped or failed work again. To send an optional note in the same call, use the shown form or `--note="Use FOO=bar"`. |
 | `ym land` | Fast-forward your branch to the finished work |
 | `ym tell <id> "use the existing date helper"` | Redirect a running agent; it restarts with your guidance and keeps its work |
 | `ym pause [--now]` / `ym resume` | Stop new work from starting (`--now` parks coding agents and saves their work; checks/reviews already running finish) |

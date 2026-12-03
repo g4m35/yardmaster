@@ -250,7 +250,8 @@ describe('a task in view', () => {
     const hub = fakeHub((m) => m === 'board.status' ? board({ attention: [failing] }) : m === 'registry.list' ? registry([]) : m === 'events.since' ? [] : m === 'task.get' ? detail('t-one', { status: 'failed', last_error: 'tests failed' }) : m === 'task.logs' ? '' : m === 'task.diff' ? null : {});
     const r = renderApp();
     cleanupApp = r.unmount;
-    const rowBox = await screen.findByRole('textbox', { name: 'Note for the next attempt' });
+    await userEvent.click(await screen.findByRole('button', { name: 'Add a note' }));
+    const rowBox = screen.getByRole('textbox', { name: 'Note for the next attempt' });
     await userEvent.type(rowBox, 'Pin the date');
     act(() => { location.hash = '#/work/task/t-one'; window.dispatchEvent(new HashChangeEvent('hashchange')); });
     const panel = await screen.findByRole('dialog');
@@ -259,6 +260,25 @@ describe('a task in view', () => {
     await userEvent.type(box, ' to UTC');
     await userEvent.click(within(panel).getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(hub.controls()).toEqual([['t-one', 'retry', 'Pin the date to UTC']]));
+  });
+
+  test('a retry note typed in task detail opens the row box and can be removed from the shared draft', async () => {
+    const failing = { id: 't-one', title: 'Exact t-one', status: 'failed' as const, kind: 'failure' as const, why: 'tests failed' };
+    fakeHub((m) => m === 'board.status' ? board({ attention: [failing] }) : m === 'registry.list' ? registry([]) : m === 'events.since' ? [] : m === 'task.get' ? detail('t-one', { status: 'failed', last_error: 'tests failed' }) : m === 'task.logs' ? '' : m === 'task.diff' ? null : {});
+    const r = renderApp();
+    cleanupApp = r.unmount;
+    const row = (await screen.findByRole('button', { name: failing.title })).closest('li')!;
+    expect(row.querySelector('textarea')).toBeNull();
+    await userEvent.click(within(row).getByRole('button', { name: failing.title }));
+    const panel = await screen.findByRole('dialog');
+    await userEvent.type(within(panel).getByRole('textbox', { name: 'Note for the next attempt' }), 'Pin the date to UTC');
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(within(row).getByRole<HTMLTextAreaElement>('textbox', { name: 'Note for the next attempt' }).value).toBe('Pin the date to UTC');
+    await userEvent.click(within(row).getByRole('button', { name: 'Remove note' }));
+    expect(row.querySelector('textarea')).toBeNull();
+    await userEvent.click(within(row).getByRole('button', { name: failing.title }));
+    expect(within(await screen.findByRole('dialog')).getByRole<HTMLTextAreaElement>('textbox', { name: 'Note for the next attempt' }).value).toBe('');
   });
 
   test.each(['needs_human', 'queued', 'running', 'verifying'] as const)('a native task in %s points to the native client instead of offering guidance', async (status) => {

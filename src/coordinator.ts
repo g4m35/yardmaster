@@ -556,8 +556,9 @@ export class Coordinator {
    */
   private applyGuidance(t: Task, by: string, text: string): void {
     if (t.native_handoff) throw new Error(NATIVE_GUIDANCE_REFUSED);
+    // Reusable lessons have their own 600 character limit. The next attempt needs the full guidance.
     if (this.configFor(t.project_id).learning.lessons) addLesson(this, t.project_id, text, 'you', widenScope(t.scope), t.id);
-    this.updateTask(t.id, { retry_note: clip(`${by} says: ${text}`, 2000) });
+    this.updateTask(t.id, { retry_note: `${by} says: ${text}` });
   }
 
   /**
