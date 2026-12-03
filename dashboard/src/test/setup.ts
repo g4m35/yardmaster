@@ -2,7 +2,6 @@ import { afterEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
 import { forgetChanges } from '@/app/ChangeView';
 import { clearDrafts } from '@/lib/drafts';
-import { forgetUnsentNotes } from '@/lib/notes';
 import { forgetPanels } from '@/lib/panels';
 
 // jsdom has no layout. These stand in for the browser APIs Arc's components measure with.
@@ -30,4 +29,4 @@ Element.prototype.releasePointerCapture ??= () => {};
 window.HTMLElement.prototype.scrollTo ??= function scrollTo() {};
 window.scrollTo = () => {};
 
-afterEach(() => { cleanup(); clearDrafts(); forgetUnsentNotes(); forgetPanels(); forgetChanges(); media.clear(); localStorage.clear(); sessionStorage.clear(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); clearDrafts(); forgetPanels(); forgetChanges(); media.clear(); localStorage.clear(); vi.useRealTimers(); });

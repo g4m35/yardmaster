@@ -1,3 +1,0 @@
-.notes { display: grid; gap: var(--space-3); }
-.text { display: block; margin-bottom: var(--space-3); overflow-wrap: anywhere; }
-.actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }

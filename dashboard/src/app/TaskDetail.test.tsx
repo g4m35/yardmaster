@@ -201,6 +201,64 @@ describe('a task in view', () => {
     expect(((await screen.findByRole('textbox', { name: 'Redirect the agent' })) as HTMLTextAreaElement).value).toBe('Use the existing date helper');
   });
 
+  test('the guidance box shows only in states where the hub acts on guidance, and says when it applies', async () => {
+    const box = (panel: HTMLElement) => within(panel).queryByRole('textbox', { name: /Guidance|Redirect/ });
+    const cases: [TaskDetail['task']['status'], string | null][] = [
+      ['queued', 'The agent reads this when it starts.'],
+      ['running', 'The agent restarts now with this and keeps its work so far.'],
+      ['verifying', 'The agent restarts now with this and keeps its work so far.'],
+      ['needs_human', 'Sending it puts the task back in the queue, and the next attempt starts with this.'],
+      ['failed', null], ['canceled', null], ['ready', null], ['merging', null], ['done', null],
+    ];
+    for (const [status, help] of cases) {
+      const { panel } = await openTask((m) => m === 'task.get' ? detail('t-one', { status, last_error: status === 'needs_human' || status === 'failed' ? 'The agent exited with an error: tests failed' : null }) : undefined);
+      await within(panel).findByRole('tab', { name: 'Details' });
+      if (help) {
+        expect(box(panel), status).toBeTruthy();
+        expect(within(panel).getByText(help), status).toBeTruthy();
+      } else {
+        expect(box(panel), status).toBeNull();
+      }
+      cleanupApp?.();
+      cleanupApp = null;
+      location.hash = '';
+    }
+  });
+
+  test('a stopped task offers Try again and, as its own call, guidance that queues it', async () => {
+    const { hub, panel } = await openTask((m) => m === 'task.get' ? detail('t-one', { status: 'needs_human', last_error: 'The agent exited with an error: tests failed' }, { label: 'Needs you' }) : undefined);
+    expect(within(panel).getByRole('button', { name: 'Try again' })).toBeTruthy();
+    await userEvent.type(within(panel).getByRole('textbox', { name: 'Guidance for the next attempt' }), 'Run the tests with the fake clock');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Send guidance' }));
+    expect(await within(panel).findByRole('button', { name: 'Guidance sent' })).toBeTruthy();
+    expect(hub.controls()).toEqual([['t-one', 'redirect', 'Run the tests with the fake clock']]);
+  });
+
+  test('a failed task offers Try again and Cancel task, says how to give new instructions, and has no box', async () => {
+    let task = detail('t-one', { status: 'failed', last_error: 'Gave up after 3 attempts.' }, { label: 'Failed' });
+    const { hub, store, panel } = await openTask((m) => m === 'task.get' ? task : undefined);
+    const decision = within(panel).getByRole('region', { name: 'Decision' });
+    expect(within(decision).getAllByRole('button').map((b) => b.textContent)).toEqual(['Try again', 'Cancel task']);
+    expect(within(panel).queryByRole('textbox')).toBeNull();
+    expect(within(decision).getByText('To give it new instructions, try it again, then send guidance here once it is queued.')).toBeTruthy();
+    await userEvent.click(within(decision).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(hub.controls()).toEqual([['t-one', 'retry']]));
+    // Queued again, it takes guidance in the same place.
+    task = detail('t-one', { status: 'queued' }, { label: 'Queued' });
+    await act(() => store.refresh());
+    expect(await within(panel).findByRole('textbox', { name: 'Guidance for this task' })).toBeTruthy();
+    expect(hub.controls()).toEqual([['t-one', 'retry']]);
+  });
+
+  test('guidance that fails says so beside its button and how to fix it', async () => {
+    const { hub, panel } = await openTask((m) => m === 'task.get' ? detail('t-one', { status: 'queued' }) : m === 'task.control' ? new Error('down') : undefined);
+    await userEvent.type(within(panel).getByRole('textbox', { name: 'Guidance for this task' }), 'Keep the old format');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Save guidance' }));
+    expect((await within(panel).findByRole('alert')).textContent).toBe('The guidance was not sent. Cannot reach your hub. Check that it is running with ym doctor.');
+    expect((within(panel).getByRole('textbox', { name: 'Guidance for this task' }) as HTMLTextAreaElement).value).toBe('Keep the old format');
+    expect(hub.controls()).toEqual([['t-one', 'redirect', 'Keep the old format']]);
+  });
+
   test('on a phone the task opens as a sheet, and crossing the width keeps it open', async () => {
     setMedia('(max-width: 639px)', true);
     const { panel } = await openTask((m) => m === 'task.get' ? detail('t-one') : undefined);

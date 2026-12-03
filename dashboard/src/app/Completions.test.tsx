@@ -25,138 +25,12 @@ function later() {
 
 const route = (hash: string) => act(() => { location.hash = hash; window.dispatchEvent(new HashChangeEvent('hashchange')); });
 const question = { id: 't-ask', title: 'Add a schema field', status: 'needs_human' as const, kind: 'question' as const, question: 'Should I also update the schema?', why: 'The agent stopped to ask a question.' };
-const failure = { id: 't-fail', title: 'Connect to the database', status: 'failed' as const, kind: 'failure' as const, why: 'Gave up after 3 attempts. The agent exited with an error: cannot connect to the database' };
-const failedDetail = () => detail('t-fail', { status: 'failed', title: failure.title, last_error: failure.why }, { label: 'Failed' });
 
 /** A hub with `b` as its board; `respond` answers first, anything it leaves undefined gets a plain answer. */
 const hubWith = (b: () => Board, respond: Respond = () => undefined) => fakeHub((m, p) => {
   const answer = respond(m, p);
   if (answer !== undefined) return answer;
   return m === 'board.status' ? b() : m === 'registry.list' ? registry([]) : m === 'events.since' ? [] : m === 'task.logs' ? '' : m === 'task.diff' ? null : m === 'task.control' ? {} : null;
-});
-
-/** The alerts that show a kept note, in the band and in the open task. */
-const noteAlerts = (text: string) => screen.queryAllByText(new RegExp(text)).map((n) => n.closest<HTMLElement>('[role="alert"], [role="status"]')).filter((n): n is HTMLElement => !!n);
-
-const stopped = () => board({ attention: [failure] });
-const queuedAgain = () => board({ active: [{ id: 't-fail', title: failure.title, status: 'queued' }] });
-const retryNote = async (text: string) => {
-  await userEvent.click(await screen.findByRole('button', { name: 'Add a note' }));
-  await userEvent.type(screen.getByRole('textbox', { name: 'Note for the next attempt' }), text);
-  await userEvent.click(screen.getByRole('button', { name: 'Try again with this note' }));
-};
-
-/**
- * A page where trying the stopped task again works and its note `text` does not. The board then shows the task queued,
- * as the hub reports it after a retry.
- */
-async function keepANote(text = 'The database runs on port 5433', respond: Respond = () => undefined) {
-  let current = stopped;
-  let noteFails = true;
-  const hub = hubWith(() => current(), (m, p) => respond(m, p) ?? (m === 'task.control' && p.action === 'redirect' && noteFails ? new Error('down') : undefined));
-  const r = page();
-  await retryNote(text);
-  current = queuedAgain;
-  await act(() => r.store.refresh());
-  noteFails = false;
-  await waitFor(() => expect(noteAlerts(text).length).toBeGreaterThan(0));
-  const setBoard = async (next: () => Board) => { current = next; await act(() => r.store.refresh()); };
-  return { hub, store: r.store, setBoard };
-}
-const kept = () => JSON.parse(sessionStorage.getItem('ym-unsent-notes:*') ?? '[]') as { taskId: string; note: string }[];
-
-describe('a kept note is one note, kept only while it can still apply', () => {
-  test('an old resend that succeeds never marks a newer note for the same task as sent', async () => {
-    const resendA = later();
-    let redirects = 0;
-    let current = stopped;
-    // 1: note A misses after the retry. 2: sending note A again waits. 3: note B misses after the next retry.
-    hubWith(() => current(), (m, p) => m === 'task.control' && p.action === 'redirect' ? (++redirects === 2 ? resendA.promise : new Error('down')) : undefined);
-    const { store } = page();
-    await retryNote('note A');
-    current = queuedAgain;
-    await act(() => store.refresh());
-    const [alertA] = await waitFor(() => { const found = noteAlerts('note A'); expect(found).toHaveLength(1); return found; });
-    await userEvent.click(within(alertA!).getByRole('button', { name: 'Send the note again' }));
-    await waitFor(() => expect(redirects).toBe(2));
-    // While note A is on its way, the task stops again and the owner tries it again with note B, which misses too.
-    current = stopped;
-    await act(() => store.refresh());
-    await retryNote('note B');
-    await waitFor(() => expect(redirects).toBe(3));
-    current = queuedAgain;
-    await act(() => store.refresh());
-    // Note A reaches the hub only now.
-    await act(async () => { resendA.resolve({}); await settle(); });
-    expect(screen.queryByText(/Your note reached/)).toBeNull();
-    const [alertB] = noteAlerts('note B');
-    expect(alertB!.textContent).toMatch(/tried again without your note/);
-    expect(within(alertB!).getByRole('button', { name: 'Send the note again' })).toBeTruthy();
-    expect(kept().map((n) => n.note)).toEqual(['note B']);
-  });
-
-  test('Discard note takes it away here and after a reload, and sends nothing', async () => {
-    const { hub } = await keepANote();
-    expect(kept()).toEqual([expect.objectContaining({ taskId: 't-fail', note: 'The database runs on port 5433' })]);
-    // Text only: never the access key.
-    expect(sessionStorage.getItem('ym-unsent-notes:*')).not.toMatch(/disposable-test-token/);
-    const sent = hub.controls().length;
-    await userEvent.click(within(noteAlerts('port 5433')[0]!).getByRole('button', { name: 'Discard note' }));
-    await waitFor(() => expect(noteAlerts('port 5433')).toEqual([]));
-    expect(kept()).toEqual([]);
-    expect(hub.controls()).toHaveLength(sent);
-  });
-
-  test('a canceled task takes its note with it', async () => {
-    const { setBoard } = await keepANote();
-    await setBoard(() => board());
-    await waitFor(() => expect(noteAlerts('port 5433')).toEqual([]));
-    expect(kept()).toEqual([]);
-  });
-
-  test('a finished task takes its note with it', async () => {
-    const { setBoard } = await keepANote();
-    await setBoard(() => board({ recentDone: [{ id: 't-fail', title: failure.title, summary: 'Merged.', cost: 0.1, finishedAt: Date.now() }] }));
-    await waitFor(() => expect(noteAlerts('port 5433')).toEqual([]));
-  });
-
-  test('a newer note that reaches the task retires the one that missed', async () => {
-    const { hub } = await keepANote('The database runs on port 5433', (m) => m === 'task.get' ? detail('t-fail', { status: 'queued', title: failure.title }, { label: 'Queued' }) : undefined);
-    route('#/work/task/t-fail');
-    const panel = await screen.findByRole('dialog');
-    await userEvent.type(await within(panel).findByRole('textbox', { name: 'Guidance for this task' }), 'Use port 6543 instead');
-    await userEvent.click(within(panel).getByRole('button', { name: 'Save guidance' }));
-    await waitFor(() => expect(hub.controls().at(-1)).toEqual(['t-fail', 'redirect', 'Use port 6543 instead']));
-    await waitFor(() => expect(noteAlerts('port 5433')).toEqual([]));
-    expect(kept()).toEqual([]);
-  });
-
-  test('a note is not sent to a task that can no longer take it, and the page says why', async () => {
-    const { hub, setBoard } = await keepANote();
-    await setBoard(stopped);
-    const [alert] = noteAlerts('port 5433');
-    expect(alert!.textContent).toMatch(/stopped again, so it cannot take a note now/);
-    expect(within(alert!).queryByRole('button', { name: 'Send the note again' })).toBeNull();
-    expect(within(alert!).getByRole('button', { name: 'Discard note' })).toBeTruthy();
-    expect(hub.controls().filter((c) => c[1] === 'redirect')).toHaveLength(1);
-  });
-
-  test('kept notes come back after a reload, except for tasks that are gone', async () => {
-    sessionStorage.setItem('ym-unsent-notes:*', JSON.stringify([
-      { taskId: 't-fail', title: failure.title, note: 'The database runs on port 5433', error: 'Cannot reach your hub.' },
-      { taskId: 't-gone', title: 'Canceled since', note: 'Never mind this one', error: 'Cannot reach your hub.' },
-    ]));
-    const hub = hubWith(queuedAgain);
-    page();
-    // The board says which tasks still exist; a note for one that does not is dropped, here and in storage.
-    await waitFor(() => expect(kept().map((n) => n.taskId)).toEqual(['t-fail']));
-    expect(noteAlerts('Never mind this one')).toEqual([]);
-    const [alert] = noteAlerts('port 5433');
-    await userEvent.click(within(alert!).getByRole('button', { name: 'Send the note again' }));
-    expect(await screen.findByText(/Your note reached/)).toBeTruthy();
-    expect(hub.controls()).toEqual([['t-fail', 'redirect', 'The database runs on port 5433']]);
-    expect(kept()).toEqual([]);
-  });
 });
 
 describe('finishing a send keeps what was typed since', () => {
@@ -178,26 +52,6 @@ describe('finishing a send keeps what was typed since', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Answer and restart' }));
     await waitFor(() => expect(box.value).toBe(''));
     expect(hub.controls()).toEqual([['t-ask', 'redirect', 'first answer'], ['t-ask', 'redirect', 'new unsent answer']]);
-  });
-
-  test('a note sent from the row and edited in the task detail while it was sent keeps the edit on both surfaces', async () => {
-    const retry = later();
-    hubWith(() => board({ attention: [failure] }), (m, p) => m === 'task.get' ? failedDetail() : m === 'task.control' && p.action === 'retry' ? retry.promise : undefined);
-    page();
-    await userEvent.click(await screen.findByRole('button', { name: 'Add a note' }));
-    await userEvent.type(screen.getByRole('textbox', { name: 'Note for the next attempt' }), 'first note');
-    await userEvent.click(screen.getByRole('button', { name: 'Try again with this note' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Connect to the database' }));
-    const panel = await screen.findByRole('dialog');
-    const inPanel = await within(panel).findByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement;
-    expect(inPanel.value).toBe('first note');
-    await userEvent.clear(inPanel);
-    await userEvent.type(inPanel, 'second note');
-    await act(async () => { retry.resolve({}); await settle(); });
-    expect(inPanel.value).toBe('second note');
-    await userEvent.keyboard('{Escape}');
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect((screen.getByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement).value).toBe('second note');
   });
 
   test('guidance edited while it was being sent keeps the new text', async () => {

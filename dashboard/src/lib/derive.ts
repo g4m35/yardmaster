@@ -39,6 +39,13 @@ export function needsYou(board: Board): NeedItem[] {
 
 export const WORKING: TaskStatus[] = ['running', 'verifying', 'ready', 'merging'];
 
+/**
+ * States in which the hub acts on guidance (task.control redirect). It refuses a finished, failed or canceled task, and a
+ * task that is ready or merging has done its work, so guidance would never be read. A failed task takes guidance only
+ * after it is tried again and queued.
+ */
+export const TAKES_GUIDANCE: TaskStatus[] = ['queued', 'running', 'verifying', 'needs_human'];
+
 export interface WorkLists {
   needs: NeedItem[];
   working: ActiveTask[];

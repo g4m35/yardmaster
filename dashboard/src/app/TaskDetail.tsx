@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Alert } from '@/components/arc/alert/alert';
 import { Badge, type BadgeTone } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
@@ -6,9 +6,8 @@ import { CodeBlock } from '@/components/arc/code-block/code-block';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/arc/tabs/tabs';
 import { Textarea } from '@/components/arc/textarea/textarea';
-import type { NeedItem, WorkLists } from '@/lib/derive';
+import { TAKES_GUIDANCE, type NeedItem, type WorkLists } from '@/lib/derive';
 import { clearSent, takeDraft, useDraft } from '@/lib/drafts';
-import { noteAttempt, noteReached } from '@/lib/notes';
 import { ago, clip, clock, costOf, elapsed, LABEL, phaseOf, shortQuoted, shortTitle, tidyPaths, usd } from '@/lib/format';
 import { chosenPanel, choosePanel, type Panel } from '@/lib/panels';
 import { canStop, linkOf } from '@/lib/store';
@@ -18,7 +17,6 @@ import { ChangeView, useChangeCount } from './ChangeView';
 import { DeviceEvidenceView } from './DeviceEvidence';
 import { useHub, useNow, useStore } from './hub';
 import { Answer, Approve, CancelTask, KIND, Retry } from './NeedRow';
-import { UnsentNotes } from './UnsentNotes';
 import styles from './TaskDetail.module.css';
 
 const TONE: Partial<Record<TaskRecord['status'], BadgeTone>> = { done: 'success', failed: 'danger', needs_human: 'warning', ready: 'info' };
@@ -70,7 +68,6 @@ function Loaded({ data, error, need }: { data: TaskDetail; error: string | null;
       {shortTitle(t.title) !== t.title.replace(/\s+/g, ' ').trim() && <p className={styles.fullTitle}>{t.title}</p>}
       <p className={styles.crumb}>{[project, t.id].filter(Boolean).join(' / ')}</p>
       {error && <Alert tone="warning" title="This task could not refresh">{error} Showing what it reported last.</Alert>}
-      <UnsentNotes taskId={t.id} />
       <Decision data={data} need={need} onRead={() => choose('change')} />
       <Tabs value={panel} onValueChange={choose}>
         <TabsList aria-label="Task sections">
@@ -86,64 +83,94 @@ function Loaded({ data, error, need }: { data: TaskDetail; error: string | null;
   );
 }
 
-/** The decision this task is waiting for, at the top: the same actions the Needs you list offers. */
+/**
+ * The decision this task is waiting for, at the top: the same actions the Needs you list offers. Guidance is its own
+ * section and its own call, shown only in states where the hub acts on it.
+ */
 function Decision({ data, need, onRead }: { data: TaskDetail; need: NeedItem | null; onRead: () => void }) {
   const t = data.task;
   const offline = useHub((s) => linkOf(s) === 'offline');
   const item: NeedItem | null = need ?? (t.status === 'needs_human' || t.status === 'failed' || t.status === 'canceled' || (t.status === 'ready' && t.attention)
     ? { id: t.id, title: t.title, status: t.status, kind: t.status === 'ready' ? 'approval' : 'failure', why: t.attention ?? t.last_error ?? '', question: null }
     : null);
-  if (item) {
-    return (
+  if (!item) return t.status === 'done' ? null : <Steer task={t} />;
+  const answers = item.kind === 'question' && TAKES_GUIDANCE.includes(item.status);
+  return (
+    <>
       <section className={styles.decision} aria-label="Decision">
-        {item.kind !== 'question' && item.kind !== 'approval' && <p className={styles.kind}>{KIND[item.kind].label}</p>}
-        {item.kind === 'question' ? <Answer item={item} primary disabled={offline} />
+        {!answers && item.kind !== 'approval' && <p className={styles.kind}>{KIND[item.kind].label}</p>}
+        {answers ? <Answer item={item} primary disabled={offline} />
           : item.kind === 'approval' ? <Approve item={item} primary disabled={offline} />
             : <Retry item={item} primary disabled={offline} onReview={onRead} />}
+        {!answers && item.kind !== 'approval' && !TAKES_GUIDANCE.includes(t.status) && (
+          <p className={styles.note}>To give it new instructions, try it again, then send guidance here once it is queued.</p>
+        )}
       </section>
-    );
-  }
-  if (t.status === 'done') return null;
-  return <Steer task={t} />;
+      {!answers && item.kind !== 'approval' && TAKES_GUIDANCE.includes(t.status) && (
+        <section className={styles.decision} aria-label="Guide this task"><Guidance task={t} disabled={offline} /></section>
+      )}
+    </>
+  );
 }
 
-/** Work in progress: guidance for the agent, a stop when the hub can request one, and cancel. */
+/** Work in progress: guidance while the hub acts on it, a stop when the hub can request one, and cancel. */
 function Steer({ task: t }: { task: TaskRecord }) {
   const store = useStore();
   const state = useHub((s) => s);
   const offline = linkOf(state) === 'offline';
-  const key = 'guide:' + t.id;
-  const [text, setText] = useDraft(key);
-  const [send, runSend] = useAction();
   const [stop, runStop] = useAction();
   const running = t.status === 'running' || t.status === 'verifying';
   const stoppable = running && canStop(state, t.id) && !offline;
   return (
-    <section className={styles.decision} aria-label="Guide this task">
-      <Textarea label={running ? 'Redirect the agent' : 'Guidance for this task'} data-note={t.id} value={text} rows={2} maxLength={4000}
-        description={running ? 'The agent restarts with this note and keeps its work so far.' : 'The agent reads this when it starts.'}
-        placeholder="For example: use the existing date helper instead of adding a library"
-        onChange={(e) => setText(e.target.value)} />
-      {send.status === 'error' && <p className={styles.error} role="alert">{send.error}</p>}
-      {stop.status === 'error' && <p className={styles.error} role="alert">{stop.error}</p>}
-      <div className={styles.actions}>
-        <Button variant="secondary" disabled={offline || !text.trim()} loading={send.status === 'pending'}
-          onClick={() => {
-            const sent = takeDraft(key);
-            const attempt = noteAttempt();
-            return runSend(async () => {
-              await store.act('task.control', { id: t.id, action: 'redirect', note: sent.text.trim(), by: 'dashboard' });
-              clearSent(sent);
-              noteReached(t.id, attempt);
-            });
-          }}>
-          {send.status === 'done' && !text ? 'Sent' : running ? 'Redirect now' : 'Save guidance'}
-        </Button>
+    <section className={styles.decision} aria-label={TAKES_GUIDANCE.includes(t.status) ? 'Guide this task' : 'Task actions'}>
+      <Guidance task={t} disabled={offline}>
         {stoppable && <Button variant="secondary" loading={stop.status === 'pending'} onClick={() => runStop(() => store.requestStop(t.id))}>{stop.status === 'done' ? 'Stop requested' : 'Request stop'}</Button>}
         <CancelTask id={t.id} disabled={offline} />
-      </div>
+      </Guidance>
+      {stop.status === 'error' && <p className={styles.error} role="alert">{stop.error}</p>}
       {stop.status === 'done' && <p className={styles.note} role="status">Stop requested. Exit is not confirmed until the task reports its next state.</p>}
     </section>
+  );
+}
+
+const GUIDANCE: Partial<Record<TaskRecord['status'], { label: string; help: string; send: string }>> = {
+  queued: { label: 'Guidance for this task', help: 'The agent reads this when it starts.', send: 'Save guidance' },
+  running: { label: 'Redirect the agent', help: 'The agent restarts now with this and keeps its work so far.', send: 'Redirect now' },
+  verifying: { label: 'Redirect the agent', help: 'The agent restarts now with this and keeps its work so far.', send: 'Redirect now' },
+  needs_human: { label: 'Guidance for the next attempt', help: 'Sending it puts the task back in the queue, and the next attempt starts with this.', send: 'Send guidance' },
+};
+
+/** One box and one call (task.control redirect). In a state the hub does not act on, only the other actions show. */
+function Guidance({ task: t, disabled, children }: { task: TaskRecord; disabled: boolean; children?: ReactNode }) {
+  const store = useStore();
+  const key = 'guide:' + t.id;
+  const [text, setText] = useDraft(key);
+  const [send, runSend] = useAction();
+  const copy = TAKES_GUIDANCE.includes(t.status) ? GUIDANCE[t.status] : undefined;
+  const submit = () => {
+    const sent = takeDraft(key);
+    return runSend(async () => {
+      await store.act('task.control', { id: t.id, action: 'redirect', note: sent.text.trim(), by: 'dashboard' });
+      clearSent(sent);
+    });
+  };
+  return (
+    <>
+      {copy && (
+        <Textarea label={copy.label} data-note={t.id} value={text} rows={2} maxLength={4000} description={copy.help}
+          placeholder="For example: use the existing date helper instead of adding a library"
+          onChange={(e) => setText(e.target.value)} />
+      )}
+      {copy && send.status === 'error' && <p className={styles.error} role="alert">{`The guidance was not sent. ${send.error}`}</p>}
+      <div className={styles.actions}>
+        {copy && (
+          <Button variant="secondary" disabled={disabled || !text.trim()} loading={send.status === 'pending'} onClick={submit}>
+            {send.status === 'done' && !text ? 'Guidance sent' : copy.send}
+          </Button>
+        )}
+        {children}
+      </div>
+    </>
   );
 }
 

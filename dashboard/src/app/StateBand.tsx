@@ -6,7 +6,6 @@ import { when } from '@/lib/format';
 import { linkOf, POLL_MS } from '@/lib/store';
 import { useAction } from './action';
 import { useHub, useNow, useStore } from './hub';
-import { UnsentNotes } from './UnsentNotes';
 import styles from './StateBand.module.css';
 
 const QUIET_MS = 8000;
@@ -29,7 +28,6 @@ export function StateBand({ paused }: { paused: PauseView | null }) {
         </Alert>
       )}
       {paused && link !== 'offline' && <Paused paused={paused} now={now} />}
-      <UnsentNotes />
     </div>
   );
 }

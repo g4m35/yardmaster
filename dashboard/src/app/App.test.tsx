@@ -15,10 +15,13 @@ const withBoard = (b: Board, reg = registry([])) => fakeHub((m) => m === 'board.
 /** Fakes timers and the clock but not animation frames: Motion's frame loop must keep running for later tests. */
 const useClock = () => vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
 const shown = (text: string) => screen.queryAllByText(text).filter((n) => !n.closest('[aria-hidden="true"]'));
+/** Labels of the buttons drawn as the primary action. */
+const primaries = () => [...document.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.className.split(/\s+/).some((c) => /(^|_)primary(_|$)/.test(c))).map((b) => b.textContent);
 const press = (key: string, init: KeyboardEventInit = {}) => fireEvent.keyDown(document.activeElement ?? document.body, { key, ...init });
 
 const question = { id: 't-ask', title: 'Add a schema field', status: 'needs_human' as const, kind: 'question' as const, question: 'Should I also update the schema?', why: 'The agent stopped to ask a question: "Should I also update the schema?". Answer it by adding details to the task and retrying.' };
 const approval = { id: 't-ready', title: 'Approval fixture', status: 'ready' as const, kind: 'approval' as const, why: 'Checks and review passed. Waiting for your approval to merge.' };
+const stuck = { id: 't-stuck', title: 'Watch the build', status: 'needs_human' as const, kind: 'stuck' as const, why: 'The agent has been silent for 10 minutes.' };
 const failure = { id: 't-fail', title: 'Connect to the database', status: 'failed' as const, kind: 'failure' as const, why: 'Gave up after 3 attempts. The agent exited with an error: cannot connect to the database' };
 
 describe('the owner\'s real situation', () => {
@@ -96,14 +99,53 @@ describe('one list of what needs the owner', () => {
     expect(await screen.findByRole('button', { name: 'Answer sent' })).toBeTruthy();
   });
 
-  test('a task that gave up can be tried again with a note: it is queued, then given the note', async () => {
+  test('a stopped task and a failed task offer Try again and Cancel task, with no note box', async () => {
+    const hub = withBoard(board({ attention: [failure, stuck] }));
+    page();
+    for (const title of ['Connect to the database', 'Watch the build']) {
+      const row = (await screen.findByRole('button', { name: title })).closest('li')!;
+      expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual([title, 'Try again', 'Cancel task']);
+      expect(within(row).queryByRole('textbox')).toBeNull();
+    }
+    expect(screen.queryByText(/note/i)).toBeNull();
+    // One primary action for the whole list: the first item's.
+    expect(primaries()).toEqual(['Try again']);
+    expect(hub.controls()).toEqual([]);
+  });
+
+  test('Try again is one call to the hub, and the button says it worked in place', async () => {
     const hub = withBoard(board({ attention: [failure] }));
     page();
-    expect(await screen.findByText(/cannot connect to the database/)).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: 'Add a note' }));
-    await userEvent.type(screen.getByRole('textbox', { name: 'Note for the next attempt' }), 'The database runs on port 5433');
-    await userEvent.click(screen.getByRole('button', { name: 'Try again with this note' }));
-    expect(hub.controls()).toEqual([['t-fail', 'retry'], ['t-fail', 'redirect', 'The database runs on port 5433']]);
+    await userEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('button', { name: 'Queued again' })).toBeTruthy();
+    await settle();
+    expect(hub.controls()).toEqual([['t-fail', 'retry']]);
+  });
+
+  test('a Try again that fails says so beside the button, with how to fix it, and can be pressed again', async () => {
+    let down = true;
+    const hub = fakeHub((m) => m === 'board.status' ? board({ attention: [failure] }) : m === 'registry.list' ? registry([]) : m === 'events.since' ? []
+      : m === 'task.control' ? (down ? new Error('down') : {}) : null);
+    page();
+    const button = await screen.findByRole('button', { name: 'Try again' });
+    await userEvent.click(button);
+    const error = await screen.findByRole('alert');
+    expect(error.textContent).toBe('It was not queued again. Cannot reach your hub. Check that it is running with ym doctor.');
+    expect(error.closest('li')).toBe(button.closest('li'));
+    expect(hub.controls()).toEqual([['t-fail', 'retry']]);
+    down = false;
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('button', { name: 'Queued again' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(hub.controls()).toEqual([['t-fail', 'retry'], ['t-fail', 'retry']]);
+  });
+
+  test('a task that failed with a question is tried again, not answered: the hub takes no guidance for it', async () => {
+    withBoard(board({ attention: [{ ...question, status: 'failed' as const }] }));
+    page();
+    const row = (await screen.findByRole('button', { name: 'Add a schema field' })).closest('li')!;
+    expect(within(row).queryByRole('textbox')).toBeNull();
+    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Add a schema field', 'Try again', 'Cancel task']);
   });
 
   test('approving sends one approval; cancel takes a second press to confirm', async () => {
@@ -146,44 +188,6 @@ describe('one list of what needs the owner', () => {
     expect(row.value).toBe('correct answer');
     await userEvent.click(screen.getByRole('button', { name: 'Answer and restart' }));
     expect(hub.controls()).toEqual([['t-ask', 'redirect', 'correct answer']]);
-  });
-
-  test('a note changed in the task detail is the one the row sends with the retry', async () => {
-    const hub = withTask(board({ attention: [failure] }), { status: 'failed', title: failure.title, last_error: failure.why });
-    page();
-    await userEvent.click(await screen.findByRole('button', { name: 'Add a note' }));
-    await userEvent.type(screen.getByRole('textbox', { name: 'Note for the next attempt' }), 'old note');
-    const panel = await openFromRow('Connect to the database');
-    const inPanel = await within(panel).findByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement;
-    await userEvent.clear(inPanel);
-    await userEvent.type(inPanel, 'correct note');
-    await closePanel();
-    expect((screen.getByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement).value).toBe('correct note');
-    await userEvent.click(screen.getByRole('button', { name: 'Try again with this note' }));
-    expect(hub.controls()).toEqual([['t-fail', 'retry'], ['t-fail', 'redirect', 'correct note']]);
-  });
-
-  test('a note that fails after the retry is kept, said where it stays visible, and can be sent again', async () => {
-    let noteFails = true;
-    const hub = fakeHub((m, p) => m === 'board.status' ? board({ attention: [failure] }) : m === 'registry.list' ? registry([]) : m === 'events.since' ? []
-      : m === 'task.control' ? (p.action === 'redirect' && noteFails ? new Error('down') : {}) : null);
-    const { store } = page();
-    await userEvent.click(await screen.findByRole('button', { name: 'Add a note' }));
-    await userEvent.type(screen.getByRole('textbox', { name: 'Note for the next attempt' }), 'The database runs on port 5433');
-    await userEvent.click(screen.getByRole('button', { name: 'Try again with this note' }));
-    // The retry's own event refreshes the board: the task left Needs you, and its row with it.
-    hub.respond((m) => m === 'board.status' ? board({ active: [{ id: 't-fail', title: failure.title, status: 'queued' }] }) : m === 'registry.list' ? registry([]) : m === 'task.control' ? {} : null);
-    noteFails = false;
-    await act(() => store.refresh());
-    expect(screen.queryByRole('textbox', { name: 'Note for the next attempt' })).toBeNull();
-    // Said with role="alert", so a screen reader hears it even though the row that sent it is gone.
-    const notice = (await screen.findByText(/tried again without your note/)).closest<HTMLElement>('[role="alert"]')!;
-    expect(notice).toBeTruthy();
-    expect(notice.textContent).toMatch(/The database runs on port 5433/);
-    expect(notice.textContent).toMatch(/Cannot reach your hub/);
-    await userEvent.click(within(notice).getByRole('button', { name: 'Send the note again' }));
-    expect(hub.controls()).toEqual([['t-fail', 'retry'], ['t-fail', 'redirect', 'The database runs on port 5433'], ['t-fail', 'redirect', 'The database runs on port 5433']]);
-    expect(await screen.findByText(/Your note reached/)).toBeTruthy();
   });
 
   test('typed text, its caret and focus survive a live update', async () => {
