@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Hub } from '../src/hub.ts';
 import { openDb } from '../src/db.ts';
-import { createT3Overview, T3_OVERVIEW_MAX_BYTES } from '../src/t3-overview.ts';
+import { readT3Overview, T3_OVERVIEW_MAX_BYTES } from '../src/t3-overview.ts';
 import { t3ActionState } from '../src/t3-overview-types.ts';
 import { sandbox, tempDir } from './helpers.ts';
 
@@ -24,7 +24,7 @@ const save = (file: string, data: unknown) => writeFileSync(file, JSON.stringify
 test('missing, corrupt, oversize, non-private and redirected imports fail closed', async () => {
   const root = tempDir('ym-t3-overview-');
   const file = join(root, 't3-overview.json');
-  const read = createT3Overview(() => file, undefined, () => now);
+  const read = () => readT3Overview(file, now);
   assert.deepEqual(await read(), { state: 'unavailable', reason: 'missing' });
   writeFileSync(file, '{bad json', { mode: 0o600 });
   assert.deepEqual(await read(), { state: 'unavailable', reason: 'invalid' });
@@ -38,10 +38,10 @@ test('missing, corrupt, oversize, non-private and redirected imports fail closed
   chmodSync(file, 0o600);
   const alias = join(root, 'alias');
   symlinkSync(file, alias);
-  assert.deepEqual(await createT3Overview(() => alias)(), { state: 'unavailable', reason: 'private-file' });
+  assert.deepEqual(await readT3Overview(alias), { state: 'unavailable', reason: 'private-file' });
   const directory = join(root, 'directory');
   mkdirSync(directory, { mode: 0o700 });
-  assert.deepEqual(await createT3Overview(() => directory)(), { state: 'unavailable', reason: 'private-file' });
+  assert.deepEqual(await readT3Overview(directory), { state: 'unavailable', reason: 'private-file' });
 });
 
 test('snapshot keeps only allowed metadata and links that identify the same T3 thread', async () => {
@@ -57,12 +57,13 @@ test('snapshot keeps only allowed metadata and links that identify the same T3 t
     { ...row, messages: ['secret fixture'], pendingBackgroundTasks: [{ command: 'fixture command' }] },
     { ...row, id: 'native', link: '[Open fixture](' + nativeLink + ')' },
     { ...row, id: 'control%0A', link: 't3-thread://v2/env/control%0A' },
+    { ...row, id: 'literal%3Achild', link: 'https://app.t3.codes/threads/env/literal%3Achild' },
     ...unsafe.map((link, index) => ({ ...row, id: 'evil-' + index, link: link.replaceAll('/evil', '/evil-' + index) })),
   ] });
-  const read = await createT3Overview(() => file, undefined, () => now)();
+  const read = await readT3Overview(file, now);
   assert.equal(read.state, 'ready');
   if (read.state !== 'ready') throw new Error('Expected import');
-  assert.deepEqual(read.threads.map(t => t.link), [link, nativeLink, null, ...unsafe.map(() => null)]);
+  assert.deepEqual(read.threads.map(t => t.link), [link, nativeLink, null, null, ...unsafe.map(() => null)]);
   assert.equal(JSON.stringify(read).includes('fixture command'), false);
   assert.equal(JSON.stringify(read).includes('secret fixture'), false);
   assert.equal(t3ActionState(read.threads[0]!, read.nextActions[0]), 'follow-up');
@@ -72,37 +73,16 @@ test('snapshot keeps only allowed metadata and links that identify the same T3 t
   assert.equal(t3ActionState(read.threads[1]!), 'unknown');
 });
 
-test('refresh reads only declared projects and exposes stale or unavailable T3 explicitly', async () => {
-  const file = join(tempDir('ym-t3-refresh-'), 't3-overview.json');
+test('an old import remains visible as stale and cannot include undeclared projects', async () => {
+  const file = join(tempDir('ym-t3-stale-'), 't3-overview.json');
   save(file, sample);
-  const seen: string[] = [];
-  let situation: 'offline' | 'good' | 'other-project' = 'offline';
-  const read = createT3Overview(() => file, async id => {
-    seen.push(id);
-    if (situation === 'offline') throw new Error('private CLI failure fixture');
-    return [{ ...row, threadId, projectId: situation === 'good' ? projectId : 'not-allowed', status: 'running',
-      settled: false, pendingBackgroundTasks: [{ command: 'private CLI fixture' }] }];
-  }, () => now + 60 * 60_000);
-  const imported = await read();
-  assert.equal(imported.state, 'stale');
-  assert.equal(seen.length, 0);
-  const unreachable = await read(true);
-  assert.equal(unreachable.state, 'stale');
-  if (unreachable.state !== 'stale') throw new Error('Expected stale fallback');
-  assert.equal(unreachable.reason, 'unreachable');
-  assert.equal(unreachable.generatedAt, at);
-  situation = 'good';
-  const [live, same] = await Promise.all([read(true), read(true)]);
-  assert.equal(live, same);
-  assert.equal(live.state, 'ready');
-  if (live.state !== 'ready') throw new Error('Expected live response');
-  assert.equal(live.source, 'live');
-  assert.equal(live.threads[0]?.runState, 'running');
-  assert.equal(live.nextActions[0]?.state, 'blocked');
-  assert.equal(JSON.stringify(live).includes('private CLI fixture'), false);
-  situation = 'other-project';
-  assert.equal((await read(true)).state, 'stale');
-  assert.deepEqual(seen, [projectId, projectId, projectId]);
+  const result = await readT3Overview(file, now + 60 * 60_000);
+  assert.equal(result.state, 'stale');
+  if (result.state !== 'stale') throw new Error('Expected stale import');
+  assert.equal(result.generatedAt, at);
+  assert.equal(result.threads[0]?.runState, 'waiting');
+  save(file, { ...sample, threads: [{ ...row, projectId: 'not-allowed' }] });
+  assert.deepEqual(await readT3Overview(file, now), { state: 'unavailable', reason: 'invalid' });
 });
 
 test('the HTTP overview is non-cacheable and refuses anonymous and paired-worker reads', async () => {

@@ -9,6 +9,7 @@ import { useNow, useStore } from './hub';
 import styles from './T3OverviewView.module.css';
 
 const PAGE_SIZE = 30;
+const READ_TIMEOUT_MS = 5_000;
 const states: Record<T3ActionState, { label: string; tone: BadgeTone; rank: number }> = {
   'follow-up': { label: 'Follow-up', tone: 'warning', rank: 0 },
   blocked: { label: 'Blocked', tone: 'danger', rank: 1 },
@@ -49,12 +50,12 @@ export function T3OverviewView() {
   const [selectedProject, setSelectedProject] = useState('*');
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
 
-  const read = useCallback(async (refresh: boolean) => {
+  const read = useCallback(async () => {
     const attempt = ++generation.current;
     setPending(true);
     setError(false);
     try {
-      const next = await store.rpc<T3Overview>('owner.t3Overview', { refresh });
+      const next = await store.rpc<T3Overview>('owner.t3Overview', {}, AbortSignal.timeout(READ_TIMEOUT_MS));
       if (attempt === generation.current) setResult(next);
     } catch {
       if (attempt === generation.current) setError(true);
@@ -63,7 +64,7 @@ export function T3OverviewView() {
     }
   }, [store]);
   useEffect(() => {
-    void read(false);
+    void read();
     return () => { generation.current++; };
   }, [read]);
 
@@ -87,16 +88,16 @@ export function T3OverviewView() {
   return <div className={styles.overview} aria-busy={pending}>
     <div className={styles.toolbar}>
       {data ? <p className={styles.source} role="status">
-        {stale ? 'Last known snapshot' : data.source === 'live' ? 'Read from T3' : 'Imported snapshot'} <time dateTime={data.generatedAt}>{time(data.generatedAt)}</time>
+        {stale ? 'Last known snapshot' : 'Imported snapshot'} <time dateTime={data.generatedAt}>{time(data.generatedAt)}</time>
       </p> : null}
-      <Button size="sm" variant="secondary" loading={pending} disabled={pending} onClick={() => { void read(!!data?.projects.length); }}>
-        {data?.projects.length ? 'Refresh from T3' : 'Read snapshot'}
+      <Button size="sm" variant="secondary" loading={pending} disabled={pending} onClick={() => { void read(); }}>
+        Read snapshot
       </Button>
     </div>
     {error && <Alert tone="warning" title="Could not read the overview">{data ? 'Showing the last snapshot.' : 'Check the hub connection and try again.'}</Alert>}
     {result?.state === 'unavailable' && <Alert tone="info" title="T3 snapshot unavailable">{unavailableCopy[result.reason]}</Alert>}
-    {stale && !error && <Alert tone="warning" title={data?.reason === 'unreachable' ? 'T3 could not refresh' : 'This snapshot is stale'}>
-      {data?.reason === 'unreachable' ? 'Showing the private import from the time above.' : 'Refresh to check current thread status.'}
+    {stale && !error && <Alert tone="warning" title="This snapshot is stale">
+      Update the private snapshot, then read it here.
     </Alert>}
     {data && <>
       <div className={styles.filters}>

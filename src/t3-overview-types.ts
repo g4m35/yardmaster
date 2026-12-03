@@ -42,11 +42,7 @@ export interface T3OverviewSnapshot {
 
 export type T3Overview =
   | { state: 'unavailable'; reason: 'missing' | 'invalid' | 'oversize' | 'private-file' }
-  | (T3OverviewSnapshot & {
-      state: 'ready' | 'stale';
-      source: 'import' | 'live';
-      reason?: 'expired' | 'unreachable';
-    });
+  | (T3OverviewSnapshot & { state: 'ready' | 'stale' });
 
 export function t3ActionState(thread: T3Thread, annotation?: T3NextAction): T3ActionState {
   if (!annotation) return 'unknown';

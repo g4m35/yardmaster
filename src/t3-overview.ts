@@ -1,9 +1,6 @@
-import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import { z } from 'zod';
 import { paths } from './paths.ts';
 import { T3_OVERVIEW_MAX_AGE_MS, type T3Overview, type T3OverviewSnapshot, type T3Thread } from './t3-overview-types.ts';
@@ -12,7 +9,6 @@ export const T3_OVERVIEW_MAX_BYTES = 1024 * 1024;
 const MAX_PROJECTS = 48;
 const MAX_THREADS = 1000;
 const MAX_CLOCK_SKEW_MS = 5 * 60_000;
-const run = promisify(execFile);
 
 const id = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9:._%~-]{0,511}$/);
 const title = z.string().trim().min(1).max(400);
@@ -25,7 +21,6 @@ const metadata = z.object({
   openPullRequestCount: z.number().int().min(0).max(1000),
 });
 const thread = metadata.extend({ id, runState: state });
-const liveThread = metadata.extend({ threadId: id, status: state });
 const snapshot = z.object({
   version: z.literal(1),
   generatedAt: date,
@@ -49,7 +44,7 @@ function safeLink(link: string | null | undefined, threadId: string): string | n
   try {
     const decoded = decodeURIComponent(match[1]);
     if (!id.safeParse(decoded).success) return null;
-    return match[1] === threadId || decoded === threadId ? target : null;
+    return (target.startsWith('https:') ? decoded : match[1]) === threadId ? target : null;
   } catch {
     return null;
   }
@@ -97,60 +92,12 @@ async function readSnapshot(file: string, now: number): Promise<T3OverviewSnapsh
   }
 }
 
-async function listProject(projectId: string, signal: AbortSignal): Promise<unknown> {
-  const home = homedir();
-  const { stdout } = await run(join(home, '.t3', 'bin', 't3'), ['thread', 'list', '--project', projectId, '--json'], {
-    encoding: 'utf8', shell: false, signal, timeout: 3000, maxBuffer: T3_OVERVIEW_MAX_BYTES,
-    env: { HOME: home, PATH: process.env.PATH },
-  });
-  return JSON.parse(stdout);
-}
-
-type ListProject = (projectId: string, signal: AbortSignal) => Promise<unknown>;
-
-/** The private import both supplies the fallback and declares which projects can be read live. */
-export function createT3Overview(
-  file = () => join(paths.home(), 't3-overview.json'),
-  list: ListProject = listProject,
-  clock = Date.now,
-) {
-  let refresh: Promise<T3Overview> | undefined;
-  const read = async (live: boolean): Promise<T3Overview> => {
-    const imported = await readSnapshot(file(), clock());
-    if ('state' in imported) return imported;
-    if (live && imported.projects.length) {
-      try {
-        const signal = AbortSignal.timeout(10_000);
-        const threads: T3Thread[] = [];
-        for (let offset = 0; offset < imported.projects.length; offset += 3) {
-          const groups = await Promise.allSettled(imported.projects.slice(offset, offset + 3).map(async project => {
-            signal.throwIfAborted();
-            const rows = z.array(liveThread).max(MAX_THREADS).parse(await list(project.id, signal));
-            return rows.map(({ threadId, status, ...row }) => {
-              if (row.projectId !== project.id) throw new Error('Wrong project');
-              return publicThread({ ...row, id: threadId, runState: status });
-            });
-          }));
-          for (const group of groups) {
-            if (group.status !== 'fulfilled') throw new Error('Incomplete T3 refresh');
-            threads.push(...group.value);
-          }
-          if (threads.length > MAX_THREADS) throw new Error('Too many T3 threads');
-        }
-        if (!unique(threads.map(t => t.id))) throw new Error('Duplicate threads');
-        return { ...imported, threads, generatedAt: new Date(clock()).toISOString(), state: 'ready', source: 'live' };
-      } catch {
-        return { ...imported, state: 'stale', source: 'import', reason: 'unreachable' };
-      }
-    }
-    if (clock() - Date.parse(imported.generatedAt) > T3_OVERVIEW_MAX_AGE_MS) {
-      return { ...imported, state: 'stale', source: 'import', reason: 'expired' };
-    }
-    return { ...imported, state: 'ready', source: 'import' };
-  };
-  return (live = false): Promise<T3Overview> => {
-    if (!live) return read(false);
-    refresh ??= read(true).finally(() => { refresh = undefined; });
-    return refresh;
+/** Import only. The T3 CLI falls back to a workspace path when an exact project ID is missing. */
+export async function readT3Overview(file = join(paths.home(), 't3-overview.json'), now = Date.now()): Promise<T3Overview> {
+  const imported = await readSnapshot(file, now);
+  if ('state' in imported) return imported;
+  return {
+    ...imported,
+    state: now - Date.parse(imported.generatedAt) > T3_OVERVIEW_MAX_AGE_MS ? 'stale' : 'ready',
   };
 }

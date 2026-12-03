@@ -209,10 +209,10 @@ Use a regular file owned by the hub user, with mode 0600 or stricter. Keep it un
   `follow-up`, or `unknown`. Add `goal`, `priority`, `owner`, `nextAction`, `blocker`, `recommendation`,
   `evidence`, and `verifiedAt` as needed. Use ISO 8601 times for `generatedAt`, `updatedAt`, and `verifiedAt`.
 
-**Refresh from T3** runs the installed T3 CLI on the hub host for the listed project IDs and overlays
-the fresh metadata with the file's annotations. It leaves the import file untouched. An import older than
-30 minutes, or an import shown after refresh fails, is marked stale. A thread without an annotation shows
-Unknown. A settled working or blocked thread shows Follow-up. A Done annotation stays Done unless
-it has an open blocker.
+Export the thread metadata from T3, replace the private file, and select **Read snapshot**.
+Yardmaster reads the file because the T3 CLI can resolve an unknown project ID as a workspace path.
+A snapshot older than 30 minutes, or one shown after a read fails, is marked stale.
+A thread without an annotation shows Unknown. A settled working or blocked thread shows Follow-up.
+A Done annotation stays Done unless it has an open blocker.
 
 Keep messages, commands, access keys, and credentials out of the snapshot.
