@@ -1,5 +1,5 @@
 name: Yardmaster CI guard
-description: Skip a workflow's heavy jobs when this exact file tree already passed it, and record what passed.
+description: Reuse a completed run of the exact pull request merge and record what passed.
 author: Yardmaster
 branding:
   icon: fast-forward
@@ -16,6 +16,12 @@ inputs:
     default: 'false'
   trusted-users:
     description: Comma-separated logins whose signoffs count (required for trust-local; bot accounts never count).
+    default: ''
+  required-jobs:
+    description: Exact required job names, one per line, including matrix legs. Each job needs the evidence step described in docs/CI.md.
+    default: ''
+  recorder-job:
+    description: Exact name of the recorder job. It must complete successfully, though it may end after posting the status.
     default: ''
   allow-skipped:
     description: Comma-separated job names that may be skipped in a recorded run without voiding it, such as a deploy job that only runs on main. Never list a test job.
