@@ -4,7 +4,7 @@ Yardmaster runs several coding agents at once (Claude Code, Codex, Cursor, OpenC
 
 It is for developers who already use a coding agent and want to give it parallel work. You drive it from inside your agent or from the terminal, and see everything on one local dashboard. One person runs one private hub; other machines can join it as workers with project-scoped credentials.
 
-**Try it in a few minutes:** [install](#install), then run `ym demo`. It starts a sandbox with a fake agent and spends no tokens. Yardmaster is early software (0.9.7); see [Status](#status) for what is and isn't tested.
+**Try it in a few minutes:** [install](#install), then run `ym demo`. It starts a sandbox with a fake agent and spends no tokens. Yardmaster is early software (0.9.8); see [Status](#status) for what is and isn't tested.
 
 - **Stay where you work.** Yardmaster adds a few tools to your agent over MCP. In Claude Code, Codex, Cursor, OpenCode, Gemini CLI, or T3 Code, say *"split this into parallel tasks with yardmaster"* and keep working.
 - **Coordinate file ownership.** Declared overlapping tasks wait; live checks pause conflicting managed work. Native edit hooks respect each session's reservations. Hooks fail open when the hub is unavailable, and unbridged clients are outside this coordination. Your own branch and checkout are preserved.
@@ -153,7 +153,7 @@ Each worker keeps its own provider logins and local configuration. `ym token` de
 
 ## iPhone apps and devices
 
-Yardmaster can check an iPhone app on a simulator as part of accepting a task, with no cloud account: it builds with your existing command, takes a machine-wide simulator slot so parallel agents and projects never fight over simulators, installs and launches the app, runs your smoke test (Maestro, `xcodebuild test` or any command), records evidence tied to the commit and the app's checksum, and deletes only the simulator it created. A simulator pass never counts as a physical-device pass. Setup for Swift, Expo/React Native and Flutter: [docs/DEVICES.md](docs/DEVICES.md).
+Yardmaster can check an iPhone app on a simulator, or on a paired iPhone or iPad, as part of accepting a task, with no cloud account: it builds with your existing command, takes a machine-wide simulator slot so parallel agents and projects never fight over simulators, installs and launches the app, runs your smoke test (Maestro, `xcodebuild test` or any command), records evidence tied to the commit and the app's checksum, and deletes only the simulator it created. The opt-in `apple-device` provider does the same on a real device through Xcode's `devicectl` under a machine-wide device lease, and never installs over or removes an app it did not install. A simulator pass never counts as a physical-device pass. Setup for Swift, Expo/React Native and Flutter: [docs/DEVICES.md](docs/DEVICES.md).
 
 ## Supervision
 
@@ -266,14 +266,14 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). For the research behind it (Ga
 
 ## Status
 
-Early (0.9.7). Tested end to end with deterministic agents and real git repositories, including the CI gate, guard, budget and audit against a mock GitHub API and real git pushes, policies, cross-model review rounds, lessons, critical-path ordering, races, merge trains, import-graph coupling, hooks, the minimal MCP profile, parallel scheduling, scopes, dependencies, loops, budgets, retries, conflicts, edit-time overlap, approval, cleanup safety, two-machine execution (simulated on one host over real HTTP), the MCP server, pause/redirect, supervisor warnings, disk holds and artifact trimming. JEV tests cover routing, fallback, manual effort, retry escalation, shutdown/cancellation and worker-local configuration with fake subprocesses. Earlier releases were smoke-tested with real Claude Code and Codex; this JEV integration has no measured task-level savings claim.
+Early (0.9.8). Tested end to end with deterministic agents and real git repositories, including the CI gate, guard, budget and audit against a mock GitHub API and real git pushes, policies, cross-model review rounds, lessons, critical-path ordering, races, merge trains, import-graph coupling, hooks, the minimal MCP profile, parallel scheduling, scopes, dependencies, loops, budgets, retries, conflicts, edit-time overlap, approval, cleanup safety, two-machine execution (simulated on one host over real HTTP), the MCP server, pause/redirect, supervisor warnings, disk holds and artifact trimming. JEV tests cover routing, fallback, manual effort, retry escalation, shutdown/cancellation and worker-local configuration with fake subprocesses. Earlier releases were smoke-tested with real Claude Code and Codex; this JEV integration has no measured task-level savings claim.
 
 Known gaps:
 
 - The Cursor and Gemini adapters follow their documented stream formats but haven't been run against live sessions yet.
 - Yardmaster is not on the npm registry. Install the standalone binary, or the npm package from the GitHub release with Node (see [Install](#install)).
 - CI runs on macOS and Linux only. Windows is not tested.
-- Device checks run on iOS simulators. Physical iPhone testing is not implemented yet; a physical-device requirement stays "untested" until it is. Only the Swift sample is exercised in CI; the Expo/React Native and Flutter recipes in docs/DEVICES.md are documented but not run.
+- Physical-device checks (`apple-device`) are tested against a stand-in `devicectl` in CI and were run by hand on one iPhone (iOS 27, Xcode 27.2); CI has no iPhone. XCTest UI tests on a device need someone to enter the device passcode once after each restart. Only the Swift sample is exercised in CI; the Expo/React Native and Flutter recipes in docs/DEVICES.md are documented but not run.
 
 ## Help
 

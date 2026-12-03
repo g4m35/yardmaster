@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.9.8
+
+### iPhone apps on a real device
+- Safety: validate the artifact's actual bundle ID before installing, reject unbound prebuilt apps for commit acceptance, detect unexpected app exit without a crash report, redact build transcripts before persistence, and guarantee app/console cleanup when evidence writes fail.
+- New built-in `apple-device` provider (opt-in, `device.test`, macOS with Xcode): tests on a paired iPhone or iPad through `xcrun devicectl`, holding the machine-wide `physical` lease for the whole run. It finds the configured device (UDID or name) or the only paired one; a missing, unpaired, locked, unreachable or Developer-Mode-off device, several candidates, or a missing `devicectl` is unavailable with the reason, never a pass. It installs only a build you configure, from the run's own hashed copy, never over a copy it did not install unless `install.replaceExisting` is set, and removes only what it installed fresh, only with `install.uninstallAfter`. Without a build it tests the copy already installed. It launches the app attached to its console (stdout and stderr become `app-console.log`), confirms the process is running, takes screenshots, runs your smoke commands with the device's UDID, stops what it launched, and fails the run on a new crash report from the app, which it keeps. See [docs/DEVICES.md](docs/DEVICES.md#physical-devices).
+- Physical evidence: `device.kind: "physical"`, model, model identifier, iOS version and build, and `physical: passed|failed|unknown|untested`, bound to the commit, artifact sha256 and Xcode version like simulator evidence. The device is identified by a stable hashed key; the UDID, serial number, ECID, CoreDevice identifier and the device's own name are redacted from every saved text file. New `deviceApp` field records the app's version on the device and whether the run installed it. Acceptance does not accept a physical pass of an app that was already installed, since it is not a build of the commit.
+- Known limit: redaction covers the contents of text files. A file or folder a test tool names after the device keeps that name, and test output beyond the recording limits (80 files, six levels) is not scrubbed. See the Limits section of `docs/DEVICES.md`.
+- A lease now records the device it uses, so two runs never share one device when `limits.physical` allows several.
+- `examples/ios-device-runner`: a small XCUITest runner that drives any installed app by bundle ID (foreground, tap, find text with scrolling, permission alert, Home, screenshots), built once with your development team, plus `stays-running.mjs`, a smoke check that needs no UI automation.
+- Dashboard Details show the app found on the device and whether it was built from the commit.
+
 ## 0.9.7
 - Install with Node from the GitHub release, no build step and no npm account: `npm install -g https://github.com/g4m35/yardmaster/releases/latest/download/yardmaster.tgz`. Each release now carries the npm package as `yardmaster-<version>.tgz` and `yardmaster.tgz`, each with a `.sha256` file. The standalone binary and `install.sh` are unchanged. Yardmaster is not on the npm registry, so `npm install -g yardmaster` does not install it; `npm install -g github:g4m35/yardmaster` remains for unreleased commits.
 - The released tarball has no `prepare` script, so recent npm versions don't flag it as an unapproved install script (or refuse it with `--strict-allow-scripts`).
