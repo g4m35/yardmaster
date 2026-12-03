@@ -35,6 +35,8 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
   const [files, setFiles] = useState('');
   const [tier, setTier] = useState('auto');
   const [after, setAfter] = useState(SOON);
+  const [dependencies, setDependencies] = useState<{ scope: string | null; items: { id: string; title: string }[] }>();
+  const [dependencyError, setDependencyError] = useState(false);
   const [project, setProject] = useState('');
   const [result, setResult] = useState<Result>({ kind: 'idle' });
   const [problem, setProblem] = useState<string | null>(null);
@@ -42,6 +44,16 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
   const fixed = store.actionProject;
   const target = fixed ?? project;
   const paused = board ? !!pauseView(board, target || null) : false;
+  const scope = store.scope;
+  const loadDependencies = async (expanded: boolean) => {
+    if (!expanded || !board?.queueAfter || dependencies?.scope === scope) return;
+    setDependencyError(false);
+    try {
+      const items = await store.rpc<{ id: string; title: string }[]>('board.dependencies', { projectId: scope });
+      if (store.scope === scope) setDependencies({ scope, items });
+    } catch { if (store.scope === scope) setDependencyError(true); }
+  };
+  const availableDependencies = dependencies?.scope === scope ? dependencies.items : board?.active ?? [];
   useReturnFocus(open, mainRegion);
 
   // Text typed while the work was being queued is the start of the next request, so only what was queued is cleared.
@@ -56,8 +68,8 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
     if (!target) { setProblem('Choose the project this work belongs to.'); return; }
     setProblem(null);
     const task: Record<string, unknown> = { title: shortTitle(request.split('\n').find((line) => line.trim()) || request), prompt: request };
-    const scope = files.split(',').map((s) => s.trim()).filter(Boolean);
-    if (scope.length) task.files = scope;
+    const paths = files.split(',').map((s) => s.trim()).filter(Boolean);
+    if (paths.length) task.files = paths;
     if (tier !== 'auto') task.tier = tier;
     if (after !== SOON) task.after = [after];
     setResult({ kind: 'pending' });
@@ -72,11 +84,11 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
 
   return (
     <Dialog open={open} onOpenChange={change}>
-      <DialogContent title="Add work" description="Write it like you would to a colleague. The first sentence becomes the task's name.">
+      <DialogContent title="Add work" description="The first line is used for the task title.">
         {result.kind === 'queued' ? (
           <div className={styles.done}>
             <Alert tone="success" title={`Queued: ${shortTitle(result.title, 80)}`}>
-              {paused ? 'The project is paused, so it waits until you resume.' : 'It starts when an agent slot is free. Follow it under Working.'}
+              {paused ? 'The project is paused.' : undefined}
             </Alert>
             <div className={styles.actions}>
               <Button variant="secondary" onClick={reset}>Add another task</Button>
@@ -98,14 +110,14 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
                 <div className={styles.options}>
                 <Input label="Files it will change" description="Optional. Separate with commas, for example src/settings/**, README.md" value={files} autoComplete="off" spellCheck={false} onChange={(e) => setFiles(e.target.value)} />
                 <RadioGroup label="Speed and cost" name="tier" options={TIERS} value={tier} onValueChange={setTier} />
-                <Select label="Do this after" value={after} onValueChange={setAfter}
-              options={[{ value: SOON, label: 'Start as soon as possible' }, ...(board?.active ?? []).map((t) => ({ value: t.id, label: shortTitle(t.title, 70) }))]}
-              description="Optional. Waits until the chosen task is merged." />
+                <Select label="Do this after" value={after} onValueChange={setAfter} onOpenChange={loadDependencies}
+                  options={[{ value: SOON, label: 'Start as soon as possible' }, ...availableDependencies.map((t) => ({ value: t.id, label: shortTitle(t.title, 70) }))]}
+                  description={dependencyError ? 'Could not load all tasks. Open the list again to retry.' : 'Waits until the chosen task is merged.'} />
                 </div>
               ),
             }]} />
             {problem && !(text.trim().length < 3) && <p className={styles.problem} role="alert">{problem}</p>}
-            {result.kind === 'duplicate' && <Alert tone="warning" title="Already queued">This looks the same as “{shortTitle(result.title, 80)}”, which is already in the queue.</Alert>}
+            {result.kind === 'duplicate' && <Alert tone="warning" title="Task already exists">“{shortTitle(result.title, 80)}”</Alert>}
             {result.kind === 'error' && <Alert tone="danger" title="The work was not queued">{result.message}</Alert>}
             <div className={styles.actions}>
               <DialogClose asChild><Button type="button" variant="secondary">Cancel</Button></DialogClose>

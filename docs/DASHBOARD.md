@@ -1,5 +1,18 @@
 # Dashboard
 
+## Pull request checks and line feedback
+
+Open a saved change and choose **Check pull request**. The hub looks for an open
+GitHub PR whose branch and head commit match the task. For private repositories,
+sign in to GitHub CLI on the hub or set a read token as for `ym ci`. The view
+shows checks, review decisions, and comments on that commit. Open the PR for
+older comments and the complete GitHub review.
+
+While a managed task awaits approval, choose **Request changes** below a file
+and enter an added line number. Yardmaster queues another attempt with the file,
+line, commit and feedback. The revised task needs approval again. This action
+sends feedback to the Yardmaster agent without posting a GitHub review.
+
 The dashboard serves one trusted owner from their personal hub. Open it with `ym dashboard`. Four design iterations are recorded here, newest first. Each later iteration replaced the layout of the one before it; earlier data and interaction contracts still hold unless a later section says otherwise.
 
 ## 0.9.10: retry with a note

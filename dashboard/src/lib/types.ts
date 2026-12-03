@@ -35,6 +35,7 @@ export interface AttentionItem {
   title: string;
   status: TaskStatus;
   native?: boolean;
+  headSha?: string | null;
   why: string;
   kind?: AttentionKind;
   question?: string | null;
@@ -62,6 +63,8 @@ export interface PausedProject { id: string; name: string; by: string; since: nu
 export interface Board {
   projects: Project[];
   active: ActiveTask[];
+  queuedTotal?: number;
+  queueAfter?: QueueCursor | null;
   attention: AttentionItem[];
   recentDone: DoneTask[];
   /** Sent by hubs from 0.9.10 on. */
@@ -75,6 +78,9 @@ export interface Board {
   budgetRunsOutAt?: number | null;
   sessions: { id: string; agent?: string | null; cwd?: string | null }[];
 }
+
+export interface QueueCursor { createdAt: number; id: string }
+export interface QueuePage { items: ActiveTask[]; next: QueueCursor | null }
 
 export interface RegistryEntry {
   id: string;

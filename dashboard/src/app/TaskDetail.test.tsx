@@ -28,6 +28,27 @@ const checking = (): TaskDetail => detail('t-one', { status: 'verifying', title:
   events: [{ id: 1, ts: now - 60_000, message: 'claude (opus) started "Exact fixture task"' }] });
 
 describe('a task in view', () => {
+  test('a saved change shows PR checks and can send feedback on its exact added line', async () => {
+    const head = 'c'.repeat(40);
+    const ready = detail('t-one', { status: 'ready', attention: 'Waiting.', base_sha: 'b'.repeat(40), head_sha: head, branch: 'yardmaster/t-one' });
+    const { hub, panel } = await openTask(method => method === 'task.get' ? ready : method === 'task.diff'
+      ? { source: 'artifact', files: [{ path: 'src/a.ts' }], patch: 'diff --git a/src/a.ts b/src/a.ts\n@@ -2,0 +4 @@\n+new line\n' }
+      : method === 'task.pullRequest'
+        ? { number: 7, url: 'https://github.com/example/repo/pull/7', draft: false, checks: [{ name: 'build', status: 'failure' }],
+          changesRequestedBy: ['reviewer'], comments: [], incomplete: false }
+        : undefined);
+    await userEvent.click(await within(panel).findByRole('button', { name: 'Check pull request' }));
+    expect(await within(panel).findByRole('link', { name: 'PR #7' })).toBeTruthy();
+    expect(within(panel).getByText('Changes requested by reviewer.')).toBeTruthy();
+    expect(within(panel).getByRole('list', { name: 'PR checks' }).textContent).toBe('Failed build');
+    await userEvent.click(await within(panel).findByRole('button', { name: 'Request changes' }));
+    await userEvent.type(within(panel).getByRole('textbox', { name: 'What should change?' }), 'Use the shared helper.');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Send to agent' }));
+    expect(hub.calls.find(call => call.method === 'task.requestChanges')?.params).toEqual({
+      id: 't-one', commit: head, path: 'src/a.ts', line: 4, note: 'Use the shared helper.',
+    });
+  });
+
   test('opens on what its state calls for, and keeps the chosen panel and focus across live updates', async () => {
     const { hub, store, panel } = await openTask((m) => m === 'task.get' ? checking() : m === 'task.logs' ? `16:24 tool Bash cd "${wt}"; npm test\n16:25 edit Write ${wt}/src/a.ts` : undefined);
     expect(await within(panel).findByRole('heading', { name: 'Exact fixture task' })).toBeTruthy();
@@ -228,11 +249,10 @@ describe('a task in view', () => {
   test.each(['needs_human', 'failed', 'canceled'] as const)('a %s task offers one optional note box and Try again, sent as one call', async (status) => {
     const { hub, panel } = await openTask((m) => m === 'task.get' ? detail('t-one', { status, last_error: 'The agent exited with an error: tests failed' }) : undefined);
     const decision = within(panel).getByRole('region', { name: 'Decision' });
-    expect(within(panel).getAllByRole('textbox')).toEqual([within(decision).getByRole('textbox', { name: 'Note for the next attempt' })]);
-    expect(within(decision).getByText('Optional. The next attempt starts with it.')).toBeTruthy();
+    expect(within(panel).getAllByRole('textbox')).toEqual([within(decision).getByRole('textbox', { name: 'Retry note (optional)' })]);
     expect(within(panel).queryByRole('region', { name: 'Guide this task' })).toBeNull();
     expect(within(decision).queryByText(/try it again, then send guidance/i)).toBeNull();
-    await userEvent.type(within(decision).getByRole('textbox', { name: 'Note for the next attempt' }), 'Run the tests with the fake clock');
+    await userEvent.type(within(decision).getByRole('textbox', { name: 'Retry note (optional)' }), 'Run the tests with the fake clock');
     await userEvent.click(within(decision).getByRole('button', { name: 'Try again' }));
     expect(await within(decision).findByRole('button', { name: 'Queued again' })).toBeTruthy();
     expect(hub.controls()).toEqual([['t-one', 'retry', 'Run the tests with the fake clock']]);
@@ -240,7 +260,7 @@ describe('a task in view', () => {
 
   test('R focuses the note box on a stopped task', async () => {
     const { panel } = await openTask((m) => m === 'task.get' ? detail('t-one', { status: 'failed', last_error: 'tests failed' }) : undefined);
-    const box = within(panel).getByRole('textbox', { name: 'Note for the next attempt' });
+    const box = within(panel).getByRole('textbox', { name: 'Retry note (optional)' });
     fireEvent.keyDown(document.body, { key: 'r' });
     expect(document.activeElement).toBe(box);
   });
@@ -251,11 +271,11 @@ describe('a task in view', () => {
     const r = renderApp();
     cleanupApp = r.unmount;
     await userEvent.click(await screen.findByRole('button', { name: 'Add a note' }));
-    const rowBox = screen.getByRole('textbox', { name: 'Note for the next attempt' });
+    const rowBox = screen.getByRole('textbox', { name: 'Retry note (optional)' });
     await userEvent.type(rowBox, 'Pin the date');
     act(() => { location.hash = '#/work/task/t-one'; window.dispatchEvent(new HashChangeEvent('hashchange')); });
     const panel = await screen.findByRole('dialog');
-    const box = within(panel).getByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement;
+    const box = within(panel).getByRole('textbox', { name: 'Retry note (optional)' }) as HTMLTextAreaElement;
     expect(box.value).toBe('Pin the date');
     await userEvent.type(box, ' to UTC');
     await userEvent.click(within(panel).getByRole('button', { name: 'Try again' }));
@@ -271,14 +291,14 @@ describe('a task in view', () => {
     expect(row.querySelector('textarea')).toBeNull();
     await userEvent.click(within(row).getByRole('button', { name: failing.title }));
     const panel = await screen.findByRole('dialog');
-    await userEvent.type(within(panel).getByRole('textbox', { name: 'Note for the next attempt' }), 'Pin the date to UTC');
+    await userEvent.type(within(panel).getByRole('textbox', { name: 'Retry note (optional)' }), 'Pin the date to UTC');
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(within(row).getByRole<HTMLTextAreaElement>('textbox', { name: 'Note for the next attempt' }).value).toBe('Pin the date to UTC');
+    expect(within(row).getByRole<HTMLTextAreaElement>('textbox', { name: 'Retry note (optional)' }).value).toBe('Pin the date to UTC');
     await userEvent.click(within(row).getByRole('button', { name: 'Remove note' }));
     expect(row.querySelector('textarea')).toBeNull();
     await userEvent.click(within(row).getByRole('button', { name: failing.title }));
-    expect(within(await screen.findByRole('dialog')).getByRole<HTMLTextAreaElement>('textbox', { name: 'Note for the next attempt' }).value).toBe('');
+    expect(within(await screen.findByRole('dialog')).getByRole<HTMLTextAreaElement>('textbox', { name: 'Retry note (optional)' }).value).toBe('');
   });
 
   test('a row box opened by a draft from task detail stays open while its text is cleared and replaced', async () => {
@@ -288,10 +308,10 @@ describe('a task in view', () => {
     cleanupApp = r.unmount;
     const row = (await screen.findByRole('button', { name: failing.title })).closest('li')!;
     await userEvent.click(within(row).getByRole('button', { name: failing.title }));
-    await userEvent.type(within(await screen.findByRole('dialog')).getByRole('textbox', { name: 'Note for the next attempt' }), 'Pin the date to UTC');
+    await userEvent.type(within(await screen.findByRole('dialog')).getByRole('textbox', { name: 'Retry note (optional)' }), 'Pin the date to UTC');
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    const box = within(row).getByRole<HTMLTextAreaElement>('textbox', { name: 'Note for the next attempt' });
+    const box = within(row).getByRole<HTMLTextAreaElement>('textbox', { name: 'Retry note (optional)' });
     await userEvent.clear(box);
     expect([box.isConnected, document.activeElement === box]).toEqual([true, true]);
     expect(within(row).getByRole('button', { name: 'Remove note', expanded: true })).toBeTruthy();
@@ -338,10 +358,10 @@ describe('a task in view', () => {
   test('a note whose Try again fails stays in its box, with the error beside the button', async () => {
     const { hub, panel } = await openTask((m) => m === 'task.get' ? detail('t-one', { status: 'needs_human', last_error: 'tests failed' }) : m === 'task.control' ? new Error('down') : undefined);
     const decision = within(panel).getByRole('region', { name: 'Decision' });
-    await userEvent.type(within(decision).getByRole('textbox', { name: 'Note for the next attempt' }), 'Keep the old format');
+    await userEvent.type(within(decision).getByRole('textbox', { name: 'Retry note (optional)' }), 'Keep the old format');
     await userEvent.click(within(decision).getByRole('button', { name: 'Try again' }));
     expect((await within(decision).findByRole('alert')).textContent).toBe('It was not queued again. Cannot reach your hub. Check that it is running with ym doctor.');
-    expect((within(decision).getByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement).value).toBe('Keep the old format');
+    expect((within(decision).getByRole('textbox', { name: 'Retry note (optional)' }) as HTMLTextAreaElement).value).toBe('Keep the old format');
     expect(hub.controls()).toEqual([['t-one', 'retry', 'Keep the old format']]);
   });
 

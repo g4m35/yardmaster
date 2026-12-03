@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { sandbox, sh, until } from './helpers.ts';
 import { Hub } from '../src/hub.ts';
 import { openDb } from '../src/db.ts';
-import { boardSummary } from '../src/api.ts';
+import { boardSummary, buildMethods, localClient } from '../src/api.ts';
 import { Supervisor } from '../src/supervisor.ts';
 
 /** The data the dashboard needs to tell the truth: what is paused, what kind of decision each item is, and why work stopped. */
@@ -53,6 +53,46 @@ test('the all-projects view reports which projects are paused, by whom and since
   assert.equal(all.scope, 'all');
   assert.equal(all.by, 'dashboard');
   assert.ok(all.since! >= at);
+});
+
+test('dashboard queue is paged with stable ties and immediate routing reasons', async () => {
+  const s = await startHub({}, { autostart: false });
+  const tasks = s.add(Array.from({ length: 23 }, (_, i) => ({ title: `Queued work ${i}`, prompt: `Implement fixture ${i}` })));
+  // Deliberately tie all timestamps so a cursor must also bind to the ID.
+  s.coord.db.prepare("UPDATE tasks SET created_at = 10 WHERE status = 'queued'").run();
+  const client = localClient(buildMethods(s.coord, { machineId: 'm-hub' }));
+  const first = await client['board.status']({ projectId: s.project.id, queueLimit: 20 });
+  const next = await client['board.queue']({ projectId: s.project.id, after: first.queueAfter });
+  assert.equal(first.queuedTotal, 23);
+  assert.equal(first.active.length, 20);
+  assert.equal(next.items.length, 3);
+  assert.equal(next.next, null);
+  assert.deepEqual([...first.active, ...next.items].map(t => t.id), tasks.map(t => t.id).sort());
+  assert.match(first.active[0]!.waiting!, /No worker online/);
+  assert.equal((await client['board.status']({ projectId: s.project.id })).active.length, 23);
+});
+
+test('line feedback requeues only the artifact waiting for approval and fences stale approval', async () => {
+  const s = await startHub({}, { autostart: false });
+  const task = s.add([{ title: 'Review this change', prompt: 'Review this change' }])[0]!;
+  const base = sh(s.repo, 'git', ['rev-parse', 'HEAD']);
+  writeFileSync(join(s.repo, 'new.txt'), 'line one\nline two\n');
+  sh(s.repo, 'git', ['add', 'new.txt']);
+  sh(s.repo, 'git', ['commit', '-qm', 'Change']);
+  const head = sh(s.repo, 'git', ['rev-parse', 'HEAD']);
+  s.coord.updateTask(task.id, { status: 'ready', attention: 'Waiting for approval', base_sha: base, head_sha: head, needs_approval: true });
+  const client = localClient(buildMethods(s.coord, { machineId: 'm-hub' }));
+  const note = { id: task.id, commit: head, path: 'new.txt', line: 2, note: 'Change the second line.' };
+  await assert.rejects(client['task.requestChanges']({ ...note, commit: base }), /latest change/);
+  await assert.rejects(client['task.requestChanges']({ ...note, line: 3 }), /added line/);
+  assert.equal(s.coord.getTask(task.id)!.status, 'ready');
+  const revised = await client['task.requestChanges'](note);
+  assert.equal(revised.status, 'queued');
+  assert.equal(revised.head_sha, head);
+  assert.equal(revised.needs_approval, true);
+  assert.equal(revised.retry_note, `dashboard says: On new.txt:2 at ${head}: Change the second line.`);
+  assert.throws(() => s.coord.control(task.id, 'approve', 'dashboard', undefined, { expectedCommit: head }), /change moved/);
+  assert.equal(s.coord.getTask(task.id)!.approved, false);
 });
 
 test('each item waiting on the owner says what kind of decision it is, and a question carries its text', async () => {

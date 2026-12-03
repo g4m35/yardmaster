@@ -7,6 +7,7 @@ export interface NeedItem {
   title: string;
   status: TaskStatus;
   native?: boolean;
+  headSha?: string | null;
   kind: AttentionKind;
   why: string;
   question: string | null;
@@ -26,7 +27,7 @@ function kindOf(item: Board['attention'][number]): AttentionKind {
 export function needsYou(board: Board): NeedItem[] {
   const items: NeedItem[] = board.attention.map((a) => ({
     id: a.id, title: a.title, status: a.status, kind: kindOf(a), why: a.why,
-    native: a.native, question: a.question ?? ASKED.exec(a.why)?.[1] ?? null,
+    native: a.native, headSha: a.headSha, question: a.question ?? ASKED.exec(a.why)?.[1] ?? null,
   }));
   // A running agent that asks something is waiting on the owner before the watchdog stops it.
   const listed = new Set(items.map((i) => i.id));
@@ -92,7 +93,7 @@ export function statusSentence(board: Board, lists: WorkLists, paused: PauseView
   const parts: string[] = [];
   const needs = lists.needs.length;
   const moving = lists.working.length;
-  const waiting = lists.queued.length;
+  const waiting = board.queuedTotal ?? lists.queued.length;
   if (needs) parts.push(`${plural(needs, 'task needs', 'tasks need')} you.`);
   if (moving) parts.push(`${plural(moving, 'task', 'tasks')} working.`);
   if (waiting) parts.push(`${plural(waiting, 'task', 'tasks')} queued${paused ? ' while paused' : ''}.`);

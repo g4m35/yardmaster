@@ -129,7 +129,7 @@ export class HubStore {
     const scope = this.scope;
     try {
       const [board, registry] = await Promise.allSettled([
-        this.rpc<Board>('board.status', { projectId: scope }),
+        this.rpc<Board>('board.status', { projectId: scope, queueLimit: 20 }),
         this.rpc<Registry>('registry.list', scope ? { projectId: scope } : {}),
       ]);
       if (!this.authed) return;

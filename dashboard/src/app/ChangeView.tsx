@@ -4,12 +4,15 @@ import { Alert } from '@/components/arc/alert/alert';
 import { Button } from '@/components/arc/button/button';
 import { Input } from '@/components/arc/input/input';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
-import { parsePatch } from '@/lib/diff';
+import { Textarea } from '@/components/arc/textarea/textarea';
+import { parsePatch, type DiffSection } from '@/lib/diff';
+import { linkOf } from '@/lib/store';
 import { listed, outsideFiles } from '@/lib/scope';
 import type { HubStore } from '@/lib/store';
 import type { TaskDiff, TaskRecord } from '@/lib/types';
 import { useAction } from './action';
-import { useStore } from './hub';
+import { useHub, useStore } from './hub';
+import { PullRequestReview } from './PullRequestReview';
 import styles from './ChangeView.module.css';
 
 // ---------- reading the change ----------
@@ -108,9 +111,11 @@ export function ChangeView({ task: t, touched, active }: { task: TaskRecord; tou
   return (
     <div className={styles.change}>
       {editable && <ScopeEditor task={t} />}
+      {active && t.branch && t.head_sha && <PullRequestReview key={t.id + ':' + t.head_sha} id={t.id} commit={t.head_sha} />}
       {/* A failed re-read keeps the change already shown, and says it is the last one read. */}
       {data && error && <p className={styles.error} role="status">This change could not be read again. {error} Showing the last read.</p>}
-      {data ? <Diff data={data} touched={finished ? [] : touched} finished={finished} />
+      {data ? <Diff data={data} touched={finished ? [] : touched} finished={finished}
+        review={data.source === 'artifact' && t.status === 'ready' && t.attention && !t.native_handoff && t.head_sha ? t : null} />
         : error ? <ReadFailed message={error} onRetry={() => loadDiff(store, t, true)} />
         : t.base_sha ? <><Touched files={finished ? [] : touched} finished={finished} /><Skeleton lines={5} label="Loading the change" /></>
           : <p className={styles.note}>Nothing changed yet. The change appears here once an agent starts.</p>}
@@ -138,8 +143,9 @@ function Touched({ files, finished }: { files: string[]; finished: boolean }) {
   );
 }
 
-function Diff({ data, touched, finished }: { data: TaskDiff; touched: string[]; finished: boolean }) {
+function Diff({ data, touched, finished, review }: { data: TaskDiff; touched: string[]; finished: boolean; review: TaskRecord | null }) {
   const heads = useRef<(HTMLHeadingElement | null)[]>([]);
+  const [editing, setEditing] = useState<string | null>(null);
   if (!data.files.length) return <><Touched files={touched} finished={finished} /><p className={styles.note}>{data.note || 'No differences from where it started.'}</p></>;
   const { sections, cut } = parsePatch(data.patch, data.files);
   const added = data.files.reduce((n, f) => n + (f.added || 0), 0);
@@ -165,13 +171,44 @@ function Diff({ data, touched, finished }: { data: TaskDiff; touched: string[]; 
           <h3 className={styles.fileHead} ref={(node) => { heads.current[i] = node; }}>{section.path}</h3>
           {/* Long lines scroll sideways inside the file; the panel itself only scrolls down. */}
           <div className={styles.lines} tabIndex={0} role="group" aria-label={`Lines changed in ${section.path}`}>
-            {section.lines.map((line, n) => <div key={n} className={styles[line.kind]}>{line.text || ' '}</div>)}
+            {section.lines.map((line, n) => <div key={n} className={styles[line.kind]}>
+              {line.number !== undefined && <span className={styles.lineNumber}>{line.number}</span>}{line.text || ' '}
+            </div>)}
           </div>
+          {review && section.lines.some(line => line.kind === 'add' && line.number !== undefined) &&
+            (editing === section.path
+              ? <ChangeRequest key={review.head_sha + ':' + section.path} task={review} section={section} close={() => setEditing(null)} />
+              : <div className={styles.reviewControls}><Button size="sm" variant="ghost" onClick={() => setEditing(section.path)}>
+                Request changes
+              </Button></div>)}
         </section>
       ))}
       {(cut || data.truncated) && <p className={styles.note}>The change is longer than this view shows. Read the rest with the command under Details.</p>}
     </div>
   );
+}
+
+function ChangeRequest({ task, section, close }: { task: TaskRecord; section: DiffSection; close: () => void }) {
+  const store = useStore();
+  const offline = useHub(s => linkOf(s) === 'offline');
+  const numbers = section.lines.flatMap(line => line.kind === 'add' && line.number !== undefined ? [line.number] : []);
+  const [line, setLine] = useState(String(numbers[0] ?? ''));
+  const [note, setNote] = useState('');
+  const [state, run] = useAction();
+  const valid = numbers.includes(Number(line));
+  const submit = () => run(async () => {
+    await store.act('task.requestChanges', { id: task.id, commit: task.head_sha, path: section.path, line: Number(line), note: note.trim() });
+    close();
+  });
+  return <form className={styles.review} onSubmit={e => { e.preventDefault(); if (!offline && state.status !== 'pending' && valid && note.trim()) void submit(); }}>
+    <Input label="Added line number" type="number" min={1} value={line} onChange={e => setLine(e.target.value)} />
+    <Textarea label="What should change?" rows={3} maxLength={3000} value={note} onChange={e => setNote(e.target.value)} />
+    {state.status === 'error' && <Alert tone="danger" title="Could not request changes">{state.error}</Alert>}
+    <div className={styles.reviewControls}>
+      <Button type="submit" size="sm" loading={state.status === 'pending'} disabled={offline || !valid || !note.trim()}>Send to agent</Button>
+      <Button type="button" size="sm" variant="secondary" onClick={close}>Close</Button>
+    </div>
+  </form>;
 }
 
 /** The files a task may change, editable while the task can still use the list. */

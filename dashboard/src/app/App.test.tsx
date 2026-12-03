@@ -21,7 +21,7 @@ const press = (key: string, init: KeyboardEventInit = {}) => fireEvent.keyDown(d
 
 const openRetryNote = async () => {
   await userEvent.click(await screen.findByRole('button', { name: 'Add a note' }));
-  return screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Note for the next attempt' });
+  return screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Retry note (optional)' });
 };
 
 const question = { id: 't-ask', title: 'Add a schema field', status: 'needs_human' as const, kind: 'question' as const, question: 'Should I also update the schema?', why: 'The agent stopped to ask a question: "Should I also update the schema?". Answer it by adding details to the task and retrying.' };
@@ -35,7 +35,7 @@ describe('the owner\'s real situation', () => {
     page();
     expect(await screen.findByRole('heading', { level: 1, name: 'Paused. Nothing is running' })).toBeTruthy();
     expect(screen.getByText('my-app is paused')).toBeTruthy();
-    expect(screen.getByText(/Paused by you at .*Nothing new starts until you resume/)).toBeTruthy();
+    expect(screen.getByText(/Paused by you at .*New tasks stay queued/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
     expect(screen.getByText('Paused, and nothing is queued')).toBeTruthy();
     // No agent is connected: the empty state says how to connect one.
@@ -146,8 +146,7 @@ describe('one list of what needs the owner', () => {
     page();
     const box = await openRetryNote();
     expect(document.activeElement).toBe(box);
-    expect(box.getAttribute('aria-describedby')).toBeTruthy();
-    expect(screen.getAllByText('Optional. The next attempt starts with it.').length).toBeGreaterThan(0);
+    expect(box.getAttribute('aria-describedby')).toBeNull();
     await userEvent.type(box, 'Start the database first');
     await userEvent.click(screen.getByRole('button', { name: 'Remove note', expanded: true }));
     expect(box.isConnected).toBe(false);
@@ -389,11 +388,26 @@ describe('the rest of the work', () => {
     expect(within(queue).getByText(/Every agent slot is busy\. It will start when one frees up/)).toBeTruthy();
     // Stalls are told once, by the queue, not in Heads up.
     expect(screen.queryByRole('region', { name: /Heads up/ })).toBeNull();
-    const fold = within(queue).getByRole('button', { name: 'Show all 22 in start order' });
+    const fold = within(queue).getByRole('button', { name: 'Show queue' });
     expect(fold.getAttribute('aria-expanded')).toBe('false');
     await userEvent.click(fold);
     expect(fold.getAttribute('aria-expanded')).toBe('true');
     await waitFor(() => expect(within(queue).getAllByRole('button', { name: /Queued task/ }).length).toBeGreaterThanOrEqual(22));
+  });
+
+  test('a paged queue keeps the real total and loads the next page only on request', async () => {
+    const first = { id: 'q1', title: 'First queued work', status: 'queued' as const };
+    const cursor = { createdAt: 1, id: 'q1' };
+    const hub = fakeHub((method) => method === 'board.status' ? board({ active: [first], queuedTotal: 2, queueAfter: cursor })
+      : method === 'registry.list' ? registry([]) : method === 'board.queue'
+        ? { items: [{ id: 'q2', title: 'More queued work', status: 'queued' }], next: null } : []);
+    page();
+    expect(await screen.findByRole('heading', { level: 1, name: /2 tasks queued/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Show queue' }));
+    expect(hub.calls.some(call => call.method === 'board.queue')).toBe(false);
+    await userEvent.click(screen.getByRole('button', { name: 'Load more tasks' }));
+    expect(await screen.findByRole('button', { name: 'More queued work' })).toBeTruthy();
+    expect(hub.calls.find(call => call.method === 'board.queue')?.params).toEqual({ projectId: null, after: cursor });
   });
 
   test('elapsed times keep counting between hub events', async () => {
@@ -460,12 +474,12 @@ describe('live, stale and offline', () => {
     const hub = withBoard(board());
     page();
     await screen.findByRole('heading', { level: 1, name: 'All quiet. Nothing is running' });
-    expect(screen.getByText('Not live')).toBeTruthy();
+    expect(screen.getByText('Polling every 10s')).toBeTruthy();
     await act(async () => { hub.streams[0]!.push(': keepalive\n\n'); await settle(); });
     expect(screen.getByText('Live')).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(7000); await settle(); });
-    expect(screen.getByText('Not live')).toBeTruthy();
-    expect(screen.getByText(/updated \d+s ago/)).toBeTruthy();
+    expect(screen.getByText('Polling every 10s')).toBeTruthy();
+    expect(screen.getByText(/Updated just now/)).toBeTruthy();
   });
 
   test('a stopped hub is not shown as fresh: an offline band, no green status, and actions off', async () => {

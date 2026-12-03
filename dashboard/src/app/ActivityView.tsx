@@ -1,6 +1,5 @@
 import { useMemo } from 'react';
 import { Alert } from '@/components/arc/alert/alert';
-import { EmptyState } from '@/components/arc/empty-state/empty-state';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { Timeline, type TimelineEvent } from '@/components/arc/timeline/timeline';
 import { feedText, roughAgo } from '@/lib/format';
@@ -31,6 +30,6 @@ export function ActivityView() {
     {error && <Alert tone="warning" title="Activity could not refresh">{lastRead ? `Last update ${roughAgo(lastRead, now)}.` : error}</Alert>}
     {!error && link === 'stale' && lastRead !== null && <p>Activity updated {roughAgo(lastRead, now)}</p>}
     {events.length > 0 ? <Timeline events={events} now={now} label="Hub activity" timeZone={zone} headingLevel={2} scrollToNew={false} />
-      : !error && <EmptyState title="No activity yet" />}
+      : !error && <p>No activity yet.</p>}
   </>;
 }
