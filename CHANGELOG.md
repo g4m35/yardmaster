@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retry a missed screenshot once on simulators and paired devices, and record why it is missing if the retry fails.
+
 ## 0.9.8
 
 ### iPhone apps on a real device

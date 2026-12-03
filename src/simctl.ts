@@ -141,7 +141,7 @@ export class OwnedSimulator {
     const pid = Number(r.stdout.match(new RegExp(`${bundleId.replace(/[.]/g, '\\.')}:\\s*(\\d+)`))?.[1] ?? NaN);
     return { ...r, pid: Number.isSafeInteger(pid) ? pid : null };
   }
-  screenshot(file: string): Promise<ExecResult> { return simctl(this.ctx, ['io', this.udid, 'screenshot', file], 60_000); }
+  screenshot(file: string, timeoutMs = 60_000): Promise<ExecResult> { return simctl(this.ctx, ['io', this.udid, 'screenshot', file], timeoutMs); }
   terminate(bundleId: string): Promise<ExecResult> { return simctl(this.ctx, ['terminate', this.udid, bundleId], 60_000, false); }
 }
 

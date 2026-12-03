@@ -193,6 +193,9 @@ Where to read it:
 - `ym devices evidence [--task t-...] [--json]` on the machine that ran it.
 - The private receipt: `YARDMASTER_HOME/service-runs/<request-id>/` holds
   `result.json`, `device-evidence.json`, screenshots and logs.
+  Both device providers retry a missed screenshot once. The receipt explains a
+  missing launch screenshot in the launch check and a missing final screenshot
+  in the summary.
 - The dashboard: a task's **Details** tab shows code, simulator and physical
   results, the device and runtime, the commit, the artifact hash and the checks.
 - MCP: `yard_devices` (read-only) for agents.

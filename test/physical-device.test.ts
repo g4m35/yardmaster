@@ -108,6 +108,34 @@ test('an installed app is launched, smoke-tested, screenshotted and stopped on t
   } finally { db.close(); }
 });
 
+for (const screenshotFailures of [1, 4]) test(`physical device evidence handles ${screenshotFailures} screenshot failures`, async () => {
+  const s = appRepo(), p = fakePhone({ config: { screenshotFailures } });
+  const credential = 'fixture-screenshot-credential';
+  const ctx = context(s, p, { env: { PATH: p.PATH, HOME: s.home, SCREENSHOT_TOKEN: credential } });
+  const run = await runAppleDevice(options({ requiredEnv: ['SCREENSHOT_TOKEN'] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  const launch = e.checks.find(c => c.name === 'launch')!;
+  const missing = screenshotFailures === 4;
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  assert.equal(launch.status, 'passed');
+  if (missing) {
+    assert.match(launch.detail, /launch\.png missing after 2 attempts .*exit 7.*display busy/);
+    assert.match(e.summary, /final\.png missing after 2 attempts .*exit 7.*display busy/);
+    for (const detail of [launch.detail, e.summary]) {
+      assert(!detail.includes(PHONE.udid));
+      assert(!detail.includes(credential));
+    }
+    assertNoHardwareIds(ctx.evidenceDir);
+    assert(!allText(ctx.evidenceDir).includes(credential));
+  }
+  for (const name of ['launch.png', 'final.png']) {
+    assert.equal(e.files.some(f => f.kind === 'screenshot' && f.path.endsWith(name)), !missing, name);
+    assert.equal(existsSync(join(ctx.evidenceDir, name)), !missing, name);
+    assert.equal(devicectlCalls(p, 'device capture screenshot').filter(args => args[args.indexOf('--destination') + 1]?.endsWith(name)).length,
+      missing || name === 'launch.png' ? 2 : 1);
+  }
+});
+
 test('a configured build is installed, tested, accepted for its commit and removed only because this run installed it', async () => {
   const s = appRepo(), p = fakePhone();
   const run = await runAppleDevice(built({ install: { uninstallAfter: true } }), context(s, p));

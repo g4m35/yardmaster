@@ -3,7 +3,7 @@ import { arch, platform, release } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import * as z from 'zod/v4';
 import { loadConfig } from './config.ts';
-import { fileSha256, isTextFile, redactText, sanitizeEvidenceFile, scrubFile, type DeviceEvidence } from './device-evidence.ts';
+import { captureScreenshot, fileSha256, isTextFile, redactText, sanitizeEvidenceFile, scrubFile, type DeviceEvidence } from './device-evidence.ts';
 import { Command, fill, InputSchema, snapshot, tail, TestSchema, walkFiles, type DeviceRun, type DeviceRunContext } from './device-provider.ts';
 import { chooseDevice, deviceIdentifiers, deviceKey, Devicectl, type InstalledApp, type PhysicalDevice } from './devicectl.ts';
 import { acquireLease, type LeaseHandle, type LeaseOutcome } from './leases.ts';
@@ -73,6 +73,7 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
   let leaseRecord: DeviceEvidence['lease'] = null;
   let failedBuild = false;
   let problem: string | null = null;
+  let finalScreenshotProblem: string | null = null;
   let unreaped: { pid: number; startedAt: number | null }[] = [];
   const track = (r: ExecResult) => { if (!r.reaped) { reaped = false; if (r.process) unreaped.push(r.process); } return r; };
   const secrets = options.requiredEnv.map(name => ctx.env[name]).filter((v): v is string => !!v).sort((a, b) => b.length - a.length);
@@ -178,6 +179,7 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
       try {
         const outcome = await onDevice(options, ctx, ctl, held, installPath, artifact, sha, { checks, saveLog, keep, track, identifiers });
         device = outcome.device; deviceApp = outcome.app; problem = outcome.problem;
+        finalScreenshotProblem = outcome.finalScreenshotProblem;
       } finally { ctl.dispose(); }
       const freed = finishLease(held, unreaped);
       leaseRecord = { ...leaseRecord, releasedAt: Date.now(), cleanup: freed.ok ? 'released' : 'cleanup_failed' };
@@ -199,7 +201,7 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
   const overall: DeviceEvidence['status']['overall'] = failedBuild || physical === 'failed' ? 'failed'
     : canceled || !reaped || problem || physical !== 'passed' ? 'unknown' : 'passed';
   const what = device ? `${device.model} (${device.runtime})` : 'the device';
-  const summary = canceled ? `Device verification was canceled. ${leaseRecord?.cleanup === 'cleanup_failed' ? 'Its slot stays held until its processes are confirmed stopped' : 'Its slot was released'}. Inspect the receipt before retrying.`
+  let summary = canceled ? `Device verification was canceled. ${leaseRecord?.cleanup === 'cleanup_failed' ? 'Its slot stays held until its processes are confirmed stopped' : 'Its slot was released'}. Inspect the receipt before retrying.`
     : failedBuild ? 'The app build failed; nothing ran on the device.'
     : !reaped ? 'A device-test process survived cleanup. Inspect owned processes before retrying.'
     : problem ? redact(problem)
@@ -207,6 +209,7 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
     : physical === 'failed' ? `Checks failed on ${what}: ${ran.filter(c => c.status === 'failed').map(c => c.name).join(', ')}.`
     : physical !== 'passed' ? `Checks on ${what} did not complete: ${ran.filter(c => c.status !== 'passed').map(c => `${c.name} ${c.status}`).join(', ') || 'none configured'}.`
     : `Physical device passed on ${what}.${!artifact && deviceApp ? ` It tested the copy of ${deviceApp.bundleId} already installed (${deviceApp.version ?? '?'} build ${deviceApp.build ?? '?'}), not a build of this commit.` : ''}`;
+  if (finalScreenshotProblem) summary += ` ${redact(finalScreenshotProblem)}`;
   for (const check of checks) check.detail = redact(check.detail);
   // Discovery can add identifiers after a build log was written. Keep its digest bound to the scrubbed file.
   for (const file of files) if (isTextFile(file.path)) {
@@ -264,7 +267,7 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>(done => {
 
 async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl: Devicectl, lease: LeaseHandle, installPath: string | null,
   artifact: DeviceEvidence['artifact'], sha: string | null, rec: Recorder) {
-  const result = { device: null as DeviceEvidence['device'], app: null as DeviceEvidence['deviceApp'], problem: null as string | null };
+  const result = { device: null as DeviceEvidence['device'], app: null as DeviceEvidence['deviceApp'], problem: null as string | null, finalScreenshotProblem: null as string | null };
   const tool = ctl.tool;
   const unavailable = (name: string, detail: string) => { rec.checks.push({ name, runner: 'devicectl', status: 'unavailable', durationMs: null, detail, log: null }); return result; };
   const failed = (name: string, r: ExecResult, error: string | null) => `${name} ${r.end}${r.code !== null ? ` (exit ${r.code})` : ''}${error ? `: ${error}` : `: ${tail(transcript(r), 600)}`}`;
@@ -361,12 +364,10 @@ async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl:
   };
   try {
     const crashesBefore = await ctl.crashLogs(phone.udid);
-    const shot = async (name: string) => {
-      const file = join(ctx.evidenceDir, `${name}.png`);
-      const { r } = await ctl.screenshot(phone.udid, file);
-      rec.track(r);
-      if (r.ok && existsSync(file)) rec.keep(file, 'screenshot');
-    };
+    const shot = (name: string) => captureScreenshot(join(ctx.evidenceDir, `${name}.png`), async (file, timeoutMs) => {
+      const { r, error } = await ctl.screenshot(phone.udid, file, timeoutMs);
+      return { r: rec.track(r), error };
+    }, rec.keep, tool.signal);
 
     // ---- launch: attached to the console, so the app's own stdout and stderr become a log ----
     if (options.launch) {
@@ -387,7 +388,10 @@ async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl:
       rec.checks.push({ name: 'launch', runner: 'devicectl', status: pid !== null ? 'passed' : tool.signal?.aborted ? 'unknown' : 'failed', durationMs: Date.now() - started, detail, log: null });
       if (pid !== null) {
         await sleep(options.settleSeconds * 1000, tool.signal);
-        if (!tool.signal?.aborted) await shot('launch');
+        if (!tool.signal?.aborted) {
+          const missing = await shot('launch');
+          if (missing) rec.checks.at(-1)!.detail += ` ${missing}`;
+        }
       }
     }
 
@@ -412,7 +416,7 @@ async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl:
       const status = r.clean ? (r.code === 0 ? 'passed' : 'failed') : 'unknown';
       rec.checks.push({ name: test.name, runner: test.runner, status, durationMs: r.durationMs, detail: status === 'passed' ? 'Passed.' : `${status}${r.code !== null ? ` (exit ${r.code})` : ` (${r.end})`}${r.cleanup ? `; process cleanup ${r.cleanup}` : ''}: ${tail(transcript(r), 600)}`, log });
     }
-    if (!tool.signal?.aborted && (options.launch || options.tests.length)) await shot('final');
+    if (!tool.signal?.aborted && (options.launch || options.tests.length)) result.finalScreenshotProblem = await shot('final');
 
     if (attachedRun && pid !== null && !tool.signal?.aborted) {
       const list = await ctl.processes(phone.udid);

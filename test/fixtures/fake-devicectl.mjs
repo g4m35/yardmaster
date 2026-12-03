@@ -96,7 +96,12 @@ if (cmd === 'list devices') {
   if (!found) fail(`no process ${pid}`);
   write({ deviceIdentifier: phone.identifier, signal: { name: 'SIGTERM', value: 15 } });
 } else if (cmd === 'device capture screenshot') {
-  writeFileSync(take('--destination'), Buffer.from('89504e470d0a1a0a', 'hex'));
+  const file = take('--destination');
+  if (state.config.screenshotFailures > 0 && withState(s => s.config.screenshotFailures-- > 0)) {
+    writeFileSync(file, 'partial image');
+    fail(`display busy on ${phone.udid} (${phone.name}, ${phone.serial}, ${process.env.SCREENSHOT_TOKEN})`, 7);
+  }
+  writeFileSync(file, Buffer.from('89504e470d0a1a0a', 'hex'));
   write({ deviceIdentifier: phone.identifier, imageFormat: 'png' });
 } else if (cmd === 'device process launch') {
   const bundle = args.at(-1);

@@ -147,8 +147,8 @@ export class Devicectl {
     const { r, error } = await this.run(['device', 'process', 'terminate', '--device', device, '--pid', String(pid)], null, { cancel: false });
     return { r, error };
   }
-  async screenshot(device: string, file: string): Promise<{ r: ExecResult; error: string | null }> {
-    const { r, error } = await this.run(['device', 'capture', 'screenshot', '--device', device, '--destination', file], null);
+  async screenshot(device: string, file: string, timeoutMs?: number): Promise<{ r: ExecResult; error: string | null }> {
+    const { r, error } = await this.run(['device', 'capture', 'screenshot', '--device', device, '--destination', file], null, { timeoutMs });
     return { r, error };
   }
   /** Top-level crash reports (`systemCrashLogs` domain): name and modification time. */
