@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { board, defaults, fakeHub, registry } from '@/test/fixtures';
 import { renderApp } from '@/test/render';
@@ -62,20 +62,28 @@ test('T3 Overview shows settled work with an open gate as follow-up and preserve
   }
 });
 
-test('a failed read marks the retained snapshot as last known', async () => {
+test('a retained snapshot stays last known until a retry succeeds', async () => {
   location.hash = '#/t3';
-  let failure = false;
-  const hub = fakeHub((method, params) => method === 'owner.t3Overview'
-    ? (failure ? new Error('read failed') : data) : defaults(method, params));
+  let result: T3Overview | Error | Promise<T3Overview> = data;
+  const hub = fakeHub((method, params) => method === 'owner.t3Overview' ? result : defaults(method, params));
   const page = renderApp();
   try {
     const retry = await screen.findByRole('button', { name: 'Read snapshot' });
-    failure = true;
+    result = new Error('read failed');
     await userEvent.click(retry);
     expect(await screen.findByText('Could not read the overview')).toBeTruthy();
     const release = within(screen.getByRole('heading', { name: 'Ship the release' }).closest('li')!);
     expect(release.getByText(/Last known T3 status.*Settled/)).toBeTruthy();
-    expect(hub.calls.filter(c => c.method === 'owner.t3Overview').map(c => c.params)).toEqual([{}, {}]);
+    let finish!: (value: T3Overview) => void;
+    result = new Promise<T3Overview>(resolve => { finish = resolve; });
+    await userEvent.click(retry);
+    expect(retry).toHaveProperty('disabled', true);
+    expect(screen.getByText(/Last known snapshot/)).toBeTruthy();
+    expect(release.getByText(/Last known T3 status.*Settled/)).toBeTruthy();
+    await act(async () => { finish(data); });
+    expect(await screen.findByText(/Imported snapshot/)).toBeTruthy();
+    expect(screen.queryByText(/Last known snapshot/)).toBeNull();
+    expect(hub.calls.filter(c => c.method === 'owner.t3Overview').map(c => c.params)).toEqual([{}, {}, {}]);
   } finally {
     page.unmount();
   }

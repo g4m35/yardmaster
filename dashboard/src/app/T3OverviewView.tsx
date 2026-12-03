@@ -53,10 +53,12 @@ export function T3OverviewView() {
   const read = useCallback(async () => {
     const attempt = ++generation.current;
     setPending(true);
-    setError(false);
     try {
       const next = await store.rpc<T3Overview>('owner.t3Overview', {}, AbortSignal.timeout(READ_TIMEOUT_MS));
-      if (attempt === generation.current) setResult(next);
+      if (attempt === generation.current) {
+        setResult(next);
+        setError(false);
+      }
     } catch {
       if (attempt === generation.current) setError(true);
     } finally {
