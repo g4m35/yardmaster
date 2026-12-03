@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sandbox, sh, tempDir, until } from './helpers.ts';
 import { resolveConfig } from '../src/config.ts';
@@ -157,8 +157,7 @@ for (const screenshotFailures of [1, 4]) test(`physical device evidence handles 
       assert(!detail.includes(PHONE.udid));
       assert(!detail.includes('fixture-cr'), detail);
     }
-    assertNoHardwareIds(ctx.evidenceDir);
-    assert(!allText(ctx.evidenceDir).includes(credential));
+    assertNothingUnsafe(ctx.evidenceDir, [...HARDWARE_IDS, credential]);
   }
   for (const name of ['launch.png', 'final.png']) {
     assert.equal(e.files.some(f => f.kind === 'screenshot' && f.path.endsWith(name)), !missing, name);
@@ -490,11 +489,18 @@ test('allocating a device log neither recreates an identifier nor overwrites a t
 test('an unreadable output folder does not replace a failed physical check with an exception', { skip: process.getuid?.() === 0 }, async () => {
   const s = appRepo(), p = fakePhone();
   const ctx = context(s, p, withToken(s, p));
-  const run = await runAppleDevice(options({ requiredEnv: ['API_TOKEN'],
-    tests: [smoke("const folder=path.join(d,u);fs.mkdirSync(folder);fs.writeFileSync(path.join(folder,'output.txt'),e.API_TOKEN);fs.chmodSync(folder,0);process.exit(3);")] }), ctx);
-  assert.equal(run.result.status, 'failed');
-  assert.equal(run.result.data.evidence.status.physical, 'failed');
-  assert.match(run.result.summary, /could not be made safe/);
+  try {
+    const run = await runAppleDevice(options({ requiredEnv: ['API_TOKEN'],
+      tests: [smoke("const folder=path.join(d,u);fs.mkdirSync(folder);fs.writeFileSync(path.join(folder,'output.txt'),e.API_TOKEN);fs.chmodSync(folder,0);process.exit(3);")] }), ctx);
+    assert.equal(run.result.status, 'failed');
+    assert.equal(run.result.data.evidence.status.physical, 'failed');
+    assert.match(run.result.summary, /could not be made safe/);
+  } finally {
+    for (const name of [PHONE.udid, 'redacted']) {
+      const folder = join(ctx.evidenceDir, 'tests', 'smoke', name);
+      if (lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) chmodSync(folder, 0o700);
+    }
+  }
 });
 
 test('links in test output are removed without being followed, and recorded under a safe name', async () => {
