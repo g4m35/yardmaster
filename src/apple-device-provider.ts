@@ -207,9 +207,19 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
     }
   } finally {
     if (lstatSync(receiptPath, { throwIfNoEntry: false })) {
-      renameSync(receiptPath, freePath(ctx.evidenceDir, 'tool-output.json', [...secrets, ...identifiers], omittedPaths));
+      const needles = [...secrets, ...identifiers];
+      try {
+        const name = redactName('tool-output.json', needles);
+        renameSync(receiptPath, freePath(ctx.evidenceDir, name, needles, omittedPaths));
+      } catch {
+        // A conflicting tool output doesn't get to prevent the remaining output from being sanitized.
+        unsafe.push('A tool used the reserved evidence receipt path');
+        sanitize([receiptPath], true);
+        try { rmSync(receiptPath, { recursive: true, force: true }); }
+        catch { unsafe.push('Could not clear the reserved evidence receipt path'); }
+      }
     }
-    const rootEntries = readdirSync(ctx.evidenceDir).filter(name => name !== 'tests' && name !== 'crashes').map(name => join(ctx.evidenceDir, name));
+    const rootEntries = readdirSync(ctx.evidenceDir).filter(name => !['tests', 'crashes', basename(receiptPath)].includes(name)).map(name => join(ctx.evidenceDir, name));
     const root = sanitize(rootEntries);
     const rootPaths = new Map(root.filter(f => !relative(ctx.evidenceDir, f.path).includes(sep)).map(f => [join(ctx.evidenceDir, f.name), f.path]));
     for (const check of checks) if (check.log) check.log = rootPaths.get(check.log) ?? null;
@@ -259,20 +269,23 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
   const evidence: DeviceEvidence = { kind: 'yardmaster.device-evidence', version: 1, requestId: ctx.requestId,
     projectId: ctx.context.projectId ?? null, taskId: ctx.context.taskId ?? null, commit: sha, requirement,
     status: { code: ctx.context.codeChecks === 'passed' ? 'passed' : 'not-run', simulator: 'not-run', physical, overall },
-    artifact, environment, device, deviceApp, checks, files: files.slice(0, 100), omitted: omitted.slice(0, 100), lease: leaseRecord,
+    artifact, environment, device, deviceApp, checks, files: files.slice(0, 100), omitted: omitted.filter(output => output.path !== receiptPath).slice(0, 100), lease: leaseRecord,
     startedAt, completedAt: new Date().toISOString(), summary };
-  writeFileSync(receiptPath, JSON.stringify(evidence, null, 2), { mode: 0o600, flag: 'wx' });
+  const canSaveReceipt = !lstatSync(receiptPath, { throwIfNoEntry: false });
+  if (canSaveReceipt) writeFileSync(receiptPath, JSON.stringify(evidence, null, 2), { mode: 0o600, flag: 'wx' });
   return { dispatched: !!xcrun && parsedInput.success, execution: { end: canceled ? 'aborted' : 'exit', code: canceled ? null : 0, reaped },
-    result: { status: overall, summary, artifacts: [receiptPath, ...files.map(f => f.path)].slice(0, 100), costUsd: null, data: { evidence } } };
+    result: { status: overall, summary, artifacts: [...(canSaveReceipt ? [receiptPath] : []), ...files.map(f => f.path)].slice(0, 100), costUsd: null, data: { evidence } } };
 }
 
 /** Read the identity of the exact snapshot that will be installed, before any device mutation. */
 async function artifactBundleId(tool: ToolContext, app: string, scratch: string, track: (r: ExecResult) => ExecResult): Promise<{ bundleId: string } | { error: string }> {
+  // These commands supply machine-readable identity. Only the validated value and fixed diagnostics leave here.
+  const reader = { ...tool, outputSecrets: undefined };
   let plist = join(app, 'Info.plist');
   if (app.endsWith('.ipa')) {
     const unzip = resolveTool('unzip', tool.cwd, tool.env);
     if (!unzip) return { error: 'unzip is required to validate an IPA before installation.' };
-    const listed = track(await exec(tool, unzip, ['-Z1', app], { timeoutMs: 30_000 }));
+    const listed = track(await exec(reader, unzip, ['-Z1', app], { timeoutMs: 30_000 }));
     const entries = listed.stdout.split('\n').filter(p => /^Payload\/[^/]+\.app\/Info\.plist$/.test(p));
     if (!listed.ok || entries.length !== 1) return { error: 'The IPA must contain exactly one Payload app with Info.plist; nothing was installed.' };
     const dir = join(scratch, 'artifact-identity');
@@ -283,7 +296,7 @@ async function artifactBundleId(tool: ToolContext, app: string, scratch: string,
   }
   const plutil = resolveTool('plutil', tool.cwd, tool.env);
   if (!plutil) return { error: 'plutil is required to validate the artifact bundle ID before installation.' };
-  const r = track(await exec(tool, plutil, ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', plist], { timeoutMs: 30_000 }));
+  const r = track(await exec(reader, plutil, ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', plist], { timeoutMs: 30_000 }));
   const bundleId = r.stdout.trim();
   return r.ok && /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(bundleId) ? { bundleId } : { error: 'Cannot read a valid CFBundleIdentifier from the artifact Info.plist; nothing was installed.' };
 }

@@ -93,6 +93,7 @@ test('line feedback requeues only the artifact waiting for approval and fences s
   assert.equal(revised.needs_approval, true);
   assert.equal(revised.retry_note, `dashboard says: On new.txt:2 at ${head}: Change the second line.`);
   assert.throws(() => s.coord.control(task.id, 'approve', 'dashboard', undefined, { expectedCommit: head }), /change moved/);
+  assert.throws(() => s.coord.control(task.id, 'approve', 'CLI'), /wait for the revised change/i);
   assert.equal(s.coord.getTask(task.id)!.approved, false);
   const claim = { machineId: 'm-worker', agents: ['mock'], repos: { [s.project.id]: s.repo } };
   assert.equal(await client['worker.claim'](claim), null);

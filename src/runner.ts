@@ -620,6 +620,10 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   if (releaseAgent) ctx.cleanup?.(releaseAgent);
   await api['run.update']({ runId, patch: {}, launch: true });
   await api['run.update']({ runId, patch: { phase: 'agent:spawning' } });
+  if (firstFeedback && (!(await atReviewedCommit(wt, 'HEAD')) || !(await isClean(wt)))) {
+    await api['run.update']({ runId, patch: { phase: 'prepare' } });
+    return finishNeedsHuman(ctx, 'Review feedback needs a clean checkout of the reviewed commit. Preserve the local changes and retry.', runId);
+  }
   attemptReaped = false;
   finalUsageRecorded = false;
   coding = startOwnedProcess(spec.command, spec.args, {

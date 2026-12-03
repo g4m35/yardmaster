@@ -695,6 +695,7 @@ export class Coordinator {
         if (options.expectedCommit && (current.status !== 'ready' || current.head_sha !== options.expectedCommit)) {
           throw new Error('The change moved since you opened it. Review the latest version before approving.');
         }
+        if (current.feedback_sha && current.status !== 'ready') throw new Error('Wait for the revised change before approving.');
         const next = this.updateTask(id, { approved: true, approved_sha: current.status === 'ready' ? current.head_sha : current.approved_sha,
           attention: current.status === 'ready' ? null : current.attention });
         this.event(current.project_id, id, 'info', 'task.approved', `${by} approved merging "${current.title}"`);

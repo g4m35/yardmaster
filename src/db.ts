@@ -143,7 +143,7 @@ const MIGRATIONS: string[] = [
    ALTER TABLE tasks ADD COLUMN feedback_started INTEGER NOT NULL DEFAULT 0;
    UPDATE tasks SET approved = 0, needs_approval = 1,
      attention = CASE WHEN status = 'ready' THEN 'Waiting for your approval to merge' ELSE attention END
-     WHERE approved = 1 AND status NOT IN ('done', 'failed', 'canceled');`,
+     WHERE approved = 1 AND status <> 'done';`,
 ];
 
 export type Db = DatabaseSync;
