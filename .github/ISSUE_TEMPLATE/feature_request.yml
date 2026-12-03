@@ -1,0 +1,51 @@
+name: Feature request
+description: Describe a problem and the change that would help.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove secrets, tokens and private paths from everything you share.
+        Report security problems privately. Follow [SECURITY.md](https://github.com/g4m35/yardmaster/blob/main/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Yardmaster version
+      description: Paste the output of `ym --version`, if installed.
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: Install method
+      options:
+        - Standalone binary
+        - Release tarball
+        - Source
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: Include the OS version and CPU architecture.
+  - type: input
+    id: agent
+    attributes:
+      label: Agent CLI and version
+      description: Name the agent CLI and its version. Write none if no agent is involved.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: Describe the problem with the current workflow. Include an example.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What would you like to happen?
+      description: Describe the expected result and any alternatives you have tried.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: ym doctor output
+      description: If installed, run `ym doctor`. Remove secrets and private paths before pasting its output. If it cannot run, say why.
+      render: text
