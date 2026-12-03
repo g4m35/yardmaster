@@ -50,7 +50,10 @@ function Shell() {
 
   return (
     <>
-      <a className="skip" href="#main">Skip to content</a>
+      <a className="skip" href="#main" onClick={overview ? event => {
+        event.preventDefault();
+        document.getElementById('main')?.focus();
+      } : undefined}>{overview ? 'Skip to overview' : 'Skip to work'}</a>
       <TopBar showWork={!overview} primaryAdd={!primaryNeed} paused={!!paused} onAdd={() => setAdding(true)} onHelp={() => setHelp(true)} />
       <div className={styles.page}>
         {!overview && <StateBand paused={paused} />}

@@ -47,6 +47,9 @@ test('T3 Overview shows settled work with an open gate as follow-up and preserve
     expect(complete.getByText(/Review annually/)).toBeTruthy();
     expect(complete.queryByText('Follow-up')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Add work' })).toBeNull();
+    await userEvent.click(screen.getByRole('link', { name: 'Skip to overview' }));
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+    expect(location.hash).toBe('#/t3');
     const state = screen.getByRole('combobox', { name: 'State' });
     state.focus();
     await userEvent.keyboard('{Enter}');

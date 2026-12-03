@@ -56,12 +56,13 @@ test('snapshot keeps only allowed metadata and links that identify the same T3 t
   save(file, { ...sample, projects: [project, ...Array.from({ length: 28 }, (_, i) => ({ id: 'other-' + i, title: 'Other project ' + i }))], threads: [
     { ...row, messages: ['secret fixture'], pendingBackgroundTasks: [{ command: 'fixture command' }] },
     { ...row, id: 'native', link: '[Open fixture](' + nativeLink + ')' },
+    { ...row, id: 'control%0A', link: 't3-thread://v2/env/control%0A' },
     ...unsafe.map((link, index) => ({ ...row, id: 'evil-' + index, link: link.replaceAll('/evil', '/evil-' + index) })),
   ] });
   const read = await createT3Overview(() => file, undefined, () => now)();
   assert.equal(read.state, 'ready');
   if (read.state !== 'ready') throw new Error('Expected import');
-  assert.deepEqual(read.threads.map(t => t.link), [link, nativeLink, ...unsafe.map(() => null)]);
+  assert.deepEqual(read.threads.map(t => t.link), [link, nativeLink, null, ...unsafe.map(() => null)]);
   assert.equal(JSON.stringify(read).includes('fixture command'), false);
   assert.equal(JSON.stringify(read).includes('secret fixture'), false);
   assert.equal(t3ActionState(read.threads[0]!, read.nextActions[0]), 'follow-up');

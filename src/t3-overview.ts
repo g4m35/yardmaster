@@ -47,7 +47,9 @@ function safeLink(link: string | null | undefined, threadId: string): string | n
   const match = /^(?:https:\/\/app\.t3\.codes\/threads\/|t3-thread:\/\/v2\/)[a-zA-Z0-9-]{1,80}\/([a-zA-Z0-9:._%~-]+)$/.exec(target);
   if (!match?.[1]) return null;
   try {
-    return match[1] === threadId || decodeURIComponent(match[1]) === threadId ? target : null;
+    const decoded = decodeURIComponent(match[1]);
+    if (!id.safeParse(decoded).success) return null;
+    return match[1] === threadId || decoded === threadId ? target : null;
   } catch {
     return null;
   }
