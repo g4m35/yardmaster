@@ -1,0 +1,317 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { board, entry, fakeHub, now, registry, settle } from '@/test/fixtures';
+import { renderApp } from '@/test/render';
+import type { Board } from '@/lib/types';
+
+let cleanupApp: (() => void) | null = null;
+const page = (options?: Parameters<typeof renderApp>[0]) => { const r = renderApp(options); cleanupApp = r.unmount; return r; };
+beforeEach(() => { location.hash = ''; document.documentElement.removeAttribute('data-theme'); });
+afterEach(() => { cleanupApp?.(); cleanupApp = null; vi.unstubAllGlobals(); });
+
+const withBoard = (b: Board, reg = registry([])) => fakeHub((m) => m === 'board.status' ? b : m === 'registry.list' ? reg : m === 'events.since' ? [] : m === 'task.control' || m === 'fleet.pause' || m === 'fleet.resume' ? {} : null);
+/** Text a person can perceive: copies fading out after a change are hidden from assistive tech and do not count. */
+const shown = (text: string) => screen.queryAllByText(text).filter((n) => !n.closest('[aria-hidden="true"]'));
+const press = (key: string, init: KeyboardEventInit = {}) => fireEvent.keyDown(document.activeElement ?? document.body, { key, ...init });
+
+const question = { id: 't-ask', title: 'Add a schema field', status: 'needs_human' as const, kind: 'question' as const, question: 'Should I also update the schema?', why: 'The agent stopped to ask a question: "Should I also update the schema?". Answer it by adding details to the task and retrying.' };
+const approval = { id: 't-ready', title: 'Approval fixture', status: 'ready' as const, kind: 'approval' as const, why: 'Checks and review passed. Waiting for your approval to merge.' };
+const failure = { id: 't-fail', title: 'Connect to the database', status: 'failed' as const, kind: 'failure' as const, why: 'Gave up after 3 attempts. The agent exited with an error: cannot connect to the database' };
+
+describe('the owner\'s real situation', () => {
+  test('one project, paused, nothing queued: the band says who paused it and when, and Pause is not offered', async () => {
+    const hub = withBoard(board({ pausedProjects: [{ id: 'p-one', name: 'my-app', by: 'you', since: now - 60_000 }], projects: [{ id: 'p-one', name: 'my-app' }] }));
+    page();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Paused. Nothing is running' })).toBeTruthy();
+    expect(screen.getByText('my-app is paused')).toBeTruthy();
+    expect(screen.getByText(/Paused by you at .*Nothing new starts until you resume/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
+    expect(screen.getByText('Paused, and nothing is queued')).toBeTruthy();
+    // No agent is connected: the empty state says how to connect one.
+    expect(screen.getByText(/No coding agent is connected yet/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Resume project' }));
+    expect(hub.calls.find((c) => c.method === 'fleet.resume')?.params).toEqual({ projectId: 'p-one', by: 'dashboard' });
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+  });
+
+  test('Pause asks beside its button and pauses the project in view', async () => {
+    const hub = withBoard(board());
+    page();
+    await userEvent.click(await screen.findByRole('button', { name: 'Pause' }));
+    expect(await screen.findByText('Pause new work on Fixture?')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Pause, let them finish' }));
+    expect(hub.calls.find((c) => c.method === 'fleet.pause')?.params).toEqual({ projectId: 'p-one', stopRunning: false, by: 'dashboard' });
+  });
+
+  test('without a key the page shows only how to open it', async () => {
+    const hub = fakeHub();
+    page({ token: null });
+    expect(screen.getByRole('heading', { name: 'Open this page from Yardmaster' })).toBeTruthy();
+    expect(screen.getByText(/needs the access key/)).toBeTruthy();
+    expect(hub.fetch).not.toHaveBeenCalled();
+  });
+
+  test('an expired key replaces the page with a fresh-link path', async () => {
+    fakeHub(() => ({ httpStatus: 401 }));
+    page();
+    expect(await screen.findByText(/Access expired/)).toBeTruthy();
+    expect(localStorage.getItem('ym-token')).toBeNull();
+  });
+});
+
+describe('one list of what needs the owner', () => {
+  test('one count everywhere: the sentence, the section and the page title', async () => {
+    withBoard(board({ attention: [question, approval, failure], active: [{ id: 't-ready', title: 'Approval fixture', status: 'ready', needsApproval: true }, { id: 't-run', title: 'Running fixture', status: 'running', startedAt: now }] }));
+    page();
+    expect(await screen.findByRole('heading', { level: 1, name: '3 tasks need you. 1 task working' })).toBeTruthy();
+    const needs = screen.getByRole('region', { name: /Needs you/ });
+    expect(within(needs).getByRole('heading', { level: 2 }).textContent).toBe('Needs you3');
+    expect(within(needs).getAllByRole('listitem')).toHaveLength(3);
+    await waitFor(() => expect(document.title).toBe('(3) Yardmaster'));
+    // Exactly one primary action: the first decision's. Add work steps back.
+    expect(screen.getByRole('button', { name: 'Add work' }).className).not.toMatch(/primary/);
+  });
+
+  test('a question is answered right under it, and the task restarts with the answer', async () => {
+    const hub = withBoard(board({ attention: [question] }));
+    page();
+    const box = await screen.findByRole('textbox', { name: 'Your answer' });
+    expect(screen.getByText('Should I also update the schema?')).toBeTruthy();
+    const send = screen.getByRole('button', { name: 'Answer and restart' });
+    expect((send as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.type(box, 'Yes, add a migration too');
+    await userEvent.click(send);
+    expect(hub.controls()).toEqual([['t-ask', 'redirect', 'Yes, add a migration too']]);
+    expect(await screen.findByRole('button', { name: 'Answer sent' })).toBeTruthy();
+  });
+
+  test('a task that gave up can be tried again with a note: it is queued, then given the note', async () => {
+    const hub = withBoard(board({ attention: [failure] }));
+    page();
+    expect(await screen.findByText(/cannot connect to the database/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Add a note' }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Note for the next attempt' }), 'The database runs on port 5433');
+    await userEvent.click(screen.getByRole('button', { name: 'Try again with this note' }));
+    expect(hub.controls()).toEqual([['t-fail', 'retry'], ['t-fail', 'redirect', 'The database runs on port 5433']]);
+  });
+
+  test('approving sends one approval; cancel takes a second press to confirm', async () => {
+    const hub = withBoard(board({ attention: [approval], active: [{ id: 't-ready', title: 'Approval fixture', status: 'ready', needsApproval: true }] }));
+    page();
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve and merge' }));
+    expect(hub.controls()).toEqual([['t-ready', 'approve']]);
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel task' }));
+    expect(hub.controls()).toHaveLength(1);
+    // Arc ignores a confirm that lands within a moment of the question, so a double click cannot cancel.
+    await new Promise((r) => setTimeout(r, 320));
+    const confirm = await screen.findByRole('button', { name: 'Cancel it' });
+    await userEvent.click(confirm);
+    await waitFor(() => expect(hub.controls()).toEqual([['t-ready', 'approve'], ['t-ready', 'cancel']]));
+  });
+
+  test('typed text, its caret and focus survive a live update', async () => {
+    const hub = withBoard(board({ attention: [question] }));
+    const { store } = page();
+    const box = await screen.findByRole('textbox', { name: 'Your answer' }) as HTMLTextAreaElement;
+    await userEvent.type(box, 'Keep my unsent answer');
+    box.setSelectionRange(5, 12);
+    hub.respond((m) => m === 'board.status' ? board({ attention: [question], spentToday: 1.5 }) : registry([]));
+    await act(() => store.refresh());
+    expect(await screen.findByText('$1.50')).toBeTruthy();
+    const after = screen.getByRole('textbox', { name: 'Your answer' }) as HTMLTextAreaElement;
+    expect(after).toBe(box);
+    expect(after.value).toBe('Keep my unsent answer');
+    expect(document.activeElement).toBe(box);
+    expect([after.selectionStart, after.selectionEnd]).toEqual([5, 12]);
+  });
+});
+
+describe('the rest of the work', () => {
+  test('warnings fold by kind with a count instead of a sentence per task', async () => {
+    withBoard(board({
+      active: [{ id: 'a', title: 'A', status: 'running', startedAt: now }, { id: 'b', title: 'B', status: 'running', startedAt: now }],
+      warnings: [
+        { taskId: 'a', kind: 'slow_progress', message: '"A" has run 25 min without changing any files ($0.40 so far). Check its activity, redirect it, or stop it.' },
+        { taskId: 'b', kind: 'slow_progress', message: '"B" has run 30 min without changing any files ($0.50 so far). Check its activity, redirect it, or stop it.' },
+      ],
+    }));
+    page();
+    const heads = await screen.findByRole('region', { name: /Heads up/ });
+    expect(within(heads).getByRole('button', { name: '2 tasks are running without changing any files' }).getAttribute('aria-expanded')).toBe('false');
+  });
+
+  test('a long queue is one line with the reason, and the full list folds open in place', async () => {
+    const queued = Array.from({ length: 22 }, (_, i) => ({ id: 'q' + i, title: 'Queued task ' + i, status: 'queued' as const }));
+    withBoard(board({ active: queued, warnings: queued.map((t) => ({ taskId: t.id, kind: 'queue_stall' as const, detail: 'every agent slot is busy. It will start when one frees up, or raise maxParallel.', message: `"${t.title}" is ready but hasn't started: every agent slot is busy.` })) }));
+    page();
+    const queue = await screen.findByRole('region', { name: /Queued/ });
+    expect(within(queue).getByText(/Every agent slot is busy\. It will start when one frees up/)).toBeTruthy();
+    // Stalls are told once, by the queue, not in Heads up.
+    expect(screen.queryByRole('region', { name: /Heads up/ })).toBeNull();
+    const fold = within(queue).getByRole('button', { name: 'Show all 22 in start order' });
+    expect(fold.getAttribute('aria-expanded')).toBe('false');
+    await userEvent.click(fold);
+    expect(fold.getAttribute('aria-expanded')).toBe('true');
+    await waitFor(() => expect(within(queue).getAllByRole('button', { name: /Queued task/ }).length).toBeGreaterThanOrEqual(22));
+  });
+
+  test('elapsed times keep counting between hub events', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    withBoard(board({ active: [{ id: 't-run', title: 'Running fixture', status: 'running', agent: 'claude', model: 'opus', phase: 'agent', cost: 0.65, budget: 3, startedAt: Date.now() - 11 * 60_000 - 20_000, lastActivity: 'edit Write src/a.ts' }] }));
+    page();
+    const row = await screen.findByRole('button', { name: /Running fixture/ });
+    expect(row.textContent).toMatch(/^Running fixtureWorking · Codingclaude · opusEditing src\/a\.ts1\dm\$0\.65 of \$3$/);
+    const minutes = () => Number(/(\d+)m\$/.exec(row.textContent!)![1]);
+    const before = minutes();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(minutes()).toBe(before + 1);
+  });
+
+  test('finished work stays listed with its summary, age and cost', async () => {
+    withBoard(board({ recentDone: [{ id: 't-done', title: 'Finished fixture', summary: 'Merged cleanly.', cost: 0.2, finishedAt: now - 5 * 60_000 }] }));
+    page();
+    const row = await screen.findByRole('button', { name: /Finished fixture/ });
+    expect(row.textContent).toBe('Finished fixtureMerged cleanly.5m ago$0.20');
+  });
+});
+
+describe('live, stale and offline', () => {
+  test('the live badge needs bytes; silence shows the data age, counting up', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const hub = withBoard(board());
+    page();
+    await screen.findByRole('heading', { level: 1, name: 'All quiet. Nothing is running' });
+    expect(screen.getByText('Not live')).toBeTruthy();
+    await act(async () => { hub.streams[0]!.push(': keepalive\n\n'); await settle(); });
+    expect(screen.getByText('Live')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(7000); await settle(); });
+    expect(screen.getByText('Not live')).toBeTruthy();
+    expect(screen.getByText(/updated \d+s ago/)).toBeTruthy();
+  });
+
+  test('a stopped hub is not shown as fresh: an offline band, no green status, and actions off', async () => {
+    const hub = withBoard(board({ attention: [question], machines: [{ name: 'Laptop (hub)', online: true, running: 0, maxParallel: 2, agents: ['claude'] }] }), registry([entry()]));
+    const { store } = page();
+    await screen.findByRole('textbox', { name: 'Your answer' });
+    await act(async () => { hub.streams[0]!.push(': keepalive\n\n'); await settle(); });
+    hub.respond(() => new Error('down'));
+    hub.setStream(503);
+    await act(async () => { hub.streams[0]!.fail(); await settle(); });
+    expect(await screen.findByText('The hub stopped answering')).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Not connected to your hub');
+    expect(screen.getByText(/Last update at .*1 task needs you/)).toBeTruthy();
+    expect(screen.getByText('Offline')).toBeTruthy();
+    expect(shown('Live')).toEqual([]);
+    await userEvent.type(screen.getByRole('textbox', { name: 'Your answer' }), 'Yes');
+    expect((screen.getByRole('button', { name: 'Answer and restart' }) as HTMLButtonElement).disabled).toBe(true);
+    // Machines read as history, not as online now.
+    location.hash = '#/hub';
+    expect(await screen.findByText('Last reported online')).toBeTruthy();
+    expect(shown('Online')).toEqual([]);
+    expect(store.getState().board).not.toBeNull();
+  });
+});
+
+describe('adding work', () => {
+  const add = (result: unknown) => fakeHub((m) => m === 'board.status' ? board() : m === 'registry.list' ? registry([]) : m === 'events.since' ? [] : m === 'task.add' ? result : null);
+
+  test('the form shows pending, then the result in place, and keeps nothing of a toast', async () => {
+    let finish!: (v: unknown) => void;
+    const hub = add(new Promise((r) => { finish = r; }));
+    page();
+    await screen.findByRole('heading', { level: 1 });
+    press('n');
+    const dialog = await screen.findByRole('dialog', { name: 'Add work' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Queue work' }));
+    expect(within(dialog).getByText('Describe the change in a few words.')).toBeTruthy();
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /What should be done/ }), 'Add a dark mode toggle. Remember the choice.');
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Cheapest/ }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Queue work' }));
+    expect(within(dialog).getByRole('button', { name: /Queue work/ }).getAttribute('aria-busy')).toBe('true');
+    finish({ created: [{ title: 'Add a dark mode toggle' }], duplicates: [] });
+    expect(await within(dialog).findByText('Queued: Add a dark mode toggle')).toBeTruthy();
+    const sent = hub.calls.find((c) => c.method === 'task.add')!.params as { projectId: string; tasks: { title: string; prompt: string; tier: string }[] };
+    expect(sent.projectId).toBe('p-one');
+    expect(sent.tasks[0]).toMatchObject({ title: 'Add a dark mode toggle', prompt: 'Add a dark mode toggle. Remember the choice.', tier: 'cheap' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add another task' }));
+    expect((within(dialog).getByRole('textbox', { name: /What should be done/ }) as HTMLTextAreaElement).value).toBe('');
+  });
+
+  test('a duplicate and a refusal are said in the form', async () => {
+    const hub = add({ created: [], duplicates: [{ existingTitle: 'Add a dark mode toggle' }] });
+    page();
+    await userEvent.click(await screen.findByRole('button', { name: 'Add work' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add work' });
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /What should be done/ }), 'Add a dark mode toggle');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Queue work' }));
+    expect(await within(dialog).findByText(/This looks the same as/)).toBeTruthy();
+    hub.respond((m) => { if (m === 'task.add') throw new Error('x'); return board(); });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Queue work' }));
+    expect(await within(dialog).findByText('The work was not queued')).toBeTruthy();
+  });
+});
+
+describe('themes', () => {
+  test('the switch changes the theme at once and remembers it', async () => {
+    withBoard(board());
+    document.documentElement.dataset.theme = 'light';
+    page();
+    await userEvent.click(await screen.findByRole('button', { name: 'Switch to dark mode' }));
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(localStorage.getItem('ym-theme')).toBe('dark');
+    expect(screen.getByRole('button', { name: 'Switch to light mode' })).toBeTruthy();
+  });
+});
+
+describe('keyboard', () => {
+  const twoTasks = () => withBoard(board({
+    attention: [approval],
+    active: [{ id: 't-ready', title: 'Approval fixture', status: 'ready', needsApproval: true }, { id: 't-run', title: 'Running fixture', status: 'running', startedAt: now }],
+  }));
+
+  test('J and K move through the work in page order; A approves only on a second, fresh press', async () => {
+    const hub = twoTasks();
+    page();
+    await screen.findByRole('button', { name: 'Approve and merge' });
+    press('j');
+    expect(document.activeElement?.getAttribute('data-item')).toBe('t-ready');
+    press('j');
+    expect(document.activeElement?.getAttribute('data-item')).toBe('t-run');
+    press('k');
+    expect(document.activeElement?.getAttribute('data-item')).toBe('t-ready');
+    press('a');
+    expect(hub.controls()).toEqual([]);
+    expect(await screen.findByText('Press A again, or Enter, to approve and merge.')).toBeTruthy();
+    // A held key repeats: never a second press.
+    press('a', { repeat: true }); press('a', { repeat: true });
+    expect(hub.controls()).toEqual([]);
+    press('a');
+    await waitFor(() => expect(hub.controls()).toEqual([['t-ready', 'approve']]));
+  });
+
+  test('keys typed into a field stay in the field, and ? lists the shortcuts', async () => {
+    withBoard(board({ attention: [question] }));
+    page();
+    const box = await screen.findByRole('textbox', { name: 'Your answer' });
+    box.focus();
+    press('n');
+    expect(screen.queryByRole('dialog', { name: 'Add work' })).toBeNull();
+    (document.activeElement as HTMLElement).blur();
+    press('?');
+    const help = await screen.findByRole('dialog', { name: 'Keyboard shortcuts' });
+    expect(within(help).getByText('Approve and merge (press twice)')).toBeTruthy();
+  });
+
+  test('tab order follows the page: skip link, top bar, sections, then the first decision', async () => {
+    withBoard(board({ attention: [question] }));
+    page();
+    await screen.findByRole('textbox', { name: 'Your answer' });
+    const order = [...document.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), textarea, input, [tabindex="0"]')].filter((n) => !n.closest('[aria-hidden="true"]'));
+    const names = order.map((n) => n.getAttribute('aria-label') || n.textContent?.trim()).slice(0, 12);
+    expect(names[0]).toBe('Skip to work');
+    const firstDecision = names.indexOf('Add a schema field');
+    expect(firstDecision).toBeGreaterThan(names.indexOf('Add work'));
+    expect(firstDecision).toBeGreaterThan(names.indexOf('Hub'));
+  });
+});
