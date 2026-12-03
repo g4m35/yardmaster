@@ -102,6 +102,27 @@ describe('access', () => {
 });
 
 describe('live, stale and offline', () => {
+  test('an event missed by the stream appears after one poll and is not duplicated on reconnect', async () => {
+    const event = (id: number) => ({ id, ts: Date.now(), project_id: 'p-one', task_id: 't-test',
+      level: 'info', kind: 'task.created', message: 'Queued task ' + id, data: null });
+    const events = [event(1)];
+    const hub = fakeHub((method, params) => method === 'events.since'
+      ? events.filter((e) => e.id > Number(params.after))
+      : method === 'board.status' ? board() : registry([]));
+    const store = make();
+    store.start();
+    await settle();
+    events.push(event(2));
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    await settle();
+    expect(hub.calls.filter((c) => c.method === 'events.since').at(-1)?.params.after).toBe(1);
+    expect(store.getState().feed.map((e) => e.id)).toEqual([2, 1]);
+    expect(store.getState().feedAt).not.toBeNull();
+    hub.streams[0]!.push('data: ' + JSON.stringify([events[1]]) + '\n\n');
+    await settle();
+    expect(store.getState().feed.map((e) => e.id)).toEqual([2, 1]);
+  });
+
   test('live only once bytes arrive; silence turns it stale, polling resumes, and the stream reconnects', async () => {
     const hub = fakeHub();
     const store = make();
