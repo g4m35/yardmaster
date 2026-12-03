@@ -38,7 +38,7 @@ The build must stay one HTML file that loads nothing from any other origin; `tes
 - Keep each pull request to one change, and add a test that fails without it.
 - Match the existing style: small functions, Zod validation at boundaries, no `any`, and comments only where they explain why.
 - Add a line to the "Unreleased" section of [CHANGELOG.md](CHANGELOG.md) for user-visible changes.
-- CI must pass on Linux and macOS with Node 22 and 24.
+- CI must pass on Linux with Node 22, 24 and 26, and on macOS with Node 22 and 24.
 - Write user-facing text plainly: short sentences, no hype.
 
 By contributing, you agree that your contribution is licensed under the project's [MIT license](LICENSE).
