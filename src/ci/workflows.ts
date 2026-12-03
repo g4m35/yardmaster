@@ -107,7 +107,7 @@ export function lintWorkflow(file: WorkflowFile, stats?: WorkflowStats, defaultB
   }
   if (pushDefault && !usesGuard(doc)) {
     const saved = stats?.retestedMinutes ? ` In this period ${Math.round(stats.retestedMinutes)} minutes went to re-testing file trees that had already passed.` : '';
-    f(stats?.retestedMinutes ? 'high' : 'medium', 'no-guard', `After a pull request merges, the same files are tested again on ${defaultBranch}.${saved}`, 'Add the Yardmaster guard (see "ym ci init" or docs/CI.md): one 1-core job skips the suite when this exact tree already passed.');
+    f(stats?.retestedMinutes ? 'high' : 'medium', 'no-guard', `After a pull request merges, the same files are tested again on ${defaultBranch}.${saved}`, 'Batch readiness pushes and use one validation gate. Reuse a run only with exact tree, base and required-job evidence (docs/CI.md).');
   }
   const noTimeout = Object.entries(jobs).filter(([, j]) => isObj(j) && j['runs-on'] !== undefined && j['timeout-minutes'] === undefined).map(([k]) => k);
   if (noTimeout.length) f('low', 'no-timeout', `${noTimeout.length} job(s) have no timeout-minutes (${noTimeout.slice(0, 4).join(', ')}); a stuck job can bill for up to 6 hours.`, 'timeout-minutes: 20');

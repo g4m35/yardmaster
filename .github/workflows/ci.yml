@@ -4,8 +4,8 @@ on:
     branches: [main]
   pull_request:
 concurrency:
-  group: ci-${{ github.head_ref || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -13,16 +13,43 @@ jobs:
   guard:
     runs-on: ubuntu-slim
     timeout-minutes: 5
-    permissions: { actions: read, contents: read, pull-requests: read, statuses: read }
+    permissions: { actions: read, contents: read, statuses: read }
     outputs:
       skip: ${{ steps.guard.outputs.skip }}
+      docs-only: ${{ steps.scope.outputs.docs-only }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ "$PR_BASE" =~ ^[a-f0-9]{40}$ ]] && git show "$PR_BASE:scripts/simulator-scope.mjs" > "$RUNNER_TEMP/simulator-scope.mjs"; then
+            node "$RUNNER_TEMP/simulator-scope.mjs" "$PR_BASE" "$GITHUB_SHA"
+          fi
       - id: guard
         uses: ./
-        with: { allow-skipped: performance }
+        with:
+          trust-local: 'false'
+          recorder-job: done
+          required-jobs: |
+            guard
+            done
+            devices
+            performance
+            binary (macos-latest)
+            binary (ubuntu-latest)
+            test (ubuntu-latest, 22)
+            test (ubuntu-latest, 24)
+            test (ubuntu-latest, 26)
+            test (macos-latest, 22)
+            test (macos-latest, 24)
   test:
     needs: guard
     if: needs.guard.outputs.skip != 'true'
@@ -38,8 +65,10 @@ jobs:
     # The suite takes about 6.5 minutes on Linux and 8 to 10 on macOS runners; 20 leaves room without letting a stuck job run long.
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -58,8 +87,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24, cache: npm }
@@ -87,8 +118,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -103,12 +136,14 @@ jobs:
   # records evidence, and proves contention, cancellation and crashed-holder cleanup. No account or secret.
   devices:
     needs: guard
-    if: needs.guard.outputs.skip != 'true'
+    if: needs.guard.outputs.skip != 'true' && needs.guard.outputs.docs-only != 'true'
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24, cache: npm }
@@ -130,9 +165,16 @@ jobs:
     timeout-minutes: 5
     permissions: { contents: read, statuses: write }
     steps:
-      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+      - if: needs.guard.result != 'success' || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
       # The released guard, not this checkout's: code under review never runs with statuses: write.
-      - if: needs.guard.outputs.skip != 'true' && needs.test.result == 'success' && needs.binary.result == 'success'
+      - if: >-
+          needs.guard.outputs.skip != 'true' &&
+          (needs.test.result != 'success' || needs.binary.result != 'success' ||
+          (needs.guard.outputs.docs-only != 'true' && needs.devices.result != 'success') ||
+          (github.event_name == 'pull_request' && needs.performance.result != 'success'))
+        run: exit 1
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        if: needs.guard.outputs.skip != 'true' && needs.test.result == 'success' && needs.binary.result == 'success' && needs.devices.result == 'success'
         uses: g4m35/yardmaster@c32f498679fe535257356cf1292064b9ce6229df # v0.5.1
         with: { mode: record }

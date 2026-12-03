@@ -15,7 +15,7 @@ one agent.
 
 | Waste | Typical share | What fixes it |
 |---|---|---|
-| A push to `main` re-tests a file tree that already passed on its pull request | 15 to 20% | the **guard** |
+| A file tree is tested again after an earlier run | 15 to 20% | Batch pushes and reuse only verified runs of the same PR merge |
 | Failed runs, mostly an agent using CI to find out whether its change works | 10 to 25% | the **push gate** |
 | Runs made pointless by a newer push to the same branch | 10 to 40% | push gate, push once |
 | Each job is billed in whole minutes; many tiny jobs waste the remainder | 8 to 30% | fewer, longer jobs |
@@ -52,9 +52,9 @@ budget or in-progress hold. `git push --no-verify` skips all hooks.
 
 ## 2. The guard (your workflow)
 
-The guard is a GitHub Action that skips a workflow's heavy jobs when **this exact file tree already passed this
-exact workflow**. Add three pieces to the workflow. `ym ci init` prints them with the guard pinned to the commit
-behind the current release:
+The guard can reuse a completed run of the exact pull request merge, base and workflow. Pin a release containing the
+completed-evidence guard and list every required job, including each matrix leg. Use the read-only guard and
+leave local signoff disabled when adopting it. A pre-push hook is a separate change.
 
 ```yaml
 permissions:
@@ -64,17 +64,32 @@ jobs:
   guard:                       # 1. decide (one 1-core job, about $0.002)
     runs-on: ubuntu-slim
     timeout-minutes: 5
-    permissions: { actions: read, contents: read, pull-requests: read, statuses: read }
+    permissions: { actions: read, contents: read, statuses: read }
     outputs:
       skip: ${{ steps.guard.outputs.skip }}
     steps:
-      - id: guard
-        uses: g4m35/yardmaster@<commit sha> # v0.9.6
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        id: guard
+        uses: g4m35/yardmaster@<commit sha>
+        with:
+          trust-local: 'false'
+          recorder-job: done
+          required-jobs: |
+            guard
+            test
+            done
 
   test:                        # 2. every expensive job
     needs: guard
     if: needs.guard.outputs.skip != 'true'
-    # ...your existing job...
+    runs-on: ubuntu-latest
+    steps:
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # ...your existing checks...
 
   done:                        # 3. the one check to require in branch protection; records what passed
     needs: [guard, test]       #    list every job here
@@ -83,10 +98,11 @@ jobs:
     timeout-minutes: 5
     permissions: { contents: read, statuses: write }
     steps:
-      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+      - if: needs.guard.result != 'success' || (needs.guard.outputs.skip != 'true' && needs.test.result != 'success')
         run: exit 1
-      - if: needs.guard.outputs.skip != 'true' && !contains(needs.*.result, 'skipped')
-        uses: g4m35/yardmaster@<commit sha> # v0.9.6
+      - name: Yardmaster evidence ${{ github.sha }} ${{ github.workflow_sha }} ${{ github.run_attempt }}
+        if: needs.guard.outputs.skip != 'true' && !contains(needs.*.result, 'skipped')
+        uses: g4m35/yardmaster@<commit sha>
         with: { mode: record }
 ```
 
@@ -95,45 +111,28 @@ $0.004 on a private repo) and adds about 10 seconds before the tests start. Pin 
 a tag: it decides whether your tests run, and a tag can be moved to other code. GitHub's Actions policy can require every action to
 be pinned to a full commit SHA (repository or organization Settings, Actions, General).
 
-How it decides, and why it's safe:
+- The guard requires a successful, completed attempt from this repository and workflow. GitHub must report
+  every named job as successful. An explicitly optional skipped job may be listed in `allow-skipped`; it
+  cannot satisfy a required job name. Missing, incomplete or oversized job listings run the suite.
+- The PR recorder stores the tested merge commit, tree, base and run attempt on the head commit. Reuse needs
+  the same PR head and base and matching merge parents. GitHub's linked PR can reflect a newer base, so
+  the guard also checks each required job's successful evidence step in the recorded attempt. Put that
+  name on the exact checkout step in every job that tests code, and on the guard and recorder steps.
+  Use the workflow context expressions shown above. They expand to the merge SHA, workflow SHA and
+  attempt that GitHub reports in its job metadata. Keep control of the workflow and run tests on that checkout.
+  An old tree-only status, a missing or mismatched evidence step, or a status from someone other than the
+  GitHub Actions bot leaves the suite enabled.
+- Required tests must finish before the status is posted. The exact job named by `recorder-job` may finish
+  after posting, but it must finish successfully before reuse. An unfinished workflow always runs the suite.
+- With local signoff disabled, pushes and merge queue runs run the suite. GitHub's run history does not
+  attest the base that triggered an earlier run. Manual and scheduled runs always run.
+- Require the aggregate `done` check for branch protection. It must check every selected job, because GitHub
+  may count a skipped individual check as passing.
 
-- A pull request run tests the **merge** of the PR into its base, not the PR head. So the record step stores the
-  tree it actually tested, as a `yardmaster/tested (ci.yml)` commit status on the PR head. After the PR merges,
-  the run on `main` finds that status through the merge commit's pull request and skips only if the tree is
-  identical, byte for byte. If anything else landed on `main` in between, the tree differs and the suite runs.
-- **A status is only a claim**, and anything holding `statuses: write` can post one. So the guard checks it against
-  the run it links to: a run of this same workflow file in this repo, for the commit the status is on, that started
-  before the status was posted and in which every job had passed by then (only the recording job may finish later).
-  Statuses posted by people, by other workflows' runs, or by a run that skipped its own suite never count. The
-  check costs two API reads, only when a candidate status is found.
-- A `push` or merge queue run that passed the same tree also counts, if none of its jobs was skipped.
-- Only `push`, `pull_request` and `merge_group` runs can skip or record. `workflow_dispatch` and `schedule` runs
-  always run (use them to force a full run). Events such as `pull_request_target` and `workflow_run` test a
-  different commit than the one they report, so the guard never skips them.
-- Pull requests from forks get a read-only token, so they can't record anything.
-- If the guard can't decide (API error, missing permission), it says so and the suite runs. It never skips on
-  doubt.
-- Jobs skipped by `if:` count as passing for required status checks, so require the `done` job, not the test jobs
-  (a skipped matrix job is reported under its unexpanded name).
-- **Jobs that run only on some branches or events** (deploy on `main`, macOS on `main`) are skipped in pull request
-  runs, which voids that run as a pass. Put them in their own workflow, or list them in the guard's
-  `allow-skipped` input (`allow-skipped: deploy`). Never list a test job there. And don't make such jobs depend on
-  the guard, or a pass recorded on a pull request would skip them on `main` too.
-
-A pull request run uses the workflow file from its merge with the base, so a run of a pull request into some other
-branch could have run any workflow at all. On a pull request, a recorded pass therefore only counts if GitHub links
-its run to this same pull request and base. After a merge GitHub drops that link, so the push run on `main` rejects
-runs still linked to an open pull request into another branch, but can't tell a closed one.
-
-What that leaves, and how to close it: someone with write access could open a decoy pull request from the same commit
-into a branch whose workflow does nothing, close it, and have its pass cover the merge on `main` after `main` moved
-past what the real pull request tested. Two settings close it: require the `done` check on `main` (so the real pull
-request's run must pass for real), and require branches to be up to date before merging, or use a merge queue (so
-the tree that lands is the tree that run tested). Without branch protection, anyone with write access can push to
-`main` directly anyway.
-
-Re-running a workflow run moves its start time, so a pass recorded by an earlier attempt stops counting; the
-re-run records again when it passes.
+Yardmaster's own simulator job can omit a PR only when the base revision's scope script verifies that
+the tested merge edits existing regular files in its short standalone documentation list. Main pushes
+and changes to code, dependencies, security, build or workflow files keep the simulator. A docs-only
+run does not record full CI evidence.
 
 ### Trust local results (opt in)
 

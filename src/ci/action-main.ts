@@ -35,6 +35,8 @@ async function main(): Promise<void> {
     trustedUsers: list('trusted-users', /[\s,]+/),
     waitSeconds: Number(input('wait-seconds', '20')) || 0,
     allowSkipped: list('allow-skipped', /[\n,]+/),
+    requiredJobs: list('required-jobs', /\r?\n/),
+    recorderJob: input('recorder-job'),
   });
   setOutput('skip', String(d.skip));
   setOutput('reason', d.reason);
