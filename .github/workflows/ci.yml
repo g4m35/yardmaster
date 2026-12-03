@@ -43,8 +43,11 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci --ignore-scripts
-      # Build performs the job's single type check and produces the assets used by tests.
+      # Build performs the job's single type check and produces the assets used by tests, the dashboard included.
       - run: npm run build
+      # The dashboard's component tests are plain browser JavaScript: one leg is enough.
+      - if: matrix.os == 'ubuntu-latest' && matrix.node == 24
+        run: npm run test:dashboard
       - run: npm test
   performance:
     needs: guard

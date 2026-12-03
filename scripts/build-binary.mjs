@@ -2,9 +2,12 @@
 //   node scripts/build-binary.mjs            -> release/yardmaster-<platform>-<arch>
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, rmSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, rmSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+
+// The dashboard is a build output (npm ci runs it through the prepare script); the binary embeds it as one asset.
+if (!existsSync('src/dashboard/index.html')) throw new Error('src/dashboard/index.html is missing. Run npm run build:dashboard first.');
 
 const platform = process.platform;
 const arch = process.arch;
