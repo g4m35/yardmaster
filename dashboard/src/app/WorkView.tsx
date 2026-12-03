@@ -4,10 +4,10 @@ import { CopyButton } from '@/components/arc/copy-button/copy-button';
 import { EmptyState } from '@/components/arc/empty-state/empty-state';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { queueReason, warningGroups, type PauseView, type WorkLists } from '@/lib/derive';
-import { ago, clip, costOf, elapsed, LABEL, phaseOf, shortQuoted, shortTitle, tidyActivity, usd } from '@/lib/format';
+import { clip, costOf, elapsed, LABEL, phaseOf, roughAgo, shortQuoted, shortTitle, tidyActivity, usd } from '@/lib/format';
 import { go, useRoute } from '@/lib/route';
 import { linkOf } from '@/lib/store';
-import type { ActiveTask, DoneTask, Warning } from '@/lib/types';
+import type { ActiveTask, Board, CanceledTask, DoneTask, Warning } from '@/lib/types';
 import { useHub, useNow } from './hub';
 import { NeedRow } from './NeedRow';
 import styles from './WorkView.module.css';
@@ -23,7 +23,8 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
   }
   const { needs, working, queued } = lists;
   const groups = warningGroups(board.warnings);
-  const nothing = !needs.length && !working.length && !queued.length && !board.recentDone.length;
+  const finished = finishedRecently(board);
+  const nothing = !needs.length && !working.length && !queued.length && !finished.length;
   // Connected sessions or agent runs the hub can see; an installed client alone does not take work.
   const connected = board.sessions.length > 0 || (registry?.entries ?? []).some((e) => e.state !== 'unconnected');
 
@@ -55,9 +56,9 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
         </Section>
       )}
       {queued.length > 0 && <Queue queued={queued} warnings={board.warnings} paused={!!paused} />}
-      {board.recentDone.length > 0 && (
-        <Section id="finished" title="Finished recently" count={board.recentDone.length}>
-          <ul className={styles.group}>{board.recentDone.map((t) => <DoneRow key={t.id} task={t} />)}</ul>
+      {finished.length > 0 && (
+        <Section id="finished" title="Finished recently" count={finished.length}>
+          <ul className={styles.group}>{finished.map((t) => <DoneRow key={t.id} task={t} />)}</ul>
         </Section>
       )}
       <p className={styles.keys}>Press ? for keyboard shortcuts.</p>
@@ -96,7 +97,7 @@ function WorkingRow({ task: t }: { task: ActiveTask }) {
   const who = t.assignee?.startsWith('session:') ? t.assignee.slice(8) + ' (its own session)' : t.agent;
   const phase = phaseOf(t);
   const activity = t.status === 'running' ? tidyActivity(t.lastActivity) : '';
-  const time = t.status === 'ready' && t.readyAt ? 'ready ' + ago(t.readyAt, now) : elapsed(t.startedAt, now);
+  const time = t.status === 'ready' && t.readyAt ? 'ready ' + roughAgo(t.readyAt, now) : elapsed(t.startedAt, now);
   return (
     <li className={styles.row}>
       <button type="button" className={styles.rowButton} data-item={t.id} onClick={() => open(t.id)}>
@@ -151,18 +152,27 @@ function Queue({ queued, warnings, paused }: { queued: ActiveTask[]; warnings: W
   );
 }
 
-function DoneRow({ task: t }: { task: DoneTask }) {
+type FinishedTask = (DoneTask & { canceled?: false }) | (CanceledTask & { canceled: true; summary?: undefined });
+
+/** Merged work and canceled work, newest first. Hubs before 0.9.10 send no canceled list. */
+function finishedRecently(board: Board): FinishedTask[] {
+  const canceled = (board.recentCanceled ?? []).map((t) => ({ ...t, canceled: true as const }));
+  return [...board.recentDone, ...canceled].sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0));
+}
+
+function DoneRow({ task: t }: { task: FinishedTask }) {
   const open = useOpen();
+  // A slow clock is enough: under a minute the row reads "just now".
   const now = useNow(30_000);
   return (
     <li className={styles.row}>
       <button type="button" className={styles.rowButton} data-item={t.id} onClick={() => open(t.id)}>
         <span className={styles.rowMain}>
           <span className={styles.rowTitle}>{shortTitle(t.title)}</span>
-          {t.summary && <span className={styles.activity}>{clip(t.summary, 160)}</span>}
+          {t.canceled ? <span className={styles.activity}>{LABEL.canceled}</span> : t.summary && <span className={styles.activity}>{clip(t.summary, 160)}</span>}
         </span>
         <span className={styles.rowSide}>
-          <span className={styles.num}>{t.finishedAt ? ago(t.finishedAt, now) : ''}</span>
+          <span className={styles.num}>{t.finishedAt ? roughAgo(t.finishedAt, now) : ''}</span>
           <span className={styles.num}>{t.cost ? usd(t.cost) : ''}</span>
         </span>
       </button>

@@ -8,7 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/arc/tabs/
 import { Textarea } from '@/components/arc/textarea/textarea';
 import { hasNeedAction, NATIVE_GUIDANCE, takesGuidance, type NeedItem, type WorkLists } from '@/lib/derive';
 import { clearSent, takeDraft, useDraft } from '@/lib/drafts';
-import { ago, clip, clock, costOf, elapsed, LABEL, phaseOf, shortQuoted, shortTitle, tidyPaths, usd } from '@/lib/format';
+import { clip, clock, costOf, elapsed, LABEL, phaseOf, roughAgo, shortQuoted, shortTitle, tidyPaths, usd } from '@/lib/format';
 import { chosenPanel, choosePanel, type Panel } from '@/lib/panels';
 import { canStop, linkOf } from '@/lib/store';
 import type { TaskDetail, TaskRecord } from '@/lib/types';
@@ -63,7 +63,7 @@ function Loaded({ data, error, need }: { data: TaskDetail; error: string | null;
         <Badge tone={TONE[t.status] ?? 'neutral'} dot={live}>{data.label || LABEL[t.status]}</Badge>
         {phase && t.status !== 'ready' && <span>{phase}</span>}
         {live && t.started_at && <span className={styles.num}>{elapsed(t.started_at, now)} so far</span>}
-        {t.status === 'ready' && t.ready_at && <span className={styles.num}>ready {ago(t.ready_at, now)}</span>}
+        {t.status === 'ready' && t.ready_at && <span className={styles.num}>ready {roughAgo(t.ready_at, now)}</span>}
         <span className={styles.num}>{costOf(t.cost_usd, t.budget_usd) || usd(0) + (t.budget_usd ? ' of $' + t.budget_usd : '')}</span>
       </div>
       {shortTitle(t.title) !== t.title.replace(/\s+/g, ' ').trim() && <p className={styles.fullTitle}>{t.title}</p>}
@@ -85,8 +85,8 @@ function Loaded({ data, error, need }: { data: TaskDetail; error: string | null;
 }
 
 /**
- * The decision this task is waiting for, at the top: the same actions the Needs you list offers. Guidance is its own
- * section and its own call, shown only in states where the hub acts on it.
+ * The decision this task is waiting for, at the top: the same actions the Needs you list offers. A stopped task takes
+ * new instructions as the note on Try again, one call; guidance as its own call is for work that is queued or running.
  */
 function Decision({ data, need, onRead }: { data: TaskDetail; need: NeedItem | null; onRead: () => void }) {
   const t = data.task;
@@ -97,27 +97,19 @@ function Decision({ data, need, onRead }: { data: TaskDetail; need: NeedItem | n
   if (!item) return t.status === 'done' ? null : <Steer task={t} />;
   const native = Boolean(t.native_handoff || item.native);
   const current = { ...item, status: t.status, native };
-  const canGuide = takesGuidance(current);
-  const guidanceStatus = takesGuidance({ status: t.status });
-  const answers = item.kind === 'question' && canGuide && takesGuidance(item);
+  const answers = item.kind === 'question' && takesGuidance(current) && takesGuidance(item);
   const mustRetry = t.status === 'failed' || t.status === 'canceled';
-  const note = native ? (mustRetry ? NATIVE_RETRY : guidanceStatus ? NATIVE_GUIDANCE : null)
-    : 'To give it new instructions, try it again, then send guidance here once it is queued.';
+  const note = native ? (mustRetry ? NATIVE_RETRY : takesGuidance({ status: t.status }) ? NATIVE_GUIDANCE : null) : null;
   return (
-    <>
-      <section className={styles.decision} aria-label="Decision">
-        {!answers && item.kind !== 'approval' && <p className={styles.kind}>{item.status === 'failed' ? 'Failed' : KIND[item.kind].label}</p>}
-        {answers ? <Answer item={item} primary disabled={offline} />
-          : item.kind === 'approval' ? <Approve item={item} primary disabled={offline} />
-            : !hasNeedAction(current)
-              ? <p className={styles.prose}>{item.question}</p>
-              : <Retry item={current} primary disabled={offline} onReview={onRead} />}
-        {!answers && item.kind !== 'approval' && !canGuide && note && <p className={styles.note}>{note}</p>}
-      </section>
-      {!answers && item.kind !== 'approval' && canGuide && (
-        <section className={styles.decision} aria-label="Guide this task"><Guidance task={t} disabled={offline} /></section>
-      )}
-    </>
+    <section className={styles.decision} aria-label="Decision">
+      {!answers && item.kind !== 'approval' && <p className={styles.kind}>{item.status === 'failed' ? 'Failed' : KIND[item.kind].label}</p>}
+      {answers ? <Answer item={item} primary disabled={offline} />
+        : item.kind === 'approval' ? <Approve item={item} primary disabled={offline} />
+          : !hasNeedAction(current)
+            ? <p className={styles.prose}>{item.question}</p>
+            : <Retry item={current} primary disabled={offline} onReview={onRead} />}
+      {!answers && item.kind !== 'approval' && note && <p className={styles.note}>{note}</p>}
+    </section>
   );
 }
 
@@ -145,7 +137,6 @@ const GUIDANCE: Partial<Record<TaskRecord['status'], { label: string; help: stri
   queued: { label: 'Guidance for this task', help: 'The agent reads this when it starts.', send: 'Save guidance' },
   running: { label: 'Redirect the agent', help: 'The agent restarts now with this and keeps its work so far.', send: 'Redirect now' },
   verifying: { label: 'Redirect the agent', help: 'The agent restarts now with this and keeps its work so far.', send: 'Redirect now' },
-  needs_human: { label: 'Guidance for the next attempt', help: 'Sending it puts the task back in the queue, and the next attempt starts with this.', send: 'Send guidance' },
 };
 
 /** One box and one call (task.control redirect). In a state the hub does not act on, only the other actions show. */

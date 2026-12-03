@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 0.9.10
+
+### Retry a task with a note, in one call
+- `task.control` retry takes an optional `note`. With a note, the task is queued again and its next attempt starts with the note, in one transaction: both happen, or the call fails and nothing changes. Without a note, retry behaves exactly as before and the last attempt's notes are kept for the next one.
+- The RPC accepts a nonblank note of up to 4000 characters. The next attempt gets the full note after trimming outer whitespace. Reusable lessons keep their separate 600 character limit.
+- A task with a native handoff refuses a retry with a note the same way it refuses a redirect, and nothing changes; make the change in your native client. A retry without a note works as before.
+- One code path for guidance: a redirect of a task stopped for you (`needs_human`) is now a retry with a note, so it gets the same checks and the same reset as "Try again". It is also refused, with nothing changed, while a provider request for the task is pending. A redirect of a done, failed or canceled task no longer records a lesson before it is refused.
+- `ym retry <id> --note "..."` accepts a note that starts with a dash, such as `--note "-avoid the new API"`. A note that is nothing but an option name is still read as that option, so write it inline: `--note=--help`. The inline form, `--note="Use FOO=bar"`, preserves every equals sign in the note. No other flag changed how it reads the argument after it. The MCP `yard_control` tool already passed a note; its description now says retry takes one.
+
+### Dashboard
+- In Needs you, "Add a note" opens and focuses the optional note box, and "Remove note" clears and folds it. An existing draft opens it automatically. The box stays open in the task detail. "Try again" makes one call and includes the note when provided. Pending, success and error appear in place. A failed call keeps the note in the box. Native handoffs get no box and keep their native client instructions.
+- Finished rows and "ready ... ago" say "just now" under a minute instead of "0s ago" for up to 30 seconds.
+- Recently canceled tasks are listed in Finished recently as canceled. `board.status` sends them in a new `recentCanceled` field; `recentDone` is unchanged.
+- New tests for "Try again": a double press while the call is out makes one call, the button stays off after success until the board refreshes, and it is off while the hub is offline.
+
+### Repository maintenance
 - Fix a critical Windows command injection advisory in the development dependency `cross-spawn`.
 - Test Node 26 on Linux in CI, alongside Node 22 and 24 and the existing macOS checks.
 - Add bug report and feature request forms with diagnostic details and a private security reporting link.

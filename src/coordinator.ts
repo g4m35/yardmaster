@@ -100,6 +100,9 @@ export interface AddResult {
 /** Every status a task can still leave. */
 const OPEN_STATUSES: TaskStatus[] = TASK_STATUSES.filter((s: TaskStatus) => !TERMINAL_STATUSES.includes(s));
 
+/** The hub cannot steer an agent in the owner's own editor; the change is made there. */
+const NATIVE_GUIDANCE_REFUSED = 'This task holds a native artifact. Make the change in your native client, then take this task again by id and resubmit.';
+
 /** Where the hub keeps what a run's worker reported as the question in its agent's latest message. */
 const askingKey = (runId: string) => `asking:${runId}`;
 
@@ -399,7 +402,7 @@ export class Coordinator {
   }
 
   /** The most recently finished tasks in a status, newest first. */
-  recentlyFinished(projectId: string | null | undefined, status: 'done' | 'failed', limit: number): Task[] {
+  recentlyFinished(projectId: string | null | undefined, status: 'done' | 'failed' | 'canceled', limit: number): Task[] {
     const rows = projectId
       ? this.db.prepare('SELECT * FROM tasks WHERE project_id = ? AND status = ? ORDER BY finished_at DESC LIMIT ?').all(projectId, status, limit)
       : this.db.prepare('SELECT * FROM tasks WHERE status = ? ORDER BY finished_at DESC LIMIT ?').all(status, limit);
@@ -547,6 +550,42 @@ export class Coordinator {
     });
   }
 
+  /**
+   * The one place owner guidance reaches a task's next attempt, for a redirect and for a retry with a note. It writes,
+   * so callers run it inside the same transaction as the state change the guidance belongs to.
+   */
+  private applyGuidance(t: Task, by: string, text: string): void {
+    if (t.native_handoff) throw new Error(NATIVE_GUIDANCE_REFUSED);
+    // Reusable lessons have their own 600 character limit. The next attempt needs the full guidance.
+    if (this.configFor(t.project_id).learning.lessons) addLesson(this, t.project_id, text, 'you', widenScope(t.scope), t.id);
+    this.updateTask(t.id, { retry_note: `${by} says: ${text}` });
+  }
+
+  /**
+   * Queues a stopped task again. With a note, the restart and the note are one transaction: both happen, or the call
+   * fails and nothing changes. Without one, the last attempt's notes are kept for the next attempt, as before.
+   */
+  private retry(id: string, by: string, note?: string): Task {
+    return tx(this.db, () => {
+      const t = this.getTask(id);
+      if (!t) throw new Error(`No task ${id}`);
+      if (note !== undefined && t.native_handoff) throw new Error(NATIVE_GUIDANCE_REFUSED);
+      if (serviceHold(this.db, `task:${id}`)) throw new Error('Inspect and resolve the pending provider request with ym providers pending/resolve before retrying.');
+      if (!['needs_human', 'failed', 'canceled', 'queued'].includes(t.status)) throw new Error(`${id} is ${t.status}; only stopped tasks can be retried.`);
+      const native = parseHandoff(t.native_handoff);
+      if (native) this.db.prepare('UPDATE tasks SET native_handoff = ? WHERE id = ?').run(JSON.stringify({ ...native, sha: null }), id);
+      if (note !== undefined) this.applyGuidance(t, by, note);
+      const fresh = this.updateTask(id, {
+        status: 'queued', attention: null, not_before: null, same_error_count: 0, error_fp: null, control: null,
+        assignee: null, machine_id: null, lease_until: null,
+        max_attempts: Math.max(t.max_attempts, t.attempts + 1), wait_for: null, conflict_rounds: 0,
+        ...(native ? { attention: 'Take this task again by id in your native client, then resubmit the intended commit.' } : {}),
+      });
+      this.event(t.project_id, id, 'info', 'task.retry', `${by} asked to retry "${t.title}"${note !== undefined ? ` with a note: ${clip(note, 160)}` : ''}`);
+      return fresh;
+    });
+  }
+
   /** User and agent controls. All are safe to repeat. */
   control(id: string, action: 'retry' | 'cancel' | 'stop' | 'approve' | 'prioritize' | 'redirect' | 'confirm-stopped', by: string, note?: string, options: { remote?: boolean } = {}): Task {
     const t = this.getTask(id);
@@ -588,36 +627,25 @@ export class Coordinator {
         });
       }
       case 'redirect': {
-        if (t.native_handoff) throw new Error('This task holds a native artifact. Make the change in your native client, then take this task again by id and resubmit.');
+        if (t.native_handoff) throw new Error(NATIVE_GUIDANCE_REFUSED);
         const text = note?.trim();
         if (!text) throw new Error('Say what the agent should do differently.');
-        if (this.configFor(t.project_id).learning.lessons) addLesson(this, t.project_id, text, 'you', widenScope(t.scope), t.id);
         if (TERMINAL_STATUSES.includes(t.status)) throw new Error(`${id} is ${t.status}; retry it instead.`);
-        const guidance = clip(`${by} says: ${text}`, 2000);
-        const running = ['running', 'verifying'].includes(t.status);
-        const next = this.updateTask(id, {
-          retry_note: guidance,
-          control: running ? 'redirect' : t.control,
-          ...(t.status === 'needs_human' ? { status: 'queued' as const, attention: null, same_error_count: 0, not_before: null, max_attempts: Math.max(t.max_attempts, t.attempts + 1) } : {}),
+        // A stopped task acts on guidance only by starting again, which is exactly a retry with a note.
+        if (t.status === 'needs_human') return this.retry(id, by, text);
+        return tx(this.db, () => {
+          const running = ['running', 'verifying'].includes(t.status);
+          this.applyGuidance(t, by, text);
+          const next = this.updateTask(id, { control: running ? 'redirect' : t.control });
+          this.event(t.project_id, id, 'info', 'task.redirect', `${by} redirected "${t.title}": ${clip(text, 160)}${running ? ' (the agent restarts with this guidance, keeping its work so far)' : ''}`);
+          return next;
         });
-        this.event(t.project_id, id, 'info', 'task.redirect', `${by} redirected "${t.title}": ${clip(text, 160)}${running ? ' (the agent restarts with this guidance, keeping its work so far)' : ''}`);
-        return next;
       }
       case 'retry': {
-        if (serviceHold(this.db, `task:${id}`)) throw new Error('Inspect and resolve the pending provider request with ym providers pending/resolve before retrying.');
-        if (!['needs_human', 'failed', 'canceled', 'queued'].includes(t.status)) throw new Error(`${id} is ${t.status}; only stopped tasks can be retried.`);
-        return tx(this.db, () => {
-        const native = parseHandoff(t.native_handoff);
-        if (native) this.db.prepare('UPDATE tasks SET native_handoff = ? WHERE id = ?').run(JSON.stringify({ ...native, sha: null }), id);
-        const fresh = this.updateTask(id, {
-          status: 'queued', attention: null, not_before: null, same_error_count: 0, error_fp: null, control: null,
-          assignee: null, machine_id: null, lease_until: null,
-          max_attempts: Math.max(t.max_attempts, t.attempts + 1), wait_for: null, conflict_rounds: 0,
-          ...(native ? { attention: 'Take this task again by id in your native client, then resubmit the intended commit.' } : {}),
-        });
-        this.event(t.project_id, id, 'info', 'task.retry', `${by} asked to retry "${t.title}"`);
-        return fresh;
-        });
+        if (note === undefined) return this.retry(id, by);
+        const text = note.trim();
+        if (!text) throw new Error('Write the note, or leave it out to try the task again without one.');
+        return this.retry(id, by, text);
       }
       case 'cancel': {
         if (TERMINAL_STATUSES.includes(t.status)) return t;

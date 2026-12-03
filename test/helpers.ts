@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, mkdirSync, realpathSync, rmSync, lstatSync, readdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, realpathSync, rmSync, lstatSync, readdirSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -98,6 +98,11 @@ export async function afterChanges(path: string): Promise<void> {
     await new Promise((r) => setTimeout(r, 5));
   }
   throw new Error(`The ctime clock did not advance past ${path}`);
+}
+
+// A child can create its marker before the write that fills it becomes visible.
+export function waitForMarker(path: string, timeoutMs = 30_000): Promise<string> {
+  return until(() => existsSync(path) ? readFileSync(path, 'utf8') : '', Boolean, timeoutMs, `content in ${path}`);
 }
 
 export async function until<T>(fn: () => T | Promise<T>, pred: (v: T) => boolean, timeoutMs = 30_000, label = 'condition'): Promise<T> {

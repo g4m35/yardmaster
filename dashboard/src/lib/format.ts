@@ -47,6 +47,15 @@ export function ago(at: number | null | undefined, now: number): string {
   return seconds < 60 ? seconds + 's ago' : seconds < 3600 ? Math.floor(seconds / 60) + 'm ago' : seconds < 86400 ? Math.floor(seconds / 3600) + 'h ago' : Math.floor(seconds / 86400) + 'd ago';
 }
 
+/**
+ * For rows that redraw on a slow clock: under a minute reads "just now", so a row never shows a count of seconds that
+ * stopped moving ("0s ago" for half a minute). Places that tick every second keep ago() and its seconds.
+ */
+export function roughAgo(at: number | null | undefined, now: number): string {
+  const text = ago(at, now);
+  return text.endsWith('s ago') ? 'just now' : text;
+}
+
 export const clock = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 /** A time on a clock, with the day when it is not today: "11:02 PM", "Dec 2, 11:02 PM". */

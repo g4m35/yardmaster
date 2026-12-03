@@ -167,6 +167,8 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
     active,
     attention: attentionItems(coord, tasks),
     recentDone: coord.recentlyFinished(projectId, 'done', 8).map((t) => ({ id: t.id, title: t.title, summary: clip(t.summary, 160), cost: t.cost_usd, finishedAt: t.finished_at })),
+    // Its own field, so pages from before 0.9.10 never show a canceled task as finished work.
+    recentCanceled: coord.recentlyFinished(projectId, 'canceled', 8).map((t) => ({ id: t.id, title: t.title, cost: t.cost_usd, finishedAt: t.finished_at })),
     spentToday: coord.spentToday(),
     dailyBudget: (() => {
       const pid = projectId ?? coord.listProjects()[0]?.id;
@@ -331,7 +333,10 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       const t = coord.getTask(p.id);
       return { status: t?.status ?? 'missing', control: t?.control ?? null, assignee: t?.assignee ?? null, attempts: t?.attempts ?? 0, generation: t?.generation ?? 0, head_sha: t?.head_sha ?? null, branch: t?.branch ?? null, lease_until: t?.lease_until ?? null };
     }),
-    'task.control': method(z.object({ id: Id, action: z.enum(['retry', 'cancel', 'stop', 'approve', 'prioritize', 'redirect', 'confirm-stopped']), by: z.string().default('you'), note: z.string().max(4000).optional(), remote: z.boolean().optional() }), (p) => coord.control(p.id, p.action, p.by, p.note, { remote: p.remote })),
+    // A retry's note is optional, but a blank one is a mistake: it would restart the task without what the owner meant to say.
+    'task.control': method(z.object({ id: Id, action: z.enum(['retry', 'cancel', 'stop', 'approve', 'prioritize', 'redirect', 'confirm-stopped']), by: z.string().default('you'), note: z.string().max(4000).optional(), remote: z.boolean().optional() })
+      .refine((p) => p.action !== 'retry' || p.note === undefined || p.note.trim() !== '', { message: 'Write the note, or leave it out to try the task again without one.', path: ['note'] }),
+    (p) => coord.control(p.id, p.action, p.by, p.note, { remote: p.remote })),
     // The change itself, so the owner can read it before approving. Owner-only: workers are not allowlisted.
     'task.diff': method(z.object({ id: TaskId }), async (p) => {
       const task = coord.getTask(p.id);

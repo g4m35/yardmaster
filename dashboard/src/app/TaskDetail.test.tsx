@@ -207,8 +207,8 @@ describe('a task in view', () => {
       ['queued', 'The agent reads this when it starts.'],
       ['running', 'The agent restarts now with this and keeps its work so far.'],
       ['verifying', 'The agent restarts now with this and keeps its work so far.'],
-      ['needs_human', 'Sending it puts the task back in the queue, and the next attempt starts with this.'],
-      ['failed', null], ['canceled', null], ['ready', null], ['merging', null], ['done', null],
+      // A stopped task takes its guidance as the note on Try again instead (one call).
+      ['needs_human', null], ['failed', null], ['canceled', null], ['ready', null], ['merging', null], ['done', null],
     ];
     for (const [status, help] of cases) {
       const { panel } = await openTask((m) => m === 'task.get' ? detail('t-one', { status, last_error: status === 'needs_human' || status === 'failed' ? 'The agent exited with an error: tests failed' : null }) : undefined);
@@ -225,19 +225,85 @@ describe('a task in view', () => {
     }
   });
 
-  test('a stopped task offers Try again and, as its own call, guidance that queues it', async () => {
-    const { hub, panel } = await openTask((m) => m === 'task.get' ? detail('t-one', { status: 'needs_human', last_error: 'The agent exited with an error: tests failed' }, { label: 'Needs you' }) : undefined);
-    expect(within(panel).getByRole('button', { name: 'Try again' })).toBeTruthy();
-    await userEvent.type(within(panel).getByRole('textbox', { name: 'Guidance for the next attempt' }), 'Run the tests with the fake clock');
-    await userEvent.click(within(panel).getByRole('button', { name: 'Send guidance' }));
-    expect(await within(panel).findByRole('button', { name: 'Guidance sent' })).toBeTruthy();
-    expect(hub.controls()).toEqual([['t-one', 'redirect', 'Run the tests with the fake clock']]);
+  test.each(['needs_human', 'failed', 'canceled'] as const)('a %s task offers one optional note box and Try again, sent as one call', async (status) => {
+    const { hub, panel } = await openTask((m) => m === 'task.get' ? detail('t-one', { status, last_error: 'The agent exited with an error: tests failed' }) : undefined);
+    const decision = within(panel).getByRole('region', { name: 'Decision' });
+    expect(within(panel).getAllByRole('textbox')).toEqual([within(decision).getByRole('textbox', { name: 'Note for the next attempt' })]);
+    expect(within(decision).getByText('Optional. The next attempt starts with it.')).toBeTruthy();
+    expect(within(panel).queryByRole('region', { name: 'Guide this task' })).toBeNull();
+    expect(within(decision).queryByText(/try it again, then send guidance/i)).toBeNull();
+    await userEvent.type(within(decision).getByRole('textbox', { name: 'Note for the next attempt' }), 'Run the tests with the fake clock');
+    await userEvent.click(within(decision).getByRole('button', { name: 'Try again' }));
+    expect(await within(decision).findByRole('button', { name: 'Queued again' })).toBeTruthy();
+    expect(hub.controls()).toEqual([['t-one', 'retry', 'Run the tests with the fake clock']]);
+  });
+
+  test('R focuses the note box on a stopped task', async () => {
+    const { panel } = await openTask((m) => m === 'task.get' ? detail('t-one', { status: 'failed', last_error: 'tests failed' }) : undefined);
+    const box = within(panel).getByRole('textbox', { name: 'Note for the next attempt' });
+    fireEvent.keyDown(document.body, { key: 'r' });
+    expect(document.activeElement).toBe(box);
+  });
+
+  test('a note typed in the row is the one the task detail shows and sends', async () => {
+    const failing = { id: 't-one', title: 'Exact t-one', status: 'failed' as const, kind: 'failure' as const, why: 'tests failed' };
+    const hub = fakeHub((m) => m === 'board.status' ? board({ attention: [failing] }) : m === 'registry.list' ? registry([]) : m === 'events.since' ? [] : m === 'task.get' ? detail('t-one', { status: 'failed', last_error: 'tests failed' }) : m === 'task.logs' ? '' : m === 'task.diff' ? null : {});
+    const r = renderApp();
+    cleanupApp = r.unmount;
+    await userEvent.click(await screen.findByRole('button', { name: 'Add a note' }));
+    const rowBox = screen.getByRole('textbox', { name: 'Note for the next attempt' });
+    await userEvent.type(rowBox, 'Pin the date');
+    act(() => { location.hash = '#/work/task/t-one'; window.dispatchEvent(new HashChangeEvent('hashchange')); });
+    const panel = await screen.findByRole('dialog');
+    const box = within(panel).getByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement;
+    expect(box.value).toBe('Pin the date');
+    await userEvent.type(box, ' to UTC');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(hub.controls()).toEqual([['t-one', 'retry', 'Pin the date to UTC']]));
+  });
+
+  test('a retry note typed in task detail opens the row box and can be removed from the shared draft', async () => {
+    const failing = { id: 't-one', title: 'Exact t-one', status: 'failed' as const, kind: 'failure' as const, why: 'tests failed' };
+    fakeHub((m) => m === 'board.status' ? board({ attention: [failing] }) : m === 'registry.list' ? registry([]) : m === 'events.since' ? [] : m === 'task.get' ? detail('t-one', { status: 'failed', last_error: 'tests failed' }) : m === 'task.logs' ? '' : m === 'task.diff' ? null : {});
+    const r = renderApp();
+    cleanupApp = r.unmount;
+    const row = (await screen.findByRole('button', { name: failing.title })).closest('li')!;
+    expect(row.querySelector('textarea')).toBeNull();
+    await userEvent.click(within(row).getByRole('button', { name: failing.title }));
+    const panel = await screen.findByRole('dialog');
+    await userEvent.type(within(panel).getByRole('textbox', { name: 'Note for the next attempt' }), 'Pin the date to UTC');
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(within(row).getByRole<HTMLTextAreaElement>('textbox', { name: 'Note for the next attempt' }).value).toBe('Pin the date to UTC');
+    await userEvent.click(within(row).getByRole('button', { name: 'Remove note' }));
+    expect(row.querySelector('textarea')).toBeNull();
+    await userEvent.click(within(row).getByRole('button', { name: failing.title }));
+    expect(within(await screen.findByRole('dialog')).getByRole<HTMLTextAreaElement>('textbox', { name: 'Note for the next attempt' }).value).toBe('');
+  });
+
+  test('a row box opened by a draft from task detail stays open while its text is cleared and replaced', async () => {
+    const failing = { id: 't-one', title: 'Exact t-one', status: 'failed' as const, kind: 'failure' as const, why: 'tests failed' };
+    const hub = fakeHub((m) => m === 'board.status' ? board({ attention: [failing] }) : m === 'registry.list' ? registry([]) : m === 'events.since' ? [] : m === 'task.get' ? detail('t-one', { status: 'failed', last_error: 'tests failed' }) : m === 'task.logs' ? '' : m === 'task.diff' ? null : {});
+    const r = renderApp();
+    cleanupApp = r.unmount;
+    const row = (await screen.findByRole('button', { name: failing.title })).closest('li')!;
+    await userEvent.click(within(row).getByRole('button', { name: failing.title }));
+    await userEvent.type(within(await screen.findByRole('dialog')).getByRole('textbox', { name: 'Note for the next attempt' }), 'Pin the date to UTC');
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const box = within(row).getByRole<HTMLTextAreaElement>('textbox', { name: 'Note for the next attempt' });
+    await userEvent.clear(box);
+    expect([box.isConnected, document.activeElement === box]).toEqual([true, true]);
+    expect(within(row).getByRole('button', { name: 'Remove note', expanded: true })).toBeTruthy();
+    await userEvent.type(box, 'Use the fake clock');
+    await userEvent.click(within(row).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(hub.controls()).toEqual([['t-one', 'retry', 'Use the fake clock']]));
   });
 
   test.each(['needs_human', 'queued', 'running', 'verifying'] as const)('a native task in %s points to the native client instead of offering guidance', async (status) => {
     const task = { status, native_handoff: nativeHandoff };
     const { panel } = await openTask((m) => m === 'task.get' ? detail('t-one', task) : undefined);
-    expect(within(panel).queryByRole('textbox', { name: /Guidance|Redirect/ })).toBeNull();
+    expect(within(panel).queryByRole('textbox')).toBeNull();
     expect(within(panel).getAllByText(/make the change in your native client, then take the task again by its ID and resubmit/i)).toHaveLength(1);
     expect(within(panel).getByRole('button', { name: 'Cancel task' })).toBeTruthy();
   });
@@ -252,13 +318,11 @@ describe('a task in view', () => {
     expect(within(panel).queryByRole('textbox')).toBeNull();
   });
 
-  test('a failed task offers Try again and Cancel task, says how to give new instructions, and has no box', async () => {
+  test('a failed task offers its note box, Try again and Cancel task, and is named as failed', async () => {
     let task = detail('t-one', { status: 'failed', last_error: 'Gave up after 3 attempts.' }, { label: 'Failed' });
     const { hub, store, panel } = await openTask((m) => m === 'task.get' ? task : undefined);
     const decision = within(panel).getByRole('region', { name: 'Decision' });
     expect(within(decision).getAllByRole('button').map((b) => b.textContent)).toEqual(['Try again', 'Cancel task']);
-    expect(within(panel).queryByRole('textbox')).toBeNull();
-    expect(within(decision).getByText('To give it new instructions, try it again, then send guidance here once it is queued.')).toBeTruthy();
     // Named as its badge names it, not as a stop.
     expect(within(decision).getByText('Failed')).toBeTruthy();
     expect(within(decision).queryByText('Stopped')).toBeNull();
@@ -269,6 +333,16 @@ describe('a task in view', () => {
     await act(() => store.refresh());
     expect(await within(panel).findByRole('textbox', { name: 'Guidance for this task' })).toBeTruthy();
     expect(hub.controls()).toEqual([['t-one', 'retry']]);
+  });
+
+  test('a note whose Try again fails stays in its box, with the error beside the button', async () => {
+    const { hub, panel } = await openTask((m) => m === 'task.get' ? detail('t-one', { status: 'needs_human', last_error: 'tests failed' }) : m === 'task.control' ? new Error('down') : undefined);
+    const decision = within(panel).getByRole('region', { name: 'Decision' });
+    await userEvent.type(within(decision).getByRole('textbox', { name: 'Note for the next attempt' }), 'Keep the old format');
+    await userEvent.click(within(decision).getByRole('button', { name: 'Try again' }));
+    expect((await within(decision).findByRole('alert')).textContent).toBe('It was not queued again. Cannot reach your hub. Check that it is running with ym doctor.');
+    expect((within(decision).getByRole('textbox', { name: 'Note for the next attempt' }) as HTMLTextAreaElement).value).toBe('Keep the old format');
+    expect(hub.controls()).toEqual([['t-one', 'retry', 'Keep the old format']]);
   });
 
   test('guidance that fails says so beside its button and how to fix it', async () => {

@@ -51,10 +51,11 @@ function parseArgs(argv: string[]): Args {
       break;
     }
     if (a.startsWith('--')) {
-      const [k, v] = a.slice(2).split('=', 2) as [string, string | undefined];
+      const equals = a.indexOf('=');
+      const k = equals === -1 ? a.slice(2) : a.slice(2, equals);
       const next = argv[i + 1];
-      if (v !== undefined) out.flags[k] = v;
-      else if (next !== undefined && !next.startsWith('-') && !BOOLEAN_FLAGS.has(k)) {
+      if (equals !== -1) out.flags[k] = a.slice(equals + 1);
+      else if (!BOOLEAN_FLAGS.has(k) && next !== undefined && (!next.startsWith('-') || (FREE_TEXT_FLAGS.has(k) && !looksLikeOption(next)))) {
         out.flags[k] = next;
         i++;
       } else out.flags[k] = true;
@@ -72,6 +73,11 @@ function parseArgs(argv: string[]): Args {
 
 const SHORT: Record<string, string> = { f: 'follow', n: 'lines', y: 'yes', j: 'json', h: 'help' };
 const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'experimental', 'no-skill', 'now', 'version', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network']);
+
+// Only these flags take prose, which may begin with a dash. Every other flag keeps the rule that a dash-leading
+// argument is never its value, so a switch missing from BOOLEAN_FLAGS cannot swallow the option after it.
+const FREE_TEXT_FLAGS = new Set(['note']);
+const looksLikeOption = (arg: string) => arg === '--' || /^--[A-Za-z][\w-]*(=|$)/.test(arg) || /^-[A-Za-z]$/.test(arg);
 
 const flag = (a: Args, k: string) => (typeof a.flags[k] === 'string' ? (a.flags[k] as string) : undefined);
 const list = (a: Args, k: string) => flag(a, k)?.split(',').map((s) => s.trim()).filter(Boolean);
@@ -179,7 +185,8 @@ ${bold('Get started')}
   ym dashboard                 open the live dashboard
 
 ${bold('Manage work')}
-  ym show <id>   ym logs <id> [-f]   ym retry|cancel|stop|approve <id>
+  ym show <id>   ym logs <id> [-f]   ym cancel|stop|approve <id>
+  ym retry <id> [--note "..."] queue stopped work again; the note goes to its next attempt
   ym tell <id> "do X instead"  redirect a running agent (it keeps its work so far)
   ym recover                   replay saved planning usage before releasing budget
   ym recover --confirm-stopped <id> --note "exit verified"  attest a PID-less spawn hold stopped
@@ -422,9 +429,11 @@ async function cmdIntegration(a: Args) {
 
 async function cmdControl(a: Args, action: 'retry' | 'cancel' | 'stop' | 'approve') {
   const id = a._[1] ?? die(`Which task? ym ${action} <id>`);
+  if ('note' in a.flags && action !== 'retry') die(`--note goes with ym retry. To steer a task, use ym tell ${id} "what to do differently".`);
+  const note = 'note' in a.flags ? flag(a, 'note')?.trim() || die('Pass the note after --note, for example ym retry <id> --note "use the existing date helper".') : undefined;
   const client = await getClient(a);
-  const t = await client['task.control']({ id, action, by: 'you' });
-  console.log(green(`✔ ${t.id} is now ${STATUS_LABEL[t.status]}`));
+  const t = await client['task.control']({ id, action, by: 'you', ...(note ? { note } : {}) });
+  console.log(green(`✔ ${t.id} is now ${STATUS_LABEL[t.status]}${note ? ', with your note for its next attempt' : ''}`));
 }
 
 async function cmdPause(a: Args, pause: boolean) {

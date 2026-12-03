@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { sandbox, sh, tempDir, until } from './helpers.ts';
+import { sandbox, sh, tempDir, until, waitForMarker } from './helpers.ts';
 import { appRepo, assertForeignUntouched, BUILD, cli, context, created, devices, fakeMachine, FOREIGN, leasesNow, options, runCli, SMOKE } from './devices-helpers.ts';
 import { loadConfig } from '../src/config.ts';
 import { openDb } from '../src/db.ts';
@@ -58,8 +58,7 @@ test('cancellation stops the test, deletes only the simulator it created and rel
   const s = appRepo(), m = fakeMachine(), marker = join(s.home, 'test-started');
   const abort = new AbortController();
   const running = runAppleSimulator(options({ tests: [{ name: 'smoke', runner: 'command', command: [process.execPath, '-e', hang(marker)] }] }), context(s, m, { signal: abort.signal }));
-  await until(() => existsSync(marker), Boolean, 20_000, 'the test to start');
-  const udid = readFileSync(marker, 'utf8');
+  const udid = await waitForMarker(marker, 20_000);
   assert.equal(leasesNow()[0]!.owned[0]!.udid, udid, 'the lease records what it created before the test runs');
   abort.abort('canceled by test');
   const run = await running;
@@ -79,10 +78,10 @@ test('a crashed holder is detected by PID and start identity; reaping cleans onl
   sh(s.repo, 'git', ['add', '-A']); sh(s.repo, 'git', ['commit', '-q', '-m', 'device config']);
   const child = spawn(process.execPath, [cli, 'providers', 'run', 'device.test', '--json'], { cwd: s.repo, env: { ...process.env, PATH: m.PATH, YARDMASTER_HOME: s.home }, stdio: 'ignore' });
   try {
-    await until(() => existsSync(marker), Boolean, 30_000, 'the CLI holder to start its test');
+    const udid = await waitForMarker(marker);
     const held = leasesNow().find(l => l.pool === 'simulator')!;
     assert.equal(held.state, 'held'); assert.equal(held.pid, child.pid);
-    assert.equal(held.owned[0]!.udid, readFileSync(marker, 'utf8'));
+    assert.equal(held.owned[0]!.udid, udid);
     // A live holder is never reaped.
     assert.deepEqual(await reapLeases(hostCleanup({ PATH: m.PATH })), []);
     child.kill('SIGKILL');

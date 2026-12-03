@@ -29,7 +29,7 @@ export function TaskPanel({ route, lists }: { route: Route; lists: WorkLists | n
 
   let title = 'Task';
   if (shown?.kind === 'task') {
-    const known = detail?.id === shown.id ? detail.data?.task.title : [...(board?.active ?? []), ...(board?.attention ?? []), ...(board?.recentDone ?? [])].find((t) => t.id === shown.id)?.title;
+    const known = detail?.id === shown.id ? detail.data?.task.title : [...(board?.active ?? []), ...(board?.attention ?? []), ...(board?.recentDone ?? []), ...(board?.recentCanceled ?? [])].find((t) => t.id === shown.id)?.title;
     title = known ? shortTitle(known, 120) : 'Task';
   } else if (shown?.kind === 'entry') {
     const entry = registry?.entries.find((e) => e.id === shown.id);
