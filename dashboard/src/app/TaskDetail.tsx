@@ -13,7 +13,7 @@ import { chosenPanel, choosePanel, type Panel } from '@/lib/panels';
 import { canStop, linkOf } from '@/lib/store';
 import type { TaskDetail, TaskRecord } from '@/lib/types';
 import { useAction } from './action';
-import { ChangeView, changeCount } from './ChangeView';
+import { ChangeView, useChangeCount } from './ChangeView';
 import { DeviceEvidenceView } from './DeviceEvidence';
 import { useHub, useNow, useStore } from './hub';
 import { Answer, Approve, CancelTask, KIND, Retry } from './NeedRow';
@@ -25,8 +25,8 @@ const TONE: Partial<Record<TaskRecord['status'], BadgeTone>> = { done: 'success'
 export function defaultPanel(t: TaskRecord): Panel {
   if (t.status === 'running' || t.status === 'verifying') return 'happened';
   if (t.status === 'queued') return 'details';
-  // A question is answered at the top; below it, what the agent did before asking.
-  if (/^The agent stopped to ask a question/.test(t.attention ?? '')) return 'happened';
+  // Work stopped for changing other files is repaired in the change; anything else stopped is explained by what happened.
+  if (t.status === 'needs_human' || t.status === 'failed') return /Changed files outside its declared scope/.test(t.last_error ?? '') ? 'change' : 'happened';
   return 'change';
 }
 
@@ -53,14 +53,14 @@ function Loaded({ data, error, need }: { data: TaskDetail; error: string | null;
   const project = board?.projects.find((p) => p.id === t.project_id)?.name;
   const live = t.status === 'running' || t.status === 'verifying';
   const touched = run?.touched ?? [];
-  const count = changeCount(t, touched);
+  const count = useChangeCount(t, touched);
   const choose = (next: string) => { choosePanel(t.id, next as Panel); setPanel(next as Panel); };
 
   return (
     <div className={styles.detail}>
       <div className={styles.status}>
         <Badge tone={TONE[t.status] ?? 'neutral'} dot={live}>{data.label || LABEL[t.status]}</Badge>
-        {phase && <span>{phase}</span>}
+        {phase && t.status !== 'ready' && <span>{phase}</span>}
         {live && t.started_at && <span className={styles.num}>{elapsed(t.started_at, now)} so far</span>}
         {t.status === 'ready' && t.ready_at && <span className={styles.num}>ready {ago(t.ready_at, now)}</span>}
         <span className={styles.num}>{costOf(t.cost_usd, t.budget_usd) || usd(0) + (t.budget_usd ? ' of $' + t.budget_usd : '')}</span>
@@ -95,7 +95,7 @@ function Decision({ data, need, onRead }: { data: TaskDetail; need: NeedItem | n
       <section className={styles.decision} aria-label="Decision">
         {item.kind !== 'question' && item.kind !== 'approval' && <p className={styles.kind}>{KIND[item.kind].label}</p>}
         {item.kind === 'question' ? <Answer item={item} primary disabled={offline} />
-          : item.kind === 'approval' ? <Approve item={item} primary disabled={offline} onRead={onRead} />
+          : item.kind === 'approval' ? <Approve item={item} primary disabled={offline} />
             : <Retry item={item} primary disabled={offline} onReview={onRead} />}
       </section>
     );

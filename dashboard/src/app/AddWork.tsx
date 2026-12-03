@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { Accordion } from '@/components/arc/accordion/accordion';
 import { Alert } from '@/components/arc/alert/alert';
 import { Button } from '@/components/arc/button/button';
 import { Dialog, DialogClose, DialogContent } from '@/components/arc/dialog/dialog';
@@ -85,11 +86,19 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
             {!fixed && projects.length > 1 && (
               <Select label="Project" placeholder="Choose a project" value={project || undefined} onValueChange={setProject} options={projects.map((p) => ({ value: p.id, label: p.name }))} />
             )}
-            <Input label="Files it will change" description="Optional. Separate with commas, for example src/settings/**, README.md" value={files} autoComplete="off" spellCheck={false} onChange={(e) => setFiles(e.target.value)} />
-            <RadioGroup label="Speed and cost" name="tier" options={TIERS} value={tier} onValueChange={setTier} />
-            <Select label="Do this after" value={after} onValueChange={setAfter}
+            {/* The request is the form; the rest has sensible defaults and folds away. */}
+            <Accordion defaultOpen={-1} items={[{
+              title: 'Files, speed and order',
+              content: (
+                <div className={styles.options}>
+                <Input label="Files it will change" description="Optional. Separate with commas, for example src/settings/**, README.md" value={files} autoComplete="off" spellCheck={false} onChange={(e) => setFiles(e.target.value)} />
+                <RadioGroup label="Speed and cost" name="tier" options={TIERS} value={tier} onValueChange={setTier} />
+                <Select label="Do this after" value={after} onValueChange={setAfter}
               options={[{ value: SOON, label: 'Start as soon as possible' }, ...(board?.active ?? []).map((t) => ({ value: t.id, label: shortTitle(t.title, 70) }))]}
               description="Optional. Waits until the chosen task is merged." />
+                </div>
+              ),
+            }]} />
             {problem && !(text.trim().length < 3) && <p className={styles.problem} role="alert">{problem}</p>}
             {result.kind === 'duplicate' && <Alert tone="warning" title="Already queued">This looks the same as “{shortTitle(result.title, 80)}”, which is already in the queue.</Alert>}
             {result.kind === 'error' && <Alert tone="danger" title="The work was not queued">{result.message}</Alert>}

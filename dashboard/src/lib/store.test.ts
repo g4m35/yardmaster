@@ -55,6 +55,16 @@ describe('snapshots', () => {
     expect(store.getState().board?.spentToday).toBe(2);
   });
 
+  test('changing project cancels a task that was still opening', async () => {
+    let finish!: (v: unknown) => void;
+    fakeHub((m) => m === 'task.get' ? new Promise((r) => { finish = r; }) : m === 'events.since' ? [] : board());
+    const store = make();
+    store.openTask('t-one');
+    store.setProject('p-two');
+    finish(detail()); await settle();
+    expect(store.getState().detail).toBeNull();
+  });
+
   test('a late answer for a task the owner moved away from never replaces the newer one', async () => {
     let old!: (v: unknown) => void;
     fakeHub((m, p) => m === 'task.get' && p.id === 't-old' ? new Promise((r) => { old = r; }) : m === 'task.get' ? detail(String(p.id)) : board());

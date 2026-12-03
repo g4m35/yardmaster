@@ -32,13 +32,13 @@ code, kbd, pre { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospac
 .skip {
   position: absolute;
   left: var(--space-4);
-  top: var(--space-2);
+  top: calc(-1 * var(--space-16));
   z-index: 50;
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-control);
   background: var(--surface-raised);
   color: var(--foreground);
   box-shadow: var(--shadow-floating);
-  transform: translateY(-200%);
 }
-.skip:focus-visible { transform: none; }
+.skip:not(:focus-visible) { box-shadow: none; clip-path: inset(50%); }
+.skip:focus-visible { top: var(--space-2); }

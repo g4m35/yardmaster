@@ -27,5 +27,6 @@ Element.prototype.scrollIntoView ??= function scrollIntoView() {};
 Element.prototype.hasPointerCapture ??= () => false;
 Element.prototype.releasePointerCapture ??= () => {};
 window.HTMLElement.prototype.scrollTo ??= function scrollTo() {};
+window.scrollTo = () => {};
 
 afterEach(() => { cleanup(); clearDrafts(); forgetPanels(); forgetChanges(); media.clear(); localStorage.clear(); vi.useRealTimers(); });

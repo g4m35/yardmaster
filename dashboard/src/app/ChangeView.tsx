@@ -59,6 +59,12 @@ export function changeCount(t: TaskRecord, touched: string[]): number | null {
   return t.status === 'running' || t.status === 'verifying' ? touched.length || null : null;
 }
 
+/** The count, kept current when the change arrives. */
+export function useChangeCount(t: TaskRecord, touched: string[]): number | null {
+  useDiff(t);
+  return changeCount(t, touched);
+}
+
 export function ChangeView({ task: t, touched, active }: { task: TaskRecord; touched: string[]; active: boolean }) {
   const store = useStore();
   const data = useDiff(t);

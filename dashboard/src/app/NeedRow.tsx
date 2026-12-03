@@ -88,7 +88,7 @@ export function Answer({ item, primary, disabled }: { item: NeedItem; primary: b
   );
 }
 
-export function Approve({ item, primary, disabled, onRead }: { item: NeedItem; primary: boolean; disabled: boolean; onRead: () => void }) {
+export function Approve({ item, primary, disabled, onRead }: { item: NeedItem; primary: boolean; disabled: boolean; onRead?: () => void }) {
   const store = useStore();
   const [state, run] = useAction();
   const armed = useArmed(item.id);
@@ -101,7 +101,7 @@ export function Approve({ item, primary, disabled, onRead }: { item: NeedItem; p
           onClick={() => run(() => store.act('task.control', { id: item.id, action: 'approve', by: 'dashboard' }))}>
           {state.status === 'done' ? 'Approved, merging' : 'Approve and merge'}
         </Button>
-        <Button variant="secondary" onClick={onRead}>Read the change</Button>
+        {onRead && <Button variant="secondary" onClick={onRead}>Read the change</Button>}
         <CancelTask id={item.id} disabled={disabled} />
       </div>
       <p className={styles.hint} role="status">{armed ? 'Press A again, or Enter, to approve and merge.' : ''}</p>

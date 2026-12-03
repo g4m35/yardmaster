@@ -1,11 +1,14 @@
+import { useEffect, useState } from 'react';
 import { Alert } from '@/components/arc/alert/alert';
 import { Button } from '@/components/arc/button/button';
 import type { PauseView } from '@/lib/derive';
-import { ago, when } from '@/lib/format';
+import { when } from '@/lib/format';
 import { linkOf, POLL_MS } from '@/lib/store';
 import { useAction } from './action';
 import { useHub, useNow, useStore } from './hub';
 import styles from './StateBand.module.css';
+
+const QUIET_MS = 8000;
 
 /** What the owner must know before reading anything else: the hub is unreachable, updates stopped, or work is paused. */
 export function StateBand({ paused }: { paused: PauseView | null }) {
@@ -13,12 +16,16 @@ export function StateBand({ paused }: { paused: PauseView | null }) {
   const boardAt = useHub((s) => s.boardAt);
   const boardError = useHub((s) => s.boardError);
   const now = useNow(1000);
+  // Said once the stream has been quiet a while, so a page that is still connecting does not flash a warning.
+  const [quietSince, setQuietSince] = useState<number | null>(null);
+  useEffect(() => { setQuietSince(link === 'stale' ? Date.now() : null); }, [link]);
+  const quiet = link === 'stale' && quietSince !== null && now - quietSince > QUIET_MS;
   return (
     <div className={styles.band}>
       {link === 'offline' && <Offline error={boardError} />}
-      {link === 'stale' && boardAt && now - boardAt > POLL_MS * 2 && (
+      {quiet && boardAt && (
         <Alert tone="warning" title="Live updates are not arriving">
-          The page shows data from {ago(boardAt, now)} and checks the hub every {POLL_MS / 1000} seconds. A proxy that buffers the event stream, or a computer that slept, can cause this.
+          {`The page reads the hub every ${POLL_MS / 1000} seconds instead. The top bar shows how old the data is.`}
         </Alert>
       )}
       {paused && link !== 'offline' && <Paused paused={paused} now={now} />}

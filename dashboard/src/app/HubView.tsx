@@ -48,7 +48,7 @@ function Spend() {
   const now = useNow(60_000);
   const out = board.budgetRunsOutAt;
   return (
-    <Section id="spend-h" title="Spend today">
+    <Section id="spend-h" title="Spend">
       <div className={styles.card}>
         {board.dailyBudget
           ? <UsageMeter label="Spent today" unit="USD" decimals={2} segments={[{ id: 'spent', label: 'Agent runs', value: board.spentToday }]} limit={board.dailyBudget} warnAt={0.75} />

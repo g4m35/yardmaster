@@ -1,7 +1,7 @@
 /* The one page container: width, gutters and the rhythm between regions. */
 .page {
   width: 100%;
-  max-width: 1120px;
+  max-width: 60rem;
   margin-inline: auto;
   padding: var(--space-8) clamp(16px, 4vw, 32px) var(--space-16);
   display: grid;
@@ -9,7 +9,7 @@
 }
 .page > * { min-width: 0; }
 @media (max-width: 639px) { .page { padding-top: var(--space-4); gap: var(--space-4); } }
-.main { display: grid; gap: var(--space-4); max-width: 52rem; outline: none; }
+.main { display: grid; gap: var(--space-4); }
 .main > * { min-width: 0; }
 .sentence {
   font-family: var(--font-display);

@@ -55,7 +55,8 @@ describe('a task in view', () => {
   });
 
   test('a finished change shows each file and its lines, read once, next to the approval', async () => {
-    const ready = detail('t-one', { status: 'ready', attention: 'Checks and review passed. Waiting for your approval.', base_sha: 'b'.repeat(40), head_sha: 'c'.repeat(40), branch: 'yardmaster/t-one' }, { label: 'Ready to merge', runs: [{ role: 'implement', agent: 'claude', touched: ['src/a.ts'] }] });
+    // A conflict fix reports every merged-in file as touched; the tab counts the change approval would merge.
+    const ready = detail('t-one', { status: 'ready', attention: 'Checks and review passed. Waiting for your approval.', base_sha: 'b'.repeat(40), head_sha: 'c'.repeat(40), branch: 'yardmaster/t-one' }, { label: 'Ready to merge', runs: [{ role: 'implement', agent: 'claude', touched: Array.from({ length: 994 }, (_, i) => `f${i}.ts`) }] });
     const patch = 'diff --git a/src/a.ts b/src/a.ts\nindex 1111111..2222222 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,3 +1,3 @@\n keep\n-old line\n--- counter;\n+new line\n+++ counter;\n';
     const { hub, store, panel } = await openTask((m) => m === 'task.get' ? ready : m === 'task.diff' ? { source: 'artifact', files: [{ path: 'src/a.ts', added: 1, removed: 1 }], patch, truncated: false, note: null } : undefined);
     expect(within(panel).getByRole('tab', { name: /Change/ }).getAttribute('aria-selected')).toBe('true');
@@ -63,6 +64,8 @@ describe('a task in view', () => {
     const lines = await within(panel).findByRole('group', { name: 'Lines changed in src/a.ts' });
     expect(lines.textContent).toBe('@@ -1,3 +1,3 @@ keep-old line--- counter;+new line+++ counter;');
     expect(within(panel).getByText('1 file ·', { exact: false })).toBeTruthy();
+    expect(within(panel).getByRole('tab', { name: /Change/ }).textContent).toBe('Change1');
+    expect(panel.textContent).not.toMatch(/994|f12\.ts/);
     await act(() => store.refresh());
     expect(hub.calls.filter((c) => c.method === 'task.diff')).toHaveLength(1);
   });
@@ -71,6 +74,9 @@ describe('a task in view', () => {
     let version = detail('t-one', { status: 'needs_human', base_sha: 'b'.repeat(40), attempts: 1, last_error: 'boom' }, { label: 'Needs you', runs: [{ role: 'implement', agent: 'claude', touched: ['src/a.ts'] }] });
     const replies: ((v: unknown) => void)[] = [];
     const { store, panel } = await openTask((m) => m === 'task.get' ? version : m === 'task.diff' ? new Promise((r) => replies.push(r)) : undefined);
+    // Stopped work opens on what happened; the change is one tab away.
+    expect(await within(panel).findByRole('tab', { name: 'What happened', selected: true })).toBeTruthy();
+    await userEvent.click(within(panel).getByRole('tab', { name: /Change/ }));
     await waitFor(() => expect(replies).toHaveLength(1));
     version = detail('t-one', { status: 'ready', attention: 'Waiting.', base_sha: 'b'.repeat(40), head_sha: 'c'.repeat(40), attempts: 2 }, { label: 'Ready to merge', runs: version.runs });
     await act(() => store.refresh());
@@ -193,8 +199,13 @@ describe('agent connections', () => {
     await within(region).findAllByRole('button', { name: /^Inspect / });
     expect(within(region).getAllByRole('listitem').map((li) => li.getAttribute('data-state'))).toEqual(['managed', 'observed', 'stale', 'unconnected']);
     expect(within(region).getAllByRole('button', { name: 'Request stop' })).toHaveLength(1);
-    // Names and activity from agents are text, never markup.
-    expect(region.innerHTML).not.toMatch(/<img src=x/);
+  });
+
+  test('names and activity from agents are shown as text, never as markup, and nothing asks for a pairing secret', async () => {
+    const { hub, region } = await hubView([entry({ agent: '<img src=x onerror=alert(1)>', lastActivity: 'says <script>secret</script>' })]);
+    expect(await within(region).findByText('<img src=x onerror=alert(1)>')).toBeTruthy();
+    expect(region.querySelector('img, script')).toBeNull();
+    expect(hub.calls.some((c) => c.method === 'fleet.invite')).toBe(false);
   });
 
   test('a record opens with Unknown said plainly, links to its exact task, and loses its actions when it disappears', async () => {

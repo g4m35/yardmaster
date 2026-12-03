@@ -12,6 +12,8 @@ afterEach(() => { cleanupApp?.(); cleanupApp = null; vi.unstubAllGlobals(); });
 
 const withBoard = (b: Board, reg = registry([])) => fakeHub((m) => m === 'board.status' ? b : m === 'registry.list' ? reg : m === 'events.since' ? [] : m === 'task.control' || m === 'fleet.pause' || m === 'fleet.resume' ? {} : null);
 /** Text a person can perceive: copies fading out after a change are hidden from assistive tech and do not count. */
+/** Fakes timers and the clock but not animation frames: Motion's frame loop must keep running for later tests. */
+const useClock = () => vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
 const shown = (text: string) => screen.queryAllByText(text).filter((n) => !n.closest('[aria-hidden="true"]'));
 const press = (key: string, init: KeyboardEventInit = {}) => fireEvent.keyDown(document.activeElement ?? document.body, { key, ...init });
 
@@ -42,6 +44,14 @@ describe('the owner\'s real situation', () => {
     expect(await screen.findByText('Pause new work on Fixture?')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Pause, let them finish' }));
     expect(hub.calls.find((c) => c.method === 'fleet.pause')?.params).toEqual({ projectId: 'p-one', stopRunning: false, by: 'dashboard' });
+  });
+
+  test('a first run says how to start a project', async () => {
+    withBoard(board({ projects: [] }));
+    page();
+    expect(await screen.findByRole('heading', { level: 1, name: 'No project yet' })).toBeTruthy();
+    expect(screen.getByText(/Run ym init in a repository, then ym connect all/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
   });
 
   test('without a key the page shows only how to open it', async () => {
@@ -157,7 +167,7 @@ describe('the rest of the work', () => {
   });
 
   test('elapsed times keep counting between hub events', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    useClock();
     withBoard(board({ active: [{ id: 't-run', title: 'Running fixture', status: 'running', agent: 'claude', model: 'opus', phase: 'agent', cost: 0.65, budget: 3, startedAt: Date.now() - 11 * 60_000 - 20_000, lastActivity: 'edit Write src/a.ts' }] }));
     page();
     const row = await screen.findByRole('button', { name: /Running fixture/ });
@@ -178,7 +188,7 @@ describe('the rest of the work', () => {
 
 describe('live, stale and offline', () => {
   test('the live badge needs bytes; silence shows the data age, counting up', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    useClock();
     const hub = withBoard(board());
     page();
     await screen.findByRole('heading', { level: 1, name: 'All quiet. Nothing is running' });
@@ -226,7 +236,9 @@ describe('adding work', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Queue work' }));
     expect(within(dialog).getByText('Describe the change in a few words.')).toBeTruthy();
     await userEvent.type(within(dialog).getByRole('textbox', { name: /What should be done/ }), 'Add a dark mode toggle. Remember the choice.');
-    await userEvent.click(within(dialog).getByRole('radio', { name: /Cheapest/ }));
+    // Files, speed and order fold away; the request alone is enough.
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Files, speed and order' }));
+    await userEvent.click(await within(dialog).findByRole('radio', { name: /Cheapest/ }, { timeout: 4000 }));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Queue work' }));
     expect(within(dialog).getByRole('button', { name: /Queue work/ }).getAttribute('aria-busy')).toBe('true');
     finish({ created: [{ title: 'Add a dark mode toggle' }], duplicates: [] });
