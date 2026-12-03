@@ -17,6 +17,12 @@
 - Recently canceled tasks are listed in Finished recently as canceled. `board.status` sends them in a new `recentCanceled` field; `recentDone` is unchanged.
 - New tests for "Try again": a double press while the call is out makes one call, the button stays off after success until the board refreshes, and it is off while the hub is offline.
 
+### Repository maintenance
+- Fix a critical Windows command injection advisory in the development dependency `cross-spawn`.
+- Test Node 26 on Linux in CI, alongside Node 22 and 24 and the existing macOS checks.
+- Add bug report and feature request forms with diagnostic details and a private security reporting link.
+- Remove three unused, undocumented exports that were reachable through `yardmaster/dist/*`: `installClaudeHook` (`connect.js`), `_test` (`imports.js`) and `TERMINAL_RUN_REASONS` (`types.js`).
+
 ## 0.9.9
 
 ### A dashboard that tells the truth, rebuilt on React and Arc UI

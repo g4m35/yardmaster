@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { openDb } from '../src/db.ts';
@@ -15,7 +15,7 @@ import { loadConfig } from '../src/config.ts';
 import { currentProcessScopeSignal, groupAlive, processStartTime, terminateOwnedGroup } from '../src/proc.ts';
 import { httpTransport } from '../src/transport.ts';
 import { recordUtility, runUtilityKey, utilities } from '../src/utility-records.ts';
-import { sandbox, sh, until } from './helpers.ts';
+import { sandbox, sh, until, waitForMarker } from './helpers.ts';
 
 async function fixture(ready = true) {
   const box = sandbox({ review: { mode: 'never' }, worktree: { warmStart: 'off' }, cleanup: { auto: false } });
@@ -128,8 +128,7 @@ test('canceling a hung git bundle reaps the registered utility and preserves an 
     const worker = s.worker(httpTransport('http://127.0.0.1:1', 'test', 'm-worker'), api);
     worker.active.set(second.id, { task: claim, agent: 'mock' });
     const pending = worker.recoverLocal();
-    await until(() => existsSync(marker), Boolean);
-    pid = Number(readFileSync(marker, 'utf8'));
+    pid = Number(await waitForMarker(marker));
     await until(() => Object.values(s.journal().runs).some(run => run.utilities?.some(child => child.pid === pid)), Boolean);
     s.coord.control(s.task.id, 'cancel', 'test');
     await worker.heartbeat();

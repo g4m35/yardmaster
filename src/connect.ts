@@ -182,8 +182,3 @@ export function installSkill(): string[] {
   }
   return targets;
 }
-
-/** Kept for `ym connect --with-hook` from 0.1. */
-export function installClaudeHook(): string {
-  return installHooks('claude');
-}
