@@ -381,8 +381,10 @@ describe('the rest of the work', () => {
   });
 
   test('a long queue is one line with the reason, and the full list folds open in place', async () => {
-    const queued = Array.from({ length: 22 }, (_, i) => ({ id: 'q' + i, title: 'Queued task ' + i, status: 'queued' as const }));
-    withBoard(board({ active: queued, warnings: queued.map((t) => ({ taskId: t.id, kind: 'queue_stall' as const, detail: 'every agent slot is busy. It will start when one frees up, or raise maxParallel.', message: `"${t.title}" is ready but hasn't started: every agent slot is busy.` })) }));
+    const common = 'Every agent slot is busy. It will start when one frees up, or raise maxParallel.';
+    const queued = Array.from({ length: 22 }, (_, i) => ({ id: 'q' + i, title: 'Queued task ' + i, status: 'queued' as const,
+      waiting: i === 21 ? 'Waiting for task 20.' : common }));
+    withBoard(board({ active: queued, warnings: queued.map((t) => ({ taskId: t.id, kind: 'queue_stall' as const, detail: common, message: `"${t.title}" is ready but hasn't started: every agent slot is busy.` })) }));
     page();
     const queue = await screen.findByRole('region', { name: /Queued/ });
     expect(within(queue).getByText(/Every agent slot is busy\. It will start when one frees up/)).toBeTruthy();
@@ -393,6 +395,8 @@ describe('the rest of the work', () => {
     await userEvent.click(fold);
     expect(fold.getAttribute('aria-expanded')).toBe('true');
     await waitFor(() => expect(within(queue).getAllByRole('button', { name: /Queued task/ }).length).toBeGreaterThanOrEqual(22));
+    expect(within(queue).getAllByText(common)).toHaveLength(1);
+    expect(within(queue).getByText('Waiting for task 20.')).toBeTruthy();
   });
 
   test('a paged queue keeps the real total and loads the next page only on request', async () => {

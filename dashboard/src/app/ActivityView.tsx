@@ -18,6 +18,7 @@ export function ActivityView() {
   const link = useHub(linkOf);
   const board = useHub((s) => s.board);
   const now = useNow(30_000);
+  const age = lastRead === null ? null : roughAgo(lastRead, Math.max(now, lastRead));
   const events = useMemo<TimelineEvent[]>(() => feed.map((e) => ({
     id: String(e.id),
     at: e.ts,
@@ -27,8 +28,8 @@ export function ActivityView() {
   })), [feed]);
   if (!board && !feed.length) return <Skeleton lines={6} label="Loading activity" />;
   return <>
-    {error && <Alert tone="warning" title="Activity could not refresh">{lastRead ? `Last update ${roughAgo(lastRead, now)}.` : error}</Alert>}
-    {!error && link === 'stale' && lastRead !== null && <p>Activity updated {roughAgo(lastRead, now)}</p>}
+    {error && <Alert tone="warning" title="Activity could not refresh">{age ? `Last update ${age}.` : error}</Alert>}
+    {!error && link === 'stale' && age && <p>Activity updated {age}</p>}
     {events.length > 0 ? <Timeline events={events} now={now} label="Hub activity" timeZone={zone} headingLevel={2} scrollToNew={false} />
       : !error && <p>No activity yet.</p>}
   </>;

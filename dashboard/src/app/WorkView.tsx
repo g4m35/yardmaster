@@ -172,7 +172,7 @@ function Queue({ queued, board, paused }: { queued: ActiveTask[]; board: Board; 
                     <li key={t.id}>
                       <button type="button" className={styles.queueItem} data-item={t.id} onClick={() => open(t.id)}>
                         <span className={styles.rowTitle}>{shortTitle(t.title)}</span>
-                        {t.waiting && <span className={styles.activity}>{t.waiting}</span>}
+                        {t.waiting && t.waiting !== reason && <span className={styles.activity}>{t.waiting}</span>}
                       </button>
                     </li>
                   ))}

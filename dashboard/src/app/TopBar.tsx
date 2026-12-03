@@ -51,7 +51,7 @@ function LiveStatus() {
   const link = useHub(linkOf);
   const boardAt = useHub((s) => s.boardAt);
   const now = useNow(1000);
-  const detail = link === 'stale' && boardAt !== null ? `Updated ${roughAgo(boardAt, now)}` : link === 'offline' && boardAt ? `Since ${when(boardAt, now)}` : '';
+  const detail = link === 'stale' && boardAt !== null ? `Updated ${roughAgo(boardAt, Math.max(now, boardAt))}` : link === 'offline' && boardAt ? `Since ${when(boardAt, now)}` : '';
   return (
     <span className={styles.live} role="status" aria-live="polite">
       <Badge size="sm" dot tone={link === 'live' ? 'success' : link === 'stale' ? 'warning' : link === 'offline' ? 'danger' : 'neutral'}>{LINK_TEXT[link]}</Badge>
