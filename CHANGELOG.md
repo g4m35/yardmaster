@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 0.9.9
+
+### A dashboard that tells the truth, rebuilt on React and Arc UI
+- One screen answers "does anything need me, and what is running". A status sentence on top, then Needs you, Heads up, Working, Queued and Finished recently. Activity and Hub (machines, agent connections, spend, cleanup) are their own tabs, so housekeeping no longer competes with the work.
+- Needs you is one list with one count, used by the sentence, the section and the page title. Each item is answered where it is shown: approve and merge, an answer box right under an agent's question ("Answer and restart"), try again with an optional note, cancel. A running agent that asks something appears there before the watchdog stops it.
+- Honest live status: "Live" only while the event stream delivers bytes. When it goes quiet for 5 seconds (a buffering proxy, a sleeping laptop) the page says how old its data is, polls every 10 seconds and reconnects. When the hub stops answering, a band says so, buttons that change work turn off, and machines read "last reported" instead of "online". Elapsed times keep counting between events.
+- A paused project is shown as paused, with who paused it and when, and "Resume project". With one project, Pause and Resume act on that project rather than on every project.
+- Warnings fold by kind with a count. Queued tasks fold into one line with the shared reason; the list in start order opens in place.
+- A task opens beside the page (a sheet on phones) with its decision at the top and three panels: the change with its diff and allowed files, what happened, and details with device evidence. Routes live in the URL, so reload and back keep the open task.
+- Light and dark themes follow the system and can be switched and remembered; `?theme=light` or `?theme=dark` forces one.
+- Keyboard: J and K move through the work, A twice approves (a held key never does), R jumps to the note box, N adds work, ? lists the keys.
+- The hub reports more for the page: paused projects with who and since when, the kind of each item waiting on the owner and a question's text, a running agent's question, and a kind for each warning. An agent that exits with an error now reports the error it gave instead of ending at "with an error:".
+
+### Build and packaging
+- The dashboard source lives in `dashboard/` and is built into one self-contained HTML file (scripts, styles and the Geist and Inter fonts inlined, about 0.9 MB). The hub, the binary and the npm package serve it exactly as before, and the page makes no request to any other origin.
+- The page's Content-Security-Policy now allows only its own script by hash instead of `'unsafe-inline'`.
+- `npm run build` builds the dashboard; `npm ci` does it through the `prepare` script. Installing from a git URL (`npm install -g github:g4m35/yardmaster`) now installs the dashboard's build tools as well, which takes longer. The release tarball is unchanged in this respect: it ships the built page and installs only the three runtime dependencies.
+- Third-party notices for Arc UI, Geist, Inter and the bundled libraries are in `THIRD_PARTY_NOTICES.md`.
+
 ## 0.9.8
 
 ### iPhone apps on a real device

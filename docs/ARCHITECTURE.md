@@ -19,6 +19,10 @@
   ym worker (laptop)   ym worker (GPU box) ...   each: WorkerLoop → runAttempt()
 ```
 
+## The dashboard
+
+The dashboard is a small React app in `dashboard/`, built with Vite and Arc UI's free components into one self-contained HTML file (`src/dashboard/index.html`, copied to `dist/dashboard/index.html`; the standalone binary embeds it as the `dashboard.html` asset). The hub serves that one document with a Content-Security-Policy that allows only its own script by hash and requests only to the hub. The page uses the same owner API as everything else: `board.status`, `registry.list`, `task.*`, `events.since` over `/api/rpc`, and the event stream at `/api/stream`, which sends a keepalive every 0.7 seconds so the page can tell a live connection from a silent one. See [DASHBOARD.md](DASHBOARD.md).
+
 ## A task's life
 
 ```

@@ -18,9 +18,20 @@ npm run typecheck
 npm test
 ```
 
-`node src/cli.ts <command>` runs the CLI from source. `ym demo` (or `node src/cli.ts demo`) starts a sandbox with a fake agent, so you can try changes without spending tokens.
+`npm ci` also builds the dashboard. `node src/cli.ts <command>` runs the CLI from source and serves the dashboard last built into `src/dashboard/index.html`. `ym demo` (or `node src/cli.ts demo`) starts a sandbox with a fake agent, so you can try changes without spending tokens.
 
 Tests use deterministic mock agents, temporary git repositories and a temporary `YARDMASTER_HOME`. They never need real agent accounts or tokens. To run one file: `node --test test/<name>.test.ts`.
+
+### The dashboard
+
+The dashboard's source is in `dashboard/` (React, TypeScript, Vite and [Arc UI](https://uiarc.dev) free components, installed with `npx shadcn@latest add @uiarc/<name>` from inside `dashboard/`). Arc's files under `dashboard/src/components/arc/` are copied source: compose them, do not restyle their internals. Only free, MIT-licensed Arc items may be added to this repository.
+
+```sh
+npm run build:dashboard   # type check and build src/dashboard/index.html
+npm run test:dashboard    # component and behavior tests (Vitest, jsdom)
+```
+
+The build must stay one HTML file that loads nothing from any other origin; `test/dashboard.test.ts` checks this and the policy the hub serves it with. Check both themes (`?theme=light`, `?theme=dark`) and widths 390, 768, 1024 and 1440 when you change it.
 
 ## Pull requests
 
