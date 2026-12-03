@@ -28,14 +28,14 @@ const cli = join(import.meta.dirname, '../src/cli.ts');
 const FOREIGN = { udid: 'F0F0F0F0-0000-4000-8000-000000000001', name: 'iPhone 17', state: 'Booted', installed: [] as string[] };
 const normal = async (): Promise<MemorySample> => ({ availableMb: 8000, pressure: 'normal', sampledAt: Date.now() });
 
-function fakeMachine() {
+function fakeMachine(screenshotFailures = 0, createUdid?: string) {
   const bin = tempDir('ym-fake-xcrun-');
   copyFileSync(join(import.meta.dirname, 'fixtures/fake-xcrun.mjs'), join(bin, 'fake-xcrun.mjs'));
   writeFileSync(join(bin, 'xcrun'), `#!/bin/sh\nexec "${process.execPath}" "${join(bin, 'fake-xcrun.mjs')}" "$@"\n`, { mode: 0o755 });
-  writeFileSync(join(bin, 'sim-state.json'), JSON.stringify({ devices: [FOREIGN], config: {} }));
+  writeFileSync(join(bin, 'sim-state.json'), JSON.stringify({ devices: [FOREIGN], config: { screenshotFailures, ...(createUdid ? { createUdid } : {}) } }));
   const PATH = `${bin}:${process.env.PATH}`;
   return { bin, PATH,
-    state: () => JSON.parse(readFileSync(join(bin, 'sim-state.json'), 'utf8')) as { devices: typeof FOREIGN[]; config: Record<string, string> },
+    state: () => JSON.parse(readFileSync(join(bin, 'sim-state.json'), 'utf8')) as { devices: typeof FOREIGN[]; config: { fail?: string; screenshotFailures: number } },
     log: () => existsSync(join(bin, 'sim-log.jsonl')) ? readFileSync(join(bin, 'sim-log.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as { t: number; args: string[] }) : [],
     fail(cmd: string) { const s = this.state(); s.config.fail = cmd; writeFileSync(join(bin, 'sim-state.json'), JSON.stringify(s)); } };
 }
@@ -93,6 +93,61 @@ test('the simulator smoke workflow leases, installs, launches, tests and records
   // The simulator's own processes outlive simctl; they belong to the simulator and end with its shutdown.
   assert.match(readFileSync(join(m.bin, 'sim-processes'), 'utf8'), /^\d+ true\n$/);
   assert.equal(run.execution.reaped, true);
+});
+
+test('a credential that happens to equal the tool outcome text is redacted from a screenshot reason too', async () => {
+  const s = appRepo(), m = fakeMachine(4);
+  // The stand-in fails with exit code 7, so the reason Yardmaster writes itself contains this text.
+  const ctx = context(s, m, { env: { PATH: m.PATH, HOME: s.home, SCREENSHOT_TOKEN: 'exit 7' } });
+  const run = await runAppleSimulator(options({ requiredEnv: ['SCREENSHOT_TOKEN'] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  for (const text of [e.checks.find(c => c.name === 'launch')!.detail, e.summary]) {
+    assert.match(text, /missing after 2 attempts/);
+    assert(!text.includes('exit 7'), text);
+  }
+});
+
+test('a credential that overlaps the simulator ID leaves no piece of either in a screenshot reason', async () => {
+  const udid = 'ABCDEF12-1234-4000-8000-000000000001';
+  const s = appRepo(), m = fakeMachine(4, udid);
+  // Redacting the credential first would break the ID apart before it could be matched.
+  const ctx = context(s, m, { env: { PATH: m.PATH, HOME: s.home, SCREENSHOT_TOKEN: 'ABCDEF12' } });
+  const run = await runAppleSimulator(options({ requiredEnv: ['SCREENSHOT_TOKEN'] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  for (const text of [e.checks.find(c => c.name === 'launch')!.detail, e.summary]) {
+    assert.match(text, /missing after 2 attempts/);
+    for (const piece of ['ABCDEF12', '1234-4000-8000', '000000000001']) assert(!text.includes(piece), text);
+  }
+});
+
+for (const screenshotFailures of [1, 4]) test(`simulator evidence handles ${screenshotFailures} screenshot failures`, async () => {
+  const s = appRepo(), m = fakeMachine(screenshotFailures);
+  // Long enough that a cut at 300 characters would land inside it; no fragment may survive.
+  const credential = 'fixture-credential-'.repeat(25);
+  const ctx = context(s, m, { env: { PATH: m.PATH, HOME: s.home, SCREENSHOT_TOKEN: credential } });
+  const run = await runAppleSimulator(options({ requiredEnv: ['SCREENSHOT_TOKEN'] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  const launch = e.checks.find(c => c.name === 'launch')!;
+  const missing = screenshotFailures === 4;
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  assert.equal(launch.status, 'passed');
+  if (missing) {
+    assert.match(launch.detail, /launch\.png missing after 2 attempts .*exit 7.*display busy/);
+    assert.match(e.summary, /final\.png missing after 2 attempts .*exit 7.*display busy/);
+    // The summary is what `ym devices evidence` and the dashboard show, so it names both.
+    assert.match(e.summary, /launch\.png missing after 2 attempts/);
+    for (const detail of [launch.detail, e.summary]) {
+      assert(!detail.includes(e.device!.udid));
+      assert(!detail.includes('fixture-cr'), detail);
+    }
+  }
+  for (const name of ['launch.png', 'final.png']) {
+    assert.equal(e.files.some(f => f.kind === 'screenshot' && f.path.endsWith(name)), !missing, name);
+    assert.equal(existsSync(join(ctx.evidenceDir, name)), !missing, name);
+    assert.equal(m.log().filter(e => e.args[1] === 'io' && e.args[4]?.endsWith(name)).length, missing || name === 'launch.png' ? 2 : 1);
+  }
 });
 
 test('a physical-device requirement stays untested after a simulator pass and is not accepted', async () => {

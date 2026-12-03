@@ -75,7 +75,10 @@ assert.deepEqual(e.status, { code: 'passed', simulator: 'passed', physical: 'unt
 assert.match(e.artifact.sha256, /^[a-f0-9]{64}$/); assert.equal(e.artifact.source, 'built');
 assert.equal(e.device.kind, 'simulator'); assert.match(e.device.runtime, /^iOS /); assert.equal(e.device.createdByYardmaster, true);
 assert.deepEqual(e.checks.map(c => `${c.name}:${c.status}`), ['build:passed', 'boot:passed', 'install:passed', 'launch:passed', 'smoke:passed']);
-for (const file of ['launch.png', 'final.png', 'smoke.txt']) assert.ok(e.files.some(f => f.path.endsWith(file) && existsSync(f.path)), `receipt has ${file}`);
+for (const file of ['launch.png', 'final.png', 'smoke.txt']) {
+  const detail = file === 'launch.png' ? e.checks.find(c => c.name === 'launch')?.detail : file === 'final.png' ? e.summary : null;
+  assert.ok(e.files.some(f => f.path.endsWith(file) && existsSync(f.path)), `receipt has ${file}${detail ? ` (${detail})` : ''}`);
+}
 assert.equal(owned().length, 0, 'the created simulator was deleted');
 log('acceptance passed', e.device.model, e.device.runtime, e.artifact.sha256.slice(0, 12));
 

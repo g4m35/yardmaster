@@ -108,6 +108,50 @@ test('an installed app is launched, smoke-tested, screenshotted and stopped on t
   } finally { db.close(); }
 });
 
+test('a credential that overlaps the device ID leaves no piece of either in a screenshot reason', async () => {
+  const s = appRepo(), p = fakePhone({ config: { screenshotFailures: 4 } });
+  // The first eight characters of the UDID: redacting the credential first would break the UDID apart.
+  const ctx = context(s, p, { env: { PATH: p.PATH, HOME: s.home, SCREENSHOT_TOKEN: PHONE.udid.slice(0, 8) } });
+  const run = await runAppleDevice(options({ requiredEnv: ['SCREENSHOT_TOKEN'] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  for (const text of [e.checks.find(c => c.name === 'launch')!.detail, e.summary]) {
+    assert.match(text, /missing after 2 attempts/);
+    for (const piece of [PHONE.udid.slice(0, 8), PHONE.udid.slice(9)]) assert(!text.includes(piece), text);
+  }
+});
+
+for (const screenshotFailures of [1, 4]) test(`physical device evidence handles ${screenshotFailures} screenshot failures`, async () => {
+  const s = appRepo(), p = fakePhone({ config: { screenshotFailures } });
+  // Long enough that a cut at 300 characters would land inside it; no fragment may survive.
+  const credential = 'fixture-credential-'.repeat(25);
+  const ctx = context(s, p, { env: { PATH: p.PATH, HOME: s.home, SCREENSHOT_TOKEN: credential } });
+  const run = await runAppleDevice(options({ requiredEnv: ['SCREENSHOT_TOKEN'] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  const launch = e.checks.find(c => c.name === 'launch')!;
+  const missing = screenshotFailures === 4;
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  assert.equal(launch.status, 'passed');
+  if (missing) {
+    assert.match(launch.detail, /launch\.png missing after 2 attempts .*exit 7.*display busy/);
+    assert.match(e.summary, /final\.png missing after 2 attempts .*exit 7.*display busy/);
+    // The summary is what `ym devices evidence` and the dashboard show, so it names both.
+    assert.match(e.summary, /launch\.png missing after 2 attempts/);
+    for (const detail of [launch.detail, e.summary]) {
+      assert(!detail.includes(PHONE.udid));
+      assert(!detail.includes('fixture-cr'), detail);
+    }
+    assertNoHardwareIds(ctx.evidenceDir);
+    assert(!allText(ctx.evidenceDir).includes(credential));
+  }
+  for (const name of ['launch.png', 'final.png']) {
+    assert.equal(e.files.some(f => f.kind === 'screenshot' && f.path.endsWith(name)), !missing, name);
+    assert.equal(existsSync(join(ctx.evidenceDir, name)), !missing, name);
+    assert.equal(devicectlCalls(p, 'device capture screenshot').filter(args => args[args.indexOf('--destination') + 1]?.endsWith(name)).length,
+      missing || name === 'launch.png' ? 2 : 1);
+  }
+});
+
 test('a configured build is installed, tested, accepted for its commit and removed only because this run installed it', async () => {
   const s = appRepo(), p = fakePhone();
   const run = await runAppleDevice(built({ install: { uninstallAfter: true } }), context(s, p));
