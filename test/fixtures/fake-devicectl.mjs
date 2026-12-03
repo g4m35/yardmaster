@@ -121,7 +121,7 @@ if (cmd === 'list devices') {
       process.exit(0);
     }
     if (now.config.crashAfterMs && Date.now() - started > now.config.crashAfterMs) {
-      withState(s => { s.running = s.running.filter(p => p.pid !== pid); (s.crashes[phone.udid] ??= []).push(`${exeOf(app).split('/').at(-1)}-2026-11-16-223000.ips`); });
+      withState(s => { s.running = s.running.filter(p => p.pid !== pid); (s.crashes[phone.udid] ??= []).push(...(now.config.crashSuffixes ?? ['2026-11-16-223000']).map(suffix => `${exeOf(app).split('/').at(-1)}-${suffix}.ips`)); });
       process.stdout.write('App terminated due to signal 6.\n');
       write({ process: { processIdentifier: pid }, terminationResult: { terminatingSignal: 6 } });
       process.exit(0);

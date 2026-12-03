@@ -275,6 +275,53 @@ test('files and folders a test names after the device are renamed, so no evidenc
   for (const file of e.files) assert(existsSync(file.path), `${file.path} exists`);
 });
 
+test('a renamed report is still scrubbed when the rename changes what kind of file it looks like', async () => {
+  // A device can be named anything, including something that swallows a file's extension.
+  const phone = { ...PHONE, name: 'report.xml' };
+  const s = appRepo(), p = fakePhone({ devices: [phone] });
+  const write = `const fs=require('node:fs'),path=require('node:path'),e=process.env;fs.writeFileSync(path.join(e.YARDMASTER_ARTIFACT_DIR,'report.xml'),'<report device="'+e.YARDMASTER_DEVICE_UDID+'" serial="${PHONE.serial}"/>');`;
+  const ctx = context(s, p);
+  const run = await runAppleDevice(options({ tests: [{ name: 'smoke', runner: 'command', command: [process.execPath, '-e', write] }] }), ctx);
+  const e = run.result.data.evidence;
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  const [report] = e.files.filter(f => f.kind === 'report');
+  assert(report && !report.path.includes('report.xml'), `renamed: ${report?.path}`);
+  assert.equal(readFileSync(report.path, 'utf8'), '<report device="[redacted]" serial="[redacted]"/>');
+  const text = allText(ctx.evidenceDir);
+  for (const id of [PHONE.udid, PHONE.identifier, PHONE.serial, String(PHONE.ecid)]) assert(!text.includes(id), `evidence must not contain ${id}`);
+});
+
+test('crash reports whose names differ only by an identifier are both kept, under different names', async () => {
+  const s = appRepo(), p = fakePhone({ config: { crashAfterMs: 300, crashSuffixes: [PHONE.udid, PHONE.serial] } });
+  const ctx = context(s, p);
+  const run = await runAppleDevice(options({ settleSeconds: 1, tests: [] }), ctx);
+  const e = run.result.data.evidence;
+  assert.equal(e.checks.find(c => c.name === 'crash-reports')!.status, 'failed');
+  const crashes = e.files.filter(f => f.path.endsWith('.ips')).map(f => f.path);
+  assert.equal(crashes.length, 2, crashes.join(', '));
+  assert.equal(new Set(crashes).size, 2, 'each crash report has its own file');
+  for (const file of crashes) assert.match(readFileSync(file, 'utf8'), /EXC_CRASH/);
+  assertNoHardwareIds(ctx.evidenceDir);
+});
+
+test('a test named after the device leaves no identifier in its log or folder name', async () => {
+  const s = appRepo(), p = fakePhone();
+  const ctx = context(s, p);
+  // Test names are lowercase letters, digits and dashes, so of the identifiers only the ECID fits. The second name is
+  // what the first becomes once redacted: neither log may replace the other.
+  const ecid = String(PHONE.ecid);
+  const tests = [`smoke-${ecid}`, 'smoke-redacted'].map(name => ({ name, runner: 'command', command: [process.execPath, '-e', `console.log(${JSON.stringify(name)})`] }));
+  const run = await runAppleDevice(options({ tests }), ctx);
+  const e = run.result.data.evidence;
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  const onDisk = readdirSync(ctx.evidenceDir, { recursive: true, withFileTypes: true }).map(entry => join(entry.parentPath, entry.name));
+  const logs = e.checks.map(c => c.log).filter((log): log is string => !!log);
+  for (const path of [...onDisk, ...e.files.map(f => f.path), ...logs, ...run.result.artifacts]) assert(!path.includes(ecid), `${path} must not contain ${ecid}`);
+  assert.equal(new Set(logs).size, 2, 'each test keeps its own log');
+  assert.deepEqual(logs.map(log => /^smoke-(\[redacted\]|redacted)$/m.exec(readFileSync(log, 'utf8'))?.[0]).sort(), ['smoke-[redacted]', 'smoke-redacted']);
+  assertNoHardwareIds(ctx.evidenceDir);
+});
+
 test('a configured device is chosen by UDID or name; an unknown one is reported by its hashed key', () => {
   const a = { identifier: 'A', udid: '00008150-AAAAAAAAAAAAAAAA', name: 'Lab A', model: 'iPhone 17', modelIdentifier: 'iPhone18,3', platform: 'iOS', osVersion: '27.0', osBuild: null,
     pairing: 'paired', developerMode: 'enabled', bootState: 'booted', transport: 'wired', serial: null, ecid: null, connection: 'disconnected' } satisfies PhysicalDevice;

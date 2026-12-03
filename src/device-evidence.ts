@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, writeSync } from 'node:fs';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 import * as z from 'zod/v4';
 import type { Db } from './db.ts';
 
@@ -214,25 +214,37 @@ export function redactText(text: string, secrets: string[]): string {
   return Buffer.concat(parts).toString('utf8');
 }
 
-/** A file or folder name with every identifier removed, by the same union redactText applies to contents. */
+/**
+ * A file or folder name with every identifier removed, by the same union redactText applies to contents. The
+ * extension survives when an identifier swallowed it (a device may be named "report.xml"), so the file keeps its type.
+ */
 export function redactName(name: string, identifiers: string[]): string {
-  return redactText(name, identifiers).replaceAll(REDACTED.toString(), 'redacted');
+  const safe = redactText(name, identifiers).replaceAll(REDACTED.toString(), 'redacted');
+  const extension = extname(name);
+  return extension && !safe.endsWith(extension) && redactText(extension, identifiers) === extension ? safe + extension : safe;
+}
+
+/** A path in `dir` for `name` that nothing occupies yet: the name itself, or the name with a numeric prefix. */
+export function freePath(dir: string, name: string): string {
+  let target = join(dir, name);
+  for (let n = 2; lstatSync(target, { throwIfNoEntry: false }); n++) target = join(dir, `${n}-${name}`);
+  return target;
 }
 
 /**
  * Rename every file and folder under `dir` whose name holds an identifier, deepest first. Test tools name result
- * folders and reports after the device, and those names would otherwise reach the recorded evidence paths. A name
- * that is already taken gets a numeric prefix, so no entry replaces another.
+ * folders and reports after the device, and those names would otherwise reach the recorded evidence paths. No entry
+ * replaces another. A file is scrubbed under its original name first: once renamed it may no longer look like text.
  */
 export function redactNames(dir: string, identifiers: string[]): void {
   if (!needlesOf(identifiers).length || !lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory()) redactNames(join(dir, entry.name), identifiers);
+    const from = join(dir, entry.name);
+    if (entry.isDirectory()) redactNames(from, identifiers);
     const safe = redactName(entry.name, identifiers);
     if (safe === entry.name) continue;
-    let target = join(dir, safe);
-    for (let n = 2; lstatSync(target, { throwIfNoEntry: false }); n++) target = join(dir, `${n}-${safe}`);
-    renameSync(join(dir, entry.name), target);
+    if (entry.isFile() && isTextFile(from)) scrubFile(from, identifiers);
+    renameSync(from, freePath(dir, safe));
   }
 }
 
@@ -316,8 +328,8 @@ const TEXT_EXTENSIONS = /\.(txt|log|out|err|xml|json|jsonl|html?|csv|tsv|md|ya?m
  * Only files confidently identified as text are rewritten: an allowlisted text extension, valid UTF-8 across the
  * whole file and no NUL byte. Anything else (PNGs, protobuf reports, archives) would be corrupted by substitution.
  */
-export function isTextFile(file: string, chunkBytes = 1024 * 1024): boolean {
-  if (!TEXT_EXTENSIONS.test(file)) return false;
+export function isTextFile(file: string, chunkBytes = 1024 * 1024, name = file): boolean {
+  if (!TEXT_EXTENSIONS.test(name)) return false;
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const fd = openSync(file, 'r');
   try {

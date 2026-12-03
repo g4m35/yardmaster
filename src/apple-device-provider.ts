@@ -3,7 +3,7 @@ import { arch, platform, release } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import * as z from 'zod/v4';
 import { loadConfig } from './config.ts';
-import { fileSha256, isTextFile, redactName, redactNames, redactText, sanitizeEvidenceFile, scrubFile, type DeviceEvidence } from './device-evidence.ts';
+import { fileSha256, freePath, isTextFile, redactName, redactNames, redactText, sanitizeEvidenceFile, scrubFile, type DeviceEvidence } from './device-evidence.ts';
 import { Command, fill, InputSchema, snapshot, tail, TestSchema, walkFiles, type DeviceRun, type DeviceRunContext } from './device-provider.ts';
 import { chooseDevice, deviceIdentifiers, deviceKey, Devicectl, type InstalledApp, type PhysicalDevice } from './devicectl.ts';
 import { acquireLease, type LeaseHandle, type LeaseOutcome } from './leases.ts';
@@ -85,8 +85,13 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
     if (identifiers.length && isTextFile(file)) scrubFile(file, identifiers);
     files.push({ path: file, sha256: fileSha256(file), kind });
   };
+  const logs = new Set<string>();
   const saveLog = (name: string, text: string) => {
-    const file = join(ctx.evidenceDir, name);
+    // A log named after a test can carry an identifier the user put in the test's name. A redacted name can meet
+    // another log of this run, which then gets its own path; anything else in the way stays a failed write.
+    let file = join(ctx.evidenceDir, redactName(name, identifiers));
+    if (logs.has(file)) file = freePath(ctx.evidenceDir, basename(file));
+    logs.add(file);
     writeFileSync(file, redact(text), { mode: 0o600 });
     files.push({ path: file, sha256: fileSha256(file), kind: 'log' });
     return file;
@@ -199,15 +204,16 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
   const overall: DeviceEvidence['status']['overall'] = failedBuild || physical === 'failed' ? 'failed'
     : canceled || !reaped || problem || physical !== 'passed' ? 'unknown' : 'passed';
   const what = device ? `${device.model} (${device.runtime})` : 'the device';
-  const summary = canceled ? `Device verification was canceled. ${leaseRecord?.cleanup === 'cleanup_failed' ? 'Its slot stays held until its processes are confirmed stopped' : 'Its slot was released'}. Inspect the receipt before retrying.`
+  const summary = redact(canceled ? `Device verification was canceled. ${leaseRecord?.cleanup === 'cleanup_failed' ? 'Its slot stays held until its processes are confirmed stopped' : 'Its slot was released'}. Inspect the receipt before retrying.`
     : failedBuild ? 'The app build failed; nothing ran on the device.'
     : !reaped ? 'A device-test process survived cleanup. Inspect owned processes before retrying.'
-    : problem ? redact(problem)
-    : unavailable ? redact(checks.find(c => c.status === 'unavailable' && (c.name === 'device' || c.name === 'install'))!.detail)
+    : problem ? problem
+    : unavailable ? checks.find(c => c.status === 'unavailable' && (c.name === 'device' || c.name === 'install'))!.detail
     : physical === 'failed' ? `Checks failed on ${what}: ${ran.filter(c => c.status === 'failed').map(c => c.name).join(', ')}.`
     : physical !== 'passed' ? `Checks on ${what} did not complete: ${ran.filter(c => c.status !== 'passed').map(c => `${c.name} ${c.status}`).join(', ') || 'none configured'}.`
-    : `Physical device passed on ${what}.${!artifact && deviceApp ? ` It tested the copy of ${deviceApp.bundleId} already installed (${deviceApp.version ?? '?'} build ${deviceApp.build ?? '?'}), not a build of this commit.` : ''}`;
-  for (const check of checks) check.detail = redact(check.detail);
+    : `Physical device passed on ${what}.${!artifact && deviceApp ? ` It tested the copy of ${deviceApp.bundleId} already installed (${deviceApp.version ?? '?'} build ${deviceApp.build ?? '?'}), not a build of this commit.` : ''}`);
+  // A test's name is the user's own and can hold an identifier; statuses above were worked out from the real names.
+  for (const check of checks) { check.name = redact(check.name); check.detail = redact(check.detail); }
   // Discovery can add identifiers after a build log was written. Keep its digest bound to the scrubbed file.
   for (const file of files) if (isTextFile(file.path)) {
     scrubFile(file.path, identifiers);
@@ -438,9 +444,12 @@ async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl:
       const dir = join(ctx.evidenceDir, 'crashes');
       for (const crash of fresh) {
         mkdirSync(dir, { recursive: true, mode: 0o700 });
-        const file = join(dir, redactName(basename(crash.name), rec.identifiers));
+        const file = freePath(dir, redactName(basename(crash.name), rec.identifiers));
         const { r } = await ctl.copyCrashLog(phone.udid, crash.name, file);
-        if (r.ok && existsSync(file)) rec.keep(file, 'log');
+        if (!r.ok || !existsSync(file)) continue;
+        // Judged by the report's own name: the redacted one may no longer look like text.
+        if (isTextFile(file, undefined, crash.name)) scrubFile(file, rec.identifiers);
+        rec.keep(file, 'log');
       }
       rec.checks.push({ name: 'crash-reports', runner: 'devicectl', status: fresh.length ? 'failed' : 'passed', durationMs: null,
         detail: fresh.length ? `${options.bundleId} wrote ${fresh.length} crash report(s) during the run: ${fresh.map(c => c.name).join(', ')}.` : `No new crash reports from ${exe || options.bundleId}.`, log: null });
