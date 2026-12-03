@@ -52,6 +52,13 @@ try {
   // The linked `ym` command is what people run after `npm install -g`; its shebang finds node on PATH.
   const pathWithNode = `${dirname(node)}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`;
   assert.equal(command(join(install, 'node_modules/.bin/ym'), ['--version'], install, { ...env, PATH: pathWithNode }).trim(), version);
+  // The install above skips scripts, which also skips npm's install-script policy. This is the install people run:
+  // global, scripts allowed, and strict, so an install script slipping into the tarball fails here.
+  const globalPrefix = join(root, 'global');
+  command('npm', ['install', '-g', '--prefix', globalPrefix, '--strict-allow-scripts', '--no-audit', '--no-fund', join(final, filename)], root);
+  for (const name of ['ym', 'yardmaster']) {
+    assert.equal(command(join(globalPrefix, 'bin', name), ['--version'], root, { ...env, PATH: pathWithNode }).trim(), version);
+  }
   assert.match(command(node, [cli, '--help'], install, env), /Yardmaster|yardmaster/);
   assert.ok(existsSync(join(packageRoot, 'dist/dashboard/index.html')), 'dashboard asset packaged');
   command(node, ['--input-type=module', '-e', "import assert from 'node:assert/strict';import {runService} from 'yardmaster/providers';import {ServicesConfigSchema} from 'yardmaster/provider-contract';import {verifyArtifact} from 'yardmaster/verification';assert.equal(typeof runService,'function');assert.equal(typeof verifyArtifact,'function');assert.deepEqual(ServicesConfigSchema.parse({}).verify,[]);"], install, env);
@@ -75,5 +82,5 @@ try {
     }
   }
   console.log(JSON.stringify({ kind: 'package-smoke', version, node: command(node, ['--version'], install).trim(), sha256: sum, written,
-    checks: ['tarball install', 'version', 'linked ym command', 'help', 'dashboard asset', 'public provider API', 'disabled built-in Browserbase', 'doctor without personal hub', 'local recovery'], result: 'pass' }));
+    checks: ['tarball install', 'version', 'linked ym command', 'strict global install', 'help', 'dashboard asset', 'public provider API', 'disabled built-in Browserbase', 'doctor without personal hub', 'local recovery'], result: 'pass' }));
 } finally { rmSync(root, { recursive: true, force: true }); }
