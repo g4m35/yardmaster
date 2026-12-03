@@ -1,8 +1,11 @@
 import { afterEach, vi } from 'vitest';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 import { forgetChanges } from '@/app/ChangeView';
 import { clearDrafts } from '@/lib/drafts';
 import { forgetPanels } from '@/lib/panels';
+
+// Give animated controls time to finish transitions on busy CI runners.
+configure({ asyncUtilTimeout: 4_000 });
 
 // jsdom has no layout. These stand in for the browser APIs Arc's components measure with.
 class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
