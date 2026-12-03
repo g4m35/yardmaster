@@ -138,7 +138,7 @@ export function Retry({ item, primary, disabled, foldNote = false, onReview }: {
       <Why text={item.native && item.kind === 'question' ? item.question ?? '' : item.why} />
       {showNote && (
         <Textarea id={noteId} label="Note for the next attempt" data-note={item.id} value={text} rows={2} maxLength={4000} autoFocus={noteOpen}
-          description="Optional. The next attempt starts with it." onChange={(e) => setText(e.target.value)} />
+          description="Optional. The next attempt starts with it." onFocus={() => setNoteOpen(true)} onChange={(e) => setText(e.target.value)} />
       )}
       {state.status === 'error' && <Failed error={`It was not queued again. ${state.error}`} />}
       <div className={styles.actions}>

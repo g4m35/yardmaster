@@ -281,6 +281,25 @@ describe('a task in view', () => {
     expect(within(await screen.findByRole('dialog')).getByRole<HTMLTextAreaElement>('textbox', { name: 'Note for the next attempt' }).value).toBe('');
   });
 
+  test('a row box opened by a draft from task detail stays open while its text is cleared and replaced', async () => {
+    const failing = { id: 't-one', title: 'Exact t-one', status: 'failed' as const, kind: 'failure' as const, why: 'tests failed' };
+    const hub = fakeHub((m) => m === 'board.status' ? board({ attention: [failing] }) : m === 'registry.list' ? registry([]) : m === 'events.since' ? [] : m === 'task.get' ? detail('t-one', { status: 'failed', last_error: 'tests failed' }) : m === 'task.logs' ? '' : m === 'task.diff' ? null : {});
+    const r = renderApp();
+    cleanupApp = r.unmount;
+    const row = (await screen.findByRole('button', { name: failing.title })).closest('li')!;
+    await userEvent.click(within(row).getByRole('button', { name: failing.title }));
+    await userEvent.type(within(await screen.findByRole('dialog')).getByRole('textbox', { name: 'Note for the next attempt' }), 'Pin the date to UTC');
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const box = within(row).getByRole<HTMLTextAreaElement>('textbox', { name: 'Note for the next attempt' });
+    await userEvent.clear(box);
+    expect([box.isConnected, document.activeElement === box]).toEqual([true, true]);
+    expect(within(row).getByRole('button', { name: 'Remove note', expanded: true })).toBeTruthy();
+    await userEvent.type(box, 'Use the fake clock');
+    await userEvent.click(within(row).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(hub.controls()).toEqual([['t-one', 'retry', 'Use the fake clock']]));
+  });
+
   test.each(['needs_human', 'queued', 'running', 'verifying'] as const)('a native task in %s points to the native client instead of offering guidance', async (status) => {
     const task = { status, native_handoff: nativeHandoff };
     const { panel } = await openTask((m) => m === 'task.get' ? detail('t-one', task) : undefined);

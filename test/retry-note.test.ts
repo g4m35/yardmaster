@@ -213,6 +213,30 @@ for (const [mode, note] of [
   });
 }
 
+for (const option of ['--help', '--repo', '-j', '--']) {
+  test(`ym retry --note followed by ${option} is a missing note, never a note that is an option`, async () => {
+    const f = await fixture();
+    const t = f.stopped();
+    const before = snapshot(f.coord, t, f.project.id);
+    f.db.close();
+    cli(f.box, ['retry', t.id, '--note', option, ...(option === '--repo' ? [f.box.repo] : [])]);
+    const db = openDb(join(f.box.home, 'yardmaster.db'));
+    try {
+      assert.deepEqual(snapshot(new Coordinator(db), t, f.project.id), before);
+    } finally { db.close(); }
+  });
+}
+
+test('a switch that takes no value never swallows the option after it', async () => {
+  const f = await fixture();
+  const t = f.stopped();
+  f.db.close();
+  // --invitation is a switch the parser has no list entry for; the option after it must stay an option.
+  const result = cli(f.box, ['--json', 'status', '--invitation', '--repo', f.box.repo], f.box.home);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(JSON.parse(result.stdout).attention.some((item: Task) => item.id === t.id));
+});
+
 test('an existing inline --repo value and boolean --json flag still work together', async () => {
   const f = await fixture();
   const t = f.stopped();
