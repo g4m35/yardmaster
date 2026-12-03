@@ -1,0 +1,181 @@
+// The hub's answers, as the dashboard reads them. Fields added in 0.9.9 are optional so an older hub still renders.
+
+export type TaskStatus = 'queued' | 'running' | 'verifying' | 'ready' | 'merging' | 'done' | 'needs_human' | 'failed' | 'canceled';
+export type AttentionKind = 'approval' | 'question' | 'stuck' | 'scope' | 'failure' | 'other';
+export type WarningKind = 'integration_hold' | 'slow_progress' | 'queue_stall' | 'budget';
+
+export interface Project { id: string; name: string; base?: string }
+
+export interface ActiveTask {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  label?: string;
+  agent?: string | null;
+  model?: string | null;
+  assignee?: string | null;
+  cost?: number | null;
+  budget?: number | null;
+  attempt?: number;
+  maxAttempts?: number;
+  phase?: string | null;
+  createdAt?: number | null;
+  startedAt?: number | null;
+  readyAt?: number | null;
+  needsApproval?: boolean;
+  lastActivity?: string | null;
+  asking?: string | null;
+  waiting?: string | null;
+  scope?: string[];
+}
+
+export interface AttentionItem {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  why: string;
+  kind?: AttentionKind;
+  question?: string | null;
+}
+
+export interface DoneTask { id: string; title: string; summary?: string | null; cost?: number | null; finishedAt?: number | null }
+
+export interface Machine {
+  id?: string;
+  name: string;
+  online: boolean;
+  isHub?: boolean;
+  agents: string[];
+  running: number;
+  maxParallel: number;
+  diskFreeGb?: number | null;
+  worktreesGb?: number | null;
+}
+
+export interface Warning { taskId: string | null; message: string; since?: number; kind?: WarningKind; detail?: string | null }
+
+export interface PausedProject { id: string; name: string; by: string; since: number }
+
+export interface Board {
+  projects: Project[];
+  active: ActiveTask[];
+  attention: AttentionItem[];
+  recentDone: DoneTask[];
+  spentToday: number;
+  dailyBudget: number | null;
+  machines: Machine[];
+  paused: { paused: boolean; by?: string | null; scope?: 'all' | 'project' | null; since?: number | null };
+  pausedProjects?: PausedProject[];
+  warnings: Warning[];
+  budgetRunsOutAt?: number | null;
+  sessions: { id: string; agent?: string | null; cwd?: string | null }[];
+}
+
+export interface RegistryEntry {
+  id: string;
+  source: string;
+  state: string;
+  status?: string | null;
+  agent?: string | null;
+  model?: string | null;
+  role?: string | null;
+  phase?: string | null;
+  effort?: string | null;
+  effortSource?: string | null;
+  pid?: number | null;
+  machineId?: string | null;
+  machineName?: string | null;
+  projectId?: string | null;
+  taskId?: string | null;
+  runId?: string | null;
+  sessionId?: string | null;
+  processStartedAt?: number | null;
+  generation?: number | null;
+  lastActivity?: string | null;
+  lastSeenAt?: number | null;
+  freshness?: string | null;
+  online?: boolean | null;
+  exitUnconfirmed?: boolean;
+  launchFingerprint?: string | null;
+  utilityChildren?: { command?: string; token?: string; state: string; pid: number | null }[] | null;
+  utilityChildrenTruncated?: boolean;
+  usage?: { provenance: string; costUsd: number; tokensIn: number; tokensOut: number } | null;
+  cache?: { readTokens: number | null; writeTokens: number | null } | null;
+  capabilities?: { inspect?: boolean; requestStop?: boolean; nativeStop?: boolean };
+}
+
+export interface Registry {
+  generatedAt?: number;
+  entries: RegistryEntry[];
+  coverage?: { historyLimit?: number; unknownSignals?: string[]; sessionsTruncated?: boolean; machinesTruncated?: boolean };
+}
+
+export interface YardEvent { id: number; ts: number; level: string; message: string; project_id?: string | null; task_id?: string | null }
+
+export interface Run {
+  role: string;
+  agent?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  phase?: string | null;
+  verdict?: string | null;
+  touched?: string[];
+  lessons?: unknown[];
+  usage_provenance?: string | null;
+  cost_estimated?: boolean | number;
+}
+
+export interface TaskRecord {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  prompt?: string | null;
+  scope: string[];
+  scope_inferred?: boolean | number;
+  attempts: number;
+  max_attempts: number;
+  cost_usd: number;
+  budget_usd?: number | null;
+  attention?: string | null;
+  last_error?: string | null;
+  summary?: string | null;
+  started_at?: number | null;
+  finished_at?: number | null;
+  ready_at?: number | null;
+  branch?: string | null;
+  base_sha?: string | null;
+  head_sha?: string | null;
+  worktree?: string | null;
+  project_id?: string;
+  agent?: string | null;
+  policies?: string[] | null;
+  race_group?: string | null;
+}
+
+export interface DeviceEvidence {
+  requirement: 'simulator' | 'physical' | string;
+  commit?: string | null;
+  status: { code: string; simulator: string; physical: string; overall: string };
+  device?: { kind: string; model: string; runtime: string; createdByYardmaster?: boolean } | null;
+  lease?: { cleanup?: string } | null;
+  artifact?: { path: string; sha256: string; source?: string; builtFromCommit?: string | null } | null;
+  deviceApp?: { bundleId: string; name?: string | null; version?: string | null; build?: string | null; installedByRun?: boolean } | null;
+  checks: { name: string; status: string }[];
+  omitted?: { path: string; reason: string }[];
+  summary: string;
+}
+
+export interface TaskDetail {
+  task: TaskRecord;
+  runs: Run[];
+  deps: { id: string; title: string; status: TaskStatus }[];
+  label: string;
+  waiting?: string | null;
+  events?: { id: number; ts: number; message: string }[];
+  devices?: { evidence: DeviceEvidence; receiptPath: string | null; recordedAt?: number }[];
+}
+
+export interface DiffFile { path: string; added: number | null; removed: number | null }
+export interface TaskDiff { source: string | null; files: DiffFile[]; patch: string; truncated: boolean; note: string | null }
+
+export interface CleanPlan { remove: { reason: string; bytes?: number; target?: string }[]; keep: { target: string; reason: string }[] }
