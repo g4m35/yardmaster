@@ -96,7 +96,7 @@ function Decision({ data, need, onRead }: { data: TaskDetail; need: NeedItem | n
     : null);
   if (!item) return t.status === 'done' ? null : <Steer task={t} />;
   const native = Boolean(t.native_handoff || item.native);
-  const current = { ...item, status: t.status, native };
+  const current = { ...item, status: t.status, native, headSha: t.head_sha };
   const answers = item.kind === 'question' && takesGuidance(current) && takesGuidance(item);
   const mustRetry = t.status === 'failed' || t.status === 'canceled';
   const note = native ? (mustRetry ? NATIVE_RETRY : takesGuidance({ status: t.status }) ? NATIVE_GUIDANCE : null) : null;
@@ -104,7 +104,7 @@ function Decision({ data, need, onRead }: { data: TaskDetail; need: NeedItem | n
     <section className={styles.decision} aria-label="Decision">
       {!answers && item.kind !== 'approval' && <p className={styles.kind}>{item.status === 'failed' ? 'Failed' : KIND[item.kind].label}</p>}
       {answers ? <Answer item={item} primary disabled={offline} />
-        : item.kind === 'approval' ? <Approve item={item} primary disabled={offline} />
+        : item.kind === 'approval' ? <Approve item={current} primary disabled={offline} />
           : !hasNeedAction(current)
             ? <p className={styles.prose}>{item.question}</p>
             : <Retry item={current} primary disabled={offline} onReview={onRead} />}

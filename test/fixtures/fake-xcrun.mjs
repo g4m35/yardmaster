@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Stand-in for Xcode's xcrun (simctl + xcodebuild -version). State and an invocation log live beside this file,
 // so concurrent callers in different processes share one simulated machine. Never touches real simulators.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync, writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -10,6 +10,14 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const stateFile = join(here, 'sim-state.json'), lock = join(here, 'sim-state.lock');
 const args = process.argv.slice(2);
+if (args[0] === 'simctl' && args[1] === 'boot' && process.env.SIMCTL_OVERFLOW_TOKEN) {
+  writeSync(1, 'overflow stdout marker\n');
+  const chunk = Buffer.alloc(1024 * 1024, 'x');
+  let remaining = 64 * chunk.length - 12;
+  while (remaining > 0) remaining -= writeSync(2, chunk, 0, Math.min(remaining, chunk.length));
+  writeSync(2, process.env.SIMCTL_OVERFLOW_TOKEN);
+  process.exit(1);
+}
 const pause = new Int32Array(new SharedArrayBuffer(4));
 for (let i = 0; ; i++) {
   try { mkdirSync(lock); break; } catch { if (i > 2000) process.exit(90); Atomics.wait(pause, 0, 0, 5); }
@@ -62,7 +70,13 @@ try {
         writeFileSync(rest[2], 'partial image');
         process.stderr.write(`display busy on ${rest[0]} (${process.env.SCREENSHOT_TOKEN})\n`);
         code = 7;
-      } else writeFileSync(rest[2], Buffer.from('89504e470d0a1a0a', 'hex'));
+      } else {
+        writeFileSync(rest[2], Buffer.from('89504e470d0a1a0a', 'hex'));
+        if (process.env.SCREENSHOT_UNREADABLE && rest[2].endsWith('/launch.png')) {
+          appendFileSync(rest[2], process.env.SCREENSHOT_UNREADABLE);
+          chmodSync(rest[2], 0);
+        }
+      }
     }
     else if (cmd === 'shutdown') {
       const d = device(rest[0]);

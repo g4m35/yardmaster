@@ -5,13 +5,17 @@ import { StringDecoder } from 'node:string_decoder';
 import * as z from 'zod/v4';
 import { cleanEnv, groupAlive, runOwnedProcess, terminateRecordedProcess, type OwnedRunOptions } from './proc.ts';
 import { SimulatorResourceSchema, type ResourceCleanup, type SimulatorResource } from './leases.ts';
+import { redactText } from './device-evidence.ts';
 
 /**
  * Apple simulators through Xcode's own `xcrun simctl`. Only simulators Yardmaster created under a lease are ever
  * booted, installed into, shut down or deleted: every mutation goes through an OwnedSimulator, and cleanup checks
  * the recorded unique name before touching a UDID. Existing simulators (another session's included) are read only.
  */
-export interface ToolContext { xcrun: string; cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal; onSpawn?: OwnedRunOptions['onSpawn'] }
+export interface ToolContext {
+  xcrun: string; cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal; onSpawn?: OwnedRunOptions['onSpawn'];
+  outputSecrets?: () => string[];
+}
 export interface ExecResult {
   ok: boolean; clean: boolean; reaped: boolean; code: number | null; end: string; stdout: string; stderr: string; durationMs: number;
   /** Why process cleanup is not confirmed; empty when it is. */
@@ -36,12 +40,17 @@ export function resolveTool(name: string, cwd: string, env: NodeJS.ProcessEnv): 
 export async function exec(ctx: Omit<ToolContext, 'xcrun'>, command: string, args: string[], opts: { timeoutMs: number; cancel?: boolean; reinspectDelayMs?: number }): Promise<ExecResult> {
   const started = Date.now();
   const out = new StringDecoder('utf8'), err = new StringDecoder('utf8');
+  const secrets = ctx.outputSecrets?.() ?? [];
+  // Keep enough private overlap to recognize a whole credential crossing the retained tail boundary.
+  const overlap = Math.max(0, ...secrets.map(secret => secret.length));
+  const stdoutLimit = 256 * 1024, stderrLimit = 64 * 1024;
   let stdout = '', stderr = '';
   const r = await runOwnedProcess(command, args, { cwd: ctx.cwd, env: ctx.env, timeoutMs: opts.timeoutMs,
     signal: opts.cancel === false ? undefined : ctx.signal, onSpawn: ctx.onSpawn,
-    onStdout: chunk => { stdout = (stdout + out.write(chunk)).slice(-256 * 1024); },
-    onStderr: chunk => { stderr = (stderr + err.write(chunk)).slice(-64 * 1024); } });
-  stdout += out.end(); stderr += err.end();
+    onStdout: chunk => { stdout = (stdout + out.write(chunk)).slice(-(stdoutLimit + overlap)); },
+    onStderr: chunk => { stderr = (stderr + err.write(chunk)).slice(-(stderrLimit + overlap)); } });
+  stdout = redactText(stdout + out.end(), secrets, stdoutLimit);
+  stderr = redactText(stderr + err.end(), secrets, stderrLimit);
   let reaped = r.reaped, reap = r.reap;
   // "Unverified" means the ownership inspection itself did not finish (its ps calls can miss their deadline on a
   // machine busy booting a simulator); it is not evidence that anything survived. Re-inspect with the same
@@ -64,15 +73,25 @@ export const transcript = (r: ExecResult) => r.stderr ? `${r.stdout}${r.stdout.e
  * simctl is not run as an owned process group: booting starts the simulator's own processes, which inherit our
  * environment yet belong to the simulator. They end with `simctl shutdown`/`delete`, never with a signal from us.
  */
-function simctl(ctx: ToolContext, args: string[], timeoutMs = 60_000, cancel = true): Promise<ExecResult> {
+function simctl(ctx: ToolContext, args: string[], timeoutMs = 60_000, cancel = true, readStdout?: (text: string) => void): Promise<ExecResult> {
   const started = Date.now();
+  const secrets = ctx.outputSecrets?.() ?? [];
   return new Promise(resolve => {
     execFile(ctx.xcrun, ['simctl', ...args], { cwd: ctx.cwd, env: ctx.env, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8',
       signal: cancel ? ctx.signal : undefined }, (error, stdout, stderr) => {
       const e = error as (Error & { code?: number | string; killed?: boolean }) | null;
+      if (e?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+        // Node may have cut a credential in half before either stream reaches us.
+        resolve({ ok: false, clean: false, reaped: true, cleanup: '', process: null, code: null, end: 'spawn_failed',
+          stdout: '', stderr: 'Simulator output exceeded the capture limit', durationMs: Date.now() - started });
+        return;
+      }
       const end = !e ? 'exit' : e.name === 'AbortError' ? 'aborted' : e.killed ? 'timeout' : typeof e.code === 'number' ? 'exit' : 'spawn_failed';
       const code = !e ? 0 : typeof e.code === 'number' ? e.code : null;
-      resolve({ ok: !e, clean: end === 'exit', reaped: true, cleanup: '', process: null, code, end, stdout: String(stdout ?? '').slice(-256 * 1024), stderr: String(stderr ?? '').slice(-64 * 1024), durationMs: Date.now() - started });
+      const output = String(stdout ?? '');
+      if (!e) readStdout?.(output);
+      resolve({ ok: !e, clean: end === 'exit', reaped: true, cleanup: '', process: null, code, end,
+        stdout: redactText(output, secrets, 256 * 1024), stderr: redactText(String(stderr ?? ''), secrets, 64 * 1024), durationMs: Date.now() - started });
     });
   });
 }
@@ -86,9 +105,13 @@ const ListSchema = z.object({
 export type SimList = z.infer<typeof ListSchema>;
 
 export async function listSimulators(ctx: ToolContext): Promise<SimList> {
-  const r = await simctl(ctx, ['list', '-j'], 60_000, false);
+  let list: SimList | undefined;
+  const r = await simctl(ctx, ['list', '-j'], 60_000, false, stdout => {
+    try { list = ListSchema.parse(JSON.parse(stdout)); } catch { /* Raw tool data must not reach diagnostics. */ }
+  });
   if (!r.ok) throw new Error(`xcrun simctl list failed (${r.end}${r.code !== null ? ` ${r.code}` : ''})`);
-  return ListSchema.parse(JSON.parse(r.stdout));
+  if (!list) throw new Error('xcrun simctl list returned unreadable device data');
+  return list;
 }
 
 /** Numeric, part by part; missing parts count as zero (18.6 is newer than 18.5.1). */
@@ -118,13 +141,17 @@ export class OwnedSimulator {
   readonly ctx: ToolContext;
   readonly name: string;
   readonly udid: string;
-  private constructor(ctx: ToolContext, name: string, udid: string) { this.ctx = ctx; this.name = name; this.udid = udid; }
+  private constructor(ctx: ToolContext, name: string, udid: string) {
+    this.ctx = { ...ctx, outputSecrets: () => [...(ctx.outputSecrets?.() ?? []), udid] };
+    this.name = name; this.udid = udid;
+  }
 
   /** `own` must durably record the name before creation so a crash right after creation can still be cleaned up. */
   static async create(ctx: ToolContext, name: string, target: Target, own: (resource: SimulatorResource) => void): Promise<OwnedSimulator> {
     own(SimulatorResourceSchema.parse({ kind: 'simulator', name, udid: null }));
-    const r = await simctl(ctx, ['create', name, target.deviceType.identifier, target.runtime.identifier], 120_000);
-    const udid = r.stdout.trim().split('\n').at(-1)?.trim() ?? '';
+    let udid = '';
+    const r = await simctl(ctx, ['create', name, target.deviceType.identifier, target.runtime.identifier], 120_000, true,
+      stdout => { udid = stdout.trim().split('\n').at(-1)?.trim() ?? ''; });
     if (!r.ok || !/^[0-9A-F-]{36}$/i.test(udid)) throw new Error(`could not create simulator ${name} (${r.end}${r.code !== null ? ` ${r.code}` : ''})`);
     own({ kind: 'simulator', name, udid });
     return new OwnedSimulator(ctx, name, udid);
@@ -137,8 +164,10 @@ export class OwnedSimulator {
   }
   install(app: string): Promise<ExecResult> { return simctl(this.ctx, ['install', this.udid, app], 300_000); }
   async launch(bundleId: string, stdoutFile: string, stderrFile: string): Promise<ExecResult & { pid: number | null }> {
-    const r = await simctl(this.ctx, ['launch', '--terminate-running-process', `--stdout=${stdoutFile}`, `--stderr=${stderrFile}`, this.udid, bundleId], 120_000);
-    const pid = Number(r.stdout.match(new RegExp(`${bundleId.replace(/[.]/g, '\\.')}:\\s*(\\d+)`))?.[1] ?? NaN);
+    const processLine = new RegExp(`${bundleId.replace(/[.]/g, '\\.')}:\\s*(\\d+)`);
+    let pid = NaN;
+    const r = await simctl(this.ctx, ['launch', '--terminate-running-process', `--stdout=${stdoutFile}`, `--stderr=${stderrFile}`, this.udid, bundleId], 120_000, true,
+      stdout => { pid = Number(stdout.match(processLine)?.[1] ?? NaN); });
     return { ...r, pid: Number.isSafeInteger(pid) ? pid : null };
   }
   screenshot(file: string, timeoutMs = 60_000): Promise<ExecResult> { return simctl(this.ctx, ['io', this.udid, 'screenshot', file], timeoutMs); }

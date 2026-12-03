@@ -157,7 +157,7 @@ describe('every other completion', () => {
     for (const failing of [() => new Error('down'), () => ({ httpStatus: 500 })]) {
       hub.respond((m) => m === 'board.status' ? failing() : m === 'registry.list' ? registry([]) : null);
       await act(() => store.refresh());
-      const band = (await screen.findByText(/Buttons that change work are off/)).textContent ?? '';
+      const band = (await screen.findByText(/You can change work once the hub responds/)).textContent ?? '';
       expect(band.match(/ym doctor/g)).toHaveLength(1);
     }
   });

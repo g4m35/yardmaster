@@ -67,6 +67,56 @@ test('a credential that overlaps the simulator ID leaves no piece of either in a
   }
 });
 
+test('simulator command logs and receipt details redact before either output cutoff', async () => {
+  const s = appRepo(), m = fakeMachine();
+  const credential = 'private-pattern-'.repeat(80);
+  const ctx = context(s, m, { env: { PATH: m.PATH, HOME: s.home, API_TOKEN: credential } });
+  const command = [process.execPath, '-e', `process.stdout.write(process.env.API_TOKEN + 'x'.repeat(256 * 1024 - 300));
+    process.stderr.write(process.env.API_TOKEN); process.exitCode = 3;`];
+  const run = await runAppleSimulator(options({ launch: false, requiredEnv: ['API_TOKEN'], tests: [{ name: 'smoke', runner: 'command', command }] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  assert.equal(e.status.overall, 'failed');
+  const smoke = e.checks.find(c => c.name === 'smoke')!;
+  assert.match(smoke.detail, /\[redacted\]/);
+  assert(!JSON.stringify(e).includes('private-pattern-'));
+  const log = readFileSync(smoke.log!, 'utf8');
+  assert.match(log, /^\[redacted\]x/);
+  assert(!log.includes('private-pattern-'));
+});
+
+test('simulator overflow discards both native streams before saving evidence', async () => {
+  const s = appRepo(), m = fakeMachine();
+  const fragment = 'private-pref';
+  const ctx = context(s, m, { env: { PATH: m.PATH, HOME: s.home, SIMCTL_OVERFLOW_TOKEN: fragment + 'ix-fixture' } });
+  const run = await runAppleSimulator(options({ requiredEnv: ['SIMCTL_OVERFLOW_TOKEN'] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  const boot = e.checks.find(c => c.name === 'boot')!;
+  assert.equal(e.status.overall, 'unknown');
+  assert.equal(boot.status, 'unknown');
+  assert.match(boot.detail, /Simulator output exceeded the capture limit/);
+  for (const text of [JSON.stringify(run.result), ...run.result.artifacts.map(path => readFileSync(path, 'utf8'))]) {
+    assert(!text.includes(fragment));
+    assert(!text.includes('overflow stdout marker'));
+  }
+  assert.equal(e.lease!.cleanup, 'released');
+});
+
+test('an unreadable simulator screenshot is removed, excluded and cannot establish a pass', { skip: process.getuid?.() === 0 }, async () => {
+  const s = appRepo(), m = fakeMachine();
+  const credential = 'private-launch-fixture';
+  const ctx = context(s, m, { env: { PATH: m.PATH, HOME: s.home, SCREENSHOT_UNREADABLE: credential } });
+  const run = await runAppleSimulator(options({ requiredEnv: ['SCREENSHOT_UNREADABLE'] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  const launch = join(ctx.evidenceDir, 'launch.png');
+  assert.equal(e.status.overall, 'unknown');
+  assert.match(e.summary, /could not be made safe and was excluded/);
+  assert(!existsSync(launch));
+  assert(!JSON.stringify(e).includes(launch));
+  assert(!run.result.artifacts.includes(launch));
+  assert.equal(e.lease!.cleanup, 'released');
+  assertForeignUntouched(m);
+});
+
 for (const screenshotFailures of [1, 4]) test(`simulator evidence handles ${screenshotFailures} screenshot failures`, async () => {
   const s = appRepo(), m = fakeMachine(screenshotFailures);
   // Long enough that a cut at 300 characters would land inside it; no fragment may survive.

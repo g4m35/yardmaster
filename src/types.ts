@@ -64,6 +64,9 @@ export interface Task {
   conflict_rounds: number;
   attention: string | null;
   approved: boolean;
+  approved_sha: string | null;
+  feedback_sha: string | null;
+  feedback_started: boolean;
   created_by: string;
   created_at: number;
   updated_at: number;
@@ -146,6 +149,7 @@ export interface YardEvent {
 }
 
 export interface MachineInfo {
+  reviewFeedback?: boolean;
   diskFreeGb?: number;
   worktreesGb?: number;
   agents: string[];

@@ -138,6 +138,12 @@ const MIGRATIONS: string[] = [
   // The holder's boot: a PID recorded before a reboot never names a live holder afterwards.
   `ALTER TABLE resource_leases ADD COLUMN boot_id TEXT;`,
   `CREATE INDEX tasks_status_finished ON tasks(status, finished_at DESC);`,
+  `ALTER TABLE tasks ADD COLUMN approved_sha TEXT;
+   ALTER TABLE tasks ADD COLUMN feedback_sha TEXT;
+   ALTER TABLE tasks ADD COLUMN feedback_started INTEGER NOT NULL DEFAULT 0;
+   UPDATE tasks SET approved = 0, needs_approval = 1,
+     attention = CASE WHEN status = 'ready' THEN 'Waiting for your approval to merge' ELSE attention END
+     WHERE approved = 1 AND status <> 'done';`,
 ];
 
 export type Db = DatabaseSync;

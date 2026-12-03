@@ -380,21 +380,44 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   let baseSha = task.base_sha;
   const conflicts: string[] = [];
   let freshWorktree = false;
+  const feedback = task.feedback_sha;
+  const firstFeedback = !!feedback && !task.feedback_started;
+  const atReviewedCommit = (cwd: string, ref: string) => firstFeedback ? revParse(cwd, ref).then(sha => sha === feedback) : isAncestor(cwd, feedback!, ref);
+  const headRef = async () => (await git(wt, ['symbolic-ref', '-q', 'HEAD'], { allowFail: true })).stdout.trim();
+  const taskRef = `refs/heads/${branch}`;
+  const checkoutProblem = async () => {
+    if (!feedback) return null;
+    if (!(await atReviewedCommit(wt, 'HEAD')) || (firstFeedback && !(await isClean(wt)))) {
+      return 'Review feedback needs a clean checkout of the reviewed commit. Preserve the local changes and retry.';
+    }
+    if (await headRef() !== taskRef) return `Review feedback needs the task branch ${branch} checked out in ${wt}. Preserve the other checkout and retry.`;
+    return null;
+  };
   try {
+    if (feedback && await revParse(ctx.repoPath, feedback) !== feedback) {
+      return finishNeedsHuman(ctx, `The reviewed commit ${feedback.slice(0, 12)} is missing on this worker. Bring the branch here or retry on the worker that prepared it.`, runId);
+    }
     if (!existsSync(wt)) {
       freshWorktree = true;
       const hadBranch = await branchExists(ctx.repoPath, branch);
-      await addWorktree(ctx.repoPath, wt, branch, ctx.startPoint);
-      if (hadBranch) {
+      if (feedback && hadBranch && !(await atReviewedCommit(ctx.repoPath, branch))) {
+        return finishNeedsHuman(ctx, `The local branch is not at the reviewed version ${feedback.slice(0, 12)}. Preserve the local work and retry from the reviewed version.`, runId);
+      }
+      await addWorktree(ctx.repoPath, wt, branch, feedback ?? ctx.startPoint);
+      if (hadBranch && !feedback) {
         // An older attempt's branch on this machine: bring it up to date with merged work first.
         const merge = await git(wt, ['merge', '--no-edit', ctx.startPoint], { allowFail: true });
         if (merge.code !== 0) conflicts.push(...(await conflictedFiles(wt)));
       }
-      baseSha = ctx.startPoint;
-    } else if (task.pending_rebase) {
-      const merge = await git(wt, ['merge', '--no-edit', ctx.startPoint], { allowFail: true });
-      if (merge.code !== 0) conflicts.push(...(await conflictedFiles(wt)));
-      baseSha = ctx.startPoint;
+      baseSha = feedback ? baseSha : ctx.startPoint;
+    } else {
+      const problem = await checkoutProblem();
+      if (problem) return finishNeedsHuman(ctx, problem, runId);
+      if (task.pending_rebase && !firstFeedback) {
+        const merge = await git(wt, ['merge', '--no-edit', ctx.startPoint], { allowFail: true });
+        if (merge.code !== 0) conflicts.push(...(await conflictedFiles(wt)));
+        baseSha = ctx.startPoint;
+      }
     }
     baseSha ??= (await revParse(wt, 'HEAD')) ?? ctx.startPoint;
   } catch (err) {
@@ -524,6 +547,8 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
       return stopped;
     }
   }
+  const preparedCheckoutProblem = await checkoutProblem();
+  if (preparedCheckoutProblem) return finishNeedsHuman(ctx, preparedCheckoutProblem, runId);
   let sessionId: string | null = resumeId ?? pinned;
   let toolCalls = 0;
 
@@ -606,6 +631,11 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   if (releaseAgent) ctx.cleanup?.(releaseAgent);
   await api['run.update']({ runId, patch: {}, launch: true });
   await api['run.update']({ runId, patch: { phase: 'agent:spawning' } });
+  const launchCheckoutProblem = await checkoutProblem();
+  if (launchCheckoutProblem) {
+    await api['run.update']({ runId, patch: { phase: 'prepare' } });
+    return finishNeedsHuman(ctx, launchCheckoutProblem, runId);
+  }
   attemptReaped = false;
   finalUsageRecorded = false;
   coding = startOwnedProcess(spec.command, spec.args, {
@@ -755,10 +785,10 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   }
 
   // ---- collect the work ----
-  const onBranch = (await git(wt, ['symbolic-ref', '-q', 'HEAD'], { allowFail: true })).stdout.trim();
-  if (onBranch !== `refs/heads/${branch}`) {
+  const onBranch = await headRef();
+  if (onBranch !== taskRef) {
     // The agent switched branches or detached HEAD. Adopt its commits if they build on our branch; never drop them.
-    if (await isAncestor(wt, branch, 'HEAD')) await git(wt, ['checkout', '-B', branch]);
+    if (!feedback && await isAncestor(wt, branch, 'HEAD')) await git(wt, ['checkout', '-B', branch]);
     else {
       await finishRun('failed');
       return finishNeedsHuman(ctx, `The agent left its worktree on ${onBranch || 'a detached HEAD'} instead of ${branch}. Nothing was deleted: inspect ${wt} and retry.`);
@@ -1009,14 +1039,13 @@ async function acceptArtifact(ctx: RunContext, wt: string, baseSha: string, file
     await api['task.completeReport']({ taskId: task.id, runId, head: head!, summary: clip(summary + reviewNote, 1500) });
     return { status: 'done', message: summary };
   }
-  const needsApproval = (config.integration.requireApproval || task.needs_approval) && !task.approved;
-  await update(ctx, {
-    status: 'ready', ready_at: Date.now(), head_sha: head, summary: clip(summary + reviewNote, 1500), attention: needsApproval ? 'Waiting for your approval to merge' : null,
+  const ready = await update(ctx, {
+    status: 'ready', ready_at: Date.now(), head_sha: head, summary: clip(summary + reviewNote, 1500), attention: null,
     retry_note: null, lease_until: null,
     // A failure that only shows up at merge time is kept on record, so a repeat of it stops early.
     ...(task.error_fp?.startsWith('merge:') ? {} : { last_error: null, error_fp: null, same_error_count: 0 }),
   });
-  await event(ctx, 'success', 'task.ready', `"${task.title}" passed checks (${files.length} file${files.length === 1 ? '' : 's'} changed, ${formatUsd(task.cost_usd + cost)})${needsApproval ? '. Waiting for your approval to merge.' : ''}`);
+  await event(ctx, 'success', 'task.ready', `"${task.title}" passed checks (${files.length} file${files.length === 1 ? '' : 's'} changed, ${formatUsd(task.cost_usd + cost)})${ready.attention ? '. Waiting for your approval to merge.' : ''}`);
   return { status: 'ready', message: summary };
 }
 
@@ -1028,7 +1057,7 @@ function claimOwner(task: Task) {
 
 /** Every state change from a runner is fenced to this attempt (see Coordinator.updateTaskIfOwner). */
 async function update(ctx: RunContext, patch: TaskPatch) {
-  await ctx.api['task.update']({ id: ctx.task.id, patch, owner: claimOwner(ctx.task) });
+  return ctx.api['task.update']({ id: ctx.task.id, patch, owner: claimOwner(ctx.task) });
 }
 
 async function event(ctx: RunContext, level: 'info' | 'warn' | 'error' | 'success', kind: string, message: string, data?: unknown) {

@@ -5,11 +5,11 @@ import { appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileTail } from './file-tail.ts';
 import { checkLiveOverlap, type Coordinator, type TaskPatch } from './coordinator.ts';
-import { ACTIVE_STATUSES, NewTaskSchema, STATUS_LABEL, TASK_STATUSES, TERMINAL_STATUSES, type Task, type TaskStatus } from './types.ts';
+import { ACTIVE_STATUSES, NewTaskSchema, STATUS_LABEL, TASK_STATUSES, TERMINAL_STATUSES, type Machine, type Task, type TaskStatus } from './types.ts';
 import { paths } from './paths.ts';
 import { clip, formatUsd } from './text.ts';
 import { ArtifactDiffCache, changeSince, revParse } from './git.ts';
-import type { Config } from './config.ts';
+import { routingFor, type Config } from './config.ts';
 import type { Supervisor } from './supervisor.ts';
 import { diskReport } from './janitor.ts';
 import { buildReport } from './report.ts';
@@ -28,6 +28,8 @@ import { beginService, finishService, resolveService, serviceHolds } from './ser
 import { DeviceEvidenceSchema, bindingProblem, deviceEvidence, recordDeviceEvidence } from './device-evidence.ts';
 import { listLeases, queuePosition } from './leases.ts';
 import { QUESTION } from './watchdog.ts';
+import { inspectTaskPullRequest } from './task-pull-request.ts';
+import { parsePatch } from './unified-diff.ts';
 
 /**
  * The single API surface. The hub serves it over HTTP, the CLI and MCP server call it locally or
@@ -87,7 +89,7 @@ function attentionItems(coord: Coordinator, tasks: Task[]) {
     .filter((t) => t.status === 'needs_human' || t.status === 'failed' || (t.status === 'ready' && t.attention))
     .map((t) => {
       const why = t.attention ?? t.last_error ?? 'Needs a decision';
-      return { id: t.id, title: t.title, status: t.status, native: Boolean(t.native_handoff), why, kind: attentionKind(t), question: ASKED.exec(why)?.[1] ?? null };
+      return { id: t.id, title: t.title, status: t.status, native: Boolean(t.native_handoff), headSha: t.head_sha, why, kind: attentionKind(t), question: ASKED.exec(why)?.[1] ?? null };
     });
 }
 
@@ -123,48 +125,67 @@ function pausedProjects(coord: Coordinator) {
   });
 }
 
-export function boardSummary(coord: Coordinator, projectId?: string | null, supervisor?: Supervisor) {
-  return coord.pass(() => boardSummaryInPass(coord, projectId, supervisor));
+function queueWaiting(coord: Coordinator, task: Task, now: number, machines: Machine[]): string | null {
+  const blocked = coord.blocker(task, now);
+  if (blocked || task.native_handoff) return blocked;
+  const online = machines.filter(m => now - m.last_seen < 60_000);
+  if (!online.length) return 'No worker online. Run ym doctor.';
+  const routes = task.agent ? [task.agent] : routingFor(coord.configFor(task.project_id), task.tier);
+  const eligible = online.filter(m => m.info.repos?.[task.project_id] && routes.some(a => m.info.agents.includes(a)));
+  if (!eligible.length) {
+    return 'No coding agent available for this project. Run ym doctor.';
+  }
+  if (task.feedback_sha && !eligible.some(m => m.info.reviewFeedback === true)) return 'Waiting for an updated worker to handle review feedback.';
+  return null;
 }
 
-function boardSummaryInPass(coord: Coordinator, projectId?: string | null, supervisor?: Supervisor) {
-  const tasks = [...coord.openTasks(projectId ?? null), ...coord.recentlyFinished(projectId, 'failed', 20)];
-  const totals = coord.taskTotals(projectId ?? null);
+function boardTask(coord: Coordinator, t: Task, now: number, machines?: Machine[]) {
+  const run = t.status === 'queued' && !t.attempts ? null : coord.latestRun(t.id);
+  return {
+    id: t.id, title: t.title, status: t.status, native: Boolean(t.native_handoff),
+    label: STATUS_LABEL[t.status], agent: run?.agent ?? t.agent, model: run?.model ?? t.model,
+    machine: t.machine_id, assignee: t.assignee, cost: t.cost_usd, budget: t.budget_usd,
+    attempt: t.attempts, maxAttempts: t.max_attempts, phase: run?.phase ?? null,
+    createdAt: t.created_at, startedAt: t.started_at, readyAt: t.ready_at,
+    needsApproval: t.status === 'ready' && !!t.attention,
+    lastActivity: t.status === 'running' ? run?.last_activity ?? null : null,
+    asking: t.status === 'running' ? runAsking(coord, run) : null,
+    waiting: t.status === 'queued' ? machines ? queueWaiting(coord, t, now, machines) : coord.blocker(t, now) : null,
+    scope: t.scope,
+  };
+}
+
+type QueueCursor = { createdAt: number; id: string };
+function boardQueue(coord: Coordinator, projectId: string | null, limit: number, after: QueueCursor | null = null, machines = coord.listMachines()) {
+  const tasks = coord.queuedTasks(projectId, limit + 1, after);
+  const last = tasks[limit - 1];
+  const next = tasks.length > limit && last ? { createdAt: last.created_at, id: last.id } : null;
+  const now = Date.now();
+  return { items: tasks.slice(0, limit).map(t => boardTask(coord, t, now, machines)), next };
+}
+
+export function boardSummary(coord: Coordinator, projectId?: string | null, supervisor?: Supervisor, queueLimit?: number) {
+  return coord.pass(() => boardSummaryInPass(coord, projectId, supervisor, queueLimit));
+}
+
+function boardSummaryInPass(coord: Coordinator, projectId?: string | null, supervisor?: Supervisor, queueLimit?: number) {
+  const scope = projectId ?? null;
+  const tasks = [...(queueLimit
+    ? coord.listTasks(scope, [...ACTIVE_STATUSES, 'needs_human'])
+    : coord.openTasks(scope)), ...coord.recentlyFinished(projectId, 'failed', 20)];
+  const totals = coord.taskTotals(scope);
   const counts = totals.counts;
   const now = Date.now();
-  const active = tasks
-    .filter((t) => !TERMINAL_STATUSES.includes(t.status) && t.status !== 'needs_human')
-    .map((t) => {
-      const run = coord.latestRun(t.id);
-      return {
-        id: t.id,
-        title: t.title,
-        status: t.status,
-        native: Boolean(t.native_handoff),
-        label: STATUS_LABEL[t.status],
-        agent: run?.agent ?? t.agent,
-        model: run?.model ?? t.model,
-        machine: t.machine_id,
-        assignee: t.assignee,
-        cost: t.cost_usd,
-        budget: t.budget_usd,
-        attempt: t.attempts,
-        maxAttempts: t.max_attempts,
-        phase: run?.phase ?? null,
-        createdAt: t.created_at,
-        startedAt: t.started_at,
-        readyAt: t.ready_at,
-        needsApproval: t.status === 'ready' && !!t.attention,
-        lastActivity: t.status === 'running' ? run?.last_activity ?? null : null,
-        asking: t.status === 'running' ? runAsking(coord, run) : null,
-        waiting: t.status === 'queued' ? coord.blocker(t, now) : null,
-        scope: t.scope,
-      };
-    });
+  const machines = coord.listMachines();
+  const active = tasks.filter(t => !TERMINAL_STATUSES.includes(t.status) && t.status !== 'needs_human')
+    .map(t => boardTask(coord, t, now));
+  const queue = queueLimit ? boardQueue(coord, scope, queueLimit, null, machines) : null;
+  const visibleQueue = new Set(queue?.items.map(t => t.id));
   return {
+    ...(queue ? { queuedTotal: counts.queued ?? 0, queueAfter: queue.next } : {}),
     projects: coord.listProjects().map((p) => ({ id: p.id, name: p.name, base: p.base_branch })),
     counts,
-    active,
+    active: queue ? [...active, ...queue.items] : active,
     attention: attentionItems(coord, tasks),
     recentDone: coord.recentlyFinished(projectId, 'done', 8).map((t) => ({ id: t.id, title: t.title, summary: clip(t.summary, 160), cost: t.cost_usd, finishedAt: t.finished_at })),
     // Its own field, so pages from before 0.9.10 never show a canceled task as finished work.
@@ -175,10 +196,10 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
       return pid ? coord.configFor(pid).budget.dailyUsd : null;
     })(),
     totalSpent: totals.spent,
-    machines: coord.listMachines().map((m) => ({ id: m.id, name: m.name, online: now - m.last_seen < 60_000, isHub: m.is_hub, agents: m.info.agents, running: m.info.running, maxParallel: m.info.maxParallel, diskFreeGb: m.info.diskFreeGb ?? null, worktreesGb: m.info.worktreesGb ?? null, loadPerCpu: m.info.loadPerCpu, freeMemMb: m.info.freeMemMb })),
+    machines: machines.map((m) => ({ id: m.id, name: m.name, online: now - m.last_seen < 60_000, isHub: m.is_hub, agents: m.info.agents, running: m.info.running, maxParallel: m.info.maxParallel, diskFreeGb: m.info.diskFreeGb ?? null, worktreesGb: m.info.worktreesGb ?? null, loadPerCpu: m.info.loadPerCpu, freeMemMb: m.info.freeMemMb })),
     paused: pausedNow(coord, projectId),
     pausedProjects: pausedProjects(coord).filter((p) => !projectId || p.id === projectId),
-    warnings: (supervisor?.current(projectId) ?? []).map((w) => ({ taskId: w.taskId, message: w.message, since: w.since, kind: w.kind, detail: w.detail ?? null })),
+    warnings: (supervisor?.current(projectId) ?? []).filter(w => !queue || w.kind !== 'queue_stall' || visibleQueue.has(w.taskId ?? '')).map((w) => ({ taskId: w.taskId, message: w.message, since: w.since, kind: w.kind, detail: w.detail ?? null })),
     budgetRunsOutAt: supervisor?.projectedBudgetOut() ?? null,
     sessions: coord.listSessions(projectId ?? undefined).filter((s) => now - s.last_seen < 30 * 60_000).map((s) => ({ id: s.id, agent: s.agent, cwd: s.cwd })),
   };
@@ -321,7 +342,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       return {
         task,
         label: STATUS_LABEL[task.status],
-        waiting: task.status === 'queued' ? coord.blocker(task) : null,
+        waiting: task.status === 'queued' ? queueWaiting(coord, task, Date.now(), coord.listMachines()) : null,
         deps: coord.depsOf(task.id).map((d) => ({ id: d.id, title: d.title, status: d.status })),
         dependents: coord.dependentsOf(task.id).map((d) => ({ id: d.id, title: d.title, status: d.status })),
         runs: coord.runsFor(task.id),
@@ -334,9 +355,30 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       return { status: t?.status ?? 'missing', control: t?.control ?? null, assignee: t?.assignee ?? null, attempts: t?.attempts ?? 0, generation: t?.generation ?? 0, head_sha: t?.head_sha ?? null, branch: t?.branch ?? null, lease_until: t?.lease_until ?? null };
     }),
     // A retry's note is optional, but a blank one is a mistake: it would restart the task without what the owner meant to say.
-    'task.control': method(z.object({ id: Id, action: z.enum(['retry', 'cancel', 'stop', 'approve', 'prioritize', 'redirect', 'confirm-stopped']), by: z.string().default('you'), note: z.string().max(4000).optional(), remote: z.boolean().optional() })
+    'task.control': method(z.object({ id: Id, action: z.enum(['retry', 'cancel', 'stop', 'approve', 'prioritize', 'redirect', 'confirm-stopped']), by: z.string().default('you'), note: z.string().max(4000).optional(),
+      remote: z.boolean().optional(), expectedCommit: z.string().regex(/^[a-f0-9]{40,64}$/).optional() })
       .refine((p) => p.action !== 'retry' || p.note === undefined || p.note.trim() !== '', { message: 'Write the note, or leave it out to try the task again without one.', path: ['note'] }),
-    (p) => coord.control(p.id, p.action, p.by, p.note, { remote: p.remote })),
+    (p) => coord.control(p.id, p.action, p.by, p.note, { remote: p.remote, expectedCommit: p.expectedCommit })),
+    'task.pullRequest': method(z.object({ id: TaskId, commit: z.string().regex(/^[a-f0-9]{40,64}$/) }), async p => {
+      const task = coord.getTask(p.id);
+      const root = task && coord.getProject(task.project_id)?.root;
+      if (!root || !task?.branch) return null;
+      if (task.head_sha !== p.commit) throw new Error('Open the latest change to check its pull request.');
+      return inspectTaskPullRequest(root, task.branch, p.commit);
+    }),
+    'task.requestChanges': method(z.object({ id: TaskId, commit: z.string().regex(/^[a-f0-9]{40,64}$/),
+      path: LiteralPath, line: z.number().int().positive().max(2147483647), note: z.string().trim().min(1).max(3000),
+    }), async p => {
+      const task = coord.getTask(p.id);
+      const root = task && coord.getProject(task.project_id)?.root;
+      if (!root || !task?.base_sha || task.head_sha !== p.commit) throw new Error('Open the latest change before requesting edits.');
+      const change = await artifactDiffs.read(root, task.base_sha, p.commit);
+      const section = parsePatch(change.patch, change.files).sections.find(file => file.path === p.path);
+      if (!section?.lines.some(line => line.kind === 'add' && line.number === p.line)) {
+        throw new Error('Choose an added line in the saved change.');
+      }
+      return coord.requestChanges(p.id, 'dashboard', p.note, { commit: p.commit, path: p.path, line: p.line });
+    }),
     // The change itself, so the owner can read it before approving. Owner-only: workers are not allowlisted.
     'task.diff': method(z.object({ id: TaskId }), async (p) => {
       const task = coord.getTask(p.id);
@@ -474,7 +516,13 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       // Edited files are names, not patterns: a file literally called src/*.ts must not reserve every .ts file.
       return coord.claimLocks(p.projectId, sessionId, p.paths.map(literalPattern), 'edited in an interactive session', 20);
     }),
-    'board.status': method(z.object({ projectId: z.string().nullish() }), (p) => boardSummary(coord, p.projectId, hooks.supervisor)),
+    'board.status': method(z.object({ projectId: z.string().nullish(), queueLimit: z.number().int().min(1).max(50).optional() }),
+      (p) => boardSummary(coord, p.projectId, hooks.supervisor, p.queueLimit)),
+    'board.queue': method(z.object({ projectId: z.string().nullish(),
+      after: z.object({ createdAt: z.number().int().nonnegative(), id: TaskId }).nullish(),
+    }), (p) => coord.pass(() => boardQueue(coord, p.projectId ?? null, 20, p.after))),
+    'board.dependencies': method(z.object({ projectId: z.string().nullish() }), p =>
+      coord.listTasks(p.projectId ?? null, ['queued', ...ACTIVE_STATUSES]).map(t => ({ id: t.id, title: t.title }))),
     'board.text': method(z.object({ projectId: z.string().nullish() }), (p) => boardText(coord, p.projectId, hooks.supervisor)),
     'fleet.pause': method(z.object({ projectId: z.string().nullish(), stopRunning: z.boolean().default(false), by: z.string().default('you') }), (p) => {
       coord.setPaused(p.projectId ?? null, true, p.by);
@@ -535,7 +583,8 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
     'machine.list': method(z.object({}), () => coord.listMachines()),
 
     'worker.claim': method(
-      z.object({ machineId: Id, agents: z.array(z.string()), repos: z.record(z.string(), z.string()), runningByAgent: z.record(z.string(), z.number()).default({}), activeTaskIds: z.array(TaskId).max(100).default([]) }),
+      z.object({ machineId: Id, agents: z.array(z.string()), repos: z.record(z.string(), z.string()), runningByAgent: z.record(z.string(), z.number()).default({}),
+        activeTaskIds: z.array(TaskId).max(100).default([]), reviewFeedback: z.boolean().default(false) }),
       async (p) => {
         const claim = coord.claimNext(p);
         if (!claim) return null;
@@ -617,6 +666,13 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
             coord.updateRun(p.runId, p.patch as never);
             markUsed(coord, added);
           } else coord.updateRun(p.runId, p.patch as never);
+          if (p.patch.phase === 'agent' && typeof p.patch.pid === 'number') {
+            const run = coord.getRun(p.runId)!;
+            const task = coord.getTask(run.task_id);
+            if (run.role === 'implement' && task?.status === 'running' && task.feedback_sha && !task.feedback_started) {
+              coord.updateTask(task.id, { feedback_started: true });
+            }
+          }
           // Recorded only once the update itself was accepted. updateRun forgets it when the run ends, and an ended run
           // records none.
           if (p.asking !== undefined) coord.setRunAsking(p.runId, p.asking);

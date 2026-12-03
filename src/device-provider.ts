@@ -1,10 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { constants, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, platform, release } from 'node:os';
-import { basename, join, relative, resolve } from 'node:path';
+import { basename, join, relative, resolve, sep } from 'node:path';
 import * as z from 'zod/v4';
 import { loadConfig, type Config } from './config.ts';
-import { artifactSha256, captureScreenshot, fileSha256, redactText, sanitizeEvidenceFile, type DeviceEvidence } from './device-evidence.ts';
+import { artifactSha256, captureScreenshot, fileSha256, freePath, redactName, redactText, sanitizeEvidence, type DeviceEvidence } from './device-evidence.ts';
 import { mainRepoRoot, projectIdFor } from './git.ts';
 import { acquireLease, type LeaseHandle, type LeaseOutcome, type SimulatorResource } from './leases.ts';
 import { memoryHold, sampleMemory, type MemorySampler } from './machine-pressure.ts';
@@ -110,25 +110,42 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
   const redact = (text: string) => redactText(text, secrets);
   /** Reports, screenshots and app logs written during tests can echo credentials too; no size is exempt. */
   const omitted: DeviceEvidence['omitted'] = [];
+  const omittedPaths = new Set<string>();
+  const redaction = { secrets, identifiers: [] };
+  let unsafeRootOutput = false;
   const keep = (file: string, kind: Files[number]['kind']) => {
-    if (sanitizeEvidenceFile(file, secrets) === 'omitted') omitted.push({ path: file, reason: 'omitted: contains a declared credential' });
-    else files.push({ path: file, sha256: fileSha256(file), kind });
+    try {
+      if (lstatSync(file, { throwIfNoEntry: false })?.isDirectory()) {
+        unsafeRootOutput = true;
+        rmSync(file, { force: true, recursive: true });
+        return false;
+      }
+    } catch { unsafeRootOutput = true; }
+    const result = sanitizeEvidence([file], redaction, false, omittedPaths);
+    if (result.failures.length) {
+      unsafeRootOutput = true;
+      return false;
+    }
+    omitted.push(...result.omitted);
+    const kept = result.kept.find(entry => relative(ctx.evidenceDir, entry.path).split(sep).length === 1);
+    if (kept) files.push({ path: kept.path, sha256: kept.sha256, kind });
+    return !!kept;
   };
   const saveLog = (name: string, text: string) => {
-    const file = join(ctx.evidenceDir, name);
-    writeFileSync(file, redact(text), { mode: 0o600 });
+    const file = freePath(ctx.evidenceDir, redactName(name, secrets), secrets, omittedPaths);
+    writeFileSync(file, redact(text), { mode: 0o600, flag: 'wx' });
     files.push({ path: file, sha256: fileSha256(file), kind: 'log' });
     return file;
   };
   const xcrun = resolveTool('xcrun', ctx.cwd, ctx.env);
-  const tool: ToolContext = { xcrun: xcrun ?? 'xcrun', cwd: ctx.cwd, env: ctx.env, signal: ctx.signal, onSpawn: ctx.onSpawn };
+  const tool: ToolContext = { xcrun: xcrun ?? 'xcrun', cwd: ctx.cwd, env: ctx.env, signal: ctx.signal, onSpawn: ctx.onSpawn, outputSecrets: () => secrets };
   const parsedInput = InputSchema.safeParse(ctx.input ?? {});
   if (!parsedInput.success) problem = 'Device check input accepts only {"requires": "simulator" | "physical"}.';
   else requirement = parsedInput.data.requires ?? requirement;
   if (!xcrun && !problem) problem = 'xcrun is not available; Apple simulators need macOS with Xcode installed.';
   const xcodeVersion = xcrun && !problem ? await exec(tool, xcrun, ['xcodebuild', '-version'], { timeoutMs: 30_000 }).catch(() => null) : null;
   const environment = { machineId: machineId(), os: `${platform()} ${release()}`, arch: arch(),
-    xcode: xcodeVersion?.ok ? xcodeVersion.stdout.trim().split('\n').join(' ').slice(0, 200) : null };
+    xcode: xcodeVersion?.ok ? redact(xcodeVersion.stdout).trim().split('\n').join(' ').slice(0, 200) : null };
 
   const lease = (pool: 'build' | 'simulator'): Promise<LeaseOutcome> => acquireLease({ pool, capacity: Math.min(config.limits[pool], machine.limits[pool]),
     holder: ctx.context.taskId ? `task:${ctx.context.taskId}` : ctx.context.projectId ? `project:${ctx.context.projectId}` : 'cli',
@@ -170,7 +187,7 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
           const r = exe ? track(await exec({ ...tool, signal: AbortSignal.any([slot.lease.lost, ...(ctx.signal ? [ctx.signal] : [])]) }, exe, options.build.command.slice(1), { timeoutMs: options.build.timeoutMinutes * 60_000, reinspectDelayMs: ctx.reinspectDelayMs })) : null;
           const log = saveLog('build.log', r ? transcript(r) : `${options.build.command[0]} is not installed`);
           const status = !r ? 'unavailable' : r.clean ? (r.code === 0 ? 'passed' : 'failed') : 'unknown';
-          checks.push({ name: 'build', runner: 'command', status, durationMs: r?.durationMs ?? null, detail: status === 'passed' ? 'Build command passed.' : `Build ${status}${r?.code ? ` (exit ${r.code})` : ''}${r?.cleanup ? `; process cleanup ${r.cleanup}` : ''}: ${tail(r ? transcript(r) : '', 600)}`, log });
+          checks.push({ name: 'build', runner: 'command', status, durationMs: r?.durationMs ?? null, detail: status === 'passed' ? 'Build command passed.' : `Build ${status}${r?.code ? ` (exit ${r.code})` : ''}${r?.cleanup ? `; process cleanup ${r.cleanup}` : ''}: ${tail(redact(r ? transcript(r) : ''), 600)}`, log });
           if (status === 'failed') failedBuild = true;
           else if (status !== 'passed') problem = 'The build did not complete cleanly.';
           // Copy while still holding the slot: the next build may overwrite this output before it is installed.
@@ -214,11 +231,17 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
   }
 
   rmSync(snapshotDir, { recursive: true, force: true });
+  const testsDir = join(ctx.evidenceDir, 'tests');
+  const output = sanitizeEvidence([testsDir], redaction, true, omittedPaths);
+  omitted.push(...output.omitted);
+  for (const kept of output.kept.filter(f => relative(testsDir, f.path).split(sep).length <= 7).slice(0, 80)) {
+    files.push({ path: kept.path, sha256: kept.sha256, kind: /\.(png|jpe?g|heic)$/i.test(kept.name) ? 'screenshot' : 'report' });
+  }
   const canceled = !!ctx.signal?.aborted;
   const ran = checks.filter(c => c.name !== 'build');
   if (failedBuild) simulator = 'not-run';
   else if (ran.some(c => c.status === 'failed')) simulator = 'failed';
-  else if (problem || canceled || !ran.length || ran.some(c => c.status !== 'passed')) simulator = device ? 'unknown' : 'not-run';
+  else if (problem || canceled || unsafeRootOutput || output.failures.length || !ran.length || ran.some(c => c.status !== 'passed')) simulator = device ? 'unknown' : 'not-run';
   else simulator = 'passed';
   // This adapter never drives hardware, so a physical requirement can only end unknown here.
   const physical = 'untested' as const;
@@ -235,7 +258,10 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
     : 'Simulator passed. Physical device untested.';
   // Already redacted where they were recorded. The summary is what the CLI and dashboard show.
   for (const missing of missingScreenshots) summary += ` ${missing}`;
-  for (const check of checks) check.detail = redact(check.detail);
+  if (unsafeRootOutput) summary += ' A simulator screenshot or log could not be made safe and was excluded from evidence.';
+  if (output.failures.length) summary += ` Test output could not be made safe: ${output.failures[0]}.`;
+  summary = redact(summary).slice(0, 2000);
+  for (const check of checks) { check.name = redact(check.name); check.detail = redact(check.detail).slice(0, 2000); }
   const evidence: DeviceEvidence = { kind: 'yardmaster.device-evidence', version: 1, requestId: ctx.requestId,
     projectId: ctx.context.projectId ?? null, taskId: ctx.context.taskId ?? null, commit: sha, requirement,
     status: { code: ctx.context.codeChecks === 'passed' ? 'passed' : 'not-run', simulator, physical, overall },
@@ -247,13 +273,14 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
 
 async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext, tool: ToolContext, lease: LeaseHandle, artifact: NonNullable<DeviceEvidence['artifact']>,
   installPath: string, sha: string | null, checks: Check[], saveLog: (name: string, text: string) => string, track: (r: ExecResult) => ExecResult,
-  keep: (file: string, kind: Files[number]['kind']) => void, secrets: string[]) {
+  keep: (file: string, kind: Files[number]['kind']) => boolean, secrets: string[]) {
   const owned: SimulatorResource[] = [];
+  const redact = (text: string) => redactText(text, secrets);
   const result = { device: null as DeviceEvidence['device'], problem: null as string | null, missingScreenshots: [] as string[], owned };
   const step = (name: string, runner: string, r: ExecResult, detail: string) => {
     track(r);
     const status = r.ok ? 'passed' : r.clean && name !== 'boot' && name !== 'install' ? 'failed' : 'unknown';
-    checks.push({ name, runner, status, durationMs: r.durationMs, detail: r.ok ? detail : `${name} ${r.end}${r.code !== null ? ` (exit ${r.code})` : ''}: ${tail(transcript(r), 600)}`, log: null });
+    checks.push({ name, runner, status, durationMs: r.durationMs, detail: r.ok ? detail : `${name} ${r.end}${r.code !== null ? ` (exit ${r.code})` : ''}: ${tail(redact(transcript(r)), 600)}`, log: null });
     return r.ok;
   };
   const screenshot = async (sim: OwnedSimulator, name: string) => {
@@ -304,7 +331,7 @@ async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext
       const r = track(await exec({ ...tool, env }, exe, argv.slice(1), { timeoutMs: test.timeoutMinutes * 60_000, reinspectDelayMs: ctx.reinspectDelayMs }));
       const log = saveLog(`test-${test.name}.log`, transcript(r));
       const status = r.clean ? (r.code === 0 ? 'passed' : 'failed') : 'unknown';
-      checks.push({ name: test.name, runner: test.runner, status, durationMs: r.durationMs, detail: status === 'passed' ? 'Passed.' : `${status}${r.code !== null ? ` (exit ${r.code})` : ` (${r.end})`}${r.cleanup ? `; process cleanup ${r.cleanup}` : ''}: ${tail(transcript(r), 600)}`, log });
+      checks.push({ name: test.name, runner: test.runner, status, durationMs: r.durationMs, detail: status === 'passed' ? 'Passed.' : `${status}${r.code !== null ? ` (exit ${r.code})` : ` (${r.end})`}${r.cleanup ? `; process cleanup ${r.cleanup}` : ''}: ${tail(redact(transcript(r)), 600)}`, log });
     }
     if (!tool.signal?.aborted) await screenshot(sim, 'final');
     // Stop the app before hashing its logs, so the recorded hashes match the files kept.
@@ -314,9 +341,6 @@ async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext
         const file = join(ctx.evidenceDir, name);
         if (existsSync(file)) keep(file, 'log');
       }
-    }
-    for (const file of walkFiles(join(ctx.evidenceDir, 'tests'))) {
-      keep(file, /\.(png|jpe?g|heic)$/i.test(file) ? 'screenshot' : 'report');
     }
   } catch (error) {
     result.problem = `Simulator setup failed: ${(error as Error).message}.`;

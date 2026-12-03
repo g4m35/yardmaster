@@ -1,5 +1,6 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Accordion } from '@/components/arc/accordion/accordion';
+import { Button } from '@/components/arc/button/button';
 import { CopyButton } from '@/components/arc/copy-button/copy-button';
 import { EmptyState } from '@/components/arc/empty-state/empty-state';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
@@ -7,8 +8,8 @@ import { queueReason, warningGroups, type PauseView, type WorkLists } from '@/li
 import { clip, costOf, elapsed, LABEL, phaseOf, roughAgo, shortQuoted, shortTitle, tidyActivity, usd } from '@/lib/format';
 import { go, useRoute } from '@/lib/route';
 import { linkOf } from '@/lib/store';
-import type { ActiveTask, Board, CanceledTask, DoneTask, Warning } from '@/lib/types';
-import { useHub, useNow } from './hub';
+import type { ActiveTask, Board, CanceledTask, DoneTask, QueuePage, Warning } from '@/lib/types';
+import { useHub, useNow, useStore } from './hub';
 import { NeedRow } from './NeedRow';
 import styles from './WorkView.module.css';
 
@@ -18,7 +19,7 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
   const offline = useHub((s) => linkOf(s) === 'offline');
   if (!board || !lists) return <Loading />;
   if (!board.projects.length) {
-    return <EmptyState title="No project yet" description="Run ym init in a repository, then ym connect all to connect your coding clients. Work appears here once a project exists."
+    return <EmptyState title="No project yet" description="Run ym init in your repository."
       action={<CopyButton value="ym init" label="Copy ym init" />} />;
   }
   const { needs, working, queued } = lists;
@@ -45,7 +46,7 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
       {nothing && (
         <EmptyState title={paused ? 'Paused, and nothing is queued' : 'Nothing queued'}
           description={[
-            paused ? 'Work you add waits until you resume.' : 'Choose Add work, or ask your coding agent to split a job into parallel tasks with Yardmaster.',
+            paused ? '' : 'Choose Add work to queue a task.',
             connected ? '' : 'No coding agent is connected yet: run ym connect all in your repository.',
           ].filter(Boolean).join(' ')}
           action={connected ? undefined : <CopyButton value="ym connect all" label="Copy ym connect all" />} />
@@ -55,13 +56,12 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
           <ul className={styles.group}>{working.map((t) => <WorkingRow key={t.id} task={t} />)}</ul>
         </Section>
       )}
-      {queued.length > 0 && <Queue queued={queued} warnings={board.warnings} paused={!!paused} />}
+      {queued.length > 0 && <Queue queued={queued} board={board} paused={!!paused} />}
       {finished.length > 0 && (
         <Section id="finished" title="Finished recently" count={finished.length}>
           <ul className={styles.group}>{finished.map((t) => <DoneRow key={t.id} task={t} />)}</ul>
         </Section>
       )}
-      <p className={styles.keys}>Press ? for keyboard shortcuts.</p>
     </div>
   );
 }
@@ -119,31 +119,68 @@ function WorkingRow({ task: t }: { task: ActiveTask }) {
 }
 
 /** One line for the whole queue; the full list in start order folds open in place. */
-function Queue({ queued, warnings, paused }: { queued: ActiveTask[]; warnings: Warning[]; paused: boolean }) {
+function Queue({ queued, board, paused }: { queued: ActiveTask[]; board: Board; paused: boolean }) {
   const open = useOpen();
-  const reason = paused ? 'Paused: nothing new starts until you resume.' : queueReason(warnings, queued);
-  const next = queued[0]!;
+  const store = useStore();
+  const [extraPages, setExtraPages] = useState(0);
+  const [loaded, setLoaded] = useState<{ board: Board; pages: number; page: QueuePage }>();
+  const [failed, setFailed] = useState<{ board: Board; message: string }>();
+  const [retry, setRetry] = useState(0);
+  const offline = useHub(s => linkOf(s) === 'offline');
+  const reason = paused ? null : queueReason(board.warnings, queued);
+  const first = queued[0]!;
+  const total = board.queuedTotal ?? queued.length;
+  const currentPage = loaded?.board === board ? loaded : undefined;
+  const ids = new Set(queued.map(t => t.id));
+  const items = [...queued, ...(currentPage?.page.items.filter(t => !ids.has(t.id)) ?? [])];
+  const error = failed?.board === board ? failed.message : '';
+  const next = currentPage ? currentPage.page.next : board.queueAfter;
+  const pending = extraPages > 0 && currentPage?.pages !== extraPages && !error;
+  useEffect(() => {
+    if (!extraPages || offline || currentPage?.pages === extraPages) return;
+    const projectId = store.scope;
+    let current = true;
+    const load = async () => {
+      let after = currentPage ? currentPage.page.next : board.queueAfter ?? null;
+      const items = currentPage ? [...currentPage.page.items] : [];
+      for (let n = currentPage?.pages ?? 0; n < extraPages && after; n++) {
+        const next = await store.rpc<QueuePage>('board.queue', { projectId, after });
+        if (!current || projectId !== store.scope) return;
+        items.push(...next.items);
+        after = next.next;
+      }
+      if (current && projectId === store.scope) setLoaded({ board, pages: extraPages, page: { items: [...new Map(items.map(t => [t.id, t])).values()], next: after } });
+    };
+    setFailed(undefined);
+    void load().catch(e => { if (current) setFailed({ board, message: (e as Error).message }); });
+    return () => { current = false; };
+  }, [board, currentPage, extraPages, offline, retry, store]);
   return (
-    <Section id="queued" title="Queued" count={queued.length}>
+    <Section id="queued" title="Queued" count={total}>
       <div className={styles.queue}>
         <p className={styles.queueLine}>
-          Next: <button type="button" className={styles.inlineLink} data-item={queued.length === 1 ? next.id : undefined} onClick={() => open(next.id)}>{shortTitle(next.title, 80)}</button>.
-          {reason ? ' ' + reason.replace(/\.?$/, '.') : ''}
+          <button type="button" className={styles.inlineLink} data-item={total === 1 ? first.id : undefined} onClick={() => open(first.id)}>{shortTitle(first.title, 80)}</button>
+          {reason && <span className={styles.queueReason}>{reason}</span>}
         </p>
-        {queued.length > 1 && (
+        {total > 1 && (
           <Accordion defaultOpen={-1} items={[{
-            title: `Show all ${queued.length} in start order`,
+            title: 'Show queue',
             content: (
-              <ol className={styles.queueList}>
-                {queued.map((t) => (
-                  <li key={t.id}>
-                    <button type="button" className={styles.queueItem} data-item={t.id} onClick={() => open(t.id)}>
-                      <span className={styles.rowTitle}>{shortTitle(t.title)}</span>
-                      {t.waiting && <span className={styles.activity}>{t.waiting}</span>}
-                    </button>
-                  </li>
-                ))}
-              </ol>
+              <>
+                <ol className={styles.queueList}>
+                  {items.map((t) => (
+                    <li key={t.id}>
+                      <button type="button" className={styles.queueItem} data-item={t.id} onClick={() => open(t.id)}>
+                        <span className={styles.rowTitle}>{shortTitle(t.title)}</span>
+                        {t.waiting && t.waiting !== reason && <span className={styles.activity}>{t.waiting}</span>}
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+                {error && <p role="alert">{error}</p>}
+                {next && <Button size="sm" variant="secondary" loading={pending} disabled={offline}
+                  onClick={() => error ? setRetry(n => n + 1) : setExtraPages(n => n + 1)}>{error ? 'Retry loading queue' : 'Load more tasks'}</Button>}
+              </>
             ),
           }]} />
         )}

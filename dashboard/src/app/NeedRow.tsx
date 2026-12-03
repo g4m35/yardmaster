@@ -93,7 +93,7 @@ export function Approve({ item, primary, disabled, onRead }: { item: NeedItem; p
       {state.status === 'error' && <Failed error={state.error} />}
       <div className={styles.actions} data-approve-for={item.id}>
         <Button variant={primary ? 'primary' : 'secondary'} data-approve={item.id} aria-keyshortcuts="A" disabled={disabled || state.status === 'done'} loading={state.status === 'pending'}
-          onClick={() => run(() => store.act('task.control', { id: item.id, action: 'approve', by: 'dashboard' }))}>
+          onClick={() => run(() => store.act('task.control', { id: item.id, action: 'approve', by: 'dashboard', expectedCommit: item.headSha ?? undefined }))}>
           {state.status === 'done' ? 'Approved, merging' : 'Approve and merge'}
         </Button>
         {onRead && <Button variant="secondary" onClick={onRead}>Read the change</Button>}
@@ -137,8 +137,8 @@ export function Retry({ item, primary, disabled, foldNote = false, onReview }: {
     <>
       <Why text={item.native && item.kind === 'question' ? item.question ?? '' : item.why} />
       {showNote && (
-        <Textarea id={noteId} label="Note for the next attempt" data-note={item.id} value={text} rows={2} maxLength={4000} autoFocus={noteOpen}
-          description="Optional. The next attempt starts with it." onFocus={() => setNoteOpen(true)} onChange={(e) => setText(e.target.value)} />
+        <Textarea id={noteId} label="Retry note (optional)" data-note={item.id} value={text} rows={2} maxLength={4000} autoFocus={noteOpen}
+          onFocus={() => setNoteOpen(true)} onChange={(e) => setText(e.target.value)} />
       )}
       {state.status === 'error' && <Failed error={`It was not queued again. ${state.error}`} />}
       <div className={styles.actions}>

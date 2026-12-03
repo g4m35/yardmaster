@@ -22,6 +22,8 @@ export interface HubState {
   registryError: string | null;
   streamAlive: boolean;
   feed: YardEvent[];
+  feedAt: number | null;
+  feedError: string | null;
   /** The project the owner chose, or '' for every project. */
   choice: string;
   detail: { id: string; data: TaskDetail | null; error: string | null } | null;
@@ -58,12 +60,15 @@ export class HubStore {
   private lastEventId = 0;
   private detailSequence = 0;
   private feedSequence = 0;
+  private feedCursor = 0;
+  private feedReading = false;
+  private feedCatchUp = false;
   private stopped = false;
 
   constructor(private readonly token: string | null, private readonly storage: Storage) {
     this.state = {
       auth: token ? 'ok' : 'missing', board: null, boardAt: null, boardError: null, registry: null, registryAt: null, registryError: null,
-      streamAlive: false, feed: [], choice: storage.getItem('ym-project') || '', detail: null,
+      streamAlive: false, feed: [], feedAt: null, feedError: null, choice: storage.getItem('ym-project') || '', detail: null,
     };
   }
 
@@ -125,7 +130,7 @@ export class HubStore {
     const scope = this.scope;
     try {
       const [board, registry] = await Promise.allSettled([
-        this.rpc<Board>('board.status', { projectId: scope }),
+        this.rpc<Board>('board.status', { projectId: scope, queueLimit: 20 }),
         this.rpc<Registry>('registry.list', scope ? { projectId: scope } : {}),
       ]);
       if (!this.authed) return;
@@ -176,9 +181,8 @@ export class HubStore {
   }
 
   pushEvents(events: YardEvent[]) {
-    const mine = this.mine(events);
-    if (!mine.length) return;
-    this.set({ feed: [...mine.slice().reverse(), ...this.state.feed].slice(0, FEED_MAX) });
+    const byId = new Map([...this.state.feed, ...this.mine(events)].map((event) => [event.id, event]));
+    this.set({ feed: [...byId.values()].sort((a, b) => b.id - a.id).slice(0, FEED_MAX), feedAt: Date.now() });
   }
 
   /**
@@ -186,23 +190,41 @@ export class HubStore {
    * starts a new one, and an older read for the same project would put back a shorter history. Events the stream
    * delivered while the read was out are newer than its answer, so they stay.
    */
-  private async loadFeed() {
+  private async loadFeed(incremental = false) {
+    if (!this.authed) return;
+    if (incremental && this.feedReading) { this.feedCatchUp = true; return; }
     const scope = this.scope;
     const request = ++this.feedSequence;
+    this.feedReading = true;
     try {
-      const events = await this.rpc<YardEvent[]>('events.since', { after: 0, limit: 60, projectId: scope });
-      if (request !== this.feedSequence || scope !== this.scope) return;
-      const byId = new Map([...this.mine(events), ...this.state.feed].map((e) => [e.id, e]));
-      this.set({ feed: [...byId.values()].sort((a, b) => b.id - a.id).slice(0, FEED_MAX) });
-      if (events.length) this.lastEventId = Math.max(this.lastEventId, events.at(-1)!.id);
-    } catch { /* The stream replays from the hub's latest event; the feed fills as events arrive. */ }
+      const events = await this.rpc<YardEvent[]>('events.since', {
+        after: incremental ? this.feedCursor : 0, limit: incremental ? FEED_MAX : 60, projectId: scope,
+      });
+      if (!this.authed || request !== this.feedSequence || scope !== this.scope) return;
+      this.feedCursor = Math.max(this.feedCursor, events.at(-1)?.id ?? 0);
+      this.pushEvents(events);
+      if (this.state.feedError) this.set({ feedError: null });
+      this.updatePolling();
+    } catch (error) {
+      if (this.authed && request === this.feedSequence) {
+        this.set({ feedError: (error as Error).message });
+        this.updatePolling();
+      }
+    } finally {
+      if (request === this.feedSequence) {
+        this.feedReading = false;
+        if (this.feedCatchUp) { this.feedCatchUp = false; void this.loadFeed(true); }
+      }
+    }
   }
 
   setProject(choice: string) {
     if (choice === this.state.choice) return;
     this.storage.setItem('ym-project', choice);
     ++this.detailSequence;
-    this.set({ choice, board: null, boardAt: null, registry: null, registryAt: null, registryError: null, feed: [], detail: null });
+    this.feedCursor = 0;
+    this.set({ choice, board: null, boardAt: null, registry: null, registryAt: null, registryError: null,
+      feed: [], feedAt: null, feedError: null, detail: null });
     void this.refresh();
     void this.loadFeed();
   }
@@ -227,7 +249,6 @@ export class HubStore {
 
   async runStream() {
     await this.loadFeed();
-    const decoder = new TextDecoder();
     while (this.authed) {
       const controller = new AbortController();
       this.stream = controller;
@@ -237,6 +258,7 @@ export class HubStore {
         if (!res.ok || !res.body) throw new Error('Stream unavailable');
         this.lastByteAt = Date.now();
         const reader = res.body.getReader();
+        const decoder = new TextDecoder();
         let buffer = '';
         for (;;) {
           const { value, done } = await reader.read();
@@ -250,10 +272,12 @@ export class HubStore {
             const chunk = buffer.slice(0, i); buffer = buffer.slice(i + 2);
             if (chunk.startsWith('event: refresh')) { this.scheduleRefresh(); continue; }
             const data = chunk.split('\n').filter((l) => l.startsWith('data: ')).map((l) => l.slice(6)).join('');
-            if (!data || chunk.startsWith('event: hello')) continue;
+            if (!data) continue;
+            // A first stream starts at the hub's current frontier. Read any event inserted since the initial history.
+            if (chunk.startsWith('event: hello')) { void this.loadFeed(true); continue; }
             const events = JSON.parse(data) as YardEvent[];
             if (Array.isArray(events) && events.length) {
-              this.lastEventId = events.at(-1)!.id;
+              this.lastEventId = Math.max(this.lastEventId, events.at(-1)!.id);
               this.pushEvents(events);
               this.scheduleRefresh();
             }
@@ -277,17 +301,23 @@ export class HubStore {
   }
   private stopWatchdog() { if (this.watchdog !== null) { clearInterval(this.watchdog); this.watchdog = null; } }
 
-  /** Ten-second snapshots while the stream is quiet or the last board read failed, never while the page is hidden. */
+  /** Ten-second snapshots while the stream is quiet or a read failed, never while the page is hidden. */
   updatePolling = () => {
-    const enabled = this.authed && (!this.state.streamAlive || !!this.state.boardError) && !document.hidden;
-    if (enabled && this.pollTimer === null) this.pollTimer = setInterval(() => void this.refresh(), POLL_MS);
+    const enabled = this.authed && (!this.state.streamAlive || !!this.state.boardError || !!this.state.feedError) && !document.hidden;
+    if (enabled && this.pollTimer === null) this.pollTimer = setInterval(() => {
+      void this.refresh();
+      void this.loadFeed(true);
+    }, POLL_MS);
     else if (!enabled && this.pollTimer !== null) { clearInterval(this.pollTimer); this.pollTimer = null; }
   };
 
   private onVisibility = () => {
     if (document.hidden) {
       if (this.refreshTimer !== null) { clearTimeout(this.refreshTimer); this.refreshTimer = null; }
-    } else this.scheduleRefresh();
+    } else {
+      this.scheduleRefresh();
+      if (!this.state.streamAlive) void this.loadFeed(true);
+    }
     this.updatePolling();
   };
 
@@ -313,6 +343,7 @@ export class HubStore {
   async act<T>(method: string, params: object): Promise<T> {
     const result = await this.rpc<T>(method, params);
     void this.refresh();
+    if (!this.state.streamAlive) void this.loadFeed(true);
     return result;
   }
 

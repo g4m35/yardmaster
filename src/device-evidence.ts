@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, writeSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { closeSync, existsSync, lstatSync, openSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { basename, dirname, extname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as z from 'zod/v4';
 import type { Db } from './db.ts';
@@ -67,12 +67,12 @@ export const DeviceEvidenceSchema = z.object({
 export type DeviceEvidence = z.infer<typeof DeviceEvidenceSchema>;
 
 export async function captureScreenshot(file: string, capture: (file: string, timeoutMs?: number) => Promise<{ r: ExecResult; error?: string | null }>,
-  keep: (file: string, kind: 'screenshot') => void, redact: (text: string) => string, signal?: AbortSignal): Promise<string | null> {
+  keep: (file: string, kind: 'screenshot') => boolean, redact: (text: string) => string, signal?: AbortSignal): Promise<string | null> {
   const attempt = async (timeoutMs?: number) => {
     const { r, error } = await capture(file, timeoutMs);
-    if (r.ok && existsSync(file)) { keep(file, 'screenshot'); return null; }
+    if (r.ok && existsSync(file)) return keep(file, 'screenshot') ? null : 'omitted';
     // A partial image from this attempt must not be mistaken for the next attempt's output.
-    rmSync(file, { force: true });
+    rmSync(file, { force: true, recursive: true });
     if (r.ok) return 'tool returned successfully without writing an image';
     const outcome = r.end === 'exit' && r.code !== null ? `exit ${r.code}` : r.end;
     // Redact before picking a line and before shortening: a cut through a credential or identifier leaves a piece
@@ -82,15 +82,23 @@ export async function captureScreenshot(file: string, capture: (file: string, ti
   };
   const first = await attempt();
   if (first === null) return null;
+  const omitted = `${basename(file)} was omitted by evidence redaction.`;
+  if (first === 'omitted') return omitted;
   if (!signal?.aborted) await delay(750);
   if (signal?.aborted) return `${basename(file)} missing after 1 attempt (${first}).`;
   // Shorter than the first try so a dead display costs little, but long enough for a slow machine to answer.
   const second = await attempt(20_000);
-  return second === null ? null : `${basename(file)} missing after 2 attempts (${second}).`;
+  return second === null ? null : second === 'omitted' ? omitted : `${basename(file)} missing after 2 attempts (${second}).`;
 }
 
+const hashChunk = Buffer.alloc(1024 * 1024);
+/** Streams the file, so any test output (a screen recording included) can be hashed in bounded memory. */
 export function fileSha256(file: string): string {
-  return createHash('sha256').update(readFileSync(file)).digest('hex');
+  const hash = createHash('sha256'), fd = openSync(file, 'r');
+  try {
+    for (let n = readSync(fd, hashChunk, 0, hashChunk.length, null); n > 0; n = readSync(fd, hashChunk, 0, hashChunk.length, null)) hash.update(hashChunk.subarray(0, n));
+  } finally { closeSync(fd); }
+  return hash.digest('hex');
 }
 
 /**
@@ -228,15 +236,124 @@ function secretSpans(buf: Buffer, needles: Buffer[]): [number, number][] {
 }
 
 /** In-memory form of scrubFile: union of all matches, so overlapping secrets never leave a fragment. */
-export function redactText(text: string, secrets: string[]): string {
+export function redactText(text: string, secrets: string[], tailLimit = text.length): string {
   const needles = needlesOf(secrets);
-  if (!needles.length) return text;
+  const start = Math.max(0, text.length - tailLimit);
+  if (!needles.length) return text.slice(start);
   const buf = Buffer.from(text);
   const parts: Buffer[] = [];
-  let at = 0;
-  for (const [start, end] of secretSpans(buf, needles)) { parts.push(buf.subarray(at, start), REDACTED); at = end; }
+  let at = Buffer.byteLength(text.slice(0, start));
+  for (const [from, end] of secretSpans(buf, needles)) {
+    if (end <= at) continue;
+    if (from > at) parts.push(buf.subarray(at, from));
+    parts.push(REDACTED);
+    at = end;
+  }
   parts.push(buf.subarray(at));
   return Buffer.concat(parts).toString('utf8');
+}
+
+/**
+ * A file or folder name with every identifier removed, by the same union redactText applies to contents. The
+ * extension survives when an identifier swallowed it (a device may be named "report.xml"), so the file keeps its type.
+ */
+export function redactName(name: string, identifiers: string[]): string {
+  const safe = redactText(name, identifiers).replaceAll(REDACTED.toString(), 'redacted');
+  const extension = extname(name);
+  return extension && !safe.endsWith(extension) && redactText(extension, identifiers) === extension ? safe + extension : safe;
+}
+
+const carries = (name: string, needles: string[]) => needles.some(needle => needle && name.includes(needle));
+
+/**
+ * A path in `dir` for `name` that nothing occupies and that carries none of `needles`: the name itself, or the name
+ * with a numeric prefix. The prefix is checked too, since it can complete an identifier made of digits.
+ */
+export function freePath(dir: string, name: string, needles: string[] = [], reserved?: Set<string>): string {
+  for (let n = 1; n <= 1000; n++) {
+    const candidate = n === 1 ? name : `${n}-${name}`;
+    const path = join(dir, candidate);
+    if (!carries(candidate, needles) && !reserved?.has(path) && !lstatSync(path, { throwIfNoEntry: false })) return path;
+  }
+  throw new Error('no free name without an identifier');
+}
+
+/** Values that must not survive in saved evidence: declared credentials and the device's hardware identifiers. */
+export interface Redaction { secrets: string[]; identifiers: string[] }
+/** A file kept as evidence: where it ended up, the hash of its final bytes, and what it was judged to be under its original name. */
+export interface KeptFile { path: string; sha256: string; text: boolean; name: string }
+export interface Sanitation { kept: KeptFile[]; omitted: DeviceEvidence['omitted']; failures: string[] }
+
+/**
+ * Make files another program left under the evidence folder safe to keep, whatever state the run ended in. `roots`
+ * are files or folders; a missing one is skipped. Every entry, at any depth, is judged once, from its original name
+ * and its content, and then handled in this order:
+ * 1. Credentials: text is scrubbed; anything else that contains a declared credential is removed and listed as omitted.
+ * 2. Identifiers: scrubbed from text (in the same pass as credentials, so overlapping values leave no fragment).
+ * 3. Name: one that carries an identifier or credential is replaced by a clean name nothing occupies.
+ * Folders are renamed before their contents are visited, so every recorded path is final, and each file is hashed
+ * last. Links are removed without being followed: their targets lie outside the evidence and their target text
+ * cannot be scrubbed. An entry that cannot be made safe is removed and listed in `failures`, which the caller must
+ * not treat as a pass. Never throws for one entry; nothing replaces another entry.
+ */
+export function sanitizeEvidence(roots: string[], redaction: Redaction, preserveRoots = false, omittedPaths = new Set<string>()): Sanitation {
+  const out: Sanitation = { kept: [], omitted: [], failures: [] };
+  const needles = [...new Set([...redaction.secrets, ...redaction.identifiers].filter(Boolean))].sort((a, b) => b.length - a.length);
+  const pending: [string, string, boolean][] = roots.map(root => [dirname(root), basename(root), preserveRoots]);
+  for (let index = 0; index < pending.length; index++) {
+    const [dir, name, preserve] = pending[index]!;
+    for (const [folder, child] of sanitizeEntry(dir, name, preserve, redaction.secrets, needles, out, omittedPaths)) {
+      pending.push([folder, child, false]);
+    }
+  }
+  return out;
+}
+
+/** One entry of sanitizeEvidence; returns a folder's children, under its final path, to visit next. */
+function sanitizeEntry(dir: string, name: string, preserve: boolean, secrets: string[], needles: string[], out: Sanitation, omittedPaths: Set<string>): [string, string][] {
+  let at = join(dir, name);
+  const unsafe = !preserve && carries(name, needles), safe = unsafe ? redactName(name, needles) : name;
+  // What the evidence calls this entry if it is removed: never its original name when that carries a value.
+  let label = join(dir, carries(safe, needles) ? 'unnamed' : safe);
+  const remove = (reason: string) => {
+    rmSync(at, { recursive: true, force: true });
+    if (unsafe || omittedPaths.has(label)) label = freePath(dir, basename(label), needles, omittedPaths);
+    omittedPaths.add(label);
+    out.omitted.push({ path: label, reason });
+  };
+  const rename = () => {
+    if (!unsafe && !omittedPaths.has(at)) return at;
+    const target = freePath(dir, safe, needles, omittedPaths);
+    renameSync(at, target);
+    return target;
+  };
+  try {
+    const entry = lstatSync(at, { throwIfNoEntry: false });
+    if (!entry) return [];
+    if (entry.isDirectory()) {
+      at = rename();
+      const folder = at;
+      return readdirSync(folder).map((child): [string, string] => [folder, child]);
+    }
+    if (!entry.isFile()) {
+      remove(entry.isSymbolicLink() ? 'omitted: a link; links in test output are never followed' : 'omitted: not a regular file or folder');
+      return [];
+    }
+    const text = isTextFile(at);
+    if (text) scrubFile(at, needles);
+    else if (fileContainsSecret(at, secrets)) { remove('omitted: contains a declared credential'); return []; }
+    at = rename();
+    out.kept.push({ path: at, sha256: fileSha256(at), text, name });
+  } catch (error) {
+    const why = (error as NodeJS.ErrnoException).code ?? redactText((error as Error).message, needles);
+    try {
+      remove(`removed: could not be made safe (${why})`);
+      out.failures.push(`${label} (${why}), removed`);
+    } catch (removal) {
+      out.failures.push(`${label} (${why}), and removing it failed (${(removal as NodeJS.ErrnoException).code ?? 'unknown error'})`);
+    }
+  }
+  return [];
 }
 
 /**
@@ -251,8 +368,11 @@ export function scrubFile(file: string, secrets: string[], chunkBytes = 1024 * 1
   if (!needles.length) return false;
   const keep = Math.max(...needles.map(n => n.length)) - 1;
   const temp = `${file}.scrub-${process.pid}`;
-  const input = openSync(file, 'r'), output = openSync(temp, 'w', 0o600);
-  let changed = false;
+  const input = openSync(file, 'r');
+  let output: number;
+  // Exclusive: an entry that already has the temporary copy's name is never overwritten.
+  try { output = openSync(temp, 'wx', 0o600); } catch (error) { closeSync(input); throw error; }
+  let changed = false, complete = false;
   try {
     const chunk = Buffer.alloc(Math.max(1, chunkBytes));
     let carry = Buffer.alloc(0);
@@ -290,8 +410,13 @@ export function scrubFile(file: string, secrets: string[], chunkBytes = 1024 * 1
       carry = Buffer.from(buf.subarray(settled));
       base += settled;
     }
-  } finally { closeSync(input); closeSync(output); }
-  if (changed) renameSync(temp, file); else rmSync(temp, { force: true });
+    if (changed) renameSync(temp, file);
+    complete = true;
+  } finally {
+    closeSync(input); closeSync(output);
+    // The temporary copy carries the file's name and part of its content; it never outlives a failed scrub.
+    if (!complete || !changed) rmSync(temp, { force: true });
+  }
   return changed;
 }
 

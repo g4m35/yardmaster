@@ -333,7 +333,7 @@ export class Integrator {
           this.transition(t, ['ready'], { status: 'needs_human', attention: 'No verification commands are configured. Work is preserved; add verify commands and retry.' });
           return false;
         }
-        return !(config.integration.requireApproval || t.needs_approval) || t.approved;
+        return !(config.integration.requireApproval || t.needs_approval) || (t.approved && t.approved_sha === t.head_sha);
       })
       .sort((a, b) => b.priority - a.priority || (a.ready_at ?? 0) - (b.ready_at ?? 0));
     let task: Task | undefined;

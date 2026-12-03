@@ -102,6 +102,27 @@ describe('access', () => {
 });
 
 describe('live, stale and offline', () => {
+  test('an event missed by the stream appears after one poll and is not duplicated on reconnect', async () => {
+    const event = (id: number) => ({ id, ts: Date.now(), project_id: 'p-one', task_id: 't-test',
+      level: 'info', kind: 'task.created', message: 'Queued task ' + id, data: null });
+    const events = [event(1)];
+    const hub = fakeHub((method, params) => method === 'events.since'
+      ? events.filter((e) => e.id > Number(params.after))
+      : method === 'board.status' ? board() : registry([]));
+    const store = make();
+    store.start();
+    await settle();
+    events.push(event(2));
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    await settle();
+    expect(hub.calls.filter((c) => c.method === 'events.since').at(-1)?.params.after).toBe(1);
+    expect(store.getState().feed.map((e) => e.id)).toEqual([2, 1]);
+    expect(store.getState().feedAt).not.toBeNull();
+    hub.streams[0]!.push('data: ' + JSON.stringify([events[1]]) + '\n\n');
+    await settle();
+    expect(store.getState().feed.map((e) => e.id)).toEqual([2, 1]);
+  });
+
   test('live only once bytes arrive; silence turns it stale, polling resumes, and the stream reconnects', async () => {
     const hub = fakeHub();
     const store = make();
@@ -197,6 +218,63 @@ describe('live, stale and offline', () => {
 });
 
 describe('the activity feed', () => {
+  test('a reconnect hello still catches up after the prior stream ended mid-UTF-8', async () => {
+    const hub = fakeHub((m) => m === 'events.since' ? [] : m === 'board.status' ? board() : registry([]));
+    const store = make();
+    const encode = new TextEncoder();
+    const event = { id: 1, ts: 1, level: 'info', kind: 'task.created', message: 'Résumé task', project_id: 'p-one' };
+    store.start(); await settle();
+    hub.streams[0]!.push(encode.encode('data: [{"message":"é').slice(0, -1));
+    await settle();
+    hub.streams[0]!.end();
+    await settle();
+    hub.respond((m) => m === 'events.since' ? [event] : m === 'board.status' ? board() : registry([]));
+    await vi.advanceTimersByTimeAsync(RECONNECT_MS);
+    await settle();
+    const stream = hub.streams[1]!;
+    stream.push(encode.encode('event: hello\ndata: {"last":1}\n\n'));
+    await settle();
+    expect(store.getState().feed).toEqual([event]);
+    stream.push(encode.encode('data: ' + JSON.stringify([event]) + '\n\n'));
+    await settle();
+    expect(store.getState().feed).toEqual([event]);
+  });
+
+  test('an event written after empty history and before the stream hello is fetched', async () => {
+    const hub = fakeHub((m) => m === 'events.since' ? [] : m === 'board.status' ? board() : registry([]));
+    const store = make();
+    store.start(); await settle();
+    const event = { id: 1, ts: 1, level: 'info', kind: 'task.created', message: 'New task', project_id: 'p-one' };
+    hub.respond((m) => m === 'events.since' ? [event] : m === 'board.status' ? board() : registry([]));
+    hub.streams[0]!.push('event: hello\ndata: {"last":1}\n\n');
+    await settle();
+    expect(linkOf(store.getState())).toBe('live');
+    expect(store.getState().feed).toEqual([event]);
+  });
+
+  test('a failed history catch-up retries even while the stream receives new events', async () => {
+    const hub = fakeHub((m) => m === 'events.since' ? [] : m === 'board.status' ? board() : registry([]));
+    const store = make();
+    store.start(); await settle();
+    const event = { id: 1, ts: 1, level: 'info', kind: 'task.created', message: 'Missed task', project_id: 'p-one' };
+    hub.respond((m) => m === 'events.since' ? { httpStatus: 500 } : m === 'board.status' ? board() : registry([]));
+    hub.streams[0]!.push('event: hello\ndata: {"last":1}\n\n');
+    await settle();
+    expect(store.getState().feedError).toMatch(/HTTP 500/);
+    const newer = { ...event, id: 2, message: 'Live task' };
+    hub.streams[0]!.push('data: ' + JSON.stringify([newer]) + '\n\n');
+    await settle();
+    expect(store.getState().feedError).not.toBeNull();
+    hub.respond((m) => m === 'events.since' ? [event, newer] : m === 'board.status' ? board() : registry([]));
+    for (let elapsed = 0; elapsed < POLL_MS; elapsed += 1000) {
+      hub.streams[0]!.push(': keepalive\n\n');
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(linkOf(store.getState())).toBe('live');
+    expect(store.getState().feed).toEqual([newer, event]);
+    expect(store.getState().feedError).toBeNull();
+  });
+
   test('only the latest feed read answers, and events the stream delivered while it was out are kept', async () => {
     const reads: ((v: unknown) => void)[] = [];
     const hub = fakeHub((m) => m === 'events.since' ? new Promise((r) => reads.push(r)) : board());

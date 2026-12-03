@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, existsSync, chmodSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadConfig } from '../src/config.ts';
-import { openDb } from '../src/db.ts';
+import { openDb, SCHEMA_VERSION } from '../src/db.ts';
 import { warmStart, lockHash, refreshDeps, clonesAreFree } from '../src/warmstart.ts';
 import { WorkerLoop } from '../src/worker.ts';
 import { scanDeps } from '../src/devdeps.ts';
@@ -114,16 +114,21 @@ test('warm start records unverified reuse for a lockless project without setup',
   assert.equal(result.cloned.length, 1);
 });
 
-test('migration 14 upgrades a v13 database without data loss and removes the global completion sort', () => {
+test('upgrading from v13 preserves data and removes the global completion sort', () => {
   const box = sandbox();
   const path = join(box.root, 'migration.db');
   let db = openDb(path);
-  db.exec("DROP INDEX tasks_status_finished; UPDATE meta SET value = '13' WHERE key = 'schema_version'; INSERT INTO projects VALUES ('preserved', 'Existing', '/repo', 'main', 1)");
+  db.exec(`DROP INDEX tasks_status_finished;
+    ALTER TABLE tasks DROP COLUMN approved_sha;
+    ALTER TABLE tasks DROP COLUMN feedback_sha;
+    ALTER TABLE tasks DROP COLUMN feedback_started;
+    UPDATE meta SET value = '13' WHERE key = 'schema_version';
+    INSERT INTO projects VALUES ('preserved', 'Existing', '/repo', 'main', 1)`);
   db.close();
   db = openDb(path);
   try {
     assert.equal(db.prepare("SELECT name FROM projects WHERE id = 'preserved'").get()?.name, 'Existing');
-    assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '14');
+    assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, String(SCHEMA_VERSION));
     const plan = db.prepare('EXPLAIN QUERY PLAN SELECT * FROM tasks WHERE status = ? ORDER BY finished_at DESC LIMIT ?').all('done', 10);
     assert.match(JSON.stringify(plan), /tasks_status_finished/);
     assert.doesNotMatch(JSON.stringify(plan), /TEMP B-TREE/);

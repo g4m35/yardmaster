@@ -47,6 +47,7 @@ function toTask(r: Row): Task {
     allow_no_changes: Boolean(r.allow_no_changes),
     pending_rebase: Boolean(r.pending_rebase),
     approved: Boolean(r.approved),
+    feedback_started: Boolean(r.feedback_started),
     needs_approval: Boolean(r.needs_approval),
     policies: JSON.parse(String(r.policies ?? '[]')) as string[],
   };
@@ -56,7 +57,7 @@ const TASK_COLUMNS = new Set([
   'status', 'priority', 'tier', 'agent', 'model', 'scope', 'verify', 'attempts', 'max_attempts', 'budget_usd', 'cost_usd',
   'tokens_in', 'tokens_out', 'assignee', 'machine_id', 'branch', 'worktree', 'base_sha', 'head_sha', 'lease_until',
   'not_before', 'wait_for', 'pending_rebase', 'control', 'summary', 'last_error', 'retry_note', 'error_fp',
-  'same_error_count', 'conflict_rounds', 'attention', 'approved', 'started_at', 'finished_at', 'ready_at', 'prompt', 'title',
+  'same_error_count', 'conflict_rounds', 'attention', 'approved', 'approved_sha', 'feedback_sha', 'feedback_started', 'started_at', 'finished_at', 'ready_at', 'prompt', 'title',
   'review', 'review_rounds', 'race_group', 'guidance', 'needs_approval', 'policies', 'scope_inferred',
   'agent_session', 'session_agent', 'session_cost', 'session_at', 'session_fingerprint',
 ]);
@@ -83,6 +84,7 @@ export interface ClaimRequest {
   repos: Record<string, string>;
   runningByAgent: Record<string, number>;
   activeTaskIds?: string[];
+  reviewFeedback?: boolean;
 }
 
 export interface Claim {
@@ -424,6 +426,15 @@ export class Coordinator {
     return (this.db.prepare(sql).all(...params) as Row[]).map(toTask);
   }
 
+  queuedTasks(projectId: string | null, limit: number, after?: { createdAt: number; id: string } | null): Task[] {
+    const where = ["status = 'queued'"];
+    const params: (string | number)[] = [];
+    if (projectId) { where.push('project_id = ?'); params.push(projectId); }
+    if (after) { where.push('(created_at, id) > (?, ?)'); params.push(after.createdAt, after.id); }
+    return (this.db.prepare(`SELECT * FROM tasks WHERE ${where.join(' AND ')} ORDER BY created_at, id LIMIT ?`)
+      .all(...params, limit) as Row[]).map(toTask);
+  }
+
   depsOf(taskId: string): Task[] {
     if (!this.passMemo) return (this.db.prepare('SELECT t.* FROM deps d JOIN tasks t ON t.id = d.depends_on WHERE d.task_id = ?').all(taskId) as Row[]).map(toTask);
     const all = this.memo('deps', () => {
@@ -467,6 +478,12 @@ export class Coordinator {
     return tx(this.db, () => {
       const task = this.assertTaskOwner(id, owner);
       if ((patch.status === 'ready' || patch.status === 'done') && task.control) throw new Error(`Task control pending: ${task.control}`);
+      if (patch.status === 'ready' && patch.head_sha) {
+        const approved = task.approved && (!task.approved_sha || task.approved_sha === patch.head_sha);
+        const required = task.needs_approval || this.configFor(task.project_id).integration.requireApproval;
+        patch = { ...patch, approved, approved_sha: approved ? patch.head_sha : null, feedback_sha: null, feedback_started: false };
+        if (required) patch.attention = approved ? null : 'Waiting for your approval to merge';
+      }
       const updated = this.updateTask(id, patch);
       if (patch.status && !['running', 'verifying'].includes(patch.status)) {
         // An explicit owner handback with no attached run is conclusive no-launch proof. Lease recovery uses
@@ -554,10 +571,10 @@ export class Coordinator {
    * The one place owner guidance reaches a task's next attempt, for a redirect and for a retry with a note. It writes,
    * so callers run it inside the same transaction as the state change the guidance belongs to.
    */
-  private applyGuidance(t: Task, by: string, text: string): void {
+  private applyGuidance(t: Task, by: string, text: string, learn = true): void {
     if (t.native_handoff) throw new Error(NATIVE_GUIDANCE_REFUSED);
     // Reusable lessons have their own 600 character limit. The next attempt needs the full guidance.
-    if (this.configFor(t.project_id).learning.lessons) addLesson(this, t.project_id, text, 'you', widenScope(t.scope), t.id);
+    if (learn && this.configFor(t.project_id).learning.lessons) addLesson(this, t.project_id, text, 'you', widenScope(t.scope), t.id);
     this.updateTask(t.id, { retry_note: `${by} says: ${text}` });
   }
 
@@ -565,29 +582,41 @@ export class Coordinator {
    * Queues a stopped task again. With a note, the restart and the note are one transaction: both happen, or the call
    * fails and nothing changes. Without one, the last attempt's notes are kept for the next attempt, as before.
    */
-  private retry(id: string, by: string, note?: string): Task {
+  private retry(id: string, by: string, note?: string, review?: { commit: string; path: string; line: number }): Task {
     return tx(this.db, () => {
       const t = this.getTask(id);
       if (!t) throw new Error(`No task ${id}`);
       if (note !== undefined && t.native_handoff) throw new Error(NATIVE_GUIDANCE_REFUSED);
       if (serviceHold(this.db, `task:${id}`)) throw new Error('Inspect and resolve the pending provider request with ym providers pending/resolve before retrying.');
-      if (!['needs_human', 'failed', 'canceled', 'queued'].includes(t.status)) throw new Error(`${id} is ${t.status}; only stopped tasks can be retried.`);
+      if (review) {
+        if (t.status !== 'ready' || !t.attention || t.approved || t.head_sha !== review.commit) {
+          throw new Error('The reviewed version is no longer awaiting approval. Open the latest change.');
+        }
+      } else if (!['needs_human', 'failed', 'canceled', 'queued'].includes(t.status)) {
+        throw new Error(`${id} is ${t.status}; only stopped tasks can be retried.`);
+      }
       const native = parseHandoff(t.native_handoff);
       if (native) this.db.prepare('UPDATE tasks SET native_handoff = ? WHERE id = ?').run(JSON.stringify({ ...native, sha: null }), id);
-      if (note !== undefined) this.applyGuidance(t, by, note);
+      if (note !== undefined) this.applyGuidance(t, by, review ? `On ${review.path}:${review.line} at ${review.commit}: ${note}` : note, !review);
       const fresh = this.updateTask(id, {
         status: 'queued', attention: null, not_before: null, same_error_count: 0, error_fp: null, control: null,
         assignee: null, machine_id: null, lease_until: null,
         max_attempts: Math.max(t.max_attempts, t.attempts + 1), wait_for: null, conflict_rounds: 0,
+        ...(review ? { ready_at: null, approved: false, approved_sha: null, feedback_sha: review.commit, feedback_started: false, needs_approval: true } : {}),
         ...(native ? { attention: 'Take this task again by id in your native client, then resubmit the intended commit.' } : {}),
       });
-      this.event(t.project_id, id, 'info', 'task.retry', `${by} asked to retry "${t.title}"${note !== undefined ? ` with a note: ${clip(note, 160)}` : ''}`);
+      if (review) this.event(t.project_id, id, 'info', 'task.review_changes', `${by} requested changes on ${review.path}:${review.line}`, review);
+      else this.event(t.project_id, id, 'info', 'task.retry', `${by} asked to retry "${t.title}"${note !== undefined ? ` with a note: ${clip(note, 160)}` : ''}`);
       return fresh;
     });
   }
 
+  requestChanges(id: string, by: string, note: string, review: { commit: string; path: string; line: number }): Task {
+    return this.retry(id, by, note, review);
+  }
+
   /** User and agent controls. All are safe to repeat. */
-  control(id: string, action: 'retry' | 'cancel' | 'stop' | 'approve' | 'prioritize' | 'redirect' | 'confirm-stopped', by: string, note?: string, options: { remote?: boolean } = {}): Task {
+  control(id: string, action: 'retry' | 'cancel' | 'stop' | 'approve' | 'prioritize' | 'redirect' | 'confirm-stopped', by: string, note?: string, options: { remote?: boolean; expectedCommit?: string } = {}): Task {
     const t = this.getTask(id);
     if (!t) throw new Error(`No task ${id}`);
     switch (action) {
@@ -661,11 +690,17 @@ export class Coordinator {
         this.event(t.project_id, id, 'warn', 'task.stop', `${by} asked to stop "${t.title}"`);
         return next;
       }
-      case 'approve': {
-        const next = this.updateTask(id, { approved: true, attention: t.status === 'ready' ? null : t.attention });
-        this.event(t.project_id, id, 'info', 'task.approved', `${by} approved merging "${t.title}"`);
+      case 'approve': return tx(this.db, () => {
+        const current = this.getTask(id)!;
+        if (options.expectedCommit && (current.status !== 'ready' || current.head_sha !== options.expectedCommit)) {
+          throw new Error('The change moved since you opened it. Review the latest version before approving.');
+        }
+        if (current.feedback_sha && current.status !== 'ready') throw new Error('Wait for the revised change before approving.');
+        const next = this.updateTask(id, { approved: true, approved_sha: current.status === 'ready' ? current.head_sha : current.approved_sha,
+          attention: current.status === 'ready' ? null : current.attention });
+        this.event(current.project_id, id, 'info', 'task.approved', `${by} approved merging "${current.title}"`);
         return next;
-      }
+      });
       case 'prioritize':
         return this.updateTask(id, { priority: t.priority + 5 });
     }
@@ -886,6 +921,7 @@ export class Coordinator {
       queued.sort((a, b) => b.priority - a.priority || cp(b) - cp(a) || a.created_at - b.created_at);
       for (const task of queued) {
         if (!req.repos[task.project_id]) continue;
+        if (task.feedback_sha && !req.reviewFeedback) continue;
         const service = serviceHold(this.db, `task:${task.id}`);
         if (service) { this.updateTask(task.id, { status: 'needs_human', attention: `Provider request ${service.requestId} may still be running remotely. Inspect it with ym providers pending/resolve before retrying.` }); continue; }
         const native = parseHandoff(task.native_handoff);
@@ -900,7 +936,7 @@ export class Coordinator {
           const wanted = task.agent ? [task.agent] : routingFor(cfg, task.tier);
           const homeCanRun = home && now - home.last_seen < 60_000 && home.info.repos?.[task.project_id] && home.info.running < home.info.maxParallel && home.info.agents.some((a) => wanted.includes(a));
           // Only wait for the home machine while it could actually take the retry; otherwise start fresh here.
-          if (homeCanRun) continue;
+          if (homeCanRun && (!task.feedback_sha || home?.info.reviewFeedback === true)) continue;
         }
         const cfg = this.configFor(task.project_id);
         const route = native ? { agent: 'native', model: null, reason: 'Verify the submitted native artifact without coding inference' } : chooseAgent({
@@ -1410,6 +1446,10 @@ export class Coordinator {
       const candidates = taskId ? [this.getTask(taskId)].filter((t): t is Task => !!t) : this.listTasks(projectId, ['queued']).sort((a, b) => b.priority - a.priority);
       for (const t of candidates) {
         if (t.project_id !== projectId) throw new Error(`${t.id} belongs to a different project.`);
+        if (t.feedback_sha) {
+          if (taskId) throw new Error(`${t.id} needs a managed worker with the reviewed commit.`);
+          continue;
+        }
         if (t.native_handoff && !taskId) continue;
         const nativeReclaim = !!taskId && !!t.native_handoff && t.status === 'needs_human';
         if (t.status !== 'queued' && !nativeReclaim) {

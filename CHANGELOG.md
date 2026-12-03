@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Refresh Activity when the live stream stalls. Show polling status in one place, simplify task instructions, and load long queues in pages.
+- Show GitHub checks and review comments for a saved task commit. Request changes on an added line to send feedback to the task's next attempt.
+- Sanitize device test output before applying evidence listing limits. Keep logs separate and redact physical-device identifiers from app metadata.
+
 ## 0.9.10
 
 ### Retry a task with a note, in one call

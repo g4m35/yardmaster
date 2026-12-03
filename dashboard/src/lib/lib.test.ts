@@ -111,9 +111,10 @@ describe('allowed files', () => {
 describe('the change', () => {
   test('inside a hunk, lines that look like file headers are changed lines', () => {
     const patch = 'diff --git a/src/a.ts b/src/a.ts\nindex 1111111..2222222 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,3 +1,3 @@\n keep\n-old line\n--- counter;\n+new line\n+++ counter;\n';
-    const { sections } = parsePatch(patch, [{ path: 'src/a.ts', added: 1, removed: 1 }]);
+    const { sections } = parsePatch(patch, [{ path: 'src/a.ts' }]);
     expect(sections).toHaveLength(1);
     expect(sections[0]!.lines.filter((l) => l.kind === 'add').map((l) => l.text)).toEqual(['+new line', '+++ counter;']);
+    expect(sections[0]!.lines.filter((l) => l.kind === 'add').map((l) => l.number)).toEqual([2, 3]);
     expect(sections[0]!.lines.filter((l) => l.kind === 'del').map((l) => l.text)).toEqual(['-old line', '--- counter;']);
     expect(sections[0]!.lines.some((l) => /index 1111111|\+\+\+ b\//.test(l.text))).toBe(false);
   });

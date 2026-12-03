@@ -5,8 +5,8 @@ import { Button } from '@/components/arc/button/button';
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/components/arc/popover/popover';
 import { Select } from '@/components/arc/select/select';
 import { ThemeSwitch } from '@/components/arc/theme-switch/theme-switch';
-import { ago, usd, when } from '@/lib/format';
-import { linkOf, type Link } from '@/lib/store';
+import { roughAgo, when } from '@/lib/format';
+import { linkOf, POLL_MS, type Link } from '@/lib/store';
 import { applyTheme, chooseTheme, followSystem, type Theme } from '@/lib/theme';
 import { useAction } from './action';
 import { useHub, useNow, useStore } from './hub';
@@ -28,44 +28,34 @@ export function TopBar({ primaryAdd, paused, onAdd, onHelp }: { primaryAdd: bool
         <div className={styles.identity}>
           <span className={styles.brand}>Yardmaster</span>
           {projects.length > 1
-            ? <Select className={styles.project} label="Project" value={choice || ALL} onValueChange={(v) => store.setProject(v === ALL ? '' : v)}
-                options={[{ value: ALL, label: 'All projects' }, ...projects.map((p) => ({ value: p.id, label: p.name }))]} />
+            ? <div className={styles.projectField}><Select className={styles.project} label="Project" value={choice || ALL} onValueChange={(v) => store.setProject(v === ALL ? '' : v)}
+                options={[{ value: ALL, label: 'All projects' }, ...projects.map((p) => ({ value: p.id, label: p.name }))]} /></div>
             : name ? <span className={styles.projectName} title={name}>{name}</span> : null}
           <LiveStatus />
         </div>
         <div className={styles.tools}>
-          {board && <Spend spent={board.spentToday} budget={board.dailyBudget} />}
           {board && board.projects.length > 0 && !paused && <PauseControl name={project ? name ?? 'this project' : 'every project'} projectId={project} />}
           <ThemeControl />
           <Button variant="ghost" size="sm" className={styles.help} aria-label="Keyboard shortcuts" onClick={onHelp}><Keyboard size={16} strokeWidth={1.75} aria-hidden="true" /></Button>
-          <Button variant={primaryAdd ? 'primary' : 'secondary'} onClick={onAdd} aria-keyshortcuts="N"><Plus size={16} strokeWidth={1.75} aria-hidden="true" />Add work</Button>
+          <Button className={styles.add} variant={primaryAdd ? 'primary' : 'secondary'} onClick={onAdd} aria-keyshortcuts="N"><Plus size={16} strokeWidth={1.75} aria-hidden="true" />Add work</Button>
         </div>
       </div>
     </header>
   );
 }
 
-const LINK_TEXT: Record<Link, string> = { connecting: 'Connecting', live: 'Live', stale: 'Not live', offline: 'Offline' };
+const LINK_TEXT: Record<Link, string> = { connecting: 'Connecting', live: 'Live', stale: `Polling every ${POLL_MS / 1000}s`, offline: 'Offline' };
 
 /** Live only while bytes arrive. Otherwise the age of what is shown, counting up. */
 function LiveStatus() {
   const link = useHub(linkOf);
   const boardAt = useHub((s) => s.boardAt);
   const now = useNow(1000);
-  const detail = link === 'stale' && boardAt ? `updated ${ago(boardAt, now)}` : link === 'offline' && boardAt ? `since ${when(boardAt, now)}` : '';
+  const detail = link === 'stale' && boardAt !== null ? `Updated ${roughAgo(boardAt, Math.max(now, boardAt))}` : link === 'offline' && boardAt ? `Since ${when(boardAt, now)}` : '';
   return (
     <span className={styles.live} role="status" aria-live="polite">
       <Badge size="sm" dot tone={link === 'live' ? 'success' : link === 'stale' ? 'warning' : link === 'offline' ? 'danger' : 'neutral'}>{LINK_TEXT[link]}</Badge>
-      <span className={styles.age} aria-hidden={!detail}>{detail}</span>
-    </span>
-  );
-}
-
-function Spend({ spent, budget }: { spent: number; budget: number | null }) {
-  const over = budget ? spent >= budget : false;
-  return (
-    <span className={styles.spend} data-over={over || undefined}>
-      <span className={styles.spendValue}>{usd(spent)}</span>{budget ? <span className={styles.spendOf}> of ${budget} today</span> : <span className={styles.spendOf}> today</span>}
+      {detail && <span className={styles.age}>{detail}</span>}
     </span>
   );
 }
@@ -82,7 +72,7 @@ function PauseControl({ name, projectId }: { name: string; projectId: string | n
   });
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild><Button variant="secondary" disabled={offline}>Pause</Button></PopoverTrigger>
+      <PopoverTrigger asChild><Button size="sm" variant="secondary" disabled={offline}>Pause</Button></PopoverTrigger>
       <PopoverContent className={styles.pause} align="end" aria-label={`Pause ${name}`}>
         <p className={styles.pauseTitle}>Pause new work on {name}?</p>
         <p className={styles.pauseText}>Nothing new starts until you resume. Coding agents can finish what they are doing, or stop now and keep their work for later.</p>

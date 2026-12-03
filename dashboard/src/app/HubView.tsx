@@ -7,7 +7,6 @@ import { ConfirmMorph } from '@/components/arc/confirm-morph/confirm-morph';
 import { CopyButton } from '@/components/arc/copy-button/copy-button';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { Switch } from '@/components/arc/switch/switch';
-import { UsageMeter } from '@/components/arc/usage-meter/usage-meter';
 import { ago, clip, plural, shortTitle, tidyActivity, unknown, usd, when } from '@/lib/format';
 import { go } from '@/lib/route';
 import { canStop, linkOf } from '@/lib/store';
@@ -27,7 +26,7 @@ export function HubView() {
       <Connections />
       <Cleanup />
       <Licenses />
-      <p className={styles.privacy}>Data and logs come from this hub only. Nothing is sent anywhere else. Remote access needs your own private HTTPS or encrypted network; this page does not set it up.</p>
+      <p className={styles.privacy}>For remote access, use private HTTPS or an encrypted network.</p>
     </div>
   );
 }
@@ -51,9 +50,7 @@ function Spend() {
   return (
     <Section id="spend-h" title="Spend">
       <div className={styles.card}>
-        {board.dailyBudget
-          ? <UsageMeter label="Spent today" unit="USD" decimals={2} segments={[{ id: 'spent', label: 'Agent runs', value: board.spentToday }]} limit={board.dailyBudget} warnAt={0.75} />
-          : <p>{usd(board.spentToday)} spent today. No daily budget is set.</p>}
+        <p>{usd(board.spentToday)}{board.dailyBudget ? ` of ${usd(board.dailyBudget)}` : ''} used today</p>
         {out && <p className={styles.note}>At the pace of the last few runs, today's budget runs out around {when(out, now)}. New work stops then until tomorrow or until you raise budget.dailyUsd.</p>}
       </div>
     </Section>
@@ -114,7 +111,7 @@ function Connections() {
   const names = new Map([...(board?.active ?? []), ...(board?.attention ?? []), ...(board?.recentDone ?? []), ...(board?.recentCanceled ?? [])].map((t) => [t.id, shortTitle(t.title)]));
   const c = registry?.coverage ?? {};
   return (
-    <Section id="agents-h" title="Agent connections" description="Coding clients connected to this hub, and the agent runs it manages.">
+    <Section id="agents-h" title="Agent connections">
       {registryError && (
         <Alert tone="warning" title="Connections could not refresh">
           {registry ? `Showing the list from ${ago(registryAt, now)}. ` : ''}{registryError} The page tries again with the next update.
@@ -200,7 +197,7 @@ function Cleanup() {
         {result && <p role="status">{result}</p>}
         {plan && !result && (
           <div className={styles.plan}>
-            <p>{plan.remove.length ? `${plural(plan.remove.length, 'item', 'items')} can be removed${freed > 1e6 ? `, freeing about ${size}` : ''}:` : 'Nothing to remove. Everything is tidy.'}</p>
+            <p>{plan.remove.length ? `${plural(plan.remove.length, 'item', 'items')} can be removed${freed > 1e6 ? `, freeing about ${size}` : ''}.` : 'Nothing to remove.'}</p>
             {plan.remove.length > 0 && <ul>{plan.remove.slice(0, 12).map((i, n) => <li key={n}>{i.reason}</li>)}</ul>}
             {plan.keep.length > 0 && <><p>Kept on purpose ({plan.keep.length}):</p><ul>{plan.keep.slice(0, 12).map((i, n) => <li key={n}>{clip(i.target.split('/').pop(), 40)}: {i.reason}</li>)}</ul></>}
           </div>

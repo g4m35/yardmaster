@@ -116,6 +116,7 @@ export class WorkerLoop {
       freeMemMb: Math.round((await this.sampleMemory()).availableMb),
       platform: platform(),
       version: VERSION,
+      reviewFeedback: true,
     };
   }
 
@@ -318,7 +319,8 @@ export class WorkerLoop {
       while (!this.stopped && (await this.hasCapacity())) {
         const runningByAgent: Record<string, number> = {};
         for (const a of this.active.values()) runningByAgent[a.agent] = (runningByAgent[a.agent] ?? 0) + 1;
-        const claim = await this.client['worker.claim']({ machineId: this.machineId, agents: this.agents(), repos: this.repos(), runningByAgent, activeTaskIds: [...new Set([...this.active.keys(), ...this.held, ...Object.values(this.journal?.artifacts ?? {}).filter(a => !a.uploaded && !a.retired && a.failures < 6).map(a => a.taskId)])] });
+        const claim = await this.client['worker.claim']({ machineId: this.machineId, agents: this.agents(), repos: this.repos(), runningByAgent, reviewFeedback: true,
+          activeTaskIds: [...new Set([...this.active.keys(), ...this.held, ...Object.values(this.journal?.artifacts ?? {}).filter(a => !a.uploaded && !a.retired && a.failures < 6).map(a => a.taskId)])] });
         if (!claim) break;
         if (this.stopped) {
           // A shutdown may have happened while the hub was handing us this claim, before an active entry existed.
