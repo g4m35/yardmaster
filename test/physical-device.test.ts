@@ -587,7 +587,7 @@ test('test output that cannot be made safe is removed, and the run says so inste
   const e = run.result.data.evidence;
   assert.equal(run.result.status, 'unknown', run.result.summary);
   assert.notEqual(e.status.physical, 'passed');
-  assert.match(run.result.summary, /could not be made safe: .*tests\/smoke\/redacted\.txt \(EACCES\)/);
+  assert.match(run.result.summary, /could not be made safe \(1 entry\)\. .*tests\/smoke\/redacted\.txt \(EACCES\)/);
   assert.deepEqual(readdirSync(join(ctx.evidenceDir, 'tests/smoke')), []);
   assert.deepEqual(e.omitted.map(o => [o.path.slice(ctx.evidenceDir.length), o.reason]), [['/tests/smoke/redacted.txt', 'removed: could not be made safe (EACCES)']]);
   assertNothingUnsafe(ctx.evidenceDir, [...HARDWARE_IDS, TOKEN]);
