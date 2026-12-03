@@ -1,10 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { constants, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, platform, release } from 'node:os';
-import { basename, join, relative, resolve } from 'node:path';
+import { basename, join, relative, resolve, sep } from 'node:path';
 import * as z from 'zod/v4';
 import { loadConfig, type Config } from './config.ts';
-import { artifactSha256, captureScreenshot, fileSha256, redactText, sanitizeEvidenceFile, type DeviceEvidence } from './device-evidence.ts';
+import { artifactSha256, captureScreenshot, fileSha256, freePath, redactName, redactText, sanitizeEvidence, sanitizeEvidenceFile, type DeviceEvidence } from './device-evidence.ts';
 import { mainRepoRoot, projectIdFor } from './git.ts';
 import { acquireLease, type LeaseHandle, type LeaseOutcome, type SimulatorResource } from './leases.ts';
 import { memoryHold, sampleMemory, type MemorySampler } from './machine-pressure.ts';
@@ -115,8 +115,8 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
     else files.push({ path: file, sha256: fileSha256(file), kind });
   };
   const saveLog = (name: string, text: string) => {
-    const file = join(ctx.evidenceDir, name);
-    writeFileSync(file, redact(text), { mode: 0o600 });
+    const file = freePath(ctx.evidenceDir, redactName(name, secrets), secrets);
+    writeFileSync(file, redact(text), { mode: 0o600, flag: 'wx' });
     files.push({ path: file, sha256: fileSha256(file), kind: 'log' });
     return file;
   };
@@ -214,11 +214,17 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
   }
 
   rmSync(snapshotDir, { recursive: true, force: true });
+  const testsDir = join(ctx.evidenceDir, 'tests');
+  const output = sanitizeEvidence([testsDir], { secrets, identifiers: [] }, true);
+  omitted.push(...output.omitted);
+  for (const kept of output.kept.filter(f => relative(testsDir, f.path).split(sep).length <= 7).slice(0, 80)) {
+    files.push({ path: kept.path, sha256: kept.sha256, kind: /\.(png|jpe?g|heic)$/i.test(kept.name) ? 'screenshot' : 'report' });
+  }
   const canceled = !!ctx.signal?.aborted;
   const ran = checks.filter(c => c.name !== 'build');
   if (failedBuild) simulator = 'not-run';
   else if (ran.some(c => c.status === 'failed')) simulator = 'failed';
-  else if (problem || canceled || !ran.length || ran.some(c => c.status !== 'passed')) simulator = device ? 'unknown' : 'not-run';
+  else if (problem || canceled || output.failures.length || !ran.length || ran.some(c => c.status !== 'passed')) simulator = device ? 'unknown' : 'not-run';
   else simulator = 'passed';
   // This adapter never drives hardware, so a physical requirement can only end unknown here.
   const physical = 'untested' as const;
@@ -235,7 +241,9 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
     : 'Simulator passed. Physical device untested.';
   // Already redacted where they were recorded. The summary is what the CLI and dashboard show.
   for (const missing of missingScreenshots) summary += ` ${missing}`;
-  for (const check of checks) check.detail = redact(check.detail);
+  if (output.failures.length) summary += ` Test output could not be made safe: ${output.failures[0]}.`;
+  summary = redact(summary);
+  for (const check of checks) { check.name = redact(check.name); check.detail = redact(check.detail); }
   const evidence: DeviceEvidence = { kind: 'yardmaster.device-evidence', version: 1, requestId: ctx.requestId,
     projectId: ctx.context.projectId ?? null, taskId: ctx.context.taskId ?? null, commit: sha, requirement,
     status: { code: ctx.context.codeChecks === 'passed' ? 'passed' : 'not-run', simulator, physical, overall },
@@ -314,9 +322,6 @@ async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext
         const file = join(ctx.evidenceDir, name);
         if (existsSync(file)) keep(file, 'log');
       }
-    }
-    for (const file of walkFiles(join(ctx.evidenceDir, 'tests'))) {
-      keep(file, /\.(png|jpe?g|heic)$/i.test(file) ? 'screenshot' : 'report');
     }
   } catch (error) {
     result.problem = `Simulator setup failed: ${(error as Error).message}.`;

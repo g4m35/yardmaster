@@ -391,12 +391,14 @@ person's name) are redacted from every saved text file, test output included;
 the hashed key appears in their place in messages. `devicectl`'s own JSON, which
 contains them, stays in private scratch space and is deleted.
 
-That covers the contents of text files, not names and not everything a test
-tool leaves behind (see [Limits](#limits)): check the evidence folder before
-you share it if your tools name their output after the device.
+Before recording evidence, Yardmaster scrubs text and checks names throughout
+the test output and crash reports. The 80-file and six-folder display limits
+apply after sanitation. Both Apple providers remove binary test output that
+contains a declared credential and omit links without following them.
 
-`deviceApp` records the app as found on the device: name, version, build, and
-whether this run installed it. A run without `build` tested someone else's copy,
+`deviceApp` records the app name, version, build, and whether this run installed
+it. Known hardware identifiers and declared credentials are redacted from the app
+metadata. A run without `build` tested someone else's copy,
 so its evidence says so (`installed app 1.0 (20), not built from this commit`)
 and **cannot accept a commit**: acceptance requires a build of the commit for a
 physical pass. Such a run is still useful as a device smoke check through
@@ -427,8 +429,7 @@ device discovery.
 - A run that crashes between installing and `install.uninstallAfter` leaves the
   app installed; nothing on the device is recorded for the reaper to remove.
 - Installed-app runs cannot accept a commit (above).
-- Evidence redaction has gaps on a physical device. File and folder names are not
-  redacted: a report a test tool calls `<UDID>.xml` keeps that name in the evidence
-  folder and in the recorded paths. Test output beyond the recording limits (80
-  files, six folder levels) stays in the evidence folder and is not scrubbed.
-  Identifiers inside files that are not text, such as screenshots, are not detected.
+- Review evidence before sharing. Hardware identifiers in binary contents and
+  information visible in screenshots are outside text redaction. Files the run
+  cannot sanitize are excluded from the record. If removal also fails, the
+  receipt reports it and the run cannot pass.

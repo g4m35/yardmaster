@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, platform, release } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, relative, resolve, sep } from 'node:path';
 import * as z from 'zod/v4';
 import { loadConfig } from './config.ts';
-import { captureScreenshot, fileSha256, isTextFile, redactText, sanitizeEvidenceFile, scrubFile, type DeviceEvidence } from './device-evidence.ts';
-import { Command, fill, InputSchema, snapshot, tail, TestSchema, walkFiles, type DeviceRun, type DeviceRunContext } from './device-provider.ts';
+import { captureScreenshot, fileSha256, freePath, redactName, redactText, sanitizeEvidence, scrubFile, type DeviceEvidence, type Sanitation } from './device-evidence.ts';
+import { Command, fill, InputSchema, snapshot, tail, TestSchema, type DeviceRun, type DeviceRunContext } from './device-provider.ts';
 import { chooseDevice, deviceIdentifiers, deviceKey, Devicectl, type InstalledApp, type PhysicalDevice } from './devicectl.ts';
 import { acquireLease, type LeaseHandle, type LeaseOutcome } from './leases.ts';
 import { memoryHold, sampleMemory } from './machine-pressure.ts';
@@ -81,15 +81,25 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
   const identifiers: string[] = [options.device.udid, options.device.name].filter((v): v is string => !!v);
   // One pass over both lists: redacting credentials first can break an identifier apart before it is matched.
   const redact = (text: string) => redactText(text, [...secrets, ...identifiers]);
+  const redaction = { secrets, identifiers };
   const omitted: DeviceEvidence['omitted'] = [];
+  /** Saved output that could not be made safe (and was removed); any entry keeps the run from passing. */
+  const unsafe: string[] = [];
+  const admitted = (sanitation: Sanitation) => { omitted.push(...sanitation.omitted); unsafe.push(...sanitation.failures); return sanitation.kept; };
   const keep = (file: string, kind: Files[number]['kind']) => {
-    if (sanitizeEvidenceFile(file, secrets) === 'omitted') { omitted.push({ path: file, reason: 'omitted: contains a declared credential' }); return; }
-    if (identifiers.length && isTextFile(file)) scrubFile(file, identifiers);
-    files.push({ path: file, sha256: fileSha256(file), kind });
+    for (const kept of admitted(sanitizeEvidence([file], redaction))) files.push({ path: kept.path, sha256: kept.sha256, kind });
   };
+  /** Logs this run wrote itself, so known to be text. */
+  const logs = new Set<string>();
   const saveLog = (name: string, text: string) => {
-    const file = join(ctx.evidenceDir, name);
-    writeFileSync(file, redact(text), { mode: 0o600 });
+    const needles = [...secrets, ...identifiers];
+    const safe = redactName(name, needles);
+    if (lstatSync(join(ctx.evidenceDir, safe), { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error('EISDIR: a directory occupies the device log path');
+    }
+    const file = freePath(ctx.evidenceDir, safe, needles);
+    writeFileSync(file, redact(text), { mode: 0o600, flag: 'wx' });
+    logs.add(file);
     files.push({ path: file, sha256: fileSha256(file), kind: 'log' });
     return file;
   };
@@ -168,27 +178,40 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
   }
 
   // ---- device: one machine-wide physical lease for the whole run ----
-  if (!problem && !failedBuild) {
-    const slot = await lease('physical');
-    if (!slot.lease) {
-      problem = `No physical-device slot: ${slot.reason}.`;
-      leaseRecord = { id: 'none', pool: 'physical', queuedAt: slot.queuedAt, acquiredAt: null, releasedAt: null, waitedMs: slot.waitedMs, cleanup: 'not-acquired' };
-    } else {
-      const held = slot.lease;
-      leaseRecord = { id: held.id, pool: 'physical', queuedAt: held.queuedAt, acquiredAt: held.acquiredAt, releasedAt: null, waitedMs: slot.waitedMs, cleanup: 'released' };
-      const ctl = new Devicectl({ ...tool, signal: AbortSignal.any([held.lost, ...(ctx.signal ? [ctx.signal] : [])]) }, scratch);
-      try {
-        const outcome = await onDevice(options, ctx, ctl, held, installPath, artifact, sha, { checks, saveLog, keep, track, identifiers, redact });
-        device = outcome.device; deviceApp = outcome.app; problem = outcome.problem;
-        missingScreenshots = outcome.missingScreenshots;
-      } finally { ctl.dispose(); }
-      const freed = finishLease(held, unreaped);
-      leaseRecord = { ...leaseRecord, releasedAt: Date.now(), cleanup: freed.ok ? 'released' : 'cleanup_failed' };
-      if (!freed.ok && !problem) problem = `${freed.detail}. Inspect it and run "ym devices reap" or "ym devices release".`;
+  // Test output and crash reports are written by other programs. However the device phase ends (a pass, a failure, a
+  // cancel or a thrown error), they are made safe before anything else happens to them; a thrown error still surfaces.
+  const testsDir = join(ctx.evidenceDir, 'tests'), crashesDir = join(ctx.evidenceDir, 'crashes');
+  try {
+    if (!problem && !failedBuild) {
+      const slot = await lease('physical');
+      if (!slot.lease) {
+        problem = `No physical-device slot: ${slot.reason}.`;
+        leaseRecord = { id: 'none', pool: 'physical', queuedAt: slot.queuedAt, acquiredAt: null, releasedAt: null, waitedMs: slot.waitedMs, cleanup: 'not-acquired' };
+      } else {
+        const held = slot.lease;
+        leaseRecord = { id: held.id, pool: 'physical', queuedAt: held.queuedAt, acquiredAt: held.acquiredAt, releasedAt: null, waitedMs: slot.waitedMs, cleanup: 'released' };
+        const ctl = new Devicectl({ ...tool, signal: AbortSignal.any([held.lost, ...(ctx.signal ? [ctx.signal] : [])]) }, scratch);
+        try {
+          const outcome = await onDevice(options, ctx, ctl, held, installPath, artifact, sha, { checks, saveLog, keep, track, identifiers, redact });
+          device = outcome.device; deviceApp = outcome.app; problem = outcome.problem;
+          missingScreenshots = outcome.missingScreenshots;
+        } finally { ctl.dispose(); }
+        const freed = finishLease(held, unreaped);
+        leaseRecord = { ...leaseRecord, releasedAt: Date.now(), cleanup: freed.ok ? 'released' : 'cleanup_failed' };
+        if (!freed.ok && !problem) problem = `${freed.detail}. Inspect it and run "ym devices reap" or "ym devices release".`;
+      }
     }
+  } finally {
+    const crashes = admitted(sanitizeEvidence([crashesDir], redaction, true));
+    const tests = admitted(sanitizeEvidence([testsDir], redaction, true));
+    for (const kept of crashes) files.push({ path: kept.path, sha256: kept.sha256, kind: 'log' });
+    // Listing limits apply after sanitizing every file, including those beyond the cap.
+    for (const kept of tests.filter(f => relative(testsDir, f.path).split(sep).length <= 7).slice(0, 80)) {
+      files.push({ path: kept.path, sha256: kept.sha256, kind: /\.(png|jpe?g|heic)$/i.test(kept.name) ? 'screenshot' : 'report' });
+    }
+    rmSync(scratch, { recursive: true, force: true });
   }
 
-  rmSync(scratch, { recursive: true, force: true });
   const canceled = !!ctx.signal?.aborted;
   // Crash reports that could not be read do not decide the result; a crash also fails launch or a test.
   const ran = checks.filter(c => c.name !== 'build' && c.name !== 'device' && !(c.name === 'crash-reports' && c.status === 'skipped'));
@@ -199,22 +222,26 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
   // Installing and reading crash reports exercise nothing: a pass needs the app launched or a test run.
   else if (problem || canceled || !ran.some(c => c.name === 'launch' || options.tests.some(t => t.name === c.name)) || ran.some(c => c.status !== 'passed')) physical = 'unknown';
   else physical = 'passed';
+  // What the checks showed, before asking whether the evidence of it could be kept safely.
+  const checked = physical;
+  if (physical === 'passed' && unsafe.length) physical = 'unknown';
   const overall: DeviceEvidence['status']['overall'] = failedBuild || physical === 'failed' ? 'failed'
     : canceled || !reaped || problem || physical !== 'passed' ? 'unknown' : 'passed';
   const what = device ? `${device.model} (${device.runtime})` : 'the device';
-  let summary = canceled ? `Device verification was canceled. ${leaseRecord?.cleanup === 'cleanup_failed' ? 'Its slot stays held until its processes are confirmed stopped' : 'Its slot was released'}. Inspect the receipt before retrying.`
+  const verdict = canceled ? `Device verification was canceled. ${leaseRecord?.cleanup === 'cleanup_failed' ? 'Its slot stays held until its processes are confirmed stopped' : 'Its slot was released'}. Inspect the receipt before retrying.`
     : failedBuild ? 'The app build failed; nothing ran on the device.'
     : !reaped ? 'A device-test process survived cleanup. Inspect owned processes before retrying.'
-    : problem ? redact(problem)
-    : unavailable ? redact(checks.find(c => c.status === 'unavailable' && (c.name === 'device' || c.name === 'install'))!.detail)
-    : physical === 'failed' ? `Checks failed on ${what}: ${ran.filter(c => c.status === 'failed').map(c => c.name).join(', ')}.`
-    : physical !== 'passed' ? `Checks on ${what} did not complete: ${ran.filter(c => c.status !== 'passed').map(c => `${c.name} ${c.status}`).join(', ') || 'none configured'}.`
+    : problem ? problem
+    : unavailable ? checks.find(c => c.status === 'unavailable' && (c.name === 'device' || c.name === 'install'))!.detail
+    : checked === 'failed' ? `Checks failed on ${what}: ${ran.filter(c => c.status === 'failed').map(c => c.name).join(', ')}.`
+    : checked !== 'passed' ? `Checks on ${what} did not complete: ${ran.filter(c => c.status !== 'passed').map(c => `${c.name} ${c.status}`).join(', ') || 'none configured'}.`
+    : unsafe.length ? `Checks passed on ${what}, but not all of their output could be kept safely, so this is not a pass.`
     : `Physical device passed on ${what}.${!artifact && deviceApp ? ` It tested the copy of ${deviceApp.bundleId} already installed (${deviceApp.version ?? '?'} build ${deviceApp.build ?? '?'}), not a build of this commit.` : ''}`;
-  // Already redacted where they were recorded. The summary is what the CLI and dashboard show.
-  for (const missing of missingScreenshots) summary += ` ${missing}`;
-  for (const check of checks) check.detail = redact(check.detail);
+  const summary = redact((unsafe.length ? `${verdict} Some output could not be made safe: ${unsafe.join('; ')}.` : verdict) + (missingScreenshots.length ? ` ${missingScreenshots.join(' ')}` : ''));
+  // A test's name is the user's own and can hold an identifier; statuses above were worked out from the real names.
+  for (const check of checks) { check.name = redact(check.name); check.detail = redact(check.detail); }
   // Discovery can add identifiers after a build log was written. Keep its digest bound to the scrubbed file.
-  for (const file of files) if (isTextFile(file.path)) {
+  for (const file of files) if (logs.has(file.path)) {
     scrubFile(file.path, identifiers);
     file.sha256 = fileSha256(file.path);
   }
@@ -328,7 +355,8 @@ async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl:
   } else if (!before) {
     return unavailable('install', `${options.bundleId} is not installed on ${phone.model}. Install it, or set build.app to a device-signed build for this run to install.`);
   }
-  result.app = { bundleId: options.bundleId, name: app!.name, version: app!.version, build: app!.build, installedByRun };
+  result.app = { bundleId: options.bundleId, name: app!.name && rec.redact(app!.name),
+    version: app!.version && rec.redact(app!.version), build: app!.build && rec.redact(app!.build), installedByRun };
   // The app's process is recognized by its executable inside the installed bundle.
   const bundleUrl = (app!.url ?? '').replace(/\/$/, '');
 
@@ -447,14 +475,14 @@ async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl:
       const dir = join(ctx.evidenceDir, 'crashes');
       for (const crash of fresh) {
         mkdirSync(dir, { recursive: true, mode: 0o700 });
-        const file = join(dir, basename(crash.name));
+        // Copied under its own name, so the run's sanitation pass judges it by that name with the rest of the output.
+        const file = freePath(dir, basename(crash.name));
         const { r } = await ctl.copyCrashLog(phone.udid, crash.name, file);
-        if (r.ok && existsSync(file)) rec.keep(file, 'log');
+        if (!r.ok) rmSync(file, { force: true });
       }
       rec.checks.push({ name: 'crash-reports', runner: 'devicectl', status: fresh.length ? 'failed' : 'passed', durationMs: null,
         detail: fresh.length ? `${options.bundleId} wrote ${fresh.length} crash report(s) during the run: ${fresh.map(c => c.name).join(', ')}.` : `No new crash reports from ${exe || options.bundleId}.`, log: null });
     }
-    for (const file of walkFiles(join(ctx.evidenceDir, 'tests'))) rec.keep(file, /\.(png|jpe?g|heic)$/i.test(file) ? 'screenshot' : 'report');
   } catch (error) {
     result.problem = `Device run failed: ${(error as Error).message}.`;
   } finally {
