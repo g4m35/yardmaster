@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { board, fakeHub } from '@/test/fixtures';
+import { board, fakeHub, registry } from '@/test/fixtures';
 import { renderApp } from '@/test/render';
 import type { T3Overview } from '../../../src/t3-overview-types';
 
@@ -23,7 +23,7 @@ const data: T3Overview = {
 afterEach(() => { vi.unstubAllGlobals(); location.hash = ''; });
 
 test('T3 Overview shows settled work with an open gate as follow-up and preserves the official link', async () => {
-  const hub = fakeHub(method => method === 'board.status' ? board() : method === 'owner.t3Overview' ? data : []);
+  const hub = fakeHub(method => method === 'board.status' ? board() : method === 'registry.list' ? registry([]) : method === 'owner.t3Overview' ? data : []);
   const page = renderApp();
   try {
     expect(hub.calls.some(c => c.method === 'owner.t3Overview')).toBe(false);
@@ -53,7 +53,7 @@ test('T3 Overview shows settled work with an open gate as follow-up and preserve
 
 test('a failed live refresh labels the imported rows as last known', async () => {
   location.hash = '#/t3';
-  const hub = fakeHub((method, params) => method === 'board.status' ? board() : method === 'owner.t3Overview'
+  const hub = fakeHub((method, params) => method === 'board.status' ? board() : method === 'registry.list' ? registry([]) : method === 'owner.t3Overview'
     ? ((params as { refresh: boolean }).refresh ? { ...data, state: 'stale', reason: 'unreachable' } : data) : []);
   const page = renderApp();
   try {

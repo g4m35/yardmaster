@@ -16,7 +16,7 @@ const link = 'https://app.t3.codes/threads/fixture-env/mcp%3Alaunch%3Afixture';
 const project = { id: projectId, title: 'Fixture project' };
 const row = { id: threadId, projectId, title: 'Release fixture', link, runState: 'waiting',
   settled: true, pinned: false, updatedAt: at, openPullRequestCount: 1 };
-const annotation = { threadId, priority: 1, goal: 'Release the fixture', state: 'blocked' as const, owner: 'Fixture owner',
+const annotation = { threadId, priority: 'P1' as const, goal: 'Release the fixture', state: 'blocked' as const, owner: 'Fixture owner',
   nextAction: 'Verify the release', blocker: 'Waiting on tests', verifiedAt: at };
 const sample = { version: 1, generatedAt: at, projects: [project], threads: [row], nextActions: [annotation] };
 const save = (file: string, data: unknown) => writeFileSync(file, JSON.stringify(data), { mode: 0o600 });
@@ -53,9 +53,9 @@ test('snapshot keeps only allowed metadata and links that identify the same T3 t
     't3-thread://v2/env/%0Aevil', 't3-thread://v2/env/evil/extra',
   ];
   const nativeLink = 't3-thread://v2/fixture-env/native';
-  save(file, { ...sample, threads: [
+  save(file, { ...sample, projects: [project, ...Array.from({ length: 28 }, (_, i) => ({ id: 'other-' + i, title: 'Other project ' + i }))], threads: [
     { ...row, messages: ['secret fixture'], pendingBackgroundTasks: [{ command: 'fixture command' }] },
-    { ...row, id: 'native', link: nativeLink },
+    { ...row, id: 'native', link: '[Open fixture](' + nativeLink + ')' },
     ...unsafe.map((link, index) => ({ ...row, id: 'evil-' + index, link: link.replaceAll('/evil', '/evil-' + index) })),
   ] });
   const read = await createT3Overview(() => file, undefined, () => now)();

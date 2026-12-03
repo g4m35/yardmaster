@@ -34,7 +34,7 @@ const unavailableCopy: Record<Extract<T3Overview, { state: 'unavailable' }>['rea
 
 function priority(value: T3NextAction['priority']): number {
   if (typeof value === 'number') return value;
-  const ranks = { urgent: 0, high: 1, medium: 2, normal: 2, low: 3 };
+  const ranks = { urgent: 0, high: 1, medium: 2, normal: 2, low: 3, P0: 0, P1: 1, P2: 2, P3: 3 };
   return value ? ranks[value] : 1000;
 }
 

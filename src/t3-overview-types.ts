@@ -21,7 +21,7 @@ export interface T3Thread {
 
 export interface T3NextAction {
   threadId: string;
-  priority?: number | 'urgent' | 'high' | 'medium' | 'normal' | 'low' | null;
+  priority?: number | 'urgent' | 'high' | 'medium' | 'normal' | 'low' | 'P0' | 'P1' | 'P2' | 'P3' | null;
   goal?: string | null;
   state: T3ActionState;
   owner?: string | null;

@@ -9,7 +9,7 @@ import { paths } from './paths.ts';
 import { T3_OVERVIEW_MAX_AGE_MS, type T3Overview, type T3OverviewSnapshot, type T3Thread } from './t3-overview-types.ts';
 
 export const T3_OVERVIEW_MAX_BYTES = 1024 * 1024;
-const MAX_PROJECTS = 24;
+const MAX_PROJECTS = 48;
 const MAX_THREADS = 1000;
 const MAX_CLOCK_SKEW_MS = 5 * 60_000;
 const run = promisify(execFile);
@@ -32,7 +32,7 @@ const snapshot = z.object({
   projects: z.array(z.object({ id, title })).max(MAX_PROJECTS),
   threads: z.array(thread).max(MAX_THREADS),
   nextActions: z.array(z.object({
-    threadId: id, priority: z.union([z.number().int().min(0).max(999), z.enum(['urgent', 'high', 'medium', 'normal', 'low'])]).nullish(),
+    threadId: id, priority: z.union([z.number().int().min(0).max(999), z.enum(['urgent', 'high', 'medium', 'normal', 'low', 'P0', 'P1', 'P2', 'P3'])]).nullish(),
     goal: detail.nullish(), state: z.enum(['working', 'blocked', 'done', 'follow-up', 'unknown']),
     owner: title.nullish(), nextAction: detail.nullish(), blocker: detail.nullish(), recommendation: detail.nullish(),
     evidence: z.union([detail, z.array(detail).max(8)]).nullish(),
@@ -42,11 +42,12 @@ const snapshot = z.object({
 
 function safeLink(link: string | null | undefined, threadId: string): string | null {
   if (!link) return null;
+  const target = /^\[[^\r\n]*\]\(([^()\r\n]+)\)$/.exec(link)?.[1] ?? link;
   // Preserve the URL returned by T3. Paths must identify the same thread, with no query, fragment or credentials.
-  const match = /^(?:https:\/\/app\.t3\.codes\/threads\/|t3-thread:\/\/v2\/)[a-zA-Z0-9-]{1,80}\/([a-zA-Z0-9:._%~-]+)$/.exec(link);
+  const match = /^(?:https:\/\/app\.t3\.codes\/threads\/|t3-thread:\/\/v2\/)[a-zA-Z0-9-]{1,80}\/([a-zA-Z0-9:._%~-]+)$/.exec(target);
   if (!match?.[1]) return null;
   try {
-    return match[1] === threadId || decodeURIComponent(match[1]) === threadId ? link : null;
+    return match[1] === threadId || decodeURIComponent(match[1]) === threadId ? target : null;
   } catch {
     return null;
   }
