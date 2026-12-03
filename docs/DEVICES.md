@@ -282,6 +282,9 @@ for you.
    for "XCTest": Enable UI Automation** on the device. Someone has to enter the
    passcode there; until then UI tests fail with "Timed out while enabling
    automation mode". Settings > Developer > Enable UI Automation must be on.
+   iOS can ask again without a restart (we saw the sheet on a device that had run
+   UI tests earlier the same day), so when a UI test fails with that message,
+   look at the device first.
 6. **Signing**, only if Yardmaster installs a build or you use the runner: a
    development certificate and a team in Xcode > Settings > Accounts. Builds for
    a device are signed `.app` (or `.ipa`) files for `iphoneos`. A free Personal

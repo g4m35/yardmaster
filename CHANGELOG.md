@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.8
+
 ### iPhone apps on a real device
 - Safety: validate the artifact's actual bundle ID before installing, reject unbound prebuilt apps for commit acceptance, detect unexpected app exit without a crash report, redact build transcripts before persistence, and guarantee app/console cleanup when evidence writes fail.
 - New built-in `apple-device` provider (opt-in, `device.test`, macOS with Xcode): tests on a paired iPhone or iPad through `xcrun devicectl`, holding the machine-wide `physical` lease for the whole run. It finds the configured device (UDID or name) or the only paired one; a missing, unpaired, locked, unreachable or Developer-Mode-off device, several candidates, or a missing `devicectl` is unavailable with the reason, never a pass. It installs only a build you configure, from the run's own hashed copy, never over a copy it did not install unless `install.replaceExisting` is set, and removes only what it installed fresh, only with `install.uninstallAfter`. Without a build it tests the copy already installed. It launches the app attached to its console (stdout and stderr become `app-console.log`), confirms the process is running, takes screenshots, runs your smoke commands with the device's UDID, stops what it launched, and fails the run on a new crash report from the app, which it keeps. See [docs/DEVICES.md](docs/DEVICES.md#physical-devices).
