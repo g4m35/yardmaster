@@ -15,7 +15,7 @@ one agent.
 
 | Waste | Typical share | What fixes it |
 |---|---|---|
-| A push to `main` re-tests a file tree that already passed on its pull request | 15 to 20% | the **guard** |
+| A file tree is tested again after an earlier run | 15 to 20% | Batch pushes and reuse only verified runs of the same PR merge |
 | Failed runs, mostly an agent using CI to find out whether its change works | 10 to 25% | the **push gate** |
 | Runs made pointless by a newer push to the same branch | 10 to 40% | push gate, push once |
 | Each job is billed in whole minutes; many tiny jobs waste the remainder | 8 to 30% | fewer, longer jobs |
@@ -52,7 +52,7 @@ budget or in-progress hold. `git push --no-verify` skips all hooks.
 
 ## 2. The guard (your workflow)
 
-The guard can reuse a completed run of the exact commit, base and workflow. Pin a release containing the
+The guard can reuse a completed run of the exact pull request merge, base and workflow. Pin a release containing the
 completed-evidence guard and list every required job, including each matrix leg. Use the read-only guard and
 leave local signoff disabled when adopting it. A pre-push hook is a separate change.
 
@@ -110,8 +110,8 @@ be pinned to a full commit SHA (repository or organization Settings, Actions, Ge
   or a status from someone other than the GitHub Actions bot leaves the suite enabled.
 - Required tests must finish before the status is posted. The exact job named by `recorder-job` may finish
   after posting, but it must finish successfully before reuse. An unfinished workflow always runs the suite.
-- A push or merge queue run can reuse a completed run of the same commit and workflow on the same branch
-  with the same base. PR status records are only used on PR runs. Manual and scheduled runs always run.
+- With local signoff disabled, pushes and merge queue runs run the suite. GitHub's run history does not
+  attest the base that triggered an earlier run. Manual and scheduled runs always run.
 - Require the aggregate `done` check for branch protection. It must check every selected job, because GitHub
   may count a skipped individual check as passing.
 

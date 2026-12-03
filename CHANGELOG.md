@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.12
+
+- Reuse GitHub Actions results only after the exact pull request merge, base, workflow and required jobs have passed. Missing evidence runs the full suite.
+- Cancel superseded Yardmaster CI runs. Skip the simulator only for edits to the allowlisted standalone documentation files on a pull request.
+- List the required job names, including matrix jobs, when configuring the CI guard.
+
 ## 0.9.11
 
 - Refresh Activity when the live stream stalls. Show polling status in one place, simplify task instructions, and load long queues in pages.

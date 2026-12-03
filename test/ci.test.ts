@@ -308,27 +308,22 @@ test('guard requires an exact successful PR merge, base, run attempt and every n
   assert.equal((await decide(m.gh, guardCtx(), { ...optional, recorderJob: undefined })).skip, false, 'only a named, completed recorder may finish after the record');
 });
 
-test('push reuse requires the same workflow, commit, branch and base; PR claims cannot establish a push pass', async () => {
+test('push and merge queue run history cannot establish the previous event base', async () => {
   const pushRun = { ...goodRun(), event: 'push', head_sha: PUSH, head_branch: 'main', head_commit: { tree_id: TREE } };
-  let run = { ...pushRun }, base = BASE;
   const jobs = requiredJobs.map(name => job(name, PUSH));
+  const groupRef = 'refs/heads/gh-readonly-queue/main/pr-8-fixture';
+  const groupRun = { ...pushRun, event: 'merge_group', head_branch: groupRef.slice('refs/heads/'.length) };
   const m = await mockGitHub({
-    ['GET /repos/acme/app/git/commits/' + PUSH]: () => ({ body: { tree: { sha: TREE }, parents: [{ sha: base }] } }),
-    'GET /repos/acme/app/actions/workflows/ci.yml/runs': () => ({ body: { workflow_runs: [run] } }),
+    ['GET /repos/acme/app/git/commits/' + PUSH]: () => ({ body: { tree: { sha: TREE }, parents: [{ sha: BASE }] } }),
+    'GET /repos/acme/app/actions/workflows/ci.yml/runs': () => ({ body: { workflow_runs: [pushRun, groupRun] } }),
     'GET /repos/acme/app/actions/runs/7/attempts/1/jobs': () => ({ body: { jobs, total_count: jobs.length } }),
     ['GET /repos/acme/app/commits/' + PUSH + '/statuses']: () => ({ body: [status(testedContext(WORKFLOW), evidence(), 'github-actions[bot]')] }),
   });
-  const decision = () => decide(m.gh, pushCtx(), inputs);
-  assert.equal((await decision()).skip, true);
-  base = OTHER;
-  assert.equal((await decision()).skip, false);
-  base = BASE;
-  run = { ...pushRun, head_sha: OTHER };
-  assert.equal((await decision()).skip, false, 'a different commit with the same tree does not count');
-  run = { ...pushRun, head_branch: 'side' };
-  assert.equal((await decision()).skip, false);
-  run = { ...pushRun, status: 'in_progress' };
-  assert.equal((await decision()).skip, false);
+  assert.equal((await decide(m.gh, pushCtx(), inputs)).skip, false);
+  const mergeGroup = guardCtx({ sha: PUSH, event: 'merge_group', ref: groupRef,
+    payload: { merge_group: { head_sha: PUSH, base_ref: 'refs/heads/main', base_sha: BASE } } });
+  assert.equal((await decide(m.gh, mergeGroup, inputs)).skip, false);
+  assert.deepEqual(m.calls, ['GET /repos/acme/app/git/commits/' + PUSH]);
 });
 
 test('trust-local remains explicit and waits only for a signoff on the tested tree', async () => {

@@ -35,12 +35,12 @@ jobs:
         uses: ./
         with:
           trust-local: 'false'
-          allow-skipped: performance
           recorder-job: done
           required-jobs: |
             guard
             done
             devices
+            performance
             binary (macos-latest)
             binary (ubuntu-latest)
             test (ubuntu-latest, 22)

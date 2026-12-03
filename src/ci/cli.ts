@@ -239,7 +239,7 @@ async function cmdInit(a: CiArgs, ui: Ui): Promise<void> {
   if (!workflows.length) console.log(ui.dim('No GitHub Actions workflows in this repo.'));
   else if (!unguarded.length) console.log(ui.green('✔ Your workflows already use the Yardmaster guard.'));
   else {
-    console.log(`${ui.bold('Last step, in your workflow file')} (${unguarded.map((w) => w.path).join(', ')}): reuse only complete evidence for this exact commit and base.`);
+    console.log(`${ui.bold('Last step, in your workflow file')} (${unguarded.map((w) => w.path).join(', ')}): reuse only complete evidence for the exact pull request merge and base.`);
     console.log(ui.dim('Yardmaster does not edit workflow files for you. Add:'));
     const ref = await pinnedActionRef(await githubClient().catch(() => null));
     console.log(guardSnippet(ref ?? `${ACTION_REPO}@${ACTION_TAG}`));

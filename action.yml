@@ -1,5 +1,5 @@
 name: Yardmaster CI guard
-description: Skip a workflow's heavy jobs when this exact file tree already passed it, and record what passed.
+description: Reuse a completed run of the exact pull request merge and record what passed.
 author: Yardmaster
 branding:
   icon: fast-forward
