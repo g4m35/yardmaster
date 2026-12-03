@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.9.7
+- Install with Node from the GitHub release, no build step and no npm account: `npm install -g https://github.com/g4m35/yardmaster/releases/latest/download/yardmaster.tgz`. Each release now carries the npm package as `yardmaster-<version>.tgz` and `yardmaster.tgz`, each with a `.sha256` file. The standalone binary and `install.sh` are unchanged. Yardmaster is not on the npm registry, so `npm install -g yardmaster` does not install it; `npm install -g github:g4m35/yardmaster` remains for unreleased commits.
+- The released tarball has no `prepare` script, so recent npm versions don't flag it as an unapproved install script (or refuse it with `--strict-allow-scripts`).
+- The release workflow packs that tarball from the tag, installs and checks it, and attaches the exact bytes it tested; a failed check stops the release. Pull request CI runs the same check.
+
 ## 0.9.6
 - Fixed: a killed or crashed Yardmaster process left its dependency-reuse proof folders in `~/.yardmaster/clone-proofs`. Proof folders now carry their owner's process ID, and the next process to share dependencies removes folders whose owner is gone (including the unnamed ones earlier releases left behind).
 - Docs: `docs/JEV.md` says that the JEV router this integration was built against is not publicly released.

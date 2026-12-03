@@ -68,7 +68,9 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: scheduler-performance, path: performance.json }
   # The release smoke test on both systems the release builds for, so a platform-only failure shows up here
-  # rather than at the permanent release tag (0.9.4 failed only on macOS).
+  # rather than at the permanent release tag (0.9.4 failed only on macOS). The Linux leg also packs, installs and
+  # checks the npm package tarball the way the release does: same runner, Node 24 and `npm ci` build. The tarball is
+  # plain JavaScript, so one platform is enough, and the test job already covers macOS and Node 22.
   binary:
     needs: guard
     if: needs.guard.outputs.skip != 'true'
@@ -87,6 +89,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - if: matrix.os == 'ubuntu-latest'
+        run: node scripts/package-smoke.mjs --out package
       - run: node scripts/build-binary.mjs
       - run: sh scripts/smoke-binary.sh "$(find release -name 'yardmaster-*' ! -name '*.sha256' | head -n 1)"
   # The device workflow on a real Mac: builds examples/ios-smoke, leases a simulator it creates, smoke-tests it,
