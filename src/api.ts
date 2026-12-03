@@ -98,6 +98,13 @@ function askingText(lastActivity: string | null | undefined): string | null {
   return QUESTION.test(text.slice(-300)) ? text : null;
 }
 
+/** The pause in view, plus when it began, so a page can say since when. */
+function pausedNow(coord: Coordinator, projectId?: string | null) {
+  const state = coord.pausedState(projectId);
+  const raw = state.scope === 'all' ? coord.getMeta('paused:*') : state.scope === 'project' && projectId ? coord.getMeta(`paused:${projectId}`) : null;
+  return { ...state, since: raw ? (JSON.parse(raw) as { at?: number }).at ?? null : null };
+}
+
 /** Projects paused one by one. A pause of all projects is reported by `paused`, as before. */
 function pausedProjects(coord: Coordinator) {
   return coord.listProjects().flatMap((p) => {
@@ -158,7 +165,7 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
     })(),
     totalSpent: totals.spent,
     machines: coord.listMachines().map((m) => ({ id: m.id, name: m.name, online: now - m.last_seen < 60_000, isHub: m.is_hub, agents: m.info.agents, running: m.info.running, maxParallel: m.info.maxParallel, diskFreeGb: m.info.diskFreeGb ?? null, worktreesGb: m.info.worktreesGb ?? null, loadPerCpu: m.info.loadPerCpu, freeMemMb: m.info.freeMemMb })),
-    paused: coord.pausedState(projectId),
+    paused: pausedNow(coord, projectId),
     pausedProjects: pausedProjects(coord).filter((p) => !projectId || p.id === projectId),
     warnings: (supervisor?.current(projectId) ?? []).map((w) => ({ taskId: w.taskId, message: w.message, since: w.since, kind: w.kind, detail: w.detail ?? null })),
     budgetRunsOutAt: supervisor?.projectedBudgetOut() ?? null,

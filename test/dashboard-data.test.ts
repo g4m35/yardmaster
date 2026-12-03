@@ -43,8 +43,16 @@ test('the all-projects view reports which projects are paused, by whom and since
   assert.equal(b.pausedProjects[0]!.name, s.project.name);
   assert.equal(b.pausedProjects[0]!.by, 'you');
   assert.ok(b.pausedProjects[0]!.since >= at);
+  // The scoped view says when its pause began; so does a pause of every project.
+  assert.ok(boardSummary(s.coord, s.project.id).paused.since! >= at);
   s.coord.setPaused(s.project.id, false, 'you');
   assert.deepEqual(boardSummary(s.coord, null).pausedProjects, []);
+  assert.equal(boardSummary(s.coord, null).paused.since, null);
+  s.coord.setPaused(null, true, 'dashboard');
+  const all = boardSummary(s.coord, null).paused;
+  assert.equal(all.scope, 'all');
+  assert.equal(all.by, 'dashboard');
+  assert.ok(all.since! >= at);
 });
 
 test('each item waiting on the owner says what kind of decision it is, and a question carries its text', async () => {
