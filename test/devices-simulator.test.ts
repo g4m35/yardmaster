@@ -84,6 +84,23 @@ test('simulator command logs and receipt details redact before either output cut
   assert(!log.includes('private-pattern-'));
 });
 
+test('simulator overflow discards both native streams before saving evidence', async () => {
+  const s = appRepo(), m = fakeMachine();
+  const fragment = 'private-pref';
+  const ctx = context(s, m, { env: { PATH: m.PATH, HOME: s.home, SIMCTL_OVERFLOW_TOKEN: fragment + 'ix-fixture' } });
+  const run = await runAppleSimulator(options({ requiredEnv: ['SIMCTL_OVERFLOW_TOKEN'] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  const boot = e.checks.find(c => c.name === 'boot')!;
+  assert.equal(e.status.overall, 'unknown');
+  assert.equal(boot.status, 'unknown');
+  assert.match(boot.detail, /Simulator output exceeded the capture limit/);
+  for (const text of [JSON.stringify(run.result), ...run.result.artifacts.map(path => readFileSync(path, 'utf8'))]) {
+    assert(!text.includes(fragment));
+    assert(!text.includes('overflow stdout marker'));
+  }
+  assert.equal(e.lease!.cleanup, 'released');
+});
+
 test('an unreadable simulator screenshot is removed, excluded and cannot establish a pass', { skip: process.getuid?.() === 0 }, async () => {
   const s = appRepo(), m = fakeMachine();
   const credential = 'private-launch-fixture';

@@ -80,6 +80,12 @@ function simctl(ctx: ToolContext, args: string[], timeoutMs = 60_000, cancel = t
     execFile(ctx.xcrun, ['simctl', ...args], { cwd: ctx.cwd, env: ctx.env, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8',
       signal: cancel ? ctx.signal : undefined }, (error, stdout, stderr) => {
       const e = error as (Error & { code?: number | string; killed?: boolean }) | null;
+      if (e?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+        // Node may have cut a credential in half before either stream reaches us.
+        resolve({ ok: false, clean: false, reaped: true, cleanup: '', process: null, code: null, end: 'spawn_failed',
+          stdout: '', stderr: 'Simulator output exceeded the capture limit', durationMs: Date.now() - started });
+        return;
+      }
       const end = !e ? 'exit' : e.name === 'AbortError' ? 'aborted' : e.killed ? 'timeout' : typeof e.code === 'number' ? 'exit' : 'spawn_failed';
       const code = !e ? 0 : typeof e.code === 'number' ? e.code : null;
       const output = String(stdout ?? '');
