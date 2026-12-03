@@ -67,7 +67,7 @@ export const DeviceEvidenceSchema = z.object({
 export type DeviceEvidence = z.infer<typeof DeviceEvidenceSchema>;
 
 export async function captureScreenshot(file: string, capture: (file: string, timeoutMs?: number) => Promise<{ r: ExecResult; error?: string | null }>,
-  keep: (file: string, kind: 'screenshot') => void, signal?: AbortSignal): Promise<string | null> {
+  keep: (file: string, kind: 'screenshot') => void, redact: (text: string) => string, signal?: AbortSignal): Promise<string | null> {
   const attempt = async (timeoutMs?: number) => {
     const { r, error } = await capture(file, timeoutMs);
     if (r.ok && existsSync(file)) { keep(file, 'screenshot'); return null; }
@@ -76,14 +76,15 @@ export async function captureScreenshot(file: string, capture: (file: string, ti
     if (r.ok) return 'tool returned successfully without writing an image';
     const outcome = r.end === 'exit' && r.code !== null ? `exit ${r.code}` : r.end;
     const output = (r.stderr || r.stdout).trim().split('\n').at(-1);
-    return (error || `${outcome}${output ? `: ${output}` : ''}`).slice(0, 300);
+    // Redact the whole text before shortening it: a cut through a credential or identifier leaves a piece no redaction matches.
+    return redact(error || `${outcome}${output ? `: ${output}` : ''}`).slice(0, 300);
   };
   const first = await attempt();
   if (first === null) return null;
   if (!signal?.aborted) await delay(750);
   if (signal?.aborted) return `${basename(file)} missing after 1 attempt (${first}).`;
-  // The second try gives the display a chance to recover without another full tool timeout.
-  const second = await attempt(5000);
+  // Shorter than the first try so a dead display costs little, but long enough for a slow machine to answer.
+  const second = await attempt(20_000);
   return second === null ? null : `${basename(file)} missing after 2 attempts (${second}).`;
 }
 

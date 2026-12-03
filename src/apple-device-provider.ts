@@ -52,7 +52,7 @@ type Check = DeviceEvidence['checks'][number];
 type Files = DeviceEvidence['files'];
 interface Recorder {
   checks: Check[]; saveLog(name: string, text: string): string; keep(file: string, kind: Files[number]['kind']): void;
-  track(r: ExecResult): ExecResult; identifiers: string[];
+  track(r: ExecResult): ExecResult; identifiers: string[]; redact(text: string): string;
 }
 
 /** Queue → build slot → physical-device lease → discover, install (optional), launch, screenshot, tests → evidence. */
@@ -73,7 +73,7 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
   let leaseRecord: DeviceEvidence['lease'] = null;
   let failedBuild = false;
   let problem: string | null = null;
-  let finalScreenshotProblem: string | null = null;
+  let missingScreenshots: string[] = [];
   let unreaped: { pid: number; startedAt: number | null }[] = [];
   const track = (r: ExecResult) => { if (!r.reaped) { reaped = false; if (r.process) unreaped.push(r.process); } return r; };
   const secrets = options.requiredEnv.map(name => ctx.env[name]).filter((v): v is string => !!v).sort((a, b) => b.length - a.length);
@@ -177,9 +177,9 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
       leaseRecord = { id: held.id, pool: 'physical', queuedAt: held.queuedAt, acquiredAt: held.acquiredAt, releasedAt: null, waitedMs: slot.waitedMs, cleanup: 'released' };
       const ctl = new Devicectl({ ...tool, signal: AbortSignal.any([held.lost, ...(ctx.signal ? [ctx.signal] : [])]) }, scratch);
       try {
-        const outcome = await onDevice(options, ctx, ctl, held, installPath, artifact, sha, { checks, saveLog, keep, track, identifiers });
+        const outcome = await onDevice(options, ctx, ctl, held, installPath, artifact, sha, { checks, saveLog, keep, track, identifiers, redact });
         device = outcome.device; deviceApp = outcome.app; problem = outcome.problem;
-        finalScreenshotProblem = outcome.finalScreenshotProblem;
+        missingScreenshots = outcome.missingScreenshots;
       } finally { ctl.dispose(); }
       const freed = finishLease(held, unreaped);
       leaseRecord = { ...leaseRecord, releasedAt: Date.now(), cleanup: freed.ok ? 'released' : 'cleanup_failed' };
@@ -209,7 +209,8 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
     : physical === 'failed' ? `Checks failed on ${what}: ${ran.filter(c => c.status === 'failed').map(c => c.name).join(', ')}.`
     : physical !== 'passed' ? `Checks on ${what} did not complete: ${ran.filter(c => c.status !== 'passed').map(c => `${c.name} ${c.status}`).join(', ') || 'none configured'}.`
     : `Physical device passed on ${what}.${!artifact && deviceApp ? ` It tested the copy of ${deviceApp.bundleId} already installed (${deviceApp.version ?? '?'} build ${deviceApp.build ?? '?'}), not a build of this commit.` : ''}`;
-  if (finalScreenshotProblem) summary += ` ${redact(finalScreenshotProblem)}`;
+  // Already redacted where they were recorded. The summary is what the CLI and dashboard show.
+  for (const missing of missingScreenshots) summary += ` ${missing}`;
   for (const check of checks) check.detail = redact(check.detail);
   // Discovery can add identifiers after a build log was written. Keep its digest bound to the scrubbed file.
   for (const file of files) if (isTextFile(file.path)) {
@@ -267,7 +268,7 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>(done => {
 
 async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl: Devicectl, lease: LeaseHandle, installPath: string | null,
   artifact: DeviceEvidence['artifact'], sha: string | null, rec: Recorder) {
-  const result = { device: null as DeviceEvidence['device'], app: null as DeviceEvidence['deviceApp'], problem: null as string | null, finalScreenshotProblem: null as string | null };
+  const result = { device: null as DeviceEvidence['device'], app: null as DeviceEvidence['deviceApp'], problem: null as string | null, missingScreenshots: [] as string[] };
   const tool = ctl.tool;
   const unavailable = (name: string, detail: string) => { rec.checks.push({ name, runner: 'devicectl', status: 'unavailable', durationMs: null, detail, log: null }); return result; };
   const failed = (name: string, r: ExecResult, error: string | null) => `${name} ${r.end}${r.code !== null ? ` (exit ${r.code})` : ''}${error ? `: ${error}` : `: ${tail(transcript(r), 600)}`}`;
@@ -367,7 +368,7 @@ async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl:
     const shot = (name: string) => captureScreenshot(join(ctx.evidenceDir, `${name}.png`), async (file, timeoutMs) => {
       const { r, error } = await ctl.screenshot(phone.udid, file, timeoutMs);
       return { r: rec.track(r), error };
-    }, rec.keep, tool.signal);
+    }, rec.keep, rec.redact, tool.signal);
 
     // ---- launch: attached to the console, so the app's own stdout and stderr become a log ----
     if (options.launch) {
@@ -390,7 +391,7 @@ async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl:
         await sleep(options.settleSeconds * 1000, tool.signal);
         if (!tool.signal?.aborted) {
           const missing = await shot('launch');
-          if (missing) rec.checks.at(-1)!.detail += ` ${missing}`;
+          if (missing) { rec.checks.at(-1)!.detail += ` ${missing}`; result.missingScreenshots.push(missing); }
         }
       }
     }
@@ -416,7 +417,10 @@ async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl:
       const status = r.clean ? (r.code === 0 ? 'passed' : 'failed') : 'unknown';
       rec.checks.push({ name: test.name, runner: test.runner, status, durationMs: r.durationMs, detail: status === 'passed' ? 'Passed.' : `${status}${r.code !== null ? ` (exit ${r.code})` : ` (${r.end})`}${r.cleanup ? `; process cleanup ${r.cleanup}` : ''}: ${tail(transcript(r), 600)}`, log });
     }
-    if (!tool.signal?.aborted && (options.launch || options.tests.length)) result.finalScreenshotProblem = await shot('final');
+    if (!tool.signal?.aborted && (options.launch || options.tests.length)) {
+      const missing = await shot('final');
+      if (missing) result.missingScreenshots.push(missing);
+    }
 
     if (attachedRun && pid !== null && !tool.signal?.aborted) {
       const list = await ctl.processes(phone.udid);

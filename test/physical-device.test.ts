@@ -110,7 +110,8 @@ test('an installed app is launched, smoke-tested, screenshotted and stopped on t
 
 for (const screenshotFailures of [1, 4]) test(`physical device evidence handles ${screenshotFailures} screenshot failures`, async () => {
   const s = appRepo(), p = fakePhone({ config: { screenshotFailures } });
-  const credential = 'fixture-screenshot-credential';
+  // Long enough that a cut at 300 characters would land inside it; no fragment may survive.
+  const credential = 'fixture-credential-'.repeat(25);
   const ctx = context(s, p, { env: { PATH: p.PATH, HOME: s.home, SCREENSHOT_TOKEN: credential } });
   const run = await runAppleDevice(options({ requiredEnv: ['SCREENSHOT_TOKEN'] }), ctx);
   const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
@@ -121,9 +122,11 @@ for (const screenshotFailures of [1, 4]) test(`physical device evidence handles 
   if (missing) {
     assert.match(launch.detail, /launch\.png missing after 2 attempts .*exit 7.*display busy/);
     assert.match(e.summary, /final\.png missing after 2 attempts .*exit 7.*display busy/);
+    // The summary is what `ym devices evidence` and the dashboard show, so it names both.
+    assert.match(e.summary, /launch\.png missing after 2 attempts/);
     for (const detail of [launch.detail, e.summary]) {
       assert(!detail.includes(PHONE.udid));
-      assert(!detail.includes(credential));
+      assert(!detail.includes('fixture-cr'), detail);
     }
     assertNoHardwareIds(ctx.evidenceDir);
     assert(!allText(ctx.evidenceDir).includes(credential));

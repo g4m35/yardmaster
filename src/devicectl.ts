@@ -104,7 +104,7 @@ export class Devicectl {
   dispose(): void { rmSync(this.dir, { recursive: true, force: true }); }
 
   /** `cancel: false` for cleanup, which must finish after a cancel. */
-  async run<T extends z.ZodType>(args: string[], schema: T | null, opts: { timeoutMs?: number; cancel?: boolean; tool?: ToolContext } = {}): Promise<{ r: ExecResult; json: z.infer<T> | null; error: string | null }> {
+  async run<T extends z.ZodType>(args: string[], schema: T | null, opts: { timeoutMs?: number; cancel?: boolean; tool?: ToolContext; clipError?: number } = {}): Promise<{ r: ExecResult; json: z.infer<T> | null; error: string | null }> {
     const file = join(this.dir, `${randomBytes(6).toString('hex')}.json`);
     const timeoutMs = opts.timeoutMs ?? 60_000;
     const tool = opts.tool ?? this.tool;
@@ -112,7 +112,7 @@ export class Devicectl {
       { timeoutMs, cancel: opts.cancel });
     let raw: unknown = null;
     try { raw = JSON.parse(readFileSync(file, 'utf8')); } catch { raw = null; } finally { rmSync(file, { force: true }); }
-    if (!r.ok || !schema) return { r, json: null, error: r.ok ? null : failure(r, raw) };
+    if (!r.ok || !schema) return { r, json: null, error: r.ok ? null : failure(r, raw, opts.clipError) };
     const parsed = schema.safeParse(raw);
     return parsed.success ? { r, json: parsed.data, error: null } : { r, json: null, error: 'devicectl returned JSON this version of Yardmaster does not understand' };
   }
@@ -148,7 +148,7 @@ export class Devicectl {
     return { r, error };
   }
   async screenshot(device: string, file: string, timeoutMs?: number): Promise<{ r: ExecResult; error: string | null }> {
-    const { r, error } = await this.run(['device', 'capture', 'screenshot', '--device', device, '--destination', file], null, { timeoutMs });
+    const { r, error } = await this.run(['device', 'capture', 'screenshot', '--device', device, '--destination', file], null, { timeoutMs, clipError: Infinity });
     return { r, error };
   }
   /** Top-level crash reports (`systemCrashLogs` domain): name and modification time. */
@@ -165,10 +165,10 @@ export class Devicectl {
 }
 
 const ErrorSchema = z.object({ error: z.object({ userInfo: z.record(z.string(), z.unknown()).optional() }).optional() });
-function failure(r: ExecResult, raw: unknown): string {
+function failure(r: ExecResult, raw: unknown, clip = 300): string {
   const info = ErrorSchema.safeParse(raw);
   const description = info.success ? info.data.error?.userInfo?.NSLocalizedDescription : undefined;
   const message = typeof description === 'object' && description && 'string' in description ? String((description as { string: unknown }).string)
     : typeof description === 'string' ? description : (r.stderr || r.stdout).trim().split('\n').filter(Boolean).at(-1) ?? '';
-  return `devicectl ${r.end === 'exit' ? 'failed' : r.end}${r.code !== null ? ` (exit ${r.code})` : ''}${message ? `: ${message.slice(0, 300)}` : ''}`;
+  return `devicectl ${r.end === 'exit' ? 'failed' : r.end}${r.code !== null ? ` (exit ${r.code})` : ''}${message ? `: ${message.slice(0, clip)}` : ''}`;
 }
