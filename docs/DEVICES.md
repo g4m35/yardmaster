@@ -384,7 +384,9 @@ and build. `device.udid` holds a stable hashed key (`d-` and 20 hex digits, the
 same for that device on every machine), never the hardware UDID. The UDID,
 CoreDevice identifier, serial number, ECID and the device's own name (often a
 person's name) are redacted from every saved text file, test output included;
-the hashed key appears in their place in messages. `devicectl`'s own JSON, which
+the hashed key appears in their place in messages. A file or folder that a test
+tool named after one of them is renamed (the identifier becomes `redacted`), so
+evidence paths do not carry it either. `devicectl`'s own JSON, which
 contains them, stays in private scratch space and is deleted.
 
 `deviceApp` records the app as found on the device: name, version, build, and

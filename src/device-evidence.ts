@@ -214,6 +214,28 @@ export function redactText(text: string, secrets: string[]): string {
   return Buffer.concat(parts).toString('utf8');
 }
 
+/** A file or folder name with every identifier removed, by the same union redactText applies to contents. */
+export function redactName(name: string, identifiers: string[]): string {
+  return redactText(name, identifiers).replaceAll(REDACTED.toString(), 'redacted');
+}
+
+/**
+ * Rename every file and folder under `dir` whose name holds an identifier, deepest first. Test tools name result
+ * folders and reports after the device, and those names would otherwise reach the recorded evidence paths. A name
+ * that is already taken gets a numeric prefix, so no entry replaces another.
+ */
+export function redactNames(dir: string, identifiers: string[]): void {
+  if (!needlesOf(identifiers).length || !lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) redactNames(join(dir, entry.name), identifiers);
+    const safe = redactName(entry.name, identifiers);
+    if (safe === entry.name) continue;
+    let target = join(dir, safe);
+    for (let n = 2; lstatSync(target, { throwIfNoEntry: false }); n++) target = join(dir, `${n}-${safe}`);
+    renameSync(join(dir, entry.name), target);
+  }
+}
+
 /**
  * Replace every occurrence of the given secrets in a file of any size, streaming in chunks. Overlapping and adjacent
  * matches form one redacted run (union of all matches). Memory is one chunk plus the longest secret, and a coverage

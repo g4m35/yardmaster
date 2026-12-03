@@ -253,6 +253,28 @@ for (const [label, setup, reason] of [
   assert.match(evidenceProblem(DeviceEvidenceSchema.parse(e), s.sha, 'physical')!, /.+/);
 });
 
+test('files and folders a test names after the device are renamed, so no evidence path holds a hardware identifier', async () => {
+  const s = appRepo(), p = fakePhone();
+  // Real tools do this: result folders and reports named by device ID or serial.
+  const named = `const fs=require('node:fs'),path=require('node:path'),e=process.env,u=e.YARDMASTER_DEVICE_UDID;const d=path.join(e.YARDMASTER_ARTIFACT_DIR,'device-'+u);fs.mkdirSync(d,{recursive:true});fs.writeFileSync(path.join(d,u+'.xml'),'<report device="'+u+'"/>');fs.writeFileSync(path.join(d,'redacted.xml'),'<report name="taken"/>');fs.writeFileSync(path.join(e.YARDMASTER_ARTIFACT_DIR,'${PHONE.serial}.png'),Buffer.from([0x89,0x50,0x4e,0x47,0,1,2,3]));`;
+  const ctx = context(s, p);
+  const run = await runAppleDevice(options({ tests: [{ name: 'smoke', runner: 'command', command: [process.execPath, '-e', named] }] }), ctx);
+  const e = run.result.data.evidence;
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  const ids = [PHONE.udid, PHONE.identifier, PHONE.serial, String(PHONE.ecid), PHONE.name];
+  const onDisk = readdirSync(ctx.evidenceDir, { recursive: true, withFileTypes: true }).map(entry => join(entry.parentPath, entry.name));
+  for (const path of [...onDisk, ...e.files.map(f => f.path), ...e.omitted.map(o => o.path), ...run.result.artifacts]) {
+    for (const id of ids) assert(!path.includes(id), `${path} must not contain ${id}`);
+  }
+  assertNoHardwareIds(ctx.evidenceDir);
+  // All three files are still there under neutral names, recorded where they now are, and none replaced another.
+  const reports = e.files.filter(f => f.kind === 'report').map(f => f.path);
+  assert.equal(reports.length, 2, reports.join(', '));
+  assert.deepEqual(reports.map(file => readFileSync(file, 'utf8')).sort(), ['<report device="[redacted]"/>', '<report name="taken"/>']);
+  assert.equal(e.files.filter(f => f.kind === 'screenshot' && /tests/.test(f.path)).length, 1);
+  for (const file of e.files) assert(existsSync(file.path), `${file.path} exists`);
+});
+
 test('a configured device is chosen by UDID or name; an unknown one is reported by its hashed key', () => {
   const a = { identifier: 'A', udid: '00008150-AAAAAAAAAAAAAAAA', name: 'Lab A', model: 'iPhone 17', modelIdentifier: 'iPhone18,3', platform: 'iOS', osVersion: '27.0', osBuild: null,
     pairing: 'paired', developerMode: 'enabled', bootState: 'booted', transport: 'wired', serial: null, ecid: null, connection: 'disconnected' } satisfies PhysicalDevice;

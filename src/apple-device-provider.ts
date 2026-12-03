@@ -3,7 +3,7 @@ import { arch, platform, release } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import * as z from 'zod/v4';
 import { loadConfig } from './config.ts';
-import { fileSha256, isTextFile, redactText, sanitizeEvidenceFile, scrubFile, type DeviceEvidence } from './device-evidence.ts';
+import { fileSha256, isTextFile, redactName, redactNames, redactText, sanitizeEvidenceFile, scrubFile, type DeviceEvidence } from './device-evidence.ts';
 import { Command, fill, InputSchema, snapshot, tail, TestSchema, walkFiles, type DeviceRun, type DeviceRunContext } from './device-provider.ts';
 import { chooseDevice, deviceIdentifiers, deviceKey, Devicectl, type InstalledApp, type PhysicalDevice } from './devicectl.ts';
 import { acquireLease, type LeaseHandle, type LeaseOutcome } from './leases.ts';
@@ -438,13 +438,14 @@ async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl:
       const dir = join(ctx.evidenceDir, 'crashes');
       for (const crash of fresh) {
         mkdirSync(dir, { recursive: true, mode: 0o700 });
-        const file = join(dir, basename(crash.name));
+        const file = join(dir, redactName(basename(crash.name), rec.identifiers));
         const { r } = await ctl.copyCrashLog(phone.udid, crash.name, file);
         if (r.ok && existsSync(file)) rec.keep(file, 'log');
       }
       rec.checks.push({ name: 'crash-reports', runner: 'devicectl', status: fresh.length ? 'failed' : 'passed', durationMs: null,
         detail: fresh.length ? `${options.bundleId} wrote ${fresh.length} crash report(s) during the run: ${fresh.map(c => c.name).join(', ')}.` : `No new crash reports from ${exe || options.bundleId}.`, log: null });
     }
+    redactNames(join(ctx.evidenceDir, 'tests'), rec.identifiers);
     for (const file of walkFiles(join(ctx.evidenceDir, 'tests'))) rec.keep(file, /\.(png|jpe?g|heic)$/i.test(file) ? 'screenshot' : 'report');
   } catch (error) {
     result.problem = `Device run failed: ${(error as Error).message}.`;
