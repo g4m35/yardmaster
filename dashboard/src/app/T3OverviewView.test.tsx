@@ -67,7 +67,8 @@ test('a failed live refresh labels the imported rows as last known', async () =>
   try {
     await userEvent.click(await screen.findByRole('button', { name: 'Refresh from T3' }));
     expect(await screen.findByText('T3 could not refresh')).toBeTruthy();
-    expect(screen.getByText(/Last known T3 status.*Settled/)).toBeTruthy();
+    const release = within(screen.getByRole('heading', { name: 'Ship the release' }).closest('li')!);
+    expect(release.getByText(/Last known T3 status.*Settled/)).toBeTruthy();
     expect(hub.calls.filter(c => c.method === 'owner.t3Overview').map(c => c.params)).toEqual([{ refresh: false }, { refresh: true }]);
   } finally {
     page.unmount();
