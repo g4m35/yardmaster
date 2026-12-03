@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.11
 
 - Refresh Activity when the live stream stalls. Show polling status in one place, simplify task instructions, and load long queues in pages.
 - Show GitHub checks and review comments for a saved task commit. Request changes on an added line to send feedback to the task's next attempt.
