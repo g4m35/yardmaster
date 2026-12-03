@@ -1,3 +1,4 @@
+import { readT3Overview } from './t3-overview.ts';
 import { RunPatchSchema, ScopePattern, LiteralPath, TouchedSchema } from './run-schema.ts';
 import { submitSessionHandoff } from './handoff.ts';
 import * as z from 'zod/v4';
@@ -308,6 +309,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
     'run.exit': method(z.object({ runId: RunId, taskId: TaskId, owner: Owner, reaped: z.literal(true), process: z.object({ pid: z.number().int().positive(), startedAt: z.number().finite().positive() }).optional(), noLaunchPhase: z.string().min(1).optional() }), (p) => {
       coord.confirmRunExit(p.runId, p.taskId, p.owner, p.process, p.noLaunchPhase);
     }),
+    'owner.t3Overview': method(z.strictObject({}), () => readT3Overview()),
     'fleet.identity': method(z.object({}), () => ({ kind: 'owner' } as { kind: 'owner' | 'worker'; machineId?: string; projectId?: string; expiresAt?: number })),
     'integration.confirmStopped': method(z.object({ projectId: Id, by: z.string().default('you'), note: z.string().min(12).max(4000) }),
       (p) => coord.confirmIntegrationStopped(p.projectId, p.by, p.note)),

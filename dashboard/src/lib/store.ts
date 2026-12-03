@@ -82,10 +82,10 @@ export class HubStore {
 
   private get authed() { return this.state.auth === 'ok' && !this.stopped; }
 
-  async rpc<T = unknown>(method: string, params: object = {}): Promise<T> {
+  async rpc<T = unknown>(method: string, params: object = {}, signal?: AbortSignal): Promise<T> {
     let res: Response;
     try {
-      res = await fetch('/api/rpc/' + method, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + this.token }, body: JSON.stringify(params) });
+      res = await fetch('/api/rpc/' + method, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + this.token }, body: JSON.stringify(params), signal });
     } catch {
       throw new HubError('Cannot reach your hub. Check that it is running with ym doctor.', true);
     }

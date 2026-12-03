@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.13
+
+- Add a private T3 overview to the owner dashboard. Read an owner-only snapshot for thread status, next actions, blockers, and links back to T3.
+- Filter by project or assessment. Keep stale data labeled as last known until a read succeeds.
+
 ## 0.9.12
 
 - Reuse GitHub Actions results only after the exact pull request merge, base, workflow and required jobs have passed. Missing evidence runs the full suite.

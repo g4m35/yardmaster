@@ -23,3 +23,5 @@
 .lastKnown { color: var(--text-secondary); }
 .tabs { display: grid; gap: var(--space-8); }
 .panel { min-width: 0; }
+
+@media (max-width: 639px) { .tabs .sectionTab { min-width: 0; } }

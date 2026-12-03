@@ -428,9 +428,13 @@ export class Hub {
 
       const rpc = url.pathname.match(/^\/api\/rpc\/([\w.]+)$/);
       if (rpc && req.method === 'POST') {
-        const body = await readBody(req, 5 * 1024 * 1024);
+        const method = rpc[1]!;
+        if (method === 'owner.t3Overview') {
+          res.setHeader('cache-control', 'no-store');
+          if (!isOwner) return json(res, 403, { ok: false, error: 'The T3 overview requires owner access.' });
+        }
+        const body = await readBody(req, method === 'owner.t3Overview' ? 1024 : 5 * 1024 * 1024);
         try {
-          const method = rpc[1]!;
           if (method === 'fleet.identity') {
             if (worker) authorizeWorkerBaseBundle(this.coord, worker, worker.projectId);
             return json(res, 200, { ok: true, result: worker ? { kind: 'worker', machineId: worker.machineId, projectId: worker.projectId, expiresAt: worker.expiresAt } : { kind: 'owner' } });

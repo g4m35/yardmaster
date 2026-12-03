@@ -193,3 +193,26 @@ The real HTTP 401 case removes the saved owner key and private controls. A separ
 All browser work used disposable homes/repos, fake names and a narrowly scoped ephemeral tunnel, with no personal hub or installed settings changes. Both MCP clients, fixture hubs, tunnels and Browserbase sessions were closed. Release approval still requires the independent review, full verification and delivery gates.
 
 Inspect facts include bounded persisted utility-child records (command basename, registration state and PID), without inferring OS liveness. Passive sessions keep unknown child information. Empty station counts explicitly display zero, rather than map callback indexes.
+
+## T3 overview
+
+Run `ym dashboard --open` and select **T3 overview**. It uses the existing owner access key.
+Follow **Open in T3** to message an agent or manage a thread in T3.
+
+Place a version 1 snapshot at `~/.yardmaster/t3-overview.json` (under `YARDMASTER_HOME` if set).
+Use a regular file owned by the hub user, with mode 0600 or stricter. Keep it under 1 MiB.
+
+- `projects` lists the allowed `id` and `title` of each T3 project.
+- `threads` stores `id`, `projectId`, `title`, `link`, `runState`, `settled`, `pinned`,
+  `updatedAt`, and `openPullRequestCount` from the T3 metadata export.
+- `nextActions` stores one owner annotation per `threadId`, with a `state` of `working`, `blocked`, `done`,
+  `follow-up`, or `unknown`. Add `goal`, `priority`, `owner`, `nextAction`, `blocker`, `recommendation`,
+  `evidence`, and `verifiedAt` as needed. Use ISO 8601 times for `generatedAt`, `updatedAt`, and `verifiedAt`.
+
+Export the thread metadata from T3, replace the private file, and select **Read snapshot**.
+Yardmaster reads the file because the T3 CLI can resolve an unknown project ID as a workspace path.
+A snapshot older than 30 minutes, or one shown after a read fails, is marked stale.
+A thread without an annotation shows Unknown. A settled working or blocked thread shows Follow-up.
+A Done annotation stays Done unless it has an open blocker.
+
+Keep messages, commands, access keys, and credentials out of the snapshot.

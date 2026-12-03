@@ -1,12 +1,13 @@
 import { useSyncExternalStore } from 'react';
 
-export type View = 'work' | 'activity' | 'hub';
+export type View = 'work' | 'activity' | 'hub' | 't3';
 export interface Route { view: View; task: string | null; entry: string | null }
 
 /** Routes live in the fragment, so reload, back and links work and the hub needs no routes of its own. */
 export function parseRoute(hash: string): Route {
   const [view, kind, id] = hash.replace(/^#\/?/, '').split('/');
-  const known: View = view === 'activity' || view === 'hub' ? view : 'work';
+  const known: View = view === 'activity' || view === 'hub' || view === 't3' ? view : 'work';
+  if (known === 't3') return { view: known, task: null, entry: null };
   return { view: known, task: kind === 'task' && id ? decodeURIComponent(id) : null, entry: kind === 'agent' && id ? decodeURIComponent(id) : null };
 }
 

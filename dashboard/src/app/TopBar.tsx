@@ -14,7 +14,7 @@ import styles from './TopBar.module.css';
 
 const ALL = 'all';
 
-export function TopBar({ primaryAdd, paused, onAdd, onHelp }: { primaryAdd: boolean; paused: boolean; onAdd: () => void; onHelp: () => void }) {
+export function TopBar({ showWork = true, primaryAdd, paused, onAdd, onHelp }: { showWork?: boolean; primaryAdd: boolean; paused: boolean; onAdd: () => void; onHelp: () => void }) {
   const store = useStore();
   const board = useHub((s) => s.board);
   const choice = useHub((s) => s.choice);
@@ -23,21 +23,21 @@ export function TopBar({ primaryAdd, paused, onAdd, onHelp }: { primaryAdd: bool
   const name = projects.find((p) => p.id === project)?.name;
 
   return (
-    <header className={styles.bar}>
+    <header className={styles.bar} data-overview={!showWork || undefined}>
       <div className={styles.inner}>
         <div className={styles.identity}>
           <span className={styles.brand}>Yardmaster</span>
-          {projects.length > 1
+          {showWork && (projects.length > 1
             ? <div className={styles.projectField}><Select className={styles.project} label="Project" value={choice || ALL} onValueChange={(v) => store.setProject(v === ALL ? '' : v)}
                 options={[{ value: ALL, label: 'All projects' }, ...projects.map((p) => ({ value: p.id, label: p.name }))]} /></div>
-            : name ? <span className={styles.projectName} title={name}>{name}</span> : null}
-          <LiveStatus />
+            : name ? <span className={styles.projectName} title={name}>{name}</span> : null)}
+          {showWork && <LiveStatus />}
         </div>
         <div className={styles.tools}>
-          {board && board.projects.length > 0 && !paused && <PauseControl name={project ? name ?? 'this project' : 'every project'} projectId={project} />}
+          {showWork && board && board.projects.length > 0 && !paused && <PauseControl name={project ? name ?? 'this project' : 'every project'} projectId={project} />}
           <ThemeControl />
-          <Button variant="ghost" size="sm" className={styles.help} aria-label="Keyboard shortcuts" onClick={onHelp}><Keyboard size={16} strokeWidth={1.75} aria-hidden="true" /></Button>
-          <Button className={styles.add} variant={primaryAdd ? 'primary' : 'secondary'} onClick={onAdd} aria-keyshortcuts="N"><Plus size={16} strokeWidth={1.75} aria-hidden="true" />Add work</Button>
+          {showWork && <><Button variant="ghost" size="sm" className={styles.help} aria-label="Keyboard shortcuts" onClick={onHelp}><Keyboard size={16} strokeWidth={1.75} aria-hidden="true" /></Button>
+          <Button className={styles.add} variant={primaryAdd ? 'primary' : 'secondary'} onClick={onAdd} aria-keyshortcuts="N"><Plus size={16} strokeWidth={1.75} aria-hidden="true" />Add work</Button></>}
         </div>
       </div>
     </header>

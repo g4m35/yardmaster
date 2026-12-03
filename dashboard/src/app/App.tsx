@@ -13,6 +13,7 @@ import { HubView } from './HubView';
 import { useHub, useStore } from './hub';
 import { useShortcuts } from './keys';
 import { StateBand } from './StateBand';
+import { T3OverviewView } from './T3OverviewView';
 import { TaskPanel } from './TaskPanel';
 import { TopBar } from './TopBar';
 import { WorkView } from './WorkView';
@@ -31,6 +32,7 @@ function Shell() {
   const offline = useHub((s) => linkOf(s) === 'offline');
   const boardAt = useHub((s) => s.boardAt);
   const route = useRoute();
+  const overview = route.view === 't3';
   const [adding, setAdding] = useState(false);
   const [help, setHelp] = useState(false);
 
@@ -40,34 +42,39 @@ function Shell() {
   const needs = lists?.needs.length ?? 0;
   const primaryNeed = lists?.needs.find(hasNeedAction)?.id;
 
-  useEffect(() => { document.title = needs ? `(${needs}) Yardmaster` : 'Yardmaster'; }, [needs]);
+  useEffect(() => { document.title = overview ? 'T3 overview | Yardmaster' : needs ? `(${needs}) Yardmaster` : 'Yardmaster'; }, [needs, overview]);
   useEffect(() => { store.openTask(route.task); }, [store, route.task]);
-  useShortcuts({ lists, route, openAdd: () => setAdding(true), openHelp: () => setHelp(true), blocked: adding || help });
+  useShortcuts({ lists, route, openAdd: () => setAdding(true), openHelp: () => setHelp(true), blocked: overview || adding || help });
 
   const setView = (view: string) => go({ view: view as View, task: null, entry: null });
 
   return (
     <>
-      <a className="skip" href="#main">Skip to work</a>
-      <TopBar primaryAdd={!primaryNeed} paused={!!paused} onAdd={() => setAdding(true)} onHelp={() => setHelp(true)} />
+      <a className="skip" href="#main" onClick={overview ? event => {
+        event.preventDefault();
+        document.getElementById('main')?.focus();
+      } : undefined}>{overview ? 'Skip to overview' : 'Skip to work'}</a>
+      <TopBar showWork={!overview} primaryAdd={!primaryNeed} paused={!!paused} onAdd={() => setAdding(true)} onHelp={() => setHelp(true)} />
       <div className={styles.page}>
-        <StateBand paused={paused} />
-        <main id="main" className={styles.main} tabIndex={-1} aria-busy={!board}>
-          {!sentence
+        {!overview && <StateBand paused={paused} />}
+        <main id="main" className={styles.main} tabIndex={-1} aria-busy={!overview && !board}>
+          {overview ? <h1 className={styles.sentence}>T3 overview</h1> : !sentence
             ? <h1 className={styles.sentence}><span className="sr-only">Loading your work</span><Skeleton lines={1} label="Loading your work" className={styles.sentenceSkeleton} /></h1>
             : offline
               ? <><h1 className={styles.sentence}>Not connected to your hub</h1><p className={styles.lastKnown}>Last update at {boardAt ? when(boardAt, Date.now()) : 'an unknown time'}: {sentence}.</p></>
               : <h1 className={styles.sentence}>{sentence}</h1>}
-          <p className="sr-only" role="status">{lists ? (needs ? `${plural(needs, 'task needs', 'tasks need')} you` : 'Nothing needs you') : ''}</p>
+          {!overview && <p className="sr-only" role="status">{lists ? (needs ? `${plural(needs, 'task needs', 'tasks need')} you` : 'Nothing needs you') : ''}</p>}
           <Tabs value={route.view} onValueChange={setView} className={styles.tabs}>
             <TabsList aria-label="Sections">
-              <TabsTrigger value="work">Work</TabsTrigger>
-              <TabsTrigger value="activity">Activity</TabsTrigger>
-              <TabsTrigger value="hub">Hub</TabsTrigger>
+              <TabsTrigger className={styles.sectionTab} value="work">Work</TabsTrigger>
+              <TabsTrigger className={styles.sectionTab} value="activity">Activity</TabsTrigger>
+              <TabsTrigger className={styles.sectionTab} value="hub">Hub</TabsTrigger>
+              <TabsTrigger className={styles.sectionTab} value="t3">T3 overview</TabsTrigger>
             </TabsList>
             <TabsContent value="work" className={styles.panel}><WorkView lists={lists} paused={paused} primaryNeed={primaryNeed} /></TabsContent>
             <TabsContent value="activity" className={styles.panel}><ActivityView /></TabsContent>
             <TabsContent value="hub" className={styles.panel}><HubView /></TabsContent>
+            <TabsContent value="t3" className={styles.panel}>{overview && <T3OverviewView />}</TabsContent>
           </Tabs>
         </main>
       </div>
