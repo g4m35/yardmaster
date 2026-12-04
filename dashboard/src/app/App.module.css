@@ -11,17 +11,27 @@
 @media (max-width: 639px) { .page { padding-top: var(--space-4); gap: var(--space-4); } }
 .main { display: grid; gap: var(--space-4); }
 .main > * { min-width: 0; }
+.summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--space-3) var(--space-6); }
+.summaryCopy { display: grid; gap: var(--space-2); }
 .sentence {
   font-family: var(--font-display);
   font-size: clamp(var(--text-2xl), 3vw, var(--text-3xl));
   font-weight: 500;
   letter-spacing: var(--tracking-display);
   line-height: var(--leading-display);
-  text-wrap: balance;
+  text-wrap: pretty;
 }
 .sentenceSkeleton { max-width: 24rem; }
-.lastKnown { color: var(--text-secondary); }
-.tabs { display: grid; gap: var(--space-8); }
-.panel { min-width: 0; }
+.summaryNote { color: var(--text-secondary); }
+.newTask { justify-self: start; }
+.tabs { display: grid; justify-items: start; gap: var(--space-8); }
+.panel { min-width: 0; justify-self: stretch; }
 
-@media (max-width: 639px) { .tabs .sectionTab { min-width: 0; } }
+@media (max-width: 639px) {
+  .summary { grid-template-columns: minmax(0, 1fr); }
+  .tabs { gap: var(--space-4); }
+  .tabs .sectionTab { min-width: 0; }
+}
+@media (max-width: 359px) {
+  .tabs .sectionTab { padding-inline: var(--space-2); }
+}

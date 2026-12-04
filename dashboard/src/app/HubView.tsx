@@ -48,10 +48,11 @@ function Spend() {
   const now = useNow(60_000);
   const out = board.budgetRunsOutAt;
   return (
-    <Section id="spend-h" title="Spend">
+    <Section id="spend-h" title="AI usage today">
       <div className={styles.card}>
-        <p>{usd(board.spentToday)}{board.dailyBudget ? ` of ${usd(board.dailyBudget)}` : ''} used today</p>
-        {out && <p className={styles.note}>At the pace of the last few runs, today's budget runs out around {when(out, now)}. New work stops then until tomorrow or until you raise budget.dailyUsd.</p>}
+        <p><strong>{usd(board.spentToday)} tracked</strong>{board.dailyBudget != null && ` · ${usd(board.dailyBudget)} daily budget`}</p>
+        <p className={styles.note}>Yardmaster tracks reported and estimated model costs for the tasks it runs. The daily budget controls when new tasks can start. Your provider handles billing separately.</p>
+        {out && <p className={styles.note}>At the current pace, the budget may run out around {when(out, now)}.</p>}
       </div>
     </Section>
   );

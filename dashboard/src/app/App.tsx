@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Plus } from 'lucide-react';
+import { Button } from '@/components/arc/button/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/arc/tabs/tabs';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { hasNeedAction, pauseView, statusSentence, workLists } from '@/lib/derive';
@@ -41,10 +43,12 @@ function Shell() {
   const sentence = board && lists ? statusSentence(board, lists, paused) : null;
   const needs = lists?.needs.length ?? 0;
   const primaryNeed = lists?.needs.find(hasNeedAction)?.id;
+  const canAdd = !overview && !!board?.projects.length;
 
   useEffect(() => { document.title = overview ? 'T3 overview | Yardmaster' : needs ? `(${needs}) Yardmaster` : 'Yardmaster'; }, [needs, overview]);
   useEffect(() => { store.openTask(route.task); }, [store, route.task]);
-  useShortcuts({ lists, route, openAdd: () => setAdding(true), openHelp: () => setHelp(true), blocked: overview || adding || help });
+  const openAdd = () => { if (canAdd) setAdding(true); };
+  useShortcuts({ lists, route, openAdd, openHelp: () => setHelp(true), blocked: overview || adding || help });
 
   const setView = (view: string) => go({ view: view as View, task: null, entry: null });
 
@@ -54,15 +58,23 @@ function Shell() {
         event.preventDefault();
         document.getElementById('main')?.focus();
       } : undefined}>{overview ? 'Skip to overview' : 'Skip to work'}</a>
-      <TopBar showWork={!overview} primaryAdd={!primaryNeed} paused={!!paused} onAdd={() => setAdding(true)} onHelp={() => setHelp(true)} />
+      <TopBar showWork={!overview} paused={!!paused} onHelp={() => setHelp(true)} />
       <div className={styles.page}>
         {!overview && <StateBand paused={paused} />}
         <main id="main" className={styles.main} tabIndex={-1} aria-busy={!overview && !board}>
-          {overview ? <h1 className={styles.sentence}>T3 overview</h1> : !sentence
-            ? <h1 className={styles.sentence}><span className="sr-only">Loading your work</span><Skeleton lines={1} label="Loading your work" className={styles.sentenceSkeleton} /></h1>
-            : offline
-              ? <><h1 className={styles.sentence}>Not connected to your hub</h1><p className={styles.lastKnown}>Last update at {boardAt ? when(boardAt, Date.now()) : 'an unknown time'}: {sentence}.</p></>
-              : <h1 className={styles.sentence}>{sentence}</h1>}
+          <div className={styles.summary}>
+            <div className={styles.summaryCopy}>
+              {overview ? <h1 className={styles.sentence}>T3 overview</h1> : !sentence
+                ? <h1 className={styles.sentence}><span className="sr-only">Loading your work</span><Skeleton lines={1} label="Loading your work" className={styles.sentenceSkeleton} /></h1>
+                : offline
+                  ? <><h1 className={styles.sentence}>Not connected to your hub</h1><p className={styles.summaryNote}>Last update at {boardAt ? when(boardAt, Date.now()) : 'an unknown time'}. {sentence}.</p></>
+                  : <h1 className={styles.sentence}>{sentence}</h1>}
+              {canAdd && !offline && route.view === 'work' && <p className={styles.summaryNote}>Tell a coding agent what to do in your repository.</p>}
+            </div>
+            {canAdd && <Button className={styles.newTask} onClick={openAdd} aria-haspopup="dialog" aria-keyshortcuts="N">
+              <Plus size={18} aria-hidden="true" />New AI task
+            </Button>}
+          </div>
           {!overview && <p className="sr-only" role="status">{lists ? (needs ? `${plural(needs, 'task needs', 'tasks need')} you` : 'Nothing needs you') : ''}</p>}
           <Tabs value={route.view} onValueChange={setView} className={styles.tabs}>
             <TabsList aria-label="Sections">

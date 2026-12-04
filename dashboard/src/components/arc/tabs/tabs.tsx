@@ -40,11 +40,10 @@ export function TabsList({ className, ...props }: ComponentPropsWithoutRef<typeo
   const list = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ overflow: false, left: false, right: false });
   const update = useCallback(() => {
-    const frame = shell.current;
     const scroll = viewport.current;
-    if (!frame || !scroll) return;
-    const max = Math.max(0, scroll.scrollWidth - scroll.clientWidth);
-    const next = { overflow: scroll.scrollWidth > frame.clientWidth + 1, left: scroll.scrollLeft > 1, right: scroll.scrollLeft < max - 1 };
+    if (!scroll) return;
+    const max = scroll.scrollWidth - scroll.clientWidth;
+    const next = { overflow: max > 1, left: scroll.scrollLeft > 1, right: scroll.scrollLeft < max - 1 };
     setEdges(previous => previous.overflow === next.overflow && previous.left === next.left && previous.right === next.right ? previous : next);
   }, []);
   const reveal = useCallback((tab: HTMLElement | null) => {

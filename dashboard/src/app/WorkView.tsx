@@ -19,7 +19,7 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
   const offline = useHub((s) => linkOf(s) === 'offline');
   if (!board || !lists) return <Loading />;
   if (!board.projects.length) {
-    return <EmptyState title="No project yet" description="Run ym init in your repository."
+    return <EmptyState title="Add a repository" description="Run ym init in your repository."
       action={<CopyButton value="ym init" label="Copy ym init" />} />;
   }
   const { needs, working, queued } = lists;
@@ -43,13 +43,10 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
           <Accordion defaultOpen={-1} items={groups.map((g) => ({ title: g.title, content: <WarningList items={g.items} /> }))} />
         </Section>
       )}
-      {nothing && (
-        <EmptyState title={paused ? 'Paused, and nothing is queued' : 'Nothing queued'}
-          description={[
-            paused ? '' : 'Choose Add work to queue a task.',
-            connected ? '' : 'No coding agent is connected yet: run ym connect all in your repository.',
-          ].filter(Boolean).join(' ')}
-          action={connected ? undefined : <CopyButton value="ym connect all" label="Copy ym connect all" />} />
+      {nothing && !connected && !offline && (
+        <EmptyState title="Connect a coding agent"
+          description="Run ym connect all in your repository to set up your installed agents."
+          action={<CopyButton value="ym connect all" label="Copy ym connect all" />} />
       )}
       {working.length > 0 && (
         <Section id="working" title="Working" count={working.length}>
@@ -69,7 +66,7 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
 function Section({ id, title, count, children }: { id: string; title: string; count?: number; children: ReactNode }) {
   return (
     <section className={styles.section} aria-labelledby={id + '-h'}>
-      <h2 id={id + '-h'} className={styles.heading}>{title}{count !== undefined && <span className={styles.count}>{count}</span>}</h2>
+      <h2 id={id + '-h'} className={styles.heading}>{title}{count !== undefined && <span className={styles.count}>{' '}{count}</span>}</h2>
       {children}
     </section>
   );
