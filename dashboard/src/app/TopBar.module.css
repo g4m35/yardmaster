@@ -41,12 +41,7 @@
   .live { grid-column: 1; grid-row: 2; flex-wrap: wrap; gap: var(--space-1); }
   .help { display: none; }
   .tools { grid-column: 2; grid-row: 2; justify-content: flex-end; gap: var(--space-1); }
-  .add svg { display: none; }
   .age { min-width: 0; }
-}
-@media (max-width: 359px) {
-  .live { grid-column: 1 / -1; grid-row: 2; }
-  .tools { grid-column: 1 / -1; grid-row: 3; justify-content: flex-start; }
 }
 @media (max-width: 639px) {
   .bar[data-overview] .tools { grid-column: 2; grid-row: 1; justify-content: flex-end; }

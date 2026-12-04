@@ -46,7 +46,7 @@ test('T3 Overview shows settled work with an open gate as follow-up and preserve
     expect(complete.getByText('Done')).toBeTruthy();
     expect(complete.getByText(/Review annually/)).toBeTruthy();
     expect(complete.queryByText('Follow-up')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Add work' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'New AI task' })).toBeNull();
     await userEvent.click(screen.getByRole('link', { name: 'Skip to overview' }));
     expect(document.activeElement).toBe(screen.getByRole('main'));
     expect(location.hash).toBe('#/t3');

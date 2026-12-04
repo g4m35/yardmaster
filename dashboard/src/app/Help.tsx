@@ -8,7 +8,7 @@ const GROUPS = [
     { label: 'Previous item', shortcut: 'k' },
     { label: 'Approve and merge (press twice)', shortcut: 'a', keywords: 'approve merge' },
     { label: 'Write to the open task', shortcut: 'r', keywords: 'guidance answer note redirect' },
-    { label: 'Add work', shortcut: 'n' },
+    { label: 'New AI task', shortcut: 'n' },
   ] },
   { label: 'Anywhere', items: [
     { label: 'Close the open task or dialog', shortcut: 'escape' },

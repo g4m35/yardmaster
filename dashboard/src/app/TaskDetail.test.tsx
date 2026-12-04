@@ -422,6 +422,23 @@ describe('device evidence', () => {
     await userEvent.click(within(panel).getByRole('tab', { name: 'Details' }));
     expect(panel.querySelector('#d-devices')).toBeNull();
   });
+
+  test('a long request can be expanded in full and copied without truncation', async () => {
+    const tail = 'FINAL ACCEPTANCE CRITERION: verify export checksums.';
+    const longPrompt = 'Implement reporting export. ' + 'x'.repeat(4200) + ' ' + tail;
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const { panel } = await openTask((m) => m === 'task.get' ? detail('t-one', { title: 'Implement reporting export', prompt: longPrompt }) : undefined);
+    await userEvent.click(within(panel).getByRole('tab', { name: 'Details' }));
+    const section = within(await within(panel).findByRole('region', { name: 'Full request' }));
+    expect(section.queryByText(new RegExp(tail))).toBeNull();
+    await userEvent.click(section.getByRole('button', { name: 'Copy full request' }));
+    expect(writeText).toHaveBeenCalledWith(longPrompt);
+    await userEvent.click(section.getByRole('button', { name: /Show full request/ }));
+    expect(section.getByText(new RegExp(tail))).toBeTruthy();
+    await userEvent.click(section.getByRole('button', { name: 'Show less' }));
+    expect(section.queryByText(new RegExp(tail))).toBeNull();
+  });
 });
 
 describe('agent connections', () => {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.14
+
+- Add a visible **New AI task** button, show the target project, and link to the task after it queues.
+- Show each cleanup target and revalidate the reviewed plan at confirmation.
+- Keep keyboard skip links on the current tab, recover from malformed links, and wrap long paths in Activity.
+- Expand or copy the complete task request and label hub-wide AI usage and project budgets.
+
 ## 0.9.13
 
 - Add a private T3 overview to the owner dashboard. Read an owner-only snapshot for thread status, next actions, blockers, and links back to T3.

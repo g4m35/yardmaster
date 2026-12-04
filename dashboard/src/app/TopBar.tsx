@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Keyboard, Plus } from 'lucide-react';
+import { Keyboard } from 'lucide-react';
 import { Badge } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/components/arc/popover/popover';
@@ -14,7 +14,7 @@ import styles from './TopBar.module.css';
 
 const ALL = 'all';
 
-export function TopBar({ showWork = true, primaryAdd, paused, onAdd, onHelp }: { showWork?: boolean; primaryAdd: boolean; paused: boolean; onAdd: () => void; onHelp: () => void }) {
+export function TopBar({ showWork, paused, onHelp }: { showWork: boolean; paused: boolean; onHelp: () => void }) {
   const store = useStore();
   const board = useHub((s) => s.board);
   const choice = useHub((s) => s.choice);
@@ -36,8 +36,7 @@ export function TopBar({ showWork = true, primaryAdd, paused, onAdd, onHelp }: {
         <div className={styles.tools}>
           {showWork && board && board.projects.length > 0 && !paused && <PauseControl name={project ? name ?? 'this project' : 'every project'} projectId={project} />}
           <ThemeControl />
-          {showWork && <><Button variant="ghost" size="sm" className={styles.help} aria-label="Keyboard shortcuts" onClick={onHelp}><Keyboard size={16} strokeWidth={1.75} aria-hidden="true" /></Button>
-          <Button className={styles.add} variant={primaryAdd ? 'primary' : 'secondary'} onClick={onAdd} aria-keyshortcuts="N"><Plus size={16} strokeWidth={1.75} aria-hidden="true" />Add work</Button></>}
+          {showWork && <Button variant="ghost" size="sm" className={styles.help} aria-label="Keyboard shortcuts" onClick={onHelp}><Keyboard size={16} strokeWidth={1.75} aria-hidden="true" /></Button>}
         </div>
       </div>
     </header>

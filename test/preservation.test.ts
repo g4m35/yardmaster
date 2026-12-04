@@ -62,6 +62,27 @@ test('unchanged merged terminal worktree and exact branch are still cleaned', as
   } finally { s.db.close(); }
 });
 
+test('a reviewed cleanup preserves a task branch when integration moves off its commit', async () => {
+  const s = await candidate();
+  try {
+    const integration = s.hub.integrator.integrationPath(s.project, s.hub.coord.configFor(s.project.id));
+    const base = sh(integration, 'git', ['rev-parse', 'HEAD']);
+    sh(s.path, 'git', ['commit', '--allow-empty', '-qm', 'Task branch commit']);
+    const tip = sh(s.path, 'git', ['rev-parse', 'HEAD']);
+    sh(integration, 'git', ['merge', '--ff-only', tip]);
+    sh(s.repo, 'git', ['worktree', 'remove', s.path]);
+
+    const plan = await s.hub.client['clean.plan']({ projectId: s.project.id });
+    assert.ok(plan.planId);
+    assert.ok(plan.remove.some(item => item.kind === 'branch' && item.target === s.branch));
+    sh(integration, 'git', ['reset', '--hard', base]);
+
+    const result = await s.hub.client['clean.run']({ projectId: s.project.id, planId: plan.planId });
+    assert.ok(result.failed.some(({ item, error }) => item.target === s.branch && /no longer merged/.test(error)));
+    assert.equal(await revParse(s.repo, `refs/heads/${s.branch}`), tip);
+  } finally { s.db.close(); }
+});
+
 test('unconfirmed process exit preserves canceled worktrees and their artifacts', async () => {
   const s = await candidate();
   try {
@@ -128,6 +149,27 @@ test('event retention is bounded, revalidated and preserves unfinished or held t
     s.hub.coord.updateTask(s.task.id, { status: 'queued' });
     await runCleanup(s.hub.coord, eventsOnly);
     assert.equal(s.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='retention.fixture' AND task_id=?").get(s.task.id)!.n, 5);
+  } finally { s.db.close(); }
+});
+
+test('clean.run with planId revalidates only the reviewed plan and rejects reuse', async () => {
+  const s = await candidate();
+  try {
+    const expired = Date.now() - 60_000;
+    s.db.prepare('INSERT INTO locks (id, project_id, pattern, holder, lease_until, created_at) VALUES (?, ?, ?, ?, ?, ?)').run('lock-planned', s.project.id, 'a.ts', 'agent-1', expired, expired);
+    const plan = await s.hub.client['clean.plan']({ projectId: s.project.id }) as { planId?: string; remove: { kind: string; target: string }[] };
+    assert.ok(plan.planId, 'clean.plan returns a planId');
+    assert.ok(plan.remove.some((i) => i.kind === 'lock' && i.target === 'lock-planned'));
+    // A new eligible item appears after preview: confirming the old plan must not delete it.
+    s.db.prepare('INSERT INTO locks (id, project_id, pattern, holder, lease_until, created_at) VALUES (?, ?, ?, ?, ?, ?)').run('lock-later', s.project.id, 'b.ts', 'agent-2', expired, expired);
+    const res = await s.hub.client['clean.run']({ projectId: s.project.id, planId: plan.planId }) as { removed: { kind: string; target: string }[]; failed: unknown[] };
+    assert.ok(res.removed.some((i) => i.kind === 'lock' && i.target === 'lock-planned'));
+    assert.ok(!res.removed.some((i) => i.kind === 'lock' && i.target === 'lock-later'));
+    assert.ok(s.db.prepare('SELECT 1 FROM locks WHERE id = ?').get('lock-later'), 'item added after preview stays untouched');
+    await assert.rejects(() => s.hub.client['clean.run']({ projectId: s.project.id, planId: plan.planId }), /no longer current/);
+
+    const status = await s.hub.client['board.status']({ projectId: s.project.id }) as { dailyBudgetProject?: { id: string; name: string } | null };
+    assert.deepEqual(status.dailyBudgetProject, { id: s.project.id, name: s.project.name });
   } finally { s.db.close(); }
 });
 

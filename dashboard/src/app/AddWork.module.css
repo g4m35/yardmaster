@@ -1,4 +1,11 @@
-.form, .done { display: grid; gap: var(--space-5); }
+.dialog { width: min(34rem, calc(100% - 2 * var(--space-4))); }
+.form, .done { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); }
 .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+.projectField { display: grid; gap: var(--space-2); }
+.project, .note { color: var(--text-secondary); overflow-wrap: anywhere; }
+.project strong { margin-inline-start: var(--space-2); color: var(--foreground); font-weight: 500; }
 .problem { color: var(--danger); font-size: var(--text-sm); }
 .options { display: grid; gap: var(--space-5); }
+.notice { overflow-wrap: anywhere; }
+.receiptNote { display: block; margin-top: var(--space-1); }
+.existingTask { display: block; margin-top: var(--space-2); padding: 0; border: 0; background: none; color: var(--foreground); text-decoration: underline; cursor: pointer; }

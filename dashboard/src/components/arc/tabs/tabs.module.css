@@ -1,6 +1,6 @@
 .root { position: relative; }
 .listShell { position: relative; display: inline-flex; max-width: 100%; min-width: 0; align-items: center; isolation: isolate; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-muted); }
-.viewport { min-width: 0; overflow-x: auto; border-radius: inherit; scrollbar-width: none; }
+.viewport { flex: 1 1 auto; min-width: 0; overflow-x: auto; border-radius: inherit; scrollbar-width: none; }
 .viewport::-webkit-scrollbar { display: none; }
 .listShell[data-left="true"] .viewport { mask-image: linear-gradient(to right, transparent, black 35px, black); }
 .listShell[data-right="true"] .viewport { mask-image: linear-gradient(to right, black, black calc(100% - 35px), transparent); }
