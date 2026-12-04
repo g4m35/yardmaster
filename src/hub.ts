@@ -11,7 +11,7 @@ import { buildMethods, dispatch, localClient, type Client, type Methods, type Hu
 import { Integrator } from './integrator.ts';
 import { WorkerLoop } from './worker.ts';
 import { Semaphore } from './runner.ts';
-import { recover, planCleanup, runCleanup } from './janitor.ts';
+import { recover, planCleanup, runCleanup, createCleanupSession } from './janitor.ts';
 import { Supervisor } from './supervisor.ts';
 import { reapLeases } from './leases.ts';
 import { hostCleanup } from './simctl.ts';
@@ -94,6 +94,7 @@ export class Hub {
     // Merge checks get a slot of their own: a long combined test run must not hold up every finished task's checks.
     this.integrator = new Integrator(this.coord, new Semaphore(1));
     this.supervisor = new Supervisor(this.coord);
+    const cleanup = createCleanupSession(this.coord);
     const hooks: HubHooks = {
       machineId: this.machineId,
       captureNative: (params) => {
@@ -110,8 +111,8 @@ export class Hub {
       },
       integrationHead: (projectId) => this.integrator.head(projectId),
       adoptIntegration: (projectId, head, by, note) => this.integrator.adopt(projectId, head, by, note),
-      cleanPlan: (projectId) => planCleanup(this.coord, projectId),
-      cleanRun: async (projectId) => runCleanup(this.coord, await planCleanup(this.coord, projectId)),
+      cleanPlan: (projectId) => cleanup.plan(projectId),
+      cleanRun: (projectId, planId) => cleanup.run(projectId, planId),
     };
     this.methods = buildMethods(this.coord, hooks);
     this.httpMethods = buildMethods(this.coord, { ...hooks, externalWorker: true });

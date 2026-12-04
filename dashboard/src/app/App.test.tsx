@@ -621,14 +621,52 @@ describe('adding work', () => {
 });
 
 describe('licenses', () => {
-  test('Hub explains tracked usage and shows a configured zero budget', async () => {
-    withBoard(board({ spentToday: 1.62, dailyBudget: 0 }));
+  test('Hub explains tracked usage across the hub and names the project whose budget is shown', async () => {
+    withBoard(board({
+      projects: [{ id: 'p-one', name: 'Fixture' }, { id: 'p-rep', name: 'Reporting' }],
+      spentToday: 1.62,
+      dailyBudget: 0,
+      dailyBudgetProject: { id: 'p-rep', name: 'Reporting' },
+    }));
     location.hash = '#/hub';
     page();
     const usage = within(await screen.findByRole('region', { name: 'AI usage today' }));
     expect(usage.getByText('$1.62 tracked')).toBeTruthy();
-    expect(usage.getByText(/\$0 daily budget/)).toBeTruthy();
+    expect(usage.getByText(/across the hub/)).toBeTruthy();
+    expect(usage.getByText(/\$0 daily budget for Reporting/)).toBeTruthy();
     expect(usage.getByText(/Your provider handles billing separately/)).toBeTruthy();
+  });
+
+  test('Cleanup shows every target to be removed and confirms with the reviewed planId', async () => {
+    const remove = Array.from({ length: 13 }, (_, i) => ({
+      kind: 'worktree',
+      target: `/tmp/worktrees/reporting/wt-${String(i + 1).padStart(2, '0')}`,
+      project: 'Reporting',
+      reason: 'Worktree belongs to a finished task',
+    }));
+    const hub = fakeHub((m) =>
+      m === 'board.status' ? board()
+        : m === 'registry.list' ? registry([])
+          : m === 'events.since' ? []
+            : m === 'clean.plan' ? { planId: 'cp-test-13', remove, keep: [] }
+              : m === 'clean.run' ? { removed: remove, failed: [] }
+                : {},
+    );
+    location.hash = '#/hub';
+    page();
+    const section = within(await screen.findByRole('region', { name: 'Cleanup' }));
+    await userEvent.click(section.getByRole('button', { name: 'Check what can be removed' }));
+    expect(await section.findByText(/13 items can be removed/)).toBeTruthy();
+    expect(section.getAllByRole('listitem')).toHaveLength(13);
+    expect(section.getByText('Reporting / wt-01')).toBeTruthy();
+    expect(section.getByText('Reporting / wt-13')).toBeTruthy();
+    await userEvent.click(section.getByRole('button', { name: 'Clean up now' }));
+    expect(await section.findByRole('group', { name: 'Remove 13 items?' })).toBeTruthy();
+    // ConfirmMorph has a short arming guard after opening.
+    await new Promise((r) => setTimeout(r, 320));
+    await userEvent.click(section.getByRole('button', { name: 'Remove' }));
+    expect(await section.findByText('Removed 13 items.')).toBeTruthy();
+    expect(hub.calls.find((c) => c.method === 'clean.run')?.params).toEqual({ planId: 'cp-test-13' });
   });
 
   test('the Hub view links to the third-party notices this hub serves, and names the command', async () => {
@@ -640,6 +678,30 @@ describe('licenses', () => {
     // Same origin: the notices come from the hub, never from another site.
     expect(link.getAttribute('href')).toBe('/licenses');
     expect(section.textContent).toMatch(/ym licenses/);
+  });
+});
+
+describe('navigation resilience', () => {
+  test('a malformed task link keeps the dashboard open with a recoverable alert', async () => {
+    withBoard(board());
+    location.hash = '#/work/task/%ZZ';
+    page();
+    expect(await screen.findByRole('main')).toBeTruthy();
+    expect(await screen.findByText('This link could not be opened')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Clear link' }));
+    await waitFor(() => expect(location.hash).toBe('#/work'));
+    await waitFor(() => expect(screen.queryByText('This link could not be opened')).toBeNull());
+  });
+
+  test('activating the skip link on Activity moves focus to main without switching tabs', async () => {
+    withBoard(board());
+    location.hash = '#/activity';
+    page();
+    await screen.findByRole('tab', { name: 'Activity', selected: true });
+    await userEvent.click(screen.getByRole('link', { name: 'Skip to work' }));
+    expect(location.hash).toBe('#/activity');
+    expect(screen.getByRole('tab', { name: 'Activity', selected: true })).toBeTruthy();
+    expect(document.activeElement?.id).toBe('main');
   });
 });
 

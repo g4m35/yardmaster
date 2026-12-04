@@ -71,6 +71,7 @@ export interface Board {
   recentCanceled?: CanceledTask[];
   spentToday: number;
   dailyBudget: number | null;
+  dailyBudgetProject?: { id: string; name: string } | null;
   machines: Machine[];
   paused: { paused: boolean; by?: string | null; scope?: 'all' | 'project' | null; since?: number | null };
   pausedProjects?: PausedProject[];
@@ -190,4 +191,17 @@ export interface TaskDetail {
 export interface DiffFile { path: string; added: number | null; removed: number | null }
 export interface TaskDiff { source: string | null; files: DiffFile[]; patch: string; truncated: boolean; note: string | null }
 
-export interface CleanPlan { remove: { reason: string; bytes?: number; target?: string }[]; keep: { target: string; reason: string }[] }
+export interface CleanItem {
+  kind?: string;
+  target?: string;
+  reason: string;
+  project?: string;
+  bytes?: number;
+  worktree?: string;
+}
+
+export interface CleanPlan {
+  planId?: string;
+  remove: CleanItem[];
+  keep: CleanItem[];
+}

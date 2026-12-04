@@ -12,7 +12,7 @@ import { expandHome, hubToken, machineId, paths, yardHome } from './paths.ts';
 import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, writeProjectConfig, type Tier } from './config.ts';
 import { detectAgents, getAdapter } from './adapters/index.ts';
 import { clearHubInfo, Hub, readHubInfo, readNotices, writeHubInfo } from './hub.ts';
-import { planCleanup, runCleanup, type CleanPlan } from './janitor.ts';
+import { createCleanupSession, type CleanPlan } from './janitor.ts';
 import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, revParse } from './git.ts';
 import { isAlive, run, which } from './proc.ts';
 import { ago, clip, formatUsd, taskTitle } from './text.ts';
@@ -155,7 +155,8 @@ async function getClient(a: Args, opts: { needHub?: boolean } = {}): Promise<Cli
   }
   if (url) return remoteClient(url, hubToken(), { ownerLocal: true });
   const coord = new Coordinator(openDb());
-  return localClient(buildMethods(coord, { machineId: machineId(), cleanPlan: (p) => planCleanup(coord, p), cleanRun: async (p) => runCleanup(coord, await planCleanup(coord, p)) }));
+  const cleanup = createCleanupSession(coord);
+  return localClient(buildMethods(coord, { machineId: machineId(), cleanPlan: (p) => cleanup.plan(p), cleanRun: (p, planId) => cleanup.run(p, planId) }));
 }
 
 async function currentProject(client: Client, cwd = process.cwd()) {
@@ -610,7 +611,7 @@ async function cmdClean(a: Args) {
     if (plan.remove.length) console.log(dim('\nRun "ym clean --yes" to do it.'));
     return;
   }
-  const res = (await client['clean.run']({ projectId })) as { removed: CleanPlan['remove']; failed: { item: { target: string }; error: string }[] };
+  const res = (await client['clean.run']({ projectId, planId: plan.planId })) as { removed: CleanPlan['remove']; failed: { item: { target: string }; error: string }[] };
   printPlan({ remove: res.removed, keep: plan.keep }, true);
   for (const f of res.failed) console.log(yellow(`  kept ${f.item.target}: ${f.error}`));
 }

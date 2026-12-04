@@ -131,6 +131,27 @@ test('event retention is bounded, revalidated and preserves unfinished or held t
   } finally { s.db.close(); }
 });
 
+test('clean.run with planId revalidates only the reviewed plan and rejects reuse', async () => {
+  const s = await candidate();
+  try {
+    const expired = Date.now() - 60_000;
+    s.db.prepare('INSERT INTO locks (id, project_id, pattern, holder, lease_until, created_at) VALUES (?, ?, ?, ?, ?, ?)').run('lock-planned', s.project.id, 'a.ts', 'agent-1', expired, expired);
+    const plan = await s.hub.client['clean.plan']({ projectId: s.project.id }) as { planId?: string; remove: { kind: string; target: string }[] };
+    assert.ok(plan.planId, 'clean.plan returns a planId');
+    assert.ok(plan.remove.some((i) => i.kind === 'lock' && i.target === 'lock-planned'));
+    // A new eligible item appears after preview: confirming the old plan must not delete it.
+    s.db.prepare('INSERT INTO locks (id, project_id, pattern, holder, lease_until, created_at) VALUES (?, ?, ?, ?, ?, ?)').run('lock-later', s.project.id, 'b.ts', 'agent-2', expired, expired);
+    const res = await s.hub.client['clean.run']({ projectId: s.project.id, planId: plan.planId }) as { removed: { kind: string; target: string }[]; failed: unknown[] };
+    assert.ok(res.removed.some((i) => i.kind === 'lock' && i.target === 'lock-planned'));
+    assert.ok(!res.removed.some((i) => i.kind === 'lock' && i.target === 'lock-later'));
+    assert.ok(s.db.prepare('SELECT 1 FROM locks WHERE id = ?').get('lock-later'), 'item added after preview stays untouched');
+    await assert.rejects(() => s.hub.client['clean.run']({ projectId: s.project.id, planId: plan.planId }), /no longer current/);
+
+    const status = await s.hub.client['board.status']({ projectId: s.project.id }) as { dailyBudgetProject?: { id: string; name: string } | null };
+    assert.deepEqual(status.dailyBudgetProject, { id: s.project.id, name: s.project.name });
+  } finally { s.db.close(); }
+});
+
 test('interrupted integration rolls back only its recorded result and keeps later manual commits', async () => {
   for (const manual of [false, true]) {
     const s = await candidate();

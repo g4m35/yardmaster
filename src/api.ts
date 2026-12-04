@@ -46,7 +46,7 @@ export interface HubHooks {
   integrationHead?: (projectId: string) => Promise<string | null>;
   adoptIntegration?: (projectId: string, head: string, by: string, note: string) => Promise<void>;
   cleanPlan?: (projectId?: string) => Promise<unknown>;
-  cleanRun?: (projectId?: string) => Promise<unknown>;
+  cleanRun?: (projectId?: string, planId?: string) => Promise<unknown>;
   captureNative?: (params: Parameters<typeof submitSessionHandoff>[2]) => Promise<Task>;
 }
 
@@ -182,9 +182,11 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
     .map(t => boardTask(coord, t, now));
   const queue = queueLimit ? boardQueue(coord, scope, queueLimit, null, machines) : null;
   const visibleQueue = new Set(queue?.items.map(t => t.id));
+  const projects = coord.listProjects();
+  const budgetProject = projectId ? coord.getProject(projectId) : projects[0] ?? null;
   return {
     ...(queue ? { queuedTotal: counts.queued ?? 0, queueAfter: queue.next } : {}),
-    projects: coord.listProjects().map((p) => ({ id: p.id, name: p.name, base: p.base_branch })),
+    projects: projects.map((p) => ({ id: p.id, name: p.name, base: p.base_branch })),
     counts,
     active: queue ? [...active, ...queue.items] : active,
     attention: attentionItems(coord, tasks),
@@ -192,10 +194,8 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
     // Its own field, so pages from before 0.9.10 never show a canceled task as finished work.
     recentCanceled: coord.recentlyFinished(projectId, 'canceled', 8).map((t) => ({ id: t.id, title: t.title, cost: t.cost_usd, finishedAt: t.finished_at })),
     spentToday: coord.spentToday(),
-    dailyBudget: (() => {
-      const pid = projectId ?? coord.listProjects()[0]?.id;
-      return pid ? coord.configFor(pid).budget.dailyUsd : null;
-    })(),
+    dailyBudget: budgetProject ? coord.configFor(budgetProject.id).budget.dailyUsd : null,
+    dailyBudgetProject: budgetProject ? { id: budgetProject.id, name: budgetProject.name } : null,
     totalSpent: totals.spent,
     machines: machines.map((m) => ({ id: m.id, name: m.name, online: now - m.last_seen < 60_000, isHub: m.is_hub, agents: m.info.agents, running: m.info.running, maxParallel: m.info.maxParallel, diskFreeGb: m.info.diskFreeGb ?? null, worktreesGb: m.info.worktreesGb ?? null, loadPerCpu: m.info.loadPerCpu, freeMemMb: m.info.freeMemMb })),
     paused: pausedNow(coord, projectId),
@@ -725,9 +725,9 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       if (!hooks.cleanPlan) throw new Error('Cleanup runs on the hub machine.');
       return hooks.cleanPlan(p.projectId);
     }),
-    'clean.run': method(z.object({ projectId: z.string().optional() }), (p) => {
+    'clean.run': method(z.object({ projectId: z.string().optional(), planId: z.string().min(1).optional() }), (p) => {
       if (!hooks.cleanRun) throw new Error('Cleanup runs on the hub machine.');
-      return hooks.cleanRun(p.projectId);
+      return hooks.cleanRun(p.projectId, p.planId);
     }),
   };
 }

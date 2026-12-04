@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Plus } from 'lucide-react';
+import { Alert } from '@/components/arc/alert/alert';
 import { Button } from '@/components/arc/button/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/arc/tabs/tabs';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
@@ -54,14 +55,20 @@ function Shell() {
 
   return (
     <>
-      <a className="skip" href="#main" onClick={overview ? event => {
+      <a className="skip" href="#main" onClick={(event) => {
         event.preventDefault();
         document.getElementById('main')?.focus();
-      } : undefined}>{overview ? 'Skip to overview' : 'Skip to work'}</a>
+      }}>{overview ? 'Skip to overview' : 'Skip to work'}</a>
       <TopBar showWork={!overview} paused={!!paused} onHelp={() => setHelp(true)} />
       <div className={styles.page}>
         {!overview && <StateBand paused={paused} />}
         <main id="main" className={styles.main} tabIndex={-1} aria-busy={!overview && !board}>
+          {route.invalidLink && (
+            <Alert tone="warning" title="This link could not be opened" onDismiss={() => go({ view: route.view, task: null, entry: null })}>
+              That link address is malformed, so Yardmaster kept you here.{' '}
+              <Button size="sm" variant="secondary" onClick={() => go({ view: route.view, task: null, entry: null })}>Clear link</Button>
+            </Alert>
+          )}
           <div className={styles.summary}>
             <div className={styles.summaryCopy}>
               {overview ? <h1 className={styles.sentence}>T3 overview</h1> : !sentence

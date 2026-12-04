@@ -3,6 +3,7 @@ import { Alert } from '@/components/arc/alert/alert';
 import { Badge, type BadgeTone } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
 import { CodeBlock } from '@/components/arc/code-block/code-block';
+import { CopyButton } from '@/components/arc/copy-button/copy-button';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/arc/tabs/tabs';
 import { Textarea } from '@/components/arc/textarea/textarea';
@@ -221,6 +222,30 @@ function Happened({ data, active }: { data: TaskDetail; active: boolean }) {
   );
 }
 
+const REQUEST_PREVIEW_CHARS = 4000;
+
+function FullRequest({ prompt }: { prompt: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const long = prompt.length > REQUEST_PREVIEW_CHARS;
+  const shown = long && !expanded ? clip(prompt, REQUEST_PREVIEW_CHARS) : prompt;
+  return (
+    <section className={styles.block} aria-labelledby="request-h">
+      <div className={styles.blockHead}>
+        <h3 id="request-h" className={styles.blockTitle}>Full request</h3>
+        <CopyButton value={prompt} label="Copy full request" />
+      </div>
+      <p className={styles.prose}>{shown}</p>
+      {long && (
+        <div className={styles.requestActions}>
+          <Button size="sm" variant="secondary" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
+            {expanded ? 'Show less' : `Show full request (${prompt.length.toLocaleString()} characters)`}
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function Details({ data }: { data: TaskDetail }) {
   const t = data.task;
   const run = [...data.runs].reverse().find((r) => r.role !== 'review') ?? data.runs.at(-1);
@@ -245,16 +270,11 @@ function Details({ data }: { data: TaskDetail }) {
     t.base_sha ? ['Started from', t.base_sha] : null,
     t.worktree ? ['Working copy', t.worktree] : null,
   ] as ([string, string] | null)[]).filter((f): f is [string, string] => !!f);
-  const request = t.prompt && t.prompt !== shortTitle(t.title) ? clip(t.prompt, 4000) : null;
+  const prompt = t.prompt && t.prompt !== shortTitle(t.title) ? t.prompt : null;
   return (
     <div className={styles.panel}>
       <dl className={styles.facts}>{facts.map(([k, v]) => <div key={k} className={styles.fact}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-      {request && (
-        <section className={styles.block} aria-labelledby="request-h">
-          <h3 id="request-h" className={styles.blockTitle}>Full request</h3>
-          <p className={styles.prose}>{request}</p>
-        </section>
-      )}
+      {prompt && <FullRequest key={t.id} prompt={prompt} />}
       {t.branch && t.base_sha
         ? <section className={styles.block} aria-labelledby="cmd-h"><h3 id="cmd-h" className={styles.blockTitle}>Read the exact change in your repository</h3><CodeBlock code={`git diff ${t.base_sha.slice(0, 12)}...${t.branch}`} language="bash" /></section>
         : !t.branch ? <p className={styles.note}>No branch yet. It gets one when an agent starts.</p> : null}

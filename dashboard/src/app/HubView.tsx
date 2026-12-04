@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Accordion } from '@/components/arc/accordion/accordion';
 import { Alert } from '@/components/arc/alert/alert';
 import { Badge, type BadgeTone } from '@/components/arc/badge/badge';
@@ -9,8 +9,8 @@ import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { Switch } from '@/components/arc/switch/switch';
 import { ago, clip, plural, shortTitle, tidyActivity, unknown, usd, when } from '@/lib/format';
 import { go } from '@/lib/route';
-import { canStop, linkOf } from '@/lib/store';
-import type { CleanPlan, Machine, RegistryEntry } from '@/lib/types';
+import { canStop, HubError, linkOf } from '@/lib/store';
+import type { CleanItem, CleanPlan, Machine, RegistryEntry } from '@/lib/types';
 import { useAction } from './action';
 import { useHub, useNow, useStore } from './hub';
 import styles from './HubView.module.css';
@@ -45,13 +45,25 @@ function Section({ id, title, children, description }: { id: string; title: stri
 
 function Spend() {
   const board = useHub((s) => s.board)!;
+  const choice = useHub((s) => s.choice);
   const now = useNow(60_000);
   const out = board.budgetRunsOutAt;
+  const budgetProject = board.dailyBudgetProject?.name
+    ?? (choice ? board.projects.find((p) => p.id === choice)?.name : board.projects[0]?.name)
+    ?? null;
   return (
     <Section id="spend-h" title="AI usage today">
       <div className={styles.card}>
-        <p><strong>{usd(board.spentToday)} tracked</strong>{board.dailyBudget != null && ` · ${usd(board.dailyBudget)} daily budget`}</p>
-        <p className={styles.note}>Yardmaster tracks reported and estimated model costs for the tasks it runs. The daily budget controls when new tasks can start. Your provider handles billing separately.</p>
+        <p>
+          <strong>{usd(board.spentToday)} tracked</strong>
+          {' across the hub'}
+          {board.dailyBudget != null && ` · ${usd(board.dailyBudget)} daily budget${budgetProject ? ` for ${budgetProject}` : ''}`}
+        </p>
+        <p className={styles.note}>
+          Yardmaster tracks reported and estimated model costs across all projects on this hub.{' '}
+          {board.dailyBudget != null && `The daily budget shown applies to ${budgetProject ?? 'this project'} and controls when new tasks can start. `}
+          Your provider handles billing separately.
+        </p>
         {out && <p className={styles.note}>At the current pace, the budget may run out around {when(out, now)}.</p>}
       </div>
     </Section>
@@ -181,26 +193,96 @@ function Licenses() {
   );
 }
 
+function formatBytes(bytes: number): string {
+  return bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + ' GB' : Math.round(bytes / 1e6) + ' MB';
+}
+
+function cleanTargetLabel(item: CleanItem): string | null {
+  if (item.kind === 'events') return item.project ? `${item.project} events` : 'Hub events';
+  const raw = item.target?.trim();
+  if (!raw) return item.kind ?? null;
+  if (item.kind === 'branch') return raw;
+  const parts = raw.split(/[\\/]+/).filter(Boolean);
+  const leaf = parts.at(-1) ?? raw;
+  if (item.kind === 'artifacts') {
+    if (item.worktree && raw.startsWith(item.worktree)) {
+      const wtLeaf = item.worktree.split(/[\\/]+/).filter(Boolean).at(-1);
+      const rel = raw.slice(item.worktree.length).replace(/^[\\/]+/, '');
+      if (wtLeaf && rel) return `${wtLeaf}/${rel}`;
+    }
+    return parts.length >= 2 ? `${parts.at(-2)}/${leaf}` : leaf;
+  }
+  if (item.kind === 'prune') return item.project ? `${item.project} worktree records` : leaf;
+  if (item.project && leaf !== item.project) return `${item.project} / ${leaf}`;
+  return leaf;
+}
+
+/** Disambiguate colliding short labels with their full target so every row names what will be touched. */
+function cleanItemLabels(items: CleanItem[]): (string | null)[] {
+  const short = items.map(cleanTargetLabel);
+  const counts = new Map<string, number>();
+  for (const label of short) if (label) counts.set(label, (counts.get(label) ?? 0) + 1);
+  return items.map((item, i) => {
+    const label = short[i] ?? null;
+    if (label && (counts.get(label) ?? 0) > 1 && item.target?.trim()) return item.target.trim();
+    return label;
+  });
+}
+
 function Cleanup() {
   const store = useStore();
+  const scope = useHub((s) => s.choice) || null;
   const offline = useHub((s) => linkOf(s) === 'offline');
-  const [plan, setPlan] = useState<CleanPlan | null>(null);
+  const [checked, setChecked] = useState<{ plan: CleanPlan; scope: string | null } | null>(null);
   const [result, setResult] = useState<string | null>(null);
+  const [runError, setRunError] = useState<string | null>(null);
   const [check, runCheck] = useAction();
-  const scope = store.scope;
-  const read = () => runCheck(async () => { setResult(null); setPlan(await store.rpc<CleanPlan>('clean.plan', scope ? { projectId: scope } : {})); });
+  useEffect(() => { setChecked(null); setResult(null); setRunError(null); }, [scope]);
+  const plan = checked?.scope === scope ? checked.plan : null;
+  const read = () => runCheck(async () => {
+    setResult(null);
+    setRunError(null);
+    const next = await store.rpc<CleanPlan>('clean.plan', scope ? { projectId: scope } : {});
+    setChecked({ plan: next, scope });
+  });
   const freed = plan ? plan.remove.reduce((n, i) => n + (i.bytes || 0), 0) : 0;
-  const size = freed >= 1e9 ? (freed / 1e9).toFixed(1) + ' GB' : Math.round(freed / 1e6) + ' MB';
+  const removeLabels = plan ? cleanItemLabels(plan.remove) : [];
+  const keepLabels = plan ? cleanItemLabels(plan.keep) : [];
   return (
     <Section id="clean-h" title="Cleanup" description="Finished worktrees, merged branches and expired reservations can be removed. Changed or unmerged work is kept when the hub cannot confirm it is safe to remove.">
       <div className={styles.cleanup}>
         {check.status === 'error' && <p className={styles.error} role="alert">{check.error}</p>}
+        {runError && <p className={styles.error} role="alert">{runError}</p>}
         {result && <p role="status">{result}</p>}
         {plan && !result && (
           <div className={styles.plan}>
-            <p>{plan.remove.length ? `${plural(plan.remove.length, 'item', 'items')} can be removed${freed > 1e6 ? `, freeing about ${size}` : ''}.` : 'Nothing to remove.'}</p>
-            {plan.remove.length > 0 && <ul>{plan.remove.slice(0, 12).map((i, n) => <li key={n}>{i.reason}</li>)}</ul>}
-            {plan.keep.length > 0 && <><p>Kept on purpose ({plan.keep.length}):</p><ul>{plan.keep.slice(0, 12).map((i, n) => <li key={n}>{clip(i.target.split('/').pop(), 40)}: {i.reason}</li>)}</ul></>}
+            <p>{plan.remove.length ? `${plural(plan.remove.length, 'item', 'items')} can be removed${freed > 1e6 ? `, freeing about ${formatBytes(freed)}` : ''}.` : 'Nothing to remove.'}</p>
+            {plan.remove.length > 0 && (
+              <ul>
+                {plan.remove.map((i, n) => (
+                  <li key={`${i.kind ?? ''}:${i.target ?? ''}:${n}`}>
+                    {removeLabels[n] && <strong className={styles.cleanTarget} title={i.target}>{removeLabels[n]}</strong>}
+                    {removeLabels[n] ? ': ' : ''}
+                    {i.reason}
+                    {i.bytes != null && i.bytes >= 1e6 ? ` (${formatBytes(i.bytes)})` : ''}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {plan.keep.length > 0 && (
+              <>
+                <p>Kept on purpose ({plan.keep.length}):</p>
+                <ul>
+                  {plan.keep.map((i, n) => (
+                    <li key={`${i.kind ?? ''}:${i.target ?? ''}:${n}`}>
+                      {keepLabels[n] && <strong className={styles.cleanTarget} title={i.target}>{keepLabels[n]}</strong>}
+                      {keepLabels[n] ? ': ' : ''}
+                      {i.reason}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
           </div>
         )}
         <div className={styles.actions}>
@@ -208,8 +290,18 @@ function Cleanup() {
           {plan && plan.remove.length > 0 && !result && (
             <ConfirmMorph label="Clean up now" prompt={`Remove ${plural(plan.remove.length, 'item', 'items')}?`} confirmLabel="Remove" cancelLabel="Keep them" pendingLabel="Removing" doneLabel="Removed" disabled={offline}
               onConfirm={async () => {
-                const r = await store.rpc<{ removed: unknown[]; failed: unknown[] }>('clean.run', scope ? { projectId: scope } : {});
-                setResult(`Removed ${plural(r.removed.length, 'item', 'items')}${r.failed.length ? `; kept ${r.failed.length} that changed since the check` : ''}.`);
+                setRunError(null);
+                try {
+                  const params: { projectId?: string; planId?: string } = {};
+                  if (checked?.scope) params.projectId = checked.scope;
+                  if (plan.planId) params.planId = plan.planId;
+                  const r = await store.rpc<{ removed: unknown[]; failed: unknown[] }>('clean.run', params);
+                  setResult(`Removed ${plural(r.removed.length, 'item', 'items')}${r.failed.length ? `; kept ${r.failed.length} that changed since the check` : ''}.`);
+                } catch (err) {
+                  setRunError((err as Error).message);
+                  if (!(err instanceof HubError && err.network)) setChecked(null);
+                  throw err;
+                }
               }} />
           )}
         </div>

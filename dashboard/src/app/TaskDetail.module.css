@@ -21,8 +21,10 @@
 .panel { display: grid; gap: var(--space-6); padding-top: var(--space-4); min-width: 0; }
 .panel > * { min-width: 0; }
 .block { display: grid; gap: var(--space-2); min-width: 0; }
+.blockHead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .blockTitle { font-size: var(--text-base); font-weight: 500; }
 .prose { white-space: pre-line; overflow-wrap: anywhere; color: var(--text-secondary); }
+.requestActions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .log {
   margin: 0;
   padding: var(--space-3) var(--space-4);

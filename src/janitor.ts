@@ -1,4 +1,5 @@
 import { worktreeRootOf } from './config.ts';
+import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { removeFast } from './fastfs.ts';
@@ -34,8 +35,50 @@ export interface CleanItem {
 }
 
 export interface CleanPlan {
+  planId?: string;
   remove: CleanItem[];
   keep: CleanItem[];
+}
+
+const CLEAN_PLAN_TTL_MS = 15 * 60_000;
+const MAX_STORED_CLEAN_PLANS = 32;
+
+/**
+ * Holds reviewed cleanup plans so `clean.run` revalidates and removes only what `clean.plan` showed.
+ */
+export function createCleanupSession(coord: Coordinator) {
+  const plans = new Map<string, { plan: CleanPlan; projectId: string | null; createdAt: number }>();
+  const prune = (now: number) => {
+    for (const [id, entry] of plans) {
+      if (now - entry.createdAt > CLEAN_PLAN_TTL_MS) plans.delete(id);
+    }
+    while (plans.size > MAX_STORED_CLEAN_PLANS) {
+      const oldest = plans.keys().next().value;
+      if (oldest === undefined) break;
+      plans.delete(oldest);
+    }
+  };
+  return {
+    async plan(projectId?: string): Promise<CleanPlan> {
+      const plan = await planCleanup(coord, projectId);
+      const now = Date.now();
+      prune(now);
+      const planId = `cp-${randomBytes(8).toString('hex')}`;
+      const stored: CleanPlan = { ...plan, planId };
+      plans.set(planId, { plan: stored, projectId: projectId ?? null, createdAt: now });
+      return stored;
+    },
+    async run(projectId?: string, planId?: string) {
+      if (!planId) return runCleanup(coord, await planCleanup(coord, projectId));
+      prune(Date.now());
+      const entry = plans.get(planId);
+      if (!entry || entry.projectId !== (projectId ?? null)) {
+        throw new Error('This cleanup check is no longer current. Check what can be removed again before removing.');
+      }
+      plans.delete(planId);
+      return runCleanup(coord, entry.plan);
+    },
+  };
 }
 
 const DAY = 86_400_000;
@@ -258,9 +301,15 @@ export async function runCleanup(coord: Coordinator, plan: CleanPlan): Promise<{
           if (latest?.worktree && resolve(latest.worktree) === resolve(item.target)) coord.updateTask(t.id, { worktree: null });
           break;
         }
-        case 'prune':
-          await git(item.target, ['worktree', 'prune']);
+        case 'prune': {
+          const root = rootOf(item.projectId);
+          const project = coord.getProject(item.projectId!)!;
+          const ourRoot = join(worktreeRootOf(coord.configFor(project.id)), `${project.name}-${project.id.slice(2, 8)}`);
+          const prunable = (await listWorktrees(root)).filter((w) => w.prunable || !existsSync(w.path));
+          if (prunable.some((w) => !underRoot(w.path, ourRoot))) throw new Error('A missing worktree outside Yardmaster appeared since planning; kept');
+          await git(root, ['worktree', 'prune']);
           break;
+        }
         case 'artifacts': {
           const wt = item.worktree!;
           const id = wt.split('/').pop()!;
@@ -302,17 +351,26 @@ export async function runCleanup(coord: Coordinator, plan: CleanPlan): Promise<{
             ORDER BY e.id LIMIT 1000)`).run(project?.id ?? null, cutoff);
           break;
         }
-        case 'lock':
-          coord.db.prepare('DELETE FROM locks WHERE id = ? AND lease_until <= ?').run(item.target, Date.now());
+        case 'lock': {
+          const res = coord.db.prepare('DELETE FROM locks WHERE id = ? AND lease_until <= ?').run(item.target, Date.now());
+          if (!res.changes && coord.db.prepare('SELECT 1 FROM locks WHERE id = ?').get(item.target)) throw new Error('Lock was renewed since planning; kept');
           break;
+        }
         case 'session': {
           if (coord.db.prepare('SELECT 1 FROM sessions WHERE id = ? AND last_seen >= ?').get(item.target, Date.now() - 2 * 3600_000)) throw new Error('Session became active; kept');
           coord.db.prepare('DELETE FROM locks WHERE holder = ? AND lease_until <= ?').run(item.target, Date.now());
           coord.db.prepare('DELETE FROM sessions WHERE id = ? AND last_seen < ?').run(item.target, Date.now() - 2 * 3600_000);
           break;
         }
-        case 'log':
+        case 'log': {
+          if (!underRoot(item.target, paths.logs())) throw new Error('Log path is outside the logs folder; kept');
+          const liveLogs = new Set((coord.db.prepare("SELECT id, log_path FROM runs WHERE status IN ('running','lost','cleanup_failed')").all() as { id: string; log_path: string | null }[]).flatMap((r) => [join(paths.logs(), `${r.id}.log`), r.log_path ?? '']));
+          if (liveLogs.has(item.target)) throw new Error('Log belongs to an active run; kept');
+          rmSync(item.target, { recursive: true, force: true });
+          break;
+        }
         case 'tmp':
+          if (!underRoot(item.target, paths.tmp())) throw new Error('Temporary path is outside the tmp folder; kept');
           rmSync(item.target, { recursive: true, force: true });
           break;
       }
