@@ -6,11 +6,13 @@ type Price = { inPerM: number; outPerM: number; cachedInPerM?: number };
 /**
  * - actual: every counted usage event carried the CLI's own dollar figure.
  * - estimated: every counted event was priced from the configured list prices.
- * - mixed: some of each; `actualUsd` and `estimatedUsd` say how much.
+ * - local: inference had zero API spend, while local compute and power were unmetered.
+ * - mixed: multiple measured categories; `actualUsd` and `estimatedUsd` show the cloud spend.
  * - unknown: the CLI reported no usage at all. `costUsd` is then 0 because nothing was measured, not because the run
  *   was free.
  */
-export type CostProvenance = 'actual' | 'estimated' | 'mixed' | 'unknown';
+export const COST_PROVENANCES = ['actual', 'estimated', 'mixed', 'local', 'unknown'] as const;
+export type CostProvenance = (typeof COST_PROVENANCES)[number];
 
 export interface UsageSnapshot {
   /** actualUsd + estimatedUsd for this run (the resume baseline excluded where it is known to be included). */
@@ -44,6 +46,7 @@ interface Part {
   estimated: number;
   actualEvents: number;
   estimatedEvents: number;
+  localEvents: number;
   tokensIn: number;
   tokensOut: number;
   cacheRead: number;
@@ -52,12 +55,13 @@ interface Part {
   cacheWriteKnown: boolean;
 }
 
-const ZERO: Part = { actual: 0, estimated: 0, actualEvents: 0, estimatedEvents: 0, tokensIn: 0, tokensOut: 0, cacheRead: 0, cacheReadKnown: false, cacheWrite: 0, cacheWriteKnown: false };
+const ZERO: Part = { actual: 0, estimated: 0, actualEvents: 0, estimatedEvents: 0, localEvents: 0, tokensIn: 0, tokensOut: 0, cacheRead: 0, cacheReadKnown: false, cacheWrite: 0, cacheWriteKnown: false };
 
 function plus(a: Part, b: Part, sign = 1): Part {
   return {
     actual: a.actual + sign * b.actual, estimated: a.estimated + sign * b.estimated,
     actualEvents: a.actualEvents + sign * b.actualEvents, estimatedEvents: a.estimatedEvents + sign * b.estimatedEvents,
+    localEvents: a.localEvents + sign * b.localEvents,
     tokensIn: a.tokensIn + sign * b.tokensIn, tokensOut: a.tokensOut + sign * b.tokensOut,
     cacheRead: a.cacheRead + sign * b.cacheRead, cacheWrite: a.cacheWrite + sign * b.cacheWrite,
     cacheReadKnown: a.cacheReadKnown || b.cacheReadKnown,
@@ -68,7 +72,7 @@ function plus(a: Part, b: Part, sign = 1): Part {
 function maxPart(a: Part, b: Part): Part {
   return {
     actual: Math.max(a.actual, b.actual), estimated: Math.max(a.estimated, b.estimated),
-    actualEvents: b.actualEvents, estimatedEvents: b.estimatedEvents,
+    actualEvents: b.actualEvents, estimatedEvents: b.estimatedEvents, localEvents: b.localEvents,
     tokensIn: Math.max(a.tokensIn, b.tokensIn), tokensOut: Math.max(a.tokensOut, b.tokensOut),
     cacheRead: Math.max(a.cacheRead, b.cacheRead), cacheWrite: Math.max(a.cacheWrite, b.cacheWrite),
     cacheReadKnown: a.cacheReadKnown || b.cacheReadKnown,
@@ -90,15 +94,17 @@ export class UsageMeter {
   private readonly price: Price;
   private readonly baseline: number;
   private readonly resumedScope: ResumedSnapshotScope;
+  private readonly local: boolean;
   private readonly perId = new Map<string, Part>();
   private snap: Part | null = null;
   private inc: Part = ZERO;
   private readonly notes = new Set<string>();
 
-  constructor(price: Price, baselineUsd = 0, opts: { resumedTokenSnapshots?: ResumedSnapshotScope } = {}) {
+  constructor(price: Price, baselineUsd = 0, opts: { resumedTokenSnapshots?: ResumedSnapshotScope; local?: boolean } = {}) {
     this.price = price;
     this.baseline = baselineUsd;
     this.resumedScope = opts.resumedTokenSnapshots ?? 'unknown';
+    this.local = opts.local ?? false;
   }
 
   private priced(tokensIn: number, cachedIn: number, tokensOut: number): number {
@@ -111,8 +117,9 @@ export class UsageMeter {
     const base = {
       tokensIn: ev.tokensIn + cachedIn, tokensOut: ev.tokensOut, cacheRead: cachedIn,
       cacheReadKnown: ev.cachedIn !== undefined,
-      cacheWrite: Math.max(0, ev.cacheWriteIn ?? 0), cacheWriteKnown,
+      cacheWrite: Math.max(0, ev.cacheWriteIn ?? 0), cacheWriteKnown, localEvents: 0,
     };
+    if (this.local || ev.local) return { ...base, actual: 0, estimated: 0, actualEvents: 0, estimatedEvents: 0, localEvents: 1 };
     if (ev.costUsd !== undefined) {
       const actual = cumulative ? Math.max(0, ev.costUsd - this.baseline) : Math.max(0, ev.costUsd);
       return { ...base, actual, estimated: 0, actualEvents: 1, estimatedEvents: 0 };
@@ -144,7 +151,7 @@ export class UsageMeter {
       return;
     }
     const prev = this.perId.get(ev.id);
-    const sameKind = prev && prev.actualEvents === p.actualEvents;
+    const sameKind = prev && prev.actualEvents === p.actualEvents && prev.localEvents === p.localEvents;
     const counted = prev && sameKind ? maxPart(prev, p) : p;
     this.inc = plus(prev ? plus(this.inc, prev, -1) : this.inc, counted);
     this.perId.set(ev.id, counted);
@@ -172,6 +179,7 @@ export class UsageMeter {
 
   get provenance(): CostProvenance {
     const t = this.total;
+    if (t.localEvents > 0) return t.actualEvents || t.estimatedEvents ? 'mixed' : 'local';
     if (t.actualEvents > 0 && t.estimatedEvents > 0) return 'mixed';
     if (t.actualEvents > 0) return 'actual';
     if (t.estimatedEvents > 0) return 'estimated';
@@ -184,9 +192,9 @@ export class UsageMeter {
     return t.actual + t.estimated;
   }
 
-  /** True unless every counted figure came from the CLI itself (mixed and unknown count as estimated). */
+  /** Mixed and unknown count as estimated. */
   get estimated(): boolean {
-    return this.provenance !== 'actual';
+    return this.provenance !== 'actual' && this.provenance !== 'local';
   }
 
   /** The session's running total as the CLI reports it (for the next resume's baseline). */
@@ -199,7 +207,7 @@ export class UsageMeter {
     return {
       costUsd: t.actual + t.estimated, actualUsd: t.actual, estimatedUsd: t.estimated, provenance: this.provenance,
       tokensIn: t.tokensIn, tokensOut: t.tokensOut, cacheReadTokens: t.cacheReadKnown ? t.cacheRead : null, cacheWriteTokens: t.cacheWriteKnown ? t.cacheWrite : null,
-      events: t.actualEvents + t.estimatedEvents, sessionTotalUsd: this.baseline + t.actual + t.estimated, limitations: [...this.notes],
+      events: t.actualEvents + t.estimatedEvents + t.localEvents, sessionTotalUsd: this.baseline + t.actual + t.estimated, limitations: [...this.notes],
     };
   }
 }

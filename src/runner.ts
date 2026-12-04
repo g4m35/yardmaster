@@ -555,7 +555,7 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   const raw: WriteStream = createWriteStream(rawLog, { flags: 'a' });
   ctx.cleanup?.(() => { raw.end(); });
   const watchdog = new Watchdog(config.watchdog);
-  const meter = new UsageMeter(priceFor(config, ctx.agent, ctx.model), baseline);
+  const meter = new UsageMeter(priceFor(config, ctx.agent, ctx.model), baseline, { local: adapter.local });
   const reporter = new UsageReporter((sequence, usage) => api['run.usage']({ runId, taskId: task.id, owner: claimOwner(task), sequence, usage }));
   const recordUsage = reporter.record.bind(reporter);
   let resultText = '';
@@ -640,7 +640,7 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   finalUsageRecorded = false;
   coding = startOwnedProcess(spec.command, spec.args, {
     cwd: wt, env: cleanEnv({ ...spec.env, YARDMASTER_TASK_ID: task.id, YARDMASTER_ATTEMPT: String(task.attempts),
-      YARDMASTER_GENERATION: String(task.generation), YARDMASTER_PROJECT_ID: task.project_id }, { agent: ctx.agent, pass: config.env.pass }),
+      YARDMASTER_GENERATION: String(task.generation), YARDMASTER_PROJECT_ID: task.project_id }, { agent: ctx.agent, pass: config.env.pass, apiKeyEnv: settings.apiKeyEnv }),
     stdin: spec.stdin, signal: ctx.signal,
     onSpawn: async ({ pid, startedAt }) => {
       await api['run.update']({ runId, patch: { phase: 'agent', pid, proc_started: startedAt } });

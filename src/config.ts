@@ -10,6 +10,8 @@ import { PortfolioConfigSchema } from './portfolio/config.ts';
 export const TIERS = ['cheap', 'standard', 'strong'] as const;
 export type Tier = (typeof TIERS)[number];
 export const TierSchema = z.enum(TIERS);
+export const LocalProviderSchema = z.enum(['ollama', 'lmstudio', 'llamacpp', 'openai-compatible']);
+export type LocalProvider = z.infer<typeof LocalProviderSchema>;
 
 export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const;
 export const EffortLevelSchema = z.enum(EFFORT_LEVELS);
@@ -38,6 +40,13 @@ export const SANDBOX_DOMAINS = [
 
 const AgentSettingsSchema = z.object({
   enabled: z.boolean().default(true),
+  provider: LocalProviderSchema.optional(),
+  endpoint: z.string().optional(),
+  apiKeyEnv: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).optional(),
+  allowRemoteEndpoint: z.boolean().default(false),
+  maxTurns: z.number().int().min(1).max(200).optional(),
+  requestTimeoutMs: z.number().int().min(1000).max(600_000).optional(),
+  temperature: z.number().min(0).max(2).optional(),
   command: z.string().optional(),
   models: z.partialRecord(TierSchema, z.string()).default({}),
   maxParallel: z.number().int().min(1).default(3),
@@ -99,6 +108,11 @@ const AgentSettingsSchema = z.object({
     .prefault({}),
 });
 export type AgentSettings = z.infer<typeof AgentSettingsSchema>;
+const AgentOverrides = AgentSettingsSchema.partial();
+const LocalAgentOverrides = AgentOverrides.extend({
+  enabled: z.boolean().optional(),
+  maxParallel: AgentSettingsSchema.shape.maxParallel.unwrap().optional(),
+});
 
 const PriceSchema = z.object({ inPerM: z.number(), outPerM: z.number(), cachedInPerM: z.number().optional() });
 
@@ -164,7 +178,7 @@ export const ConfigSchema = z.object({
   verifyParallel: z.number().int().min(1).optional(),
   maxParallel: z.number().int().min(1).default(3),
   defaultTier: TierSchema.optional(),
-  agents: z.record(z.string(), AgentSettingsSchema.partial()).default({}),
+  agents: z.object({ local: LocalAgentOverrides.optional() }).catchall(AgentOverrides).default({}),
   routing: z.partialRecord(TierSchema, z.array(z.string())).default({}),
   /** Optional, machine-local JEV effort selection. Off by default; does not replace agent/model routing. */
   effortRouting: EffortRoutingSchema.prefault({}),
@@ -380,7 +394,7 @@ export const PRESETS: Record<Config['preset'], ConfigInput> = {
 };
 
 const DEFAULT_SANDBOX = (): AgentSettings['sandbox'] => ({ enabled: true, allowedDomains: [...SANDBOX_DOMAINS], allowWrite: [] });
-const AGENT_BASE = { enabled: true, extraArgs: [], autonomy: 'workspace', context: 'lean', effort: {}, resume: true } as const;
+const AGENT_BASE = { enabled: true, extraArgs: [], autonomy: 'workspace', context: 'lean', effort: {}, resume: true, allowRemoteEndpoint: false } as const;
 
 export function defaultAgentSettings(over: Partial<AgentSettings> = {}): AgentSettings {
   return { ...AGENT_BASE, models: {}, maxParallel: 2, extraArgs: [], effort: {}, sandbox: DEFAULT_SANDBOX(), ...over };
@@ -393,6 +407,7 @@ export const DEFAULT_AGENTS: Record<string, AgentSettings> = {
   cursor: { ...AGENT_BASE, models: {}, maxParallel: 2, extraArgs: [], effort: {}, sandbox: DEFAULT_SANDBOX() },
   gemini: { ...AGENT_BASE, models: {}, maxParallel: 2, extraArgs: [], effort: {}, sandbox: DEFAULT_SANDBOX() },
   mock: { ...AGENT_BASE, models: {}, maxParallel: 8, extraArgs: [], effort: {}, sandbox: DEFAULT_SANDBOX() },
+  local: defaultAgentSettings({ enabled: false, maxParallel: 1 }),
 };
 
 export const DEFAULT_ROUTING: Record<Tier, string[]> = {
@@ -408,6 +423,7 @@ export const DEFAULT_PRICING: Record<string, z.infer<typeof PriceSchema>> = {
   'codex:gpt-6-luna': { inPerM: 0.1, cachedInPerM: 0.01, outPerM: 0.5 },
   cursor: { inPerM: 1.25, cachedInPerM: 0.125, outPerM: 10 },
   gemini: { inPerM: 1.25, cachedInPerM: 0.31, outPerM: 10 },
+  local: { inPerM: 0, outPerM: 0, cachedInPerM: 0 },
   default: { inPerM: 3, cachedInPerM: 0.3, outPerM: 15 },
 };
 
@@ -447,7 +463,7 @@ export function resolveConfig(layers: unknown[]): Config {
 
 // ---------------- unknown settings ----------------
 
-type Def = { type: string; shape?: Record<string, z.ZodType>; innerType?: z.ZodType; valueType?: z.ZodType; element?: z.ZodType };
+type Def = { type: string; shape?: Record<string, z.ZodType>; innerType?: z.ZodType; valueType?: z.ZodType; element?: z.ZodType; catchall?: z.ZodType };
 const defOf = (s: z.ZodType): Def => (s as unknown as { _zod: { def: Def } })._zod.def;
 
 /** The object (or record) schema under defaults, optionals and nullables. */
@@ -499,6 +515,10 @@ export function unknownSettings(raw: unknown, schema: z.ZodType = ConfigSchema, 
     const field = shape[k];
     if (field) {
       out.push(...unknownSettings(v, field, `${at}${k}.`));
+      continue;
+    }
+    if (d.catchall) {
+      out.push(...unknownSettings(v, d.catchall, `${at}${k}.`));
       continue;
     }
     const hint = suggest(k, Object.keys(shape));
@@ -585,4 +605,4 @@ export function worktreeRootOf(config: Pick<Config, 'worktreeRoot'>): string {
 }
 
 /** Model family per agent, used to pick a reviewer that doesn't share the implementer's blind spots. */
-export const AGENT_FAMILY: Record<string, string> = { claude: 'anthropic', codex: 'openai', gemini: 'google', cursor: 'mixed', opencode: 'mixed', mock: 'mock' };
+export const AGENT_FAMILY: Record<string, string> = { claude: 'anthropic', codex: 'openai', gemini: 'google', cursor: 'mixed', opencode: 'mixed', mock: 'mock', local: 'local' };

@@ -3,6 +3,7 @@ import * as z from 'zod/v4';
 import { TierSchema, type Tier } from './config.ts';
 import { FEATURE_NAME_MAX, FEATURE_OUTCOME_MAX } from './features-types.ts';
 import { clip } from './text.ts';
+import type { CostProvenance } from './usage.ts';
 
 export const TASK_STATUSES = ['queued', 'running', 'verifying', 'ready', 'merging', 'done', 'needs_human', 'failed', 'canceled'] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
@@ -140,7 +141,7 @@ export interface Run {
   effort_source: string | null;
   launch_fingerprint: string | null;
   verdict_sha: string | null;
-  usage_provenance: 'actual' | 'estimated' | 'mixed' | 'unknown';
+  usage_provenance: CostProvenance;
   cache_read_tokens: number | null;
   cache_write_tokens: number | null;
 }
