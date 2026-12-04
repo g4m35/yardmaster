@@ -10,7 +10,9 @@ import { ACTIVE_STATUSES, NewTaskSchema, STATUS_LABEL, TASK_STATUSES, TERMINAL_S
 import { paths } from './paths.ts';
 import { clip, formatUsd } from './text.ts';
 import { ArtifactDiffCache, changeSince, revParse } from './git.ts';
-import { routingFor, type Config } from './config.ts';
+import { loadConfig, routingFor, type Config } from './config.ts';
+import { LocalConfigureSchema, localModelStatus, updateLocalModelConfig } from './local-models.ts';
+import { COST_PROVENANCES } from './usage.ts';
 import type { Supervisor } from './supervisor.ts';
 import { diskReport } from './janitor.ts';
 import { buildReport } from './report.ts';
@@ -304,12 +306,14 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
     })),
     'run.usage': method(z.object({ runId: RunId, taskId: TaskId, owner: Owner, sequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
       usage: z.object({ costUsd: z.number().finite().nonnegative(), tokensIn: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), tokensOut: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-        provenance: z.enum(['actual', 'estimated', 'mixed', 'unknown']), cacheReadTokens: z.number().int().nonnegative().nullable(), cacheWriteTokens: z.number().int().nonnegative().nullable() }) }),
+        provenance: z.enum(COST_PROVENANCES), cacheReadTokens: z.number().int().nonnegative().nullable(), cacheWriteTokens: z.number().int().nonnegative().nullable() }) }),
       (p) => coord.recordRunUsage(p.runId, p.taskId, p.owner, p.sequence, p.usage)),
     'run.exit': method(z.object({ runId: RunId, taskId: TaskId, owner: Owner, reaped: z.literal(true), process: z.object({ pid: z.number().int().positive(), startedAt: z.number().finite().positive() }).optional(), noLaunchPhase: z.string().min(1).optional() }), (p) => {
       coord.confirmRunExit(p.runId, p.taskId, p.owner, p.process, p.noLaunchPhase);
     }),
     'owner.t3Overview': method(z.strictObject({}), () => readT3Overview()),
+    'local.status': method(z.strictObject({}), () => localModelStatus(loadConfig())),
+    'local.configure': method(LocalConfigureSchema, async p => localModelStatus(await updateLocalModelConfig(p))),
     'fleet.identity': method(z.object({}), () => ({ kind: 'owner' } as { kind: 'owner' | 'worker'; machineId?: string; projectId?: string; expiresAt?: number })),
     'integration.confirmStopped': method(z.object({ projectId: Id, by: z.string().default('you'), note: z.string().min(12).max(4000) }),
       (p) => coord.confirmIntegrationStopped(p.projectId, p.by, p.note)),
@@ -710,7 +714,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
     }),
     'plan.usage': method(z.object({ runId: RunId, final: z.boolean().default(false), sequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
       usage: z.object({ costUsd: z.number().finite().nonnegative(), tokensIn: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), tokensOut: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-        provenance: z.enum(['actual', 'estimated', 'mixed', 'unknown']), cacheReadTokens: z.number().int().nonnegative().nullable(), cacheWriteTokens: z.number().int().nonnegative().nullable() }) }), (p) => {
+        provenance: z.enum(COST_PROVENANCES), cacheReadTokens: z.number().int().nonnegative().nullable(), cacheWriteTokens: z.number().int().nonnegative().nullable() }) }), (p) => {
       coord.recordPlanUsage(p.runId, p.sequence, p.usage, p.final);
     }),
     'plan.finish': method(z.object({ runId: RunId, reaped: z.boolean(), succeeded: z.boolean(), reason: z.string().optional(),

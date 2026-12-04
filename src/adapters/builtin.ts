@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { inSea } from '../assets.ts';
 import { DEFAULT_EFFORT, resolveEffort, withEffort } from '../effort.ts';
+import { localModelFor } from '../local-models.ts';
 import { type Adapter, type AgentEvent, WRITE_TOOL, arr, commonFailure, num, obj, safeJson, str } from './types.ts';
 
 const toolEvent = (name: string, input: unknown): AgentEvent => ({ type: 'tool', name, input, write: WRITE_TOOL.test(name) });
@@ -286,12 +287,12 @@ export const gemini: Adapter = {
 };
 
 /** The mock agent is part of Yardmaster itself: a tiny entry file from npm, a hidden subcommand in the binary. */
-function mockAgentArgs(): string[] {
-  if (inSea) return ['__mock-agent'];
+function embeddedAgentArgs(name: 'mock' | 'local', entryName: string): string[] {
+  if (inSea) return [`__${name}-agent`];
   const here = dirname(fileURLToPath(import.meta.url));
   const ext = import.meta.url.endsWith('.ts') ? '.ts' : '.js';
-  const entry = join(here, '..', `mockagent-main${ext}`);
-  if (!existsSync(entry)) throw new Error('mock agent entry not found in this install');
+  const entry = join(here, '..', entryName + ext);
+  if (!existsSync(entry)) throw new Error(`${name} agent entry not found in this install`);
   return [entry];
 }
 
@@ -309,7 +310,7 @@ export const mock: Adapter = {
     const env: Record<string, string> = { YM_MOCK_ARGS: JSON.stringify({ tier: ctx.tier ?? null, budget: ctx.budgetUsd ?? null, context: ctx.settings.context, effort: effort.emitted }) };
     if (ctx.session && 'resume' in ctx.session) env.YM_MOCK_RESUME = ctx.session.resume;
     else if (ctx.session) env.YM_MOCK_SESSION = ctx.session.pin;
-    return withEffort({ command: process.execPath, args: mockAgentArgs(), stdin: ctx.prompt, env }, effort);
+    return withEffort({ command: process.execPath, args: embeddedAgentArgs('mock', 'mockagent-main'), stdin: ctx.prompt, env }, effort);
   },
   parse(line) {
     const j = safeJson(line);
@@ -341,4 +342,26 @@ export function commandAdapter(name: string, command: string): Adapter {
   };
 }
 
-export const BUILTIN_ADAPTERS: Adapter[] = [claude, codex, opencode, cursor, gemini, mock];
+export const local: Adapter = {
+  name: 'local',
+  label: 'Local model (Ollama / llama.cpp / LM Studio)',
+  binary: process.execPath,
+  local: true,
+  setupHint: 'Start a local model server and run ym local configure.',
+  build(ctx) {
+    const { provider, endpoint, temperature, requestTimeoutMs, allowRemoteEndpoint, apiKeyEnv } = ctx.settings;
+    const maxTurns = Math.min(ctx.settings.maxTurns ?? 200, ctx.maxTurns ?? ctx.settings.maxTurns ?? 25);
+    const model = localModelFor(ctx.settings, ctx.model ?? (ctx.tier ? ctx.settings.models[ctx.tier] : null));
+    const env = { YM_LOCAL_CONFIG: JSON.stringify({
+      endpoint, provider, model, readOnly: ctx.readOnly ?? false, maxTurns, temperature, requestTimeoutMs, allowRemoteEndpoint, apiKeyEnv,
+    }) };
+    return withEffort({ command: process.execPath, args: embeddedAgentArgs('local', 'local-agent-main'), stdin: ctx.prompt, env }, resolveEffort('local', ctx));
+  },
+  parse(line) {
+    const event = safeJson(line);
+    return event && typeof event.type === 'string' ? [event as AgentEvent] : [];
+  },
+  classifyFailure: commonFailure,
+};
+
+export const BUILTIN_ADAPTERS: Adapter[] = [claude, codex, opencode, cursor, gemini, mock, local];

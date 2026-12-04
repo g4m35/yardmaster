@@ -6,6 +6,7 @@ import type { Client } from './api.ts';
 import { processStartTime } from './proc.ts';
 import { NewTaskSchema, type NewTask } from './types.ts';
 import { normalizePlanningHub, PlanningJournal } from './planning-journal.ts';
+import { localModelFor } from './local-models.ts';
 
 const PlanSchema = z.object({ tasks: z.array(NewTaskSchema).min(1).max(30) });
 
@@ -44,13 +45,18 @@ export class PlanError extends Error {
   }
 }
 
+function planningModel(config: Config, agent: string) {
+  const settings = agentSettings(config, agent);
+  return agent === 'local' ? localModelFor(settings, settings.models.strong) : settings.models.strong ?? null;
+}
+
 /**
  * Uses one read-only agent run to turn a plain-language goal into a task graph. Always stopped after 10 minutes;
  * agents whose CLI supports it (Claude Code) are also held to 40 turns and the given dollar budget.
  */
 export async function planGoal(goal: string, opts: { cwd: string; agent: string; config: Config; budgetUsd?: number | null; hooks?: OneShotHooks; signal?: AbortSignal; onResult?: (result: OneShotResult) => Promise<void> }): Promise<{ tasks: NewTask[]; costUsd: number; tokensIn: number; tokensOut: number; model: string | null }> {
   if (!getAdapter(opts.agent, opts.config)) throw new Error(`Unknown agent ${opts.agent}`);
-  const model = agentSettings(opts.config, opts.agent).models.strong ?? null;
+  const model = planningModel(opts.config, opts.agent);
   const budget = opts.budgetUsd === undefined ? opts.config.budget.perTaskUsd : opts.budgetUsd;
   const r = await runOneShot({
     agent: opts.agent, config: opts.config, prompt: planningPrompt(goal), cwd: opts.cwd, model, readOnly: true, tier: 'strong',
@@ -80,7 +86,7 @@ export async function planGoal(goal: string, opts: { cwd: string; agent: string;
 export async function planGoalManaged(goal: string, opts: { cwd: string; agent: string; config: Config; client: Client; projectId: string; machineId: string; hub: string }) {
   // Refuse missing/credential-bearing hub identities before admission, never use a machine-only key.
   const hub = normalizePlanningHub(opts.hub);
-  const model = agentSettings(opts.config, opts.agent).models.strong ?? null;
+  const model = planningModel(opts.config, opts.agent);
   const startedAt = await processStartTime(process.pid);
   if (startedAt === null) throw new Error('Planning CLI owner identity could not be read.');
   const owner = { pid: process.pid, startedAt };

@@ -537,7 +537,9 @@ export class Coordinator {
       const run = this.db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) as Row | undefined;
       if (!run || run.task_id !== taskId || !owner || owner.generation !== run.generation || owner.assignee !== `machine:${run.machine_id}` || (owner.generation ?? 0) < 1) throw new Error('Usage does not belong to this recorded run identity.');
       if (sequence <= Number(run.usage_seq)) return;
+      if (run.agent === 'local' && usage.costUsd !== 0) throw new Error('Local inference must report zero API spend.');
       const measured = usage.provenance !== 'unknown';
+      const costEstimated = usage.provenance === 'actual' || usage.provenance === 'local' ? 0 : 1;
       const cost = measured ? Math.round(usage.costUsd * 1_000_000) / 1_000_000 : Number(run.cost_usd);
       const cacheRead = measured ? usage.cacheReadTokens : run.cache_read_tokens;
       const cacheWrite = measured ? usage.cacheWriteTokens : run.cache_write_tokens;
@@ -545,7 +547,7 @@ export class Coordinator {
           (!measured || (usage.tokensIn === Number(run.tokens_in) && usage.tokensOut === Number(run.tokens_out))) &&
           usage.provenance === run.usage_provenance && cacheRead === run.cache_read_tokens && cacheWrite === run.cache_write_tokens) {
         // Advance the fence even for a no-op: an older, different snapshot must not overwrite this acknowledgment.
-        this.db.prepare('UPDATE runs SET usage_seq = ?, cost_estimated = ? WHERE id = ?').run(sequence, usage.provenance === 'actual' ? 0 : 1, runId);
+        this.db.prepare('UPDATE runs SET usage_seq = ?, cost_estimated = ? WHERE id = ?').run(sequence, costEstimated, runId);
         return;
       }
       const planning = run.role === 'plan';
@@ -558,7 +560,7 @@ export class Coordinator {
       this.db.prepare(`UPDATE runs SET cost_usd = ?, tokens_in = ?, tokens_out = ?, cost_estimated = ?,
         usage_provenance = ?, cache_read_tokens = ?, cache_write_tokens = ?, usage_seq = ?,
         accounted_cost = ?, accounted_in = ?, accounted_out = ? WHERE id = ?`)
-        .run(delta.totalCostUsd, delta.totalTokensIn, delta.totalTokensOut, usage.provenance === 'actual' ? 0 : 1, usage.provenance,
+        .run(delta.totalCostUsd, delta.totalTokensIn, delta.totalTokensOut, costEstimated, usage.provenance,
           usage.provenance === 'unknown' ? run.cache_read_tokens as number | null : usage.cacheReadTokens,
           usage.provenance === 'unknown' ? run.cache_write_tokens as number | null : usage.cacheWriteTokens,
           sequence, delta.totalCostUsd, delta.totalTokensIn, delta.totalTokensOut, runId);
@@ -852,7 +854,7 @@ export class Coordinator {
   }
 
   /** Why a queued task is not running yet, in plain language. Null means it can start now. */
-  blocker(task: Task, now = Date.now(), reservationHolder?: string): string | null {
+  blocker(task: Task, now = Date.now(), reservationHolder?: string, checkBudget = true): string | null {
     if (!validPatterns(task.scope, 200)) {
       this.warnLegacyScope(task);
       return 'Stored scope exceeds safe matching limits. Edit this task to at most 200 patterns of 1024 characters and 64 wildcards each.';
@@ -897,9 +899,15 @@ export class Coordinator {
         }
       }
     }
-    const allowance = this.displayAllowance({ taskId: task.id, taskCapUsd: task.budget_usd,
-      dailyCapUsd: this.configFor(task.project_id).budget.dailyUsd });
-    if (allowance.availableUsd !== null && allowance.availableUsd < .01) return describeBudgetHold(allowance);
+    if (checkBudget && task.agent !== 'local') {
+      const config = this.configFor(task.project_id);
+      const allowance = this.displayAllowance({ taskId: task.id, taskCapUsd: task.budget_usd, dailyCapUsd: config.budget.dailyUsd });
+      if (allowance.availableUsd !== null && allowance.availableUsd < .01) {
+        const canRunLocally = !task.agent && config.agents.local?.enabled && routingFor(config, task.tier).includes('local') &&
+          this.listMachines().some(m => now - m.last_seen < 60_000 && m.info.repos[task.project_id] && m.info.agents.includes('local'));
+        if (!canRunLocally) return describeBudgetHold(allowance);
+      }
+    }
     return null;
   }
 
@@ -927,7 +935,7 @@ export class Coordinator {
         const native = parseHandoff(task.native_handoff);
         if (native && !native.sha) continue;
         if (native && native.machineId !== req.machineId) continue;
-        if (req.activeTaskIds?.includes(task.id) || this.blocker(task, now)) continue;
+        if (req.activeTaskIds?.includes(task.id) || this.blocker(task, now, undefined, false)) continue;
         // Retries go back to the machine that has the task's worktree (and its partial work), while it is online.
         const prev = this.latestRun(task.id);
         if (prev && prev.machine_id !== req.machineId) {
@@ -939,14 +947,23 @@ export class Coordinator {
           if (homeCanRun && (!task.feedback_sha || home?.info.reviewFeedback === true)) continue;
         }
         const cfg = this.configFor(task.project_id);
-        const route = native ? { agent: 'native', model: null, reason: 'Verify the submitted native artifact without coding inference' } : chooseAgent({
+        const routeOptions = {
           config: cfg, tier: task.tier, forced: task.agent, installed: req.agents,
           runningByAgent: req.runningByAgent, stats: this.agentStats(task.project_id),
-        });
+        };
+        let route = native ? { agent: 'native', model: null, reason: 'Verify the submitted native artifact without coding inference' } : chooseAgent(routeOptions);
         if (!route) continue;
         const project = this.getProject(task.project_id)!;
-        const admission = reserve(this.db, { phase: 'implement', projectId: task.project_id, taskId: task.id,
-          taskCapUsd: task.budget_usd, dailyCapUsd: cfg.budget.dailyUsd, enforcement: enforcementFor(route.agent) });
+        const admit = (agent: string) => reserve(this.db, { phase: 'implement', projectId: task.project_id, taskId: task.id,
+          taskCapUsd: task.budget_usd, dailyCapUsd: cfg.budget.dailyUsd, enforcement: enforcementFor(agent) });
+        let admission = admit(route.agent);
+        if (!admission.ok && !native && req.agents.includes('local')) {
+          const fallback = chooseAgent({ ...routeOptions, installed: ['local'] });
+          if (fallback) {
+            route = { ...fallback, reason: 'Using local inference because the API budget has no allowance' };
+            admission = admit(route.agent);
+          }
+        }
         if (!admission.ok) continue;
         this.db.prepare('UPDATE budget_reservations SET claim_generation = ?, claim_machine = ? WHERE id = ?')
           .run(task.generation + 1, req.machineId, admission.reservation.id);
@@ -966,7 +983,7 @@ export class Coordinator {
       const day = new Date().toDateString();
       if (daily !== null && queued.length && this.spentToday() >= daily && this.budgetWarnedDay !== day) {
         this.budgetWarnedDay = day;
-        this.event(null, null, 'warn', 'budget.daily', `Today's budget ($${daily}) is used up. New work will wait until tomorrow or until you raise budget.dailyUsd.`);
+        this.event(null, null, 'warn', 'budget.daily', `Today's budget ($${daily}) is used up. New work that needs API spend will wait until tomorrow or until you raise budget.dailyUsd.`);
       }
       return null;
     });
@@ -1007,7 +1024,10 @@ export class Coordinator {
         const held = this.db.prepare(`SELECT id, run_id FROM budget_reservations WHERE task_id = ? AND phase = 'implement'
           AND state = 'held' AND claim_generation = ? AND claim_machine = ?`).get(task.id, current.generation, machineId) as { id: string; run_id: string | null } | undefined;
         if (held?.run_id) throw new Error('This claim already has an implementation run.');
-        if (held) reservation = listHeld(this.db).find(r => r.id === held.id)!;
+        if (held) {
+          reservation = listHeld(this.db).find(r => r.id === held.id)!;
+          if ((reservation.enforcement === 'local') !== (agent === 'local')) throw new Error('Run agent does not match the claim’s local inference reservation.');
+        }
         else reservation = this.admitTaskPhase(current, agent, role);
       } else {
         // Exit proof must already have released the implementation hold. Status alone is insufficient.

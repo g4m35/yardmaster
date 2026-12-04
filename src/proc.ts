@@ -61,12 +61,13 @@ function secretUrl(value: string): boolean {
   return false;
 }
 
-export function cleanEnv(extra: NodeJS.ProcessEnv = {}, opts: { agent?: string; pass?: readonly string[] } = {}): NodeJS.ProcessEnv {
+export function cleanEnv(extra: NodeJS.ProcessEnv = {}, opts: { agent?: string; pass?: readonly string[]; apiKeyEnv?: string } = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
   const pass = new Set(opts.pass ?? []);
   for (const [name, value] of Object.entries(env)) {
     const auth = opts.agent && (AGENT_AUTH[opts.agent]?.includes(name) || cloudAuth(opts.agent, name, env) ||
-      (opts.agent === 'codex' && name.startsWith('CODEX_')) || (opts.agent === 'opencode' && name.startsWith('OPENCODE_')));
+      (opts.agent === 'codex' && name.startsWith('CODEX_')) || (opts.agent === 'opencode' && name.startsWith('OPENCODE_')) ||
+      (opts.agent === 'local' && name === opts.apiKeyEnv));
     if (value !== undefined && (secretEnv(name, value) || name.startsWith('CODEX_')) && !auth && !pass.has(name)) delete env[name];
   }
   for (const k of LEAKY_GIT_VARS) delete env[k];

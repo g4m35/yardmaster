@@ -430,6 +430,7 @@ export class Hub {
       const rpc = url.pathname.match(/^\/api\/rpc\/([\w.]+)$/);
       if (rpc && req.method === 'POST') {
         const method = rpc[1]!;
+        if (method === 'local.status' || method === 'local.configure') res.setHeader('cache-control', 'no-store');
         if (method === 'owner.t3Overview') {
           res.setHeader('cache-control', 'no-store');
           if (!isOwner) return json(res, 403, { ok: false, error: 'The T3 overview requires owner access.' });
