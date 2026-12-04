@@ -332,11 +332,13 @@ export async function runCleanup(coord: Coordinator, plan: CleanPlan): Promise<{
           const root = rootOf(item.projectId);
           if (!item.sha) throw new Error('no recorded commit; kept');
           const task = item.taskId ? coord.getTask(item.taskId) : null;
-          if (!task || task.generation !== item.generation || !TERMINAL_STATUSES.includes(task.status)) throw new Error('Task changed since planning; branch kept');
+          if (!task || task.project_id !== item.projectId || task.generation !== item.generation || !TERMINAL_STATUSES.includes(task.status)) throw new Error('Task changed since planning; branch kept');
           if (coord.db.prepare("SELECT 1 FROM runs WHERE task_id = ? AND status IN ('running','lost','cleanup_failed') LIMIT 1").get(task.id)) throw new Error('Process exit is unconfirmed; branch kept');
           if (taskHasPendingUtilities(coord.db, task.id)) throw new Error('Utility exit is unconfirmed; branch kept');
           if ((await listWorktrees(root)).some((w) => w.branch === item.target)) throw new Error('Branch is checked out; kept');
-          await git(root, ['update-ref', '-d', `refs/heads/${item.target}`, item.sha]);
+          const project = coord.getProject(task.project_id)!;
+          const integration = coord.configFor(project.id).integration.branch;
+          await deleteMergedBranch(root, `refs/heads/${item.target}`, item.sha, [integration, project.base_branch]);
           break;
         }
         case 'events': {
@@ -381,6 +383,21 @@ export async function runCleanup(coord: Coordinator, plan: CleanPlan): Promise<{
   }
   if (removed.length) coord.event(null, null, 'info', 'cleanup', `Cleaned up ${removed.length} item(s): ${summarize(removed)}`);
   return { removed, failed };
+}
+
+async function deleteMergedBranch(root: string, branch: string, sha: string, targets: string[]) {
+  for (const target of new Set(targets)) {
+    const resolved = await git(root, ['rev-parse', '--symbolic-full-name', '--verify', '--end-of-options', target], { allowFail: true });
+    const ref = resolved.stdout.trim();
+    if (resolved.code !== 0 || !ref.startsWith('refs/') || ref === branch) continue;
+    const current = await git(root, ['rev-parse', '--verify', '--end-of-options', ref], { allowFail: true });
+    const tip = current.stdout.trim();
+    if (current.code !== 0 || !(await isAncestor(root, sha, tip))) continue;
+    // Lock both refs in the same transaction so a reset cannot invalidate the ancestry check before deletion.
+    await git(root, ['update-ref', '--stdin'], { input: `verify ${ref} ${tip}\ndelete ${branch} ${sha}\n` });
+    return;
+  }
+  throw new Error('Branch is no longer merged into the integration or base branch; kept');
 }
 
 function summarize(items: CleanItem[]): string {

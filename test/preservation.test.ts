@@ -62,6 +62,27 @@ test('unchanged merged terminal worktree and exact branch are still cleaned', as
   } finally { s.db.close(); }
 });
 
+test('a reviewed cleanup preserves a task branch when integration moves off its commit', async () => {
+  const s = await candidate();
+  try {
+    const integration = s.hub.integrator.integrationPath(s.project, s.hub.coord.configFor(s.project.id));
+    const base = sh(integration, 'git', ['rev-parse', 'HEAD']);
+    sh(s.path, 'git', ['commit', '--allow-empty', '-qm', 'Task branch commit']);
+    const tip = sh(s.path, 'git', ['rev-parse', 'HEAD']);
+    sh(integration, 'git', ['merge', '--ff-only', tip]);
+    sh(s.repo, 'git', ['worktree', 'remove', s.path]);
+
+    const plan = await s.hub.client['clean.plan']({ projectId: s.project.id });
+    assert.ok(plan.planId);
+    assert.ok(plan.remove.some(item => item.kind === 'branch' && item.target === s.branch));
+    sh(integration, 'git', ['reset', '--hard', base]);
+
+    const result = await s.hub.client['clean.run']({ projectId: s.project.id, planId: plan.planId });
+    assert.ok(result.failed.some(({ item, error }) => item.target === s.branch && /no longer merged/.test(error)));
+    assert.equal(await revParse(s.repo, `refs/heads/${s.branch}`), tip);
+  } finally { s.db.close(); }
+});
+
 test('unconfirmed process exit preserves canceled worktrees and their artifacts', async () => {
   const s = await candidate();
   try {
