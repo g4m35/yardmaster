@@ -5,6 +5,7 @@ import { registryMigrationDDL } from './registry.ts';
 import { tx } from './transaction.ts';
 import { budgetMigrationDDL } from './budgets.ts';
 import { portfolioMigrationDDL } from './portfolio/schema.ts';
+import { dashboardSessionMigrationDDL } from './dashboard-session.ts';
 export { tx } from './transaction.ts';
 
 const MIGRATIONS: string[] = [
@@ -162,6 +163,7 @@ const MIGRATIONS: string[] = [
     WHERE status IN ('needs_human', 'failed') OR (status = 'ready' AND attention IS NOT NULL);
   `,
   portfolioMigrationDDL,
+  dashboardSessionMigrationDDL,
 ];
 
 export type Db = DatabaseSync;

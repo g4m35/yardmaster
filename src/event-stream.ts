@@ -8,6 +8,7 @@ interface Client {
   last: number;
   blocked: boolean;
   refreshedAt: number;
+  active?: () => boolean;
   close(): void;
 }
 
@@ -25,11 +26,11 @@ export class EventStream {
     this.latest = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM events');
   }
 
-  connect(res: ServerResponse, after: number): void {
+  connect(res: ServerResponse, after: number, active?: () => boolean): void {
     if (this.stopped) { res.writeHead(503); res.end(); return; }
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
     const drain = () => { client.blocked = false; };
-    const client: Client = { res, last: after || Number(this.latest.get()!.id), blocked: false, refreshedAt: Date.now(), close: () => {
+    const client: Client = { res, last: after || Number(this.latest.get()!.id), blocked: false, refreshedAt: Date.now(), active, close: () => {
       this.clients.delete(client);
       res.off('drain', drain);
       res.off('close', client.close);
@@ -43,6 +44,12 @@ export class EventStream {
   }
 
   private poll(): void {
+    for (const client of this.clients) {
+      if (!client.active || client.active()) continue;
+      client.close();
+      if (client.blocked) client.res.destroy();
+      else client.res.end('event: session-ended\ndata: {}\n\n');
+    }
     const ready = [...this.clients].filter(client => !client.blocked && !client.res.destroyed);
     if (!ready.length) return;
     // Live clients share a frontier; each older cursor gets a bounded catch-up read without holding it up.

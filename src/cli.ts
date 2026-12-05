@@ -12,6 +12,7 @@ import { expandHome, hubToken, machineId, paths, yardHome } from './paths.ts';
 import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, writeProjectConfig, type Tier } from './config.ts';
 import { detectAgents, getAdapter } from './adapters/index.ts';
 import { clearHubInfo, Hub, readHubInfo, readNotices, writeHubInfo } from './hub.ts';
+import { DashboardSessions } from './dashboard-session.ts';
 import { createCleanupSession, type CleanPlan } from './janitor.ts';
 import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, revParse } from './git.ts';
 import { isAlive, run, which } from './proc.ts';
@@ -76,7 +77,7 @@ function parseArgs(argv: string[]): Args {
 }
 
 const SHORT: Record<string, string> = { f: 'follow', n: 'lines', y: 'yes', j: 'json', h: 'help' };
-const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'experimental', 'no-skill', 'now', 'version', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network', 'enable', 'disable', 'route', 'allow-remote-endpoint']);
+const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'experimental', 'no-skill', 'now', 'version', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network', 'invitation', 'enable', 'disable', 'route', 'allow-remote-endpoint']);
 
 // Only these flags take prose, which may begin with a dash. Every other flag keeps the rule that a dash-leading
 // argument is never its value, so a switch missing from BOOLEAN_FLAGS cannot swallow the option after it.
@@ -191,6 +192,9 @@ ${bold('Get started')}
   ym status                    what's happening (--watch, --all, --json)
   ym features [--project ID]   each feature, how far along it is, and what needs you (--json)
   ym dashboard                 open the live dashboard
+  ym dashboard invite          create a one-use code for a second browser (on the hub)
+  ym dashboard devices         list browser devices and outstanding invitations
+  ym dashboard revoke ID       revoke a browser device (add --invitation for a code)
 
 ${bold('Manage work')}
   ym show <id>   ym logs <id> [-f]   ym cancel|stop|approve <id>
@@ -1279,7 +1283,41 @@ function cmdPresets() {
 }
 
 async function cmdDashboard(a: Args) {
+  const sub = a._[1];
+  if (sub) {
+    const usage = 'ym dashboard invite [--ttl-ms N] [--session-ttl-ms N] | devices [--json] | revoke ID [--invitation]';
+    if (sub !== 'invite' && sub !== 'devices' && sub !== 'revoke') die(usage);
+    const allowed = sub === 'invite' ? ['ttl-ms', 'session-ttl-ms'] : sub === 'devices' ? ['json'] : ['invitation'];
+    if (Object.keys(a.flags).some(name => !allowed.includes(name))) die(usage + '\nRun browser device management on the owner hub.');
+    if (a._.length !== (sub === 'revoke' ? 3 : 2)) die(usage);
+    const db = openDb();
+    try {
+      const sessions = new DashboardSessions(db);
+      if (sub === 'invite') {
+        const ttl = (name: string) => a.flags[name] === undefined ? undefined : Number(flag(a, name) ?? NaN);
+        const invite = sessions.invite({ ttlMs: ttl('ttl-ms'), sessionTtlMs: ttl('session-ttl-ms') });
+        console.log(`One-use dashboard code: ${invite.code}`);
+        console.log(`Invitation ${invite.id} expires ${new Date(invite.expiresAt).toISOString()}.`);
+        console.log('Open the private HTTPS dashboard on the second device and enter the code and a device name.');
+      } else if (sub === 'devices') {
+        const devices = sessions.list();
+        if (a.flags.json) return console.log(JSON.stringify(devices, null, 2));
+        const now = Date.now();
+        for (const d of devices.devices) console.log(`${d.deviceId}  ${d.label}  ${d.revokedAt !== null ? 'revoked' : d.expiresAt <= now ? 'expired' : 'active'}  expires ${new Date(d.expiresAt).toISOString()}`);
+        for (const i of devices.invitations) console.log(`${i.id}  invitation  ${i.revokedAt !== null ? 'revoked' : i.redeemedAt !== null ? 'used' : i.expiresAt <= now ? 'expired' : 'unused'}  expires ${new Date(i.expiresAt).toISOString()}`);
+        if (!devices.devices.length && !devices.invitations.length) console.log('No browser devices or invitations.');
+      } else {
+        const id = a._[2]!;
+        const changed = sessions.revoke(id, a.flags.invitation === true || flag(a, 'invitation') === 'true');
+        console.log(changed ? 'Revoked.' : 'No active matching device or invitation.');
+      }
+    } finally {
+      db.close();
+    }
+    return;
+  }
   const url = (await runningHubUrl()) ?? (await startHubInBackground());
+  if (!isLoopbackHub(url)) die('The local owner dashboard requires a loopback hub URL. Use ym dashboard invite for the private HTTPS dashboard.');
   const full = `${url}/#token=${hubToken()}`;
   console.log(`Dashboard: ${full}`);
   if (a.flags.open !== undefined || process.stdout.isTTY) {

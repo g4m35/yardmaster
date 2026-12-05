@@ -2,3 +2,7 @@
 .title { font-family: var(--font-display); font-size: var(--text-3xl); font-weight: 500; letter-spacing: var(--tracking-display); line-height: var(--leading-display); }
 .command { display: inline-flex; align-items: center; gap: var(--space-2); padding-left: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-muted); }
 .note { color: var(--text-secondary); font-size: var(--text-sm); }
+.form { width: 100%; display: grid; gap: var(--space-3); }
+.form input { font-size: max(16px, 1em); }
+.form button { justify-self: start; min-height: 44px; }
+.error { color: var(--danger); }

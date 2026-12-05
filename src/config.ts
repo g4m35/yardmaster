@@ -357,7 +357,7 @@ export const ConfigSchema = z.object({
   coupling: z.enum(['off', 'warn', 'serialize']).default('warn'),
   notify: z.boolean().default(true),
   hub: z
-    .object({ host: z.string().default('127.0.0.1'), port: z.number().int().default(7777) })
+    .object({ host: z.string().default('127.0.0.1'), port: z.number().int().default(7777), dashboardOrigin: z.string().optional() })
     .default({ host: '127.0.0.1', port: 7777 }),
   /** The Projects view (docs/PROJECTS.md). Read from the global config only. */
   portfolio: PortfolioConfigSchema,
