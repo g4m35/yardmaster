@@ -12,8 +12,15 @@ import type { Board, Registry, TaskDetail, YardEvent } from './types';
 
 export type Link = 'connecting' | 'live' | 'stale' | 'offline';
 
+export interface DashboardDevice {
+  deviceId: string;
+  label: string;
+  expiresAt: number;
+}
+
 export interface HubState {
-  auth: 'ok' | 'missing' | 'expired';
+  auth: 'ok' | 'checking' | 'missing' | 'expired' | 'unavailable';
+  device: DashboardDevice | null;
   board: Board | null;
   boardAt: number | null;
   boardError: string | null;
@@ -64,10 +71,12 @@ export class HubStore {
   private feedReading = false;
   private feedCatchUp = false;
   private stopped = false;
+  private deviceRequests: AbortController | null = null;
 
-  constructor(private readonly token: string | null, private readonly storage: Storage) {
+  constructor(private token: string | null, private readonly storage: Storage, readonly mode: 'local' | 'device' = 'local') {
     this.state = {
-      auth: token ? 'ok' : 'missing', board: null, boardAt: null, boardError: null, registry: null, registryAt: null, registryError: null,
+      auth: mode === 'device' ? 'checking' : token ? 'ok' : 'missing', device: null,
+      board: null, boardAt: null, boardError: null, registry: null, registryAt: null, registryError: null,
       streamAlive: false, feed: [], feedAt: null, feedError: null, choice: storage.getItem('ym-project') || '', detail: null,
     };
   }
@@ -82,27 +91,107 @@ export class HubStore {
 
   private get authed() { return this.state.auth === 'ok' && !this.stopped; }
 
+  private get authHeaders(): Record<string, string> {
+    if (this.state.device) return { 'x-yardmaster-device': this.state.device.deviceId };
+    return this.mode === 'local' && this.token ? { authorization: 'Bearer ' + this.token } : {};
+  }
+
   async rpc<T = unknown>(method: string, params: object = {}, signal?: AbortSignal): Promise<T> {
+    const session = this.deviceRequests?.signal;
+    if (this.mode === 'device' && !session) throw new HubError('Pair this device to open the dashboard.');
+    const requestSignal = session && signal ? AbortSignal.any([session, signal]) : session ?? signal;
     let res: Response;
     try {
-      res = await fetch('/api/rpc/' + method, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + this.token }, body: JSON.stringify(params), signal });
+      res = await fetch('/api/rpc/' + method, {
+        method: 'POST', headers: { 'content-type': 'application/json', ...this.authHeaders },
+        body: JSON.stringify(params), credentials: 'same-origin', redirect: 'error', signal: requestSignal,
+      });
     } catch {
       throw new HubError('Cannot reach your hub. Check that it is running with ym doctor.', true);
     }
-    if (res.status === 401) { this.loseAuth(); throw new HubError('Owner access required. Open a fresh link from ym dashboard.'); }
-    if (!res.ok) throw new HubError(`The hub did not answer (HTTP ${res.status}). Retry, or check it with ym doctor.`, res.status >= 500);
+    if (session?.aborted) throw new HubError('This device session ended.');
+    if (res.status === 401) {
+      this.loseAuth();
+      throw new HubError(this.mode === 'device' ? 'Pair this device again.' : 'Owner access required. Open a fresh link from ym dashboard.');
+    }
+    if (!res.ok && res.status !== 403) throw new HubError(`The hub did not answer (HTTP ${res.status}). Retry, or check it with ym doctor.`, res.status >= 500);
     const body = await res.json() as { ok: boolean; result?: T; error?: string };
+    if (session?.aborted) throw new HubError('This device session ended.');
     if (!body.ok) throw new HubError(body.error || 'The hub refused the request.');
     return body.result as T;
   }
 
-  private loseAuth() {
+  private loseAuth(auth: 'expired' | 'missing' = 'expired') {
     if (this.state.auth !== 'ok') return;
-    this.storage.removeItem('ym-token');
-    this.stream?.abort();
-    this.set({ auth: 'expired', detail: null });
-    this.updatePolling();
-    this.stopWatchdog();
+    this.disconnect();
+    this.token = null;
+    if (this.mode === 'local') this.storage.removeItem('ym-token');
+    else this.storage.removeItem('ym-project');
+    this.lastEventId = this.feedCursor = 0;
+    this.feedSequence++;
+    this.detailSequence++;
+    this.feedReading = this.feedCatchUp = false;
+    this.set({
+      auth, device: null, board: null, boardAt: null, boardError: null, registry: null, registryAt: null, registryError: null,
+      streamAlive: false, feed: [], feedAt: null, feedError: null, choice: this.mode === 'device' ? '' : this.state.choice, detail: null,
+    });
+  }
+
+  private async deviceFetch(path: string, options: RequestInit = {}): Promise<Response> {
+    try {
+      return await fetch('/api/dashboard/' + path, {
+        ...options, credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10_000),
+      });
+    } catch {
+      throw new HubError('Cannot reach the private dashboard. Check your connection and try again.', true);
+    }
+  }
+
+  private acceptDevice(device: DashboardDevice) {
+    if (this.stopped || this.authed) return;
+    this.deviceRequests = new AbortController();
+    this.set({ auth: 'ok', device });
+    this.connect();
+  }
+
+  async restoreDeviceSession() {
+    if (this.mode !== 'device' || this.authed || this.stopped) return;
+    this.set({ auth: 'checking' });
+    try {
+      const res = await this.deviceFetch('session');
+      if (this.stopped || this.authed) return;
+      if (res.status === 401) {
+        this.storage.removeItem('ym-project');
+        this.set({ auth: 'missing', choice: '' });
+        return;
+      }
+      if (!res.ok) throw new HubError('The dashboard session could not be checked.');
+      const body = await res.json() as { ok?: boolean; result?: DashboardDevice };
+      if (!body.ok || !body.result?.deviceId || !Number.isSafeInteger(body.result.expiresAt)) {
+        throw new HubError('The dashboard session could not be checked.');
+      }
+      this.acceptDevice(body.result);
+    } catch {
+      if (!this.stopped && !this.authed) this.set({ auth: 'unavailable' });
+    }
+  }
+
+  async pairDevice(code: string, label: string) {
+    const res = await this.deviceFetch('pair', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, label }),
+    });
+    if (res.status === 409) { await this.restoreDeviceSession(); return; }
+    const body = await res.json() as { ok: boolean; error?: string; result?: DashboardDevice };
+    if (!res.ok || !body.ok || !body.result) throw new HubError(body.error || 'This device could not be paired.');
+    this.acceptDevice(body.result);
+  }
+
+  async signOutDevice() {
+    const session = this.deviceRequests?.signal;
+    if (!session) return;
+    const res = await this.deviceFetch('session', { method: 'DELETE', headers: this.authHeaders });
+    if (!res.ok && res.status !== 401) throw new HubError('Could not sign out. Try again when the private dashboard is reachable.');
+    if (!session.aborted) this.loseAuth('missing');
   }
 
   /** The project id board and registry reads are scoped to; null asks for every project. */
@@ -248,12 +337,17 @@ export class HubStore {
   }
 
   async runStream() {
+    const session = this.deviceRequests?.signal;
+    const active = () => this.authed && !session?.aborted;
     await this.loadFeed();
-    while (this.authed) {
+    while (active()) {
       const controller = new AbortController();
       this.stream = controller;
       try {
-        const res = await fetch('/api/stream?after=' + this.lastEventId, { headers: { authorization: 'Bearer ' + this.token }, signal: controller.signal });
+        const res = await fetch('/api/stream?after=' + this.lastEventId, {
+          headers: this.authHeaders, credentials: 'same-origin', redirect: 'error', signal: controller.signal,
+        });
+        if (!active()) return;
         if (res.status === 401) { this.loseAuth(); return; }
         if (!res.ok || !res.body) throw new Error('Stream unavailable');
         this.lastByteAt = Date.now();
@@ -262,7 +356,7 @@ export class HubStore {
         let buffer = '';
         for (;;) {
           const { value, done } = await reader.read();
-          if (!this.authed) { await reader.cancel(); return; }
+          if (!active()) { await reader.cancel(); return; }
           if (done) break;
           // Headers alone prove nothing: only bytes, a keepalive included, count as a live connection.
           this.signal();
@@ -270,6 +364,7 @@ export class HubStore {
           let i: number;
           while ((i = buffer.indexOf('\n\n')) >= 0) {
             const chunk = buffer.slice(0, i); buffer = buffer.slice(i + 2);
+            if (chunk.startsWith('event: session-ended')) { this.loseAuth(); return; }
             if (chunk.startsWith('event: refresh')) { this.scheduleRefresh(); continue; }
             const data = chunk.split('\n').filter((l) => l.startsWith('data: ')).map((l) => l.slice(6)).join('');
             if (!data) continue;
@@ -284,7 +379,7 @@ export class HubStore {
           }
         }
       } catch { /* A dropped, refused or aborted stream is retried below. */ }
-      if (!this.authed) return;
+      if (!active()) return;
       // Losing a live stream is checked at once, so a stopped hub shows as unreachable within seconds.
       if (this.lose()) void this.refresh();
       await new Promise((resolve) => setTimeout(resolve, RECONNECT_MS));
@@ -322,6 +417,11 @@ export class HubStore {
   };
 
   start() {
+    if (this.mode === 'device') { void this.restoreDeviceSession(); return; }
+    this.connect();
+  }
+
+  private connect() {
     if (!this.authed) return;
     document.addEventListener('visibilitychange', this.onVisibility);
     this.startWatchdog();
@@ -332,8 +432,15 @@ export class HubStore {
 
   stop() {
     this.stopped = true;
+    this.disconnect();
+  }
+
+  private disconnect() {
     document.removeEventListener('visibilitychange', this.onVisibility);
+    this.deviceRequests?.abort();
+    this.deviceRequests = null;
     this.stream?.abort();
+    this.stream = null;
     this.stopWatchdog();
     if (this.pollTimer !== null) { clearInterval(this.pollTimer); this.pollTimer = null; }
     if (this.refreshTimer !== null) { clearTimeout(this.refreshTimer); this.refreshTimer = null; }

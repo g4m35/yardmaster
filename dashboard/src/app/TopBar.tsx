@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Keyboard } from 'lucide-react';
+import { Keyboard, Smartphone } from 'lucide-react';
 import { Badge } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/components/arc/popover/popover';
@@ -36,10 +36,31 @@ export function TopBar({ showWork, paused, onHelp }: { showWork: boolean; paused
         <div className={styles.tools}>
           {showWork && board && board.projects.length > 0 && !paused && <PauseControl name={project ? name ?? 'this project' : 'every project'} projectId={project} />}
           <ThemeControl />
+          <DeviceControl />
           {showWork && <Button variant="ghost" size="sm" className={styles.help} aria-label="Keyboard shortcuts" onClick={onHelp}><Keyboard size={16} strokeWidth={1.75} aria-hidden="true" /></Button>}
         </div>
       </div>
     </header>
+  );
+}
+
+function DeviceControl() {
+  const store = useStore();
+  const device = useHub(s => s.device);
+  const [state, run] = useAction();
+  if (!device) return null;
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button size="sm" variant="ghost" aria-label="Paired device"><Smartphone size={16} aria-hidden="true" /></Button>
+      </PopoverTrigger>
+      <PopoverContent className={styles.pause} align="end" aria-label="Paired device">
+        <p className={styles.pauseTitle}>{device.label}</p>
+        <p className={styles.pauseText}>Signing out forgets this device. You’ll need a new code to pair again.</p>
+        {state.status === 'error' && <p role="alert" className={styles.pauseError}>{state.error}</p>}
+        <Button size="sm" loading={state.status === 'pending'} onClick={() => void run(() => store.signOutDevice())}>Sign out</Button>
+      </PopoverContent>
+    </Popover>
   );
 }
 

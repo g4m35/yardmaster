@@ -32,6 +32,9 @@ import { VERSION } from './version.ts';
 import { EventStream } from './event-stream.ts';
 import { submitSessionHandoff } from './handoff.ts';
 import { PairingStore, authorizeWorkerRpc, authorizeWorkerBaseBundle, authorizeWorkerUpload, type WorkerIdentity } from './pairing.ts';
+import { DashboardSessions } from './dashboard-session.ts';
+import { allowsDashboardRpc, dashboardCookie, dashboardOrigin, DashboardPairInput, dashboardToken, directDashboardOrigin,
+  isLoopbackAddress, isPrivateDashboardRequest, sameDashboardOrigin } from './dashboard-auth.ts';
 
 const BRANCH_RE = /^yardmaster\/t-[a-z0-9]+$/;
 const MAX_BUNDLE_BYTES = 2e9;
@@ -39,6 +42,7 @@ const MAX_BUNDLE_BYTES = 2e9;
 export interface HubOptions {
   host?: string;
   port?: number;
+  dashboardOrigin?: string;
   db?: Db;
   token?: string;
   machineId?: string;
@@ -64,6 +68,8 @@ export class Hub {
   readonly token: string;
   readonly machineId: string;
   private readonly pairing: PairingStore;
+  private readonly dashboardSessions: DashboardSessions;
+  private readonly privateDashboardOrigin: string | undefined;
   private baseBundles = 0;
   private readonly workerBaseBundles = new Map<string, number>();
   private readonly nativeCaptures = new Map<string, Promise<unknown>>();
@@ -87,9 +93,11 @@ export class Hub {
     this.coord = new Coordinator(opts.db ?? openDb());
     this.eventStream = new EventStream(this.coord.db);
     this.pairing = new PairingStore(this.coord.db, { ownerId: 'personal' });
+    this.dashboardSessions = new DashboardSessions(this.coord.db);
     this.token = opts.token ?? hubToken();
     this.machineId = opts.machineId ?? machineId();
     const cfg = loadConfig();
+    this.privateDashboardOrigin = dashboardOrigin(opts.dashboardOrigin ?? cfg.hub.dashboardOrigin);
     const verifySlots = new Semaphore(verifySlotsFor(cfg));
     // Merge checks get a slot of their own: a long combined test run must not hold up every finished task's checks.
     this.integrator = new Integrator(this.coord, new Semaphore(1));
@@ -158,15 +166,18 @@ export class Hub {
   }
 
   private async startLocked(): Promise<string> {
+    const cfg = loadConfig();
+    const host = this.opts.host ?? cfg.hub.host;
+    const port = this.opts.port ?? cfg.hub.port;
+    if (this.privateDashboardOrigin && !isLoopbackAddress(host)) {
+      throw new Error('hub.dashboardOrigin requires a loopback listener, such as 127.0.0.1.');
+    }
     await this.integrator.recoverTransfers();
     this.plugins = await loadPlugins();
     for (const e of this.plugins.errors) this.coord.event(null, null, 'warn', 'plugin.error', `Plugin in ${e.dir} failed to load: ${e.error}`);
     this.lastNotified = this.coord.lastEventId();
     this.coord.writeManagedRoots();
-    const cfg = loadConfig();
     await this.reportConfig();
-    const host = this.opts.host ?? cfg.hub.host;
-    const port = this.opts.port ?? cfg.hub.port;
     this.server = createServer((req, res) => {
       // A rejected async handler must never become an unhandled rejection that kills the hub.
       void this.handle(req, res).catch(() => {
@@ -402,11 +413,29 @@ export class Hub {
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     let url: URL;
-    try { url = new URL(req.url ?? '/', 'http://localhost'); }
+    try {
+      const target = req.url ?? '/';
+      if (!target.startsWith('/') || target.startsWith('//') || target.includes('\\')) throw new Error('Invalid request target');
+      url = new URL(target, 'http://localhost');
+    }
     catch { return json(res, 400, { ok: false, error: 'Invalid request target.' }); }
     res.setHeader('x-content-type-options', 'nosniff');
+    const localOrigin = directDashboardOrigin(req);
+    const configuredOrigin = this.privateDashboardOrigin;
+    const remoteOrigin = configuredOrigin && isPrivateDashboardRequest(req, configuredOrigin) ? configuredOrigin : null;
+    const browserOrigin = remoteOrigin ?? localOrigin;
+    if (configuredOrigin && !browserOrigin) {
+      return json(res, 403, { ok: false, error: 'Use the configured private HTTPS origin or connect directly on loopback.' });
+    }
+    if (remoteOrigin) res.setHeader('cache-control', 'no-store');
+    if (url.pathname.startsWith('/api/') && browserOrigin && !sameDashboardOrigin(req, browserOrigin)) {
+      return json(res, 403, { ok: false, error: 'Cross-origin requests are denied.' });
+    }
     try {
-      if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) return this.serveDashboard(res);
+      if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+        if (!browserOrigin) return json(res, 403, { ok: false, error: 'Open the dashboard on loopback or use a configured private HTTPS origin.' });
+        return this.serveDashboard(res);
+      }
       // Public text, like the page itself: the dashboard links here so its bundled code's notices are one click away.
       if (req.method === 'GET' && url.pathname === '/licenses') {
         const text = readNotices();
@@ -415,6 +444,9 @@ export class Hub {
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true, name: 'yardmaster', version: VERSION });
+      if (url.pathname === '/api/dashboard/pair' || url.pathname === '/api/dashboard/session') {
+        return await this.handleDashboardSession(req, res, url.pathname, remoteOrigin);
+      }
       if (req.method === 'POST' && url.pathname === '/api/pair') {
         try {
           const input = JSON.parse((await readBody(req, 2048)).toString('utf8')) as { code: string; machineId: string };
@@ -423,9 +455,17 @@ export class Hub {
           return json(res, 200, { ok: true, result });
         } catch { return json(res, 403, { ok: false, error: 'Pairing code is invalid, expired, revoked or already used. Create a new invitation on the owner hub.' }); }
       }
-      const isOwner = this.authorized(req);
+      const isOwner = !remoteOrigin && this.authorized(req);
       const worker = isOwner ? null : this.pairing.authenticate((req.headers.authorization ?? '').replace(/^Bearer\s+/i, ''));
-      if (!isOwner && !worker) return json(res, 401, { ok: false, error: 'Missing, revoked, expired or wrong credential. Pair this machine again or use the owner dashboard link.' });
+      const device = remoteOrigin && !req.headers.authorization
+        ? this.dashboardSessions.authenticate(dashboardToken(req), remoteOrigin) : null;
+      if (!isOwner && !worker && !device) return json(res, 401, { ok: false, error: 'Missing, revoked, expired or wrong credential. Pair this machine again or use the owner dashboard link.' });
+      if (device && req.headers['x-yardmaster-device'] !== undefined && req.headers['x-yardmaster-device'] !== device.deviceId) {
+        return this.dashboardSessionRequired(res);
+      }
+      if (device && req.method !== 'GET' && req.headers.origin !== remoteOrigin) {
+        return json(res, 403, { ok: false, error: 'The request must come from the dashboard origin.' });
+      }
 
       const rpc = url.pathname.match(/^\/api\/rpc\/([\w.]+)$/);
       if (rpc && req.method === 'POST') {
@@ -433,17 +473,22 @@ export class Hub {
         if (method === 'local.status' || method === 'local.configure') res.setHeader('cache-control', 'no-store');
         if (method === 'owner.t3Overview') {
           res.setHeader('cache-control', 'no-store');
-          if (!isOwner) return json(res, 403, { ok: false, error: 'The T3 overview requires owner access.' });
+          if (!isOwner && !device) return json(res, 403, { ok: false, error: 'The T3 overview requires owner access.' });
         }
         const body = await readBody(req, method === 'owner.t3Overview' ? 1024 : 5 * 1024 * 1024);
+        if (device && !this.dashboardSessions.active(device.deviceId)) return this.dashboardSessionRequired(res);
         try {
+          const params = body.length ? JSON.parse(body.toString('utf8')) : {};
+          if (device && !allowsDashboardRpc(method, params)) {
+            return json(res, 403, { ok: false, error: 'This action is unavailable to paired dashboard devices.' });
+          }
           if (method === 'fleet.identity') {
             if (worker) authorizeWorkerBaseBundle(this.coord, worker, worker.projectId);
             return json(res, 200, { ok: true, result: worker ? { kind: 'worker', machineId: worker.machineId, projectId: worker.projectId, expiresAt: worker.expiresAt } : { kind: 'owner' } });
           }
-          const params = body.length ? JSON.parse(body.toString('utf8')) : {};
           if (worker) authorizeWorkerRpc(this.coord, worker, method, params);
           const result = await dispatch(this.httpMethods, method, params);
+          if (device && !this.dashboardSessions.active(device.deviceId)) return this.dashboardSessionRequired(res);
           return json(res, 200, { ok: true, result: result ?? null });
         } catch (err) {
           return json(res, 200, { ok: false, error: (err as Error).message });
@@ -453,8 +498,9 @@ export class Hub {
         if (worker) return json(res, 403, { ok: false, error: 'The dashboard event stream requires owner access.' });
         const after = Number(url.searchParams.get('after') ?? 0);
         if (!Number.isSafeInteger(after) || after < 0) return json(res, 400, { ok: false, error: 'Invalid event cursor.' });
-        return this.eventStream.connect(res, after);
+        return this.eventStream.connect(res, after, device ? () => this.dashboardSessions.active(device.deviceId) : undefined);
       }
+      if (device) return json(res, 403, { ok: false, error: 'Paired dashboard devices cannot access worker endpoints.' });
 
       const base = url.pathname.match(/^\/api\/projects\/([\w-]+)\/base-bundle$/);
       if (base && req.method === 'GET') {
@@ -470,6 +516,51 @@ export class Hub {
     } catch (err) {
       return json(res, 500, { ok: false, error: (err as Error).message });
     }
+  }
+
+  private dashboardSessionRequired(res: ServerResponse): void {
+    return json(res, 401, { ok: false, error: 'Pair this device to open the dashboard.' });
+  }
+
+  private async handleDashboardSession(req: IncomingMessage, res: ServerResponse, path: string, origin: string | null): Promise<void> {
+    res.setHeader('cache-control', 'no-store');
+    if (!origin) return json(res, 403, { ok: false, error: 'Device pairing requires the configured private HTTPS origin.' });
+    if (req.headers.authorization || !sameDashboardOrigin(req, origin, req.method !== 'GET')) {
+      return json(res, 403, { ok: false, error: 'Use a same-origin dashboard request.' });
+    }
+    const identity = () => this.dashboardSessions.authenticate(dashboardToken(req), origin);
+    if (path === '/api/dashboard/session') {
+      if (req.method === 'GET') {
+        const device = identity();
+        return device ? json(res, 200, { ok: true, result: device }) : this.dashboardSessionRequired(res);
+      }
+      if (req.method === 'DELETE') {
+        const device = identity();
+        if (device && req.headers['x-yardmaster-device'] !== undefined && req.headers['x-yardmaster-device'] !== device.deviceId) {
+          return this.dashboardSessionRequired(res);
+        }
+        if (device) this.dashboardSessions.revoke(device.deviceId);
+        res.setHeader('set-cookie', dashboardCookie('', 0));
+        return json(res, 200, { ok: true, result: null });
+      }
+    } else if (req.method === 'POST') {
+      if (identity()) return json(res, 409, { ok: false, error: 'This device is already paired. Sign out to pair it again.' });
+      if (req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+        return json(res, 415, { ok: false, error: 'Send the pairing code and device name as JSON.' });
+      }
+      let input: unknown;
+      try { input = JSON.parse((await readBody(req, 2048)).toString('utf8')); }
+      catch { return json(res, 400, { ok: false, error: 'Invalid pairing request.' }); }
+      const parsed = DashboardPairInput.safeParse(input);
+      if (!parsed.success) return json(res, 400, { ok: false, error: 'Enter the pairing code and a device name of up to 80 characters.' });
+      const { code, label } = parsed.data;
+      const paired = this.dashboardSessions.redeem(code, label, origin);
+      if (!paired) return json(res, 403, { ok: false, error: 'The pairing code is invalid, expired, revoked or already used.' });
+      const maxAge = Math.max(0, Math.ceil((paired.identity.expiresAt - Date.now()) / 1000));
+      res.setHeader('set-cookie', dashboardCookie(paired.token, maxAge));
+      return json(res, 200, { ok: true, result: paired.identity });
+    }
+    return json(res, 405, { ok: false, error: 'Method not allowed.' });
   }
 
   private serveDashboard(res: ServerResponse) {
