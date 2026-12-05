@@ -3,6 +3,7 @@ import type * as z from 'zod/v4';
 import { ReviewSchema } from './run-schema.ts';
 import { AGENT_FAMILY, agentSettings, type Config } from './config.ts';
 import { chooseReviewer } from './router.ts';
+import { localModelFor } from './local-models.ts';
 import { matches } from './scope.ts';
 import { git } from './git.ts';
 import { runOneShot, type OneShotHooks, type OneShotResult, type OneShotStatus } from './oneshot.ts';
@@ -147,7 +148,7 @@ export async function runReview(opts: {
   const reviewer = chooseReviewer(opts.config, opts.implementer, opts.installed, AGENT_FAMILY);
   if (!reviewer) return { ...notStarted(null), skipped: 'no reviewer agent is installed on this machine', reason: 'no_reviewer', reviewer: null, required };
   const settings = agentSettings(opts.config, reviewer);
-  const model = settings.models.standard ?? settings.models.strong ?? null;
+  const model = reviewer === 'local' ? localModelFor(settings) : settings.models.standard ?? settings.models.strong ?? null;
   const canceled = (): ReviewSkipped => ({ ...notStarted(model), skipped: 'the review was canceled before it started', reason: 'canceled', reviewer, required });
   if (opts.signal?.aborted) return canceled();
   const stat = (await git(opts.cwd, ['diff', '--stat', `${opts.base}...HEAD`], { allowFail: true })).stdout;

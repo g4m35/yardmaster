@@ -12,7 +12,7 @@ export type AgentEvent =
    * `cumulative`: the event is a snapshot of the whole run so far (it replaces earlier events) rather than an increment.
    * `id` identifies the API message: some CLIs repeat a message's usage once per content block, so count it once.
    */
-  | { type: 'usage'; tokensIn: number; tokensOut: number; cachedIn?: number; cacheWriteIn?: number; costUsd?: number; cumulative: boolean; id?: string }
+  | { type: 'usage'; tokensIn: number; tokensOut: number; cachedIn?: number; cacheWriteIn?: number; costUsd?: number; local?: boolean; cumulative: boolean; id?: string }
   /** The CLI's own session id, for resuming on retry. */
   | { type: 'session'; id: string }
   | { type: 'result'; ok: boolean; text: string }
@@ -50,6 +50,8 @@ export interface Adapter {
   label: string;
   /** Executable looked up on PATH to decide whether this agent is installed. */
   binary: string;
+  /** Inference has no API spend. */
+  local?: boolean;
   /** Whether build() honors ctx.session.resume (so a retry continues the previous conversation). */
   resumable?: boolean;
   build(ctx: AdapterContext): LaunchSpec;

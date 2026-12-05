@@ -108,7 +108,7 @@ export async function runOneShot(opts: {
     if (!(error instanceof EffortPolicyError)) throw error;
     return { ...base, ok: false, status: 'spawn_failed', error: error.message };
   }
-  const meter = new UsageMeter(priceFor(opts.config, opts.agent, model));
+  const meter = new UsageMeter(priceFor(opts.config, opts.agent, model), 0, { local: adapter.local });
 
   const interrupt = new AbortController();
   const signal = opts.signal ? AbortSignal.any([opts.signal, interrupt.signal]) : interrupt.signal;
@@ -177,7 +177,7 @@ export async function runOneShot(opts: {
   try {
     await opts.hooks?.beforeSpawn?.();
     proc = startOwnedProcess(spec.command, spec.args, {
-      cwd: opts.cwd, env: cleanEnv({ ...spec.env, ...opts.env }, { agent: opts.agent, pass: opts.config.env.pass }), stdin: spec.stdin, signal,
+      cwd: opts.cwd, env: cleanEnv({ ...spec.env, ...opts.env }, { agent: opts.agent, pass: opts.config.env.pass, apiKeyEnv: settings.apiKeyEnv }), stdin: spec.stdin, signal,
       timeoutMs: opts.timeoutMs ?? 10 * 60_000, termGraceMs: opts.termGraceMs, exitGraceMs: opts.exitGraceMs, hookTimeoutMs: opts.hookTimeoutMs,
       onSpawn: opts.hooks?.onSpawn, onStdout, onStderr: (d) => (stderr = (stderr + d.toString()).slice(-4000)),
     });
@@ -198,7 +198,7 @@ export async function runOneShot(opts: {
   const error = errorOf(status, run, stderr, result || lastText);
   return {
     ok: status === 'succeeded', status, text: result || lastText, allText: result || allText, interrupted: status === 'interrupted',
-    costUsd: usage.costUsd, tokensIn: usage.tokensIn, tokensOut: usage.tokensOut, costEstimated: usage.provenance !== 'actual', usage, error,
+    costUsd: usage.costUsd, tokensIn: usage.tokensIn, tokensOut: usage.tokensOut, costEstimated: meter.estimated, usage, error,
     agent: opts.agent, model, exitCode: run.code, signal: run.signal, startedAt, endedAt: run.endedAt, pid: run.pid, procStartedAt: run.startedAt,
     reaped: run.reaped, reap: run.reap, hookErrors,
   };
@@ -227,7 +227,10 @@ function errorOf(status: OneShotStatus, run: OwnedRunResult, stderr: string, tex
       return '';
     case 'failed': {
       const detail = stderr.trim().slice(-600);
-      if (run.code !== 0) return detail || `exited with ${run.code === null ? `signal ${run.signal ?? 'unknown'}` : `code ${run.code}`}`;
+      if (run.code !== 0) {
+        const exit = run.code === null ? `signal ${run.signal ?? 'unknown'}` : `code ${run.code}`;
+        return detail || `exited with ${exit}${text ? `: ${text.slice(0, 300)}` : ''}`;
+      }
       return detail || `the agent reported an error${text ? `: ${text.slice(0, 300)}` : ''}`;
     }
     case 'interrupted':

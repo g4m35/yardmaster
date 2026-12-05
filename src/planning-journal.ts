@@ -6,10 +6,11 @@ import type { Client } from './api.ts';
 import { normalizeHubUrl } from './fleet-client.ts';
 import { paths } from './paths.ts';
 import { isAlive, processStartTime } from './proc.ts';
+import { COST_PROVENANCES } from './usage.ts';
 
 const Identity = z.object({ pid: z.number().int().positive(), startedAt: z.number().finite().positive() });
 const Usage = z.object({ costUsd: z.number().finite().nonnegative(), tokensIn: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), tokensOut: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-  provenance: z.enum(['actual', 'estimated', 'mixed', 'unknown']), cacheReadTokens: z.number().int().nonnegative().nullable(), cacheWriteTokens: z.number().int().nonnegative().nullable() });
+  provenance: z.enum(COST_PROVENANCES), cacheReadTokens: z.number().int().nonnegative().nullable(), cacheWriteTokens: z.number().int().nonnegative().nullable() });
 const Receipt = z.object({
   version: z.literal(1), hub: z.string(), machineId: z.string().min(1), projectId: z.string().min(1), runId: z.string().min(1), owner: Identity,
   phase: z.enum(['plan', 'plan:spawning']), process: Identity.nullable(),

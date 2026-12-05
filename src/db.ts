@@ -4,6 +4,7 @@ import { migrationDDL as fleetMigrationDDL } from './pairing.ts';
 import { registryMigrationDDL } from './registry.ts';
 import { tx } from './transaction.ts';
 import { budgetMigrationDDL } from './budgets.ts';
+import { dashboardSessionMigrationDDL } from './dashboard-session.ts';
 export { tx } from './transaction.ts';
 
 const MIGRATIONS: string[] = [
@@ -144,6 +145,7 @@ const MIGRATIONS: string[] = [
    UPDATE tasks SET approved = 0, needs_approval = 1,
      attention = CASE WHEN status = 'ready' THEN 'Waiting for your approval to merge' ELSE attention END
      WHERE approved = 1 AND status <> 'done';`,
+  dashboardSessionMigrationDDL,
 ];
 
 export type Db = DatabaseSync;

@@ -2,6 +2,7 @@ import { BUILTIN_ADAPTERS, commandAdapter } from './builtin.ts';
 import type { Adapter } from './types.ts';
 import { agentSettings, type Config } from '../config.ts';
 import { which } from '../proc.ts';
+import { hasLocalConfiguration } from '../local-models.ts';
 
 const registry = new Map<string, Adapter>(BUILTIN_ADAPTERS.map((a) => [a.name, a]));
 
@@ -25,8 +26,10 @@ export function detectAgents(config: Config, includeMock = false): string[] {
   return allAdapterNames(config).filter((name) => {
     if (name === 'mock' && !includeMock) return false;
     const a = getAdapter(name, config);
-    if (!a || !agentSettings(config, name).enabled) return false;
-    const bin = agentSettings(config, name).command?.split(/\s+/)[0] ?? a.binary;
+    const settings = agentSettings(config, name);
+    if (!a || !settings.enabled) return false;
+    if (name === 'local') return hasLocalConfiguration(settings);
+    const bin = settings.command?.split(/\s+/)[0] ?? a.binary;
     return which(bin) !== null;
   });
 }
