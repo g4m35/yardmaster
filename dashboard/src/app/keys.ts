@@ -11,8 +11,9 @@ function itemsInOrder(): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>('[data-item]')].filter((node) => !node.closest('[hidden], [inert], [data-state="closed"], [data-state="inactive"]'));
 }
 
-/** Feature rows on the Features view, in page order. */
-const featuresInOrder = () => [...document.querySelectorAll<HTMLElement>('[data-feature]')].filter((node) => !node.closest('[hidden], [inert], [data-state="inactive"]'));
+/** Feature rows on the Features view, or project rows on Projects, in page order. */
+const rowsInOrder = (attribute: 'data-feature' | 'data-project') =>
+  [...document.querySelectorAll<HTMLElement>(`[${attribute}]`)].filter((node) => !node.closest('[hidden], [inert], [data-state="inactive"]'));
 
 /** The open task panel's copy of a control wins over the page's copy behind it. */
 const inView = <T extends Element>(selector: string) => document.querySelector<T>(`[role="dialog"] ${selector}`) ?? document.querySelector<T>(selector);
@@ -47,7 +48,7 @@ export function useShortcuts(o: { lists: WorkLists | null; route: Route; openAdd
       }
       if ((key === 'j' || key === 'k') && route.view === 'features') {
         if (route.entry) return;
-        const rows = featuresInOrder();
+        const rows = rowsInOrder('data-feature');
         if (!rows.length) return;
         event.preventDefault();
         const current = (document.activeElement as HTMLElement | null)?.closest?.('[data-feature]')?.getAttribute('data-feature') ?? route.feature ?? null;
@@ -56,6 +57,19 @@ export function useShortcuts(o: { lists: WorkLists | null; route: Route; openAdd
         const next = rows[at < 0 ? (down ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, at + (down ? 1 : -1)))]!;
         // With a feature open, moving shows the next one there; otherwise focus moves and Enter opens it.
         if (route.feature) go({ ...route, feature: next.getAttribute('data-feature'), task: null, entry: null });
+        else { next.focus(); next.scrollIntoView?.({ block: 'nearest' }); }
+        return;
+      }
+      if ((key === 'j' || key === 'k') && route.view === 'projects') {
+        const rows = rowsInOrder('data-project');
+        if (!rows.length) return;
+        event.preventDefault();
+        const current = (document.activeElement as HTMLElement | null)?.closest?.('[data-project]')?.getAttribute('data-project') ?? route.project ?? null;
+        const at = rows.findIndex((node) => node.getAttribute('data-project') === current);
+        const down = key === 'j';
+        const next = rows[at < 0 ? (down ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, at + (down ? 1 : -1)))]!;
+        // With a project open, moving shows the next one there; otherwise focus moves and Enter opens it.
+        if (route.project) go({ ...route, project: next.getAttribute('data-project'), task: null, entry: null });
         else { next.focus(); next.scrollIntoView?.({ block: 'nearest' }); }
         return;
       }

@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react';
 import { featuresOf, type FeaturesState } from '@/lib/features';
+import { portfolioOf, type PortfolioState } from '@/lib/portfolio';
 import type { HubState, HubStore } from '@/lib/store';
 
 export const HubContext = createContext<HubStore | null>(null);
@@ -20,6 +21,12 @@ export function useHub<T>(select: (state: HubState) => T): T {
 export function useFeatures<T>(select: (state: FeaturesState) => T): T {
   const features = featuresOf(useStore());
   return useSyncExternalStore(features.subscribe, () => select(features.getState()));
+}
+
+/** Reads one part of the Projects data, shared by the Projects view, its panel and the home screen. */
+export function usePortfolio<T>(select: (state: PortfolioState) => T): T {
+  const portfolio = portfolioOf(useStore());
+  return useSyncExternalStore(portfolio.subscribe, () => select(portfolio.getState()));
 }
 
 /** A clock for elapsed times and ages, so they keep counting between hub events. */

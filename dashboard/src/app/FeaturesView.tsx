@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Alert } from '@/components/arc/alert/alert';
+import { Badge } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
 import { CopyButton } from '@/components/arc/copy-button/copy-button';
 import { EmptyState } from '@/components/arc/empty-state/empty-state';
@@ -7,11 +8,14 @@ import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { featureGroups, reviewOf } from '@/lib/derive';
 import { digestSummary, featuresOf } from '@/lib/features';
 import { agoWords, dayName, duration, usd } from '@/lib/format';
+import { activeChats, CHAT_APP, CHAT_LINK_SCHEMES, CHAT_STATE, orderRows, portfolioOf } from '@/lib/portfolio';
 import { go, routeHash } from '@/lib/route';
 import type { FeaturePiece, FeatureRow, Scorecard } from '../../../src/features-types';
+import type { OverviewRow, PortfolioChat } from '../../../src/portfolio-types';
 import { Pips, piecesText, Screenshot, StageBadges } from './FeatureParts';
 import { mainRegion } from './focus';
-import { useFeatures, useHub, useNow, useStore } from './hub';
+import { useFeatures, useHub, useNow, usePortfolio, useStore } from './hub';
+import { ExternalLink } from './ProjectParts';
 import { Term } from './Term';
 import styles from './FeaturesView.module.css';
 
@@ -40,6 +44,7 @@ export function FeaturesView({ offline }: { offline: boolean }) {
   const now = useNow(30_000);
   const groups = useMemo(() => list ? featureGroups(list.features) : null, [list]);
   const [marked, setMarked] = useState(false);
+  const { projects, chats, names } = useHomeProjects();
 
   if (!board) return <Loading />;
   if (!board.projects.length) {
@@ -73,12 +78,17 @@ export function FeaturesView({ offline }: { offline: boolean }) {
       <p className="sr-only" role="status">{marked && !summary ? 'Marked as read' : ''}</p>
       <ScorecardView card={scorecard} now={now} />
       {!list.features.length ? (
-        <EmptyState title="Add work to see it here as a feature"
-          description="Each feature is something you will be able to do. Its pieces are the tasks a coding agent works on." />
+        <>
+          <Group id="f-needs" title="Needs you" items={[]} now={now} offline={offline} projects={projects} />
+          <EmptyState title="Add work to see it here as a feature"
+            description="Each feature is something you will be able to do. Its pieces are the tasks a coding agent works on." />
+          <AgentChats chats={chats} names={names} now={now} />
+        </>
       ) : (
         <>
-          <Group id="f-needs" title="Needs you" items={groups.needs} now={now} review={review?.piece ?? null} reviewFor={review?.feature.id ?? null} offline={offline} />
+          <Group id="f-needs" title="Needs you" items={groups.needs} now={now} review={review?.piece ?? null} reviewFor={review?.feature.id ?? null} offline={offline} projects={projects} />
           <Group id="f-progress" title="In progress" items={groups.progress} now={now} offline={offline} />
+          <AgentChats chats={chats} names={names} now={now} />
           <Group id="f-planned" title="Planned" items={groups.planned} now={now} offline={offline} />
           <Group id="f-finished" title="Finished recently" items={groups.finished} now={now} offline={offline} />
         </>
@@ -199,14 +209,73 @@ function FirstTryTile({ card }: { card: Scorecard }) {
 
 // ---------- the list ----------
 
-function Group({ id, title, items, now, offline, review = null, reviewFor = null }: {
-  id: string; title: string; items: FeatureRow[]; now: number; offline: boolean; review?: FeaturePiece | null; reviewFor?: string | null;
+function Group({ id, title, items, now, offline, review = null, reviewFor = null, projects = [] }: {
+  id: string; title: string; items: FeatureRow[]; now: number; offline: boolean; review?: FeaturePiece | null; reviewFor?: string | null; projects?: OverviewRow[];
 }) {
-  if (!items.length) return null;
+  if (!items.length && !projects.length) return null;
   return (
-    <Section id={id} title={title} count={items.length}>
+    <Section id={id} title={title} count={items.length + projects.length}>
+      {items.length > 0 && (
+        <ul className={styles.group}>
+          {items.map((f) => <FeatureItem key={f.id} feature={f} now={now} offline={offline} review={f.id === reviewFor ? review : null} />)}
+        </ul>
+      )}
+      {projects.length > 0 && (
+        <ul className={styles.projectLines} aria-label="Projects that need you">
+          {projects.map((row) => (
+            <li key={row.project.id}>
+              <a className={styles.link} href={routeHash({ view: 'projects', project: row.project.id, task: null, entry: null })}>{row.project.name}</a>: {row.why}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
+  );
+}
+
+// ---------- projects and chats from the Projects view ----------
+
+/**
+ * The home screen's two reads from Projects: projects that need the owner, and chats that are working or waiting.
+ * They are separate requests from the features list, so they never hold it up, and a failure shows nothing here.
+ */
+function useHomeProjects(): { projects: OverviewRow[]; chats: PortfolioChat[]; names: Map<string, string> } {
+  const store = useStore();
+  const portfolio = portfolioOf(store);
+  useEffect(() => portfolio.retain('home'), [portfolio]);
+  const overview = usePortfolio((s) => s.overview);
+  const failed = usePortfolio((s) => !!s.overviewError || s.oldHub);
+  const section = usePortfolio((s) => s.chats);
+  const projects = useMemo(() => overview && !failed ? orderRows(overview.rows).filter((r) => r.health === 'needs_you' || r.health === 'at_risk') : [], [overview, failed]);
+  const chats = useMemo(() => section?.state === 'ready' ? activeChats(section.chats) : [], [section]);
+  const names = useMemo(() => new Map(overview?.rows.map((r) => [r.project.id, r.project.name]) ?? []), [overview]);
+  return { projects, chats, names };
+}
+
+function AgentChats({ chats, names, now }: { chats: PortfolioChat[]; names: Map<string, string>; now: number }) {
+  if (!chats.length) return null;
+  return (
+    <Section id="f-chats" title="In agent chats" count={chats.length}>
       <ul className={styles.group}>
-        {items.map((f) => <FeatureItem key={f.id} feature={f} now={now} offline={offline} review={f.id === reviewFor ? review : null} />)}
+        {chats.map((chat) => {
+          const state = CHAT_STATE[chat.state];
+          const project = chat.projectId ? names.get(chat.projectId) : undefined;
+          return (
+            <li key={`${chat.app}:${chat.id}`} className={styles.chat}>
+              <span className={styles.chatHead}>
+                <span className={styles.name}>{chat.title}</span>
+                <Badge size="sm" tone={state.tone}>{state.label}</Badge>
+              </span>
+              <span className={styles.chatFacts}>
+                {project && chat.projectId && <a className={styles.link} href={routeHash({ view: 'projects', project: chat.projectId, task: null, entry: null })}>{project}</a>}
+                <span>{CHAT_APP[chat.app]}</span>
+                {chat.updatedAt && <span>{`active ${agoWords(chat.updatedAt, now)}`}</span>}
+                {chat.openUrl && <ExternalLink url={chat.openUrl} schemes={CHAT_LINK_SCHEMES}>Open</ExternalLink>}
+              </span>
+              {chat.goal && <span className={styles.line}>{chat.goal}</span>}
+            </li>
+          );
+        })}
       </ul>
     </Section>
   );

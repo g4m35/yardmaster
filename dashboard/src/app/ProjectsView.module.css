@@ -1,0 +1,83 @@
+.projects { display: grid; gap: var(--space-10); }
+.projects > * { min-width: 0; }
+.section { display: grid; gap: var(--space-3); min-width: 0; }
+.listHead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2) var(--space-4); }
+.heading { display: flex; align-items: baseline; gap: var(--space-2); font-size: var(--text-lg); font-weight: 500; }
+.count { color: var(--text-secondary); font-size: var(--text-base); font-weight: 400; font-variant-numeric: tabular-nums; }
+.readAt { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.note { color: var(--text-secondary); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.alertText { display: block; margin-bottom: var(--space-2); overflow-wrap: anywhere; }
+.headingSkeleton { max-width: 10rem; }
+.rowSkeleton { padding: var(--space-4); }
+
+/* One bordered group, rows divided by hairlines, as on Features and Work. */
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-surface);
+  background: var(--surface);
+  overflow: hidden;
+}
+.list > li + li { border-top: 1px solid var(--border-subtle); }
+
+/* The whole row opens the project: the button's hit area stretches over the row, and only the controls in the signal line sit above it. */
+.row {
+  position: relative;
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-4) var(--space-5);
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+@media (hover: hover) and (pointer: fine) { .row:hover { background: var(--surface-muted); } }
+@media (prefers-reduced-motion: reduce) { .row { transition: none; } }
+.rowButton {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--radius-surface) - 8px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rowButton::after { content: ""; position: absolute; inset: 0; }
+.rowHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
+.name { color: var(--foreground); font-weight: 500; overflow-wrap: anywhere; }
+.why { color: var(--text-secondary); overflow-wrap: anywhere; }
+.signals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.signal { min-width: 0; overflow-wrap: anywhere; }
+.signal button { position: relative; z-index: 1; }
+.problem {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  text-decoration: underline dotted;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+  cursor: help;
+}
+@media (hover: hover) and (pointer: fine) { .problem:hover { color: var(--foreground); } }
+.popoverText { max-width: 20rem; color: var(--foreground); font-size: var(--text-sm); line-height: var(--leading-body); overflow-wrap: anywhere; }
+
+.connections { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-4); }
+.connection { display: grid; gap: var(--space-1); min-width: 0; }
+.connectionHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+
+@media (max-width: 559px) {
+  .row { padding-inline: var(--space-4); }
+}

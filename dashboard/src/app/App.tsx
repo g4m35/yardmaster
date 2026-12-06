@@ -7,16 +7,20 @@ import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { featureGroups, featureSentence, hasNeedAction, pauseView, reviewOf, statusSentence, workLists } from '@/lib/derive';
 import { plural, when } from '@/lib/format';
 import { go, useRoute, type View } from '@/lib/route';
+import { projectSentence } from '@/lib/portfolio';
 import { linkOf } from '@/lib/store';
 import { ActivityView } from './ActivityView';
+import { AddProject } from './AddProject';
 import { AddWork } from './AddWork';
 import { FeaturePanel } from './FeaturePanel';
 import { FeaturesView } from './FeaturesView';
 import { Gate } from './Gate';
 import { Help } from './Help';
 import { HubView } from './HubView';
-import { useFeatures, useHub, useStore } from './hub';
+import { useFeatures, useHub, usePortfolio, useStore } from './hub';
 import { useShortcuts } from './keys';
+import { ProjectPanel } from './ProjectPanel';
+import { ProjectsView } from './ProjectsView';
 import { StateBand } from './StateBand';
 import { T3OverviewView } from './T3OverviewView';
 import { TaskPanel } from './TaskPanel';
@@ -42,7 +46,12 @@ function Shell() {
   const featureList = useFeatures((s) => s.list);
   const featureError = useFeatures((s) => s.error);
   const oldHub = useFeatures((s) => s.oldHub);
+  const onProjects = route.view === 'projects';
+  const projectOverview = usePortfolio((s) => s.overview);
+  const projectError = usePortfolio((s) => s.overviewError);
+  const projectsOld = usePortfolio((s) => s.oldHub);
   const [adding, setAdding] = useState(false);
+  const [addingProject, setAddingProject] = useState(false);
   const [help, setHelp] = useState(false);
 
   const lists = useMemo(() => board ? workLists(board) : null, [board]);
@@ -52,17 +61,22 @@ function Shell() {
   const speaksFeatures = onFeatures && !!board?.projects.length && !oldHub;
   const featureLine = speaksFeatures && groups ? featureSentence(groups, paused) : null;
   const waitingForFeatures = speaksFeatures && !groups && !featureError;
-  const sentence = board && lists && !waitingForFeatures ? featureLine ?? statusSentence(board, lists, paused) : null;
+  // On Projects the sentence speaks in projects, the same way; an old hub or a failed first read falls back to tasks.
+  const projectLine = onProjects && !projectsOld && projectOverview ? projectSentence(projectOverview.rows) : null;
+  const waitingForProjects = onProjects && !projectsOld && !projectOverview && !projectError;
+  const sentence = board && lists && !waitingForFeatures && !waitingForProjects ? projectLine ?? featureLine ?? statusSentence(board, lists, paused) : null;
   // A feature that needs the owner makes Review the page's one primary action.
   const review = onFeatures && groups && !oldHub ? reviewOf(groups) : null;
   const needs = lists?.needs.length ?? 0;
   const primaryNeed = lists?.needs.find(hasNeedAction)?.id;
-  const canAdd = !overview && !!board?.projects.length;
+  const canAdd = !overview && !onProjects && !!board?.projects.length;
+  const canAddProject = onProjects && !!board && !projectsOld;
 
   useEffect(() => { document.title = overview ? 'T3 overview | Yardmaster' : needs ? `(${needs}) Yardmaster` : 'Yardmaster'; }, [needs, overview]);
   useEffect(() => { store.openTask(route.task); }, [store, route.task]);
   const openAdd = () => { if (canAdd) setAdding(true); };
-  useShortcuts({ lists, route, openAdd, openHelp: () => setHelp(true), blocked: overview || adding || help });
+  useShortcuts({ lists, route, openAdd, openHelp: () => setHelp(true), blocked: overview || adding || addingProject || help });
+  const openAddProject = () => { if (canAddProject && !offline) setAddingProject(true); };
 
   const setView = (view: string) => go({ view: view as View, task: null, entry: null });
 
@@ -91,21 +105,27 @@ function Shell() {
                   : <h1 className={styles.sentence}>{sentence}</h1>}
               {canAdd && !offline && route.view === 'work' && <p className={styles.summaryNote}>Tell a coding agent what to do in your repository.</p>}
               {canAdd && !offline && onFeatures && <p className={styles.summaryNote}>Each feature is something you will be able to do. Its pieces are tasks for a coding agent.</p>}
+              {canAddProject && !offline && <p className={styles.summaryNote}>Yardmaster reads each project&apos;s GitHub, Vercel and chats. It never changes them.</p>}
             </div>
             {canAdd && <Button className={styles.newTask} variant={review ? 'secondary' : 'primary'} onClick={openAdd} aria-haspopup="dialog" aria-keyshortcuts="N">
               <Plus size={18} aria-hidden="true" />New AI task
+            </Button>}
+            {canAddProject && <Button className={styles.newTask} onClick={openAddProject} disabled={offline} aria-haspopup="dialog">
+              <Plus size={18} aria-hidden="true" />Add project
             </Button>}
           </div>
           {!overview && <p className="sr-only" role="status">{lists ? (needs ? `${plural(needs, 'task needs', 'tasks need')} you` : 'Nothing needs you') : ''}</p>}
           <Tabs value={route.view} onValueChange={setView} className={styles.tabs}>
             <TabsList aria-label="Sections">
               <TabsTrigger className={styles.sectionTab} value="features">Features</TabsTrigger>
+              <TabsTrigger className={styles.sectionTab} value="projects">Projects</TabsTrigger>
               <TabsTrigger className={styles.sectionTab} value="work">Work</TabsTrigger>
               <TabsTrigger className={styles.sectionTab} value="activity">Activity</TabsTrigger>
               <TabsTrigger className={styles.sectionTab} value="hub">Hub</TabsTrigger>
               <TabsTrigger className={styles.sectionTab} value="t3">T3 overview</TabsTrigger>
             </TabsList>
             <TabsContent value="features" className={styles.panel}>{onFeatures && <FeaturesView offline={offline} />}</TabsContent>
+            <TabsContent value="projects" className={styles.panel}>{onProjects && <ProjectsView offline={offline} onAdd={openAddProject} />}</TabsContent>
             <TabsContent value="work" className={styles.panel}><WorkView lists={lists} paused={paused} primaryNeed={primaryNeed} /></TabsContent>
             <TabsContent value="activity" className={styles.panel}><ActivityView /></TabsContent>
             <TabsContent value="hub" className={styles.panel}><HubView /></TabsContent>
@@ -115,6 +135,8 @@ function Shell() {
       </div>
       <TaskPanel route={route} lists={lists} />
       <FeaturePanel route={route} offline={offline} />
+      <ProjectPanel route={route} offline={offline} />
+      <AddProject open={addingProject} onOpenChange={setAddingProject} offline={offline} />
       <AddWork open={adding} onOpenChange={setAdding} />
       <Help open={help} onOpenChange={setHelp} />
     </>

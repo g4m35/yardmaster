@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { board, defaults, detail, digest, feature, featureAnswers, featureList, fakeHub, now, piece, registry, scorecard, settle, type Respond } from '@/test/fixtures';
+import { board, chat, chatSection, defaults, detail, digest, feature, featureAnswers, featureList, fakeHub, now, overview, overviewRow, pid, piece, portfolioAnswers, project, registry, scorecard, settle, type Respond } from '@/test/fixtures';
 import { renderApp } from '@/test/render';
 import type { FeatureList } from '../../../src/features-types';
 
@@ -36,7 +36,7 @@ describe('the features home', () => {
     fakeHub(featureAnswers({ list: all }, rest));
     page();
     expect(await screen.findByRole('heading', { level: 1, name: '2 features need you. 2 in progress. 1 planned. 1 finished recently' })).toBeTruthy();
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Features', 'Work', 'Activity', 'Hub', 'T3 overview']);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Features', 'Projects', 'Work', 'Activity', 'Hub', 'T3 overview']);
     expect(screen.getByRole('tab', { name: 'Features', selected: true })).toBeTruthy();
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
   });
@@ -507,5 +507,75 @@ describe('adding work to a feature', () => {
     await within(dialog).findByText('Task queued');
     const task = (hub.calls.find((c) => c.method === 'task.add')!.params as { tasks: Record<string, unknown>[] }).tasks[0]!;
     expect('feature' in task || 'outcome' in task).toBe(false);
+  });
+});
+
+describe('projects and chats on the home screen', () => {
+  const broken = overviewRow(pid(1), { project: project(pid(1), { name: 'Shop' }), health: 'needs_you', why: 'The latest build on the main branch failed.' });
+  const soon = overviewRow(pid(2), { project: project(pid(2), { name: 'Docs' }), health: 'at_risk', why: '"Vercel Pro" renews tomorrow.' });
+  const fine = overviewRow(pid(3), { project: project(pid(3), { name: 'Blog' }), health: 'on_track' });
+  const chats = chatSection([
+    chat('old', { title: 'Tidy the footer', updatedAt: now - 3 * 3600_000, projectId: pid(3) }),
+    chat('idle', { title: 'Old idea', state: 'idle', projectId: pid(3) }),
+    chat('ask', { title: 'Pick a font', state: 'needs_you', app: 't3', updatedAt: now - 2 * 86_400_000, projectId: pid(1), goal: 'Ship the new type scale' }),
+    chat('new', { title: 'Fix the build', updatedAt: now - 5 * 60_000, projectId: pid(1), openUrl: 'codex://threads/new' }),
+    ...Array.from({ length: 12 }, (_, i) => chat('more' + i, { title: 'More ' + i, updatedAt: now - (10 + i) * 3600_000 })),
+  ]);
+  const home = (answers: Parameters<typeof portfolioAnswers>[0], list = all) => fakeHub(portfolioAnswers(answers, featureAnswers({ list }, rest)));
+
+  test('projects that need you sit under Needs you as plain lines, each linking to its project', async () => {
+    home({ overview: overview([fine, soon, broken]) });
+    page();
+    const needsYou = await screen.findByRole('region', { name: /Needs you/ });
+    const lines = await within(needsYou).findByRole('list', { name: 'Projects that need you' });
+    expect([...lines.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Shop: The latest build on the main branch failed.', 'Docs: "Vercel Pro" renews tomorrow.']);
+    expect(within(lines).getByRole('link', { name: 'Shop' }).getAttribute('href')).toBe(`#/projects/project/${pid(1)}`);
+    expect(within(needsYou).getByRole('heading', { level: 2 }).textContent).toBe('Needs you 4');
+    // The features heading and the one primary action stay as they were.
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+  });
+
+  test('In agent chats follows In progress: waiting first, then newest, at most twelve', async () => {
+    home({ overview: overview([fine, broken]), chats });
+    page();
+    const group = await screen.findByRole('region', { name: /In agent chats/ });
+    const headings = [...document.querySelectorAll('section h2')].map((h) => h.textContent?.replace(/\s*\d+$/, ''));
+    expect(headings.indexOf('In agent chats')).toBe(headings.indexOf('In progress') + 1);
+    const rows = within(group).getAllByRole('listitem');
+    expect(rows).toHaveLength(12);
+    expect(rows.slice(0, 3).map((r) => r.querySelector('span')!.textContent)).toEqual(['Pick a fontNeeds you', 'Fix the buildWorking', 'Tidy the footerWorking']);
+    expect(within(rows[0]!).getByText('Ship the new type scale')).toBeTruthy();
+    expect(within(rows[0]!).getByText('T3 Code')).toBeTruthy();
+    expect(within(rows[1]!).getByText('active 5 minutes ago')).toBeTruthy();
+    expect(within(rows[1]!).getByRole('link', { name: 'Shop' }).getAttribute('href')).toBe(`#/projects/project/${pid(1)}`);
+    expect(within(rows[1]!).getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('codex://threads/new');
+    expect(within(group).queryByText('Old idea')).toBeNull();
+  });
+
+  test('nothing from Projects when chat reading is off, the read failed, or the hub is old; features still show', async () => {
+    home({ overview: { hubError: 'GitHub is slow today.' }, chats: { state: 'off', reason: 'Chat reading is off.' } });
+    page();
+    await screen.findByRole('button', { name: /Dark mode/ });
+    await settle();
+    expect(screen.queryByRole('list', { name: 'Projects that need you' })).toBeNull();
+    expect(screen.queryByRole('region', { name: /In agent chats/ })).toBeNull();
+    expect(screen.queryByText(/Chat reading is off/)).toBeNull();
+    expect(screen.queryByText(/GitHub is slow today/)).toBeNull();
+  });
+
+  test('an old hub answers Projects with an unknown method and the home screen stays quiet', async () => {
+    fakeHub((m, p) => m.startsWith('portfolio.') ? { hubError: `Unknown method ${m}` } : featureAnswers({ list: all }, rest)(m, p));
+    page();
+    await screen.findByRole('button', { name: /Dark mode/ });
+    await settle();
+    expect(screen.queryByRole('list', { name: 'Projects that need you' })).toBeNull();
+    expect(screen.queryByRole('region', { name: /In agent chats/ })).toBeNull();
+    expect(screen.queryByText(/Update Yardmaster on the hub to see projects/)).toBeNull();
+  });
+
+  test('a slow Projects read does not hold up the features', async () => {
+    fakeHub(portfolioAnswers({ overview: new Promise(() => {}), chats: new Promise(() => {}) }, featureAnswers({ list: all }, rest)));
+    page();
+    expect(await screen.findByRole('button', { name: /Dark mode/ })).toBeTruthy();
   });
 });

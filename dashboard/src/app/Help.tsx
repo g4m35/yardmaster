@@ -4,8 +4,8 @@ import { mainRegion, useReturnFocus } from './focus';
 
 const GROUPS = [
   { label: 'Work', items: [
-    { label: 'Next item', shortcut: 'j' },
-    { label: 'Previous item', shortcut: 'k' },
+    { label: 'Next item, feature or project', shortcut: 'j' },
+    { label: 'Previous item, feature or project', shortcut: 'k' },
     { label: 'Approve and merge (press twice)', shortcut: 'a', keywords: 'approve merge' },
     { label: 'Write to the open task', shortcut: 'r', keywords: 'guidance answer note redirect' },
     { label: 'New AI task', shortcut: 'n' },

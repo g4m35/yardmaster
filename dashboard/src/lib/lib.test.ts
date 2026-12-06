@@ -124,7 +124,7 @@ describe('the change', () => {
 
 describe('routes', () => {
   test('an empty or unknown address opens Features, the home', () => {
-    expect(parseRoute('')).toEqual({ view: 'features', task: null, entry: null, feature: null, invalidLink: null });
+    expect(parseRoute('')).toEqual({ view: 'features', task: null, entry: null, feature: null, project: null, invalidLink: null });
     expect(parseRoute('#/')).toMatchObject({ view: 'features', task: null, feature: null });
     expect(parseRoute('#/nowhere/else')).toMatchObject({ view: 'features', task: null, feature: null });
   });
@@ -146,6 +146,19 @@ describe('routes', () => {
     expect(parseRoute('#/work/feature/x')).toMatchObject({ view: 'work', feature: null, invalidLink: null });
     expect(routeHash({ view: 'work', task: null, entry: null, feature: 'x' })).toBe('#/work');
     expect(parseRoute('#/features/feature/')).toMatchObject({ view: 'features', feature: null, invalidLink: '#/features/feature/' });
+  });
+  test('Projects lists, and a project opens on Projects only, surviving a round trip through the address', () => {
+    expect(parseRoute('#/projects')).toEqual({ view: 'projects', task: null, entry: null, feature: null, project: null, invalidLink: null });
+    const open = parseRoute('#/projects/project/pp-0123456789ab');
+    expect(open).toMatchObject({ view: 'projects', project: 'pp-0123456789ab', task: null, feature: null });
+    expect(routeHash(open)).toBe('#/projects/project/pp-0123456789ab');
+    expect(routeHash({ view: 'projects', task: null, entry: null, project: 'a/b c' })).toBe('#/projects/project/a%2Fb%20c');
+    expect(parseRoute('#/projects/project/a%2Fb%20c')).toMatchObject({ project: 'a/b c' });
+    // A project belongs to Projects only; elsewhere the segment is ignored.
+    expect(parseRoute('#/features/project/pp-0123456789ab')).toMatchObject({ view: 'features', project: null, invalidLink: null });
+    expect(routeHash({ view: 'work', task: null, entry: null, project: 'x' })).toBe('#/work');
+    expect(parseRoute('#/projects/project/')).toMatchObject({ view: 'projects', project: null, invalidLink: '#/projects/project/' });
+    expect(parseRoute('#/projects/project/%ZZ')).toMatchObject({ view: 'projects', project: null, invalidLink: '#/projects/project/%ZZ' });
   });
 });
 

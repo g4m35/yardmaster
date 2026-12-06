@@ -1,0 +1,11 @@
+.link {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+@media (hover: hover) and (pointer: fine) { .link:hover { text-decoration-color: currentColor; } }
+.plain { overflow-wrap: anywhere; }
+.note { color: var(--text-secondary); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.problem { color: var(--danger); font-size: var(--text-sm); overflow-wrap: anywhere; }

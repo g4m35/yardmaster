@@ -761,8 +761,10 @@ describe('keyboard', () => {
     page();
     await screen.findByRole('textbox', { name: 'Your answer' });
     const order = [...document.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), textarea, input, [tabindex="0"]')].filter((n) => !n.closest('[aria-hidden="true"]'));
-    const names = order.map((n) => n.getAttribute('aria-label') || n.textContent?.trim()).slice(0, 13);
+    const names = order.map((n) => n.getAttribute('aria-label') || n.textContent?.trim()).slice(0, 14);
     expect(names[0]).toBe('Skip to work');
+    // The section tabs come in page order, Projects second.
+    expect(names.indexOf('Projects')).toBe(names.indexOf('Features') + 1);
     const firstDecision = names.indexOf('Add a schema field');
     expect(firstDecision).toBeGreaterThan(names.indexOf('New AI task'));
     expect(firstDecision).toBeGreaterThan(names.indexOf('Hub'));

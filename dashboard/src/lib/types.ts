@@ -125,7 +125,7 @@ export interface Registry {
   coverage?: { historyLimit?: number; unknownSignals?: string[]; sessionsTruncated?: boolean; machinesTruncated?: boolean };
 }
 
-export interface YardEvent { id: number; ts: number; level: string; message: string; project_id?: string | null; task_id?: string | null }
+export interface YardEvent { id: number; ts: number; level: string; message: string; project_id?: string | null; task_id?: string | null; kind?: string }
 
 export interface Run {
   role: string;

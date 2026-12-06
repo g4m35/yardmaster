@@ -1,0 +1,35 @@
+.dialog { width: min(34rem, calc(100% - 2 * var(--space-4))); }
+.form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); }
+.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+.note { color: var(--text-secondary); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.suggestions { display: grid; gap: var(--space-2); min-width: 0; margin: 0; padding: 0; border: 0; }
+.legend { margin-bottom: var(--space-2); padding: 0; color: var(--foreground); font-size: var(--text-sm); font-weight: 500; }
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 15rem;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+.list > li + li { border-top: 1px solid var(--border-subtle); }
+.choice {
+  width: 100%;
+  min-height: 44px;
+  display: grid;
+  gap: 2px;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  --focus-outline-offset: -2px;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+@media (hover: hover) and (pointer: fine) { .choice:hover { background: var(--surface-muted); } }
+.choice[aria-pressed="true"] { background: var(--accent-subtle); }
+@media (prefers-reduced-motion: reduce) { .choice { transition: none; } }
+.choiceName { overflow-wrap: anywhere; }

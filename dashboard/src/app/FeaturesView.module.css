@@ -120,3 +120,12 @@
   .rowSide { grid-column: 1; grid-row: 2; display: flex; flex-wrap: wrap; justify-items: start; gap: var(--space-3); text-align: left; }
   .rowActions { padding-inline: var(--space-4); }
 }
+
+/* Projects that need the owner, from Projects: plain lines under the features that do. */
+.projectLines { margin: 0; padding-left: var(--space-5); display: grid; gap: var(--space-1); color: var(--text-secondary); overflow-wrap: anywhere; }
+
+/* Chats that are working or waiting, from Projects. Read-only rows: their links lead on. */
+.chat { display: grid; gap: var(--space-1); min-width: 0; padding: var(--space-3) var(--space-5); }
+.chatHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
+.chatFacts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); color: var(--text-secondary); font-size: var(--text-sm); }
+@media (max-width: 559px) { .chat { padding-inline: var(--space-4); } }
