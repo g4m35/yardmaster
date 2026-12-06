@@ -4,6 +4,7 @@ import { migrationDDL as fleetMigrationDDL } from './pairing.ts';
 import { registryMigrationDDL } from './registry.ts';
 import { tx } from './transaction.ts';
 import { budgetMigrationDDL } from './budgets.ts';
+import { portfolioMigrationDDL } from './portfolio/schema.ts';
 export { tx } from './transaction.ts';
 
 const MIGRATIONS: string[] = [
@@ -160,6 +161,7 @@ const MIGRATIONS: string[] = [
   UPDATE tasks SET attention_since = CASE status WHEN 'ready' THEN COALESCE(ready_at, updated_at) WHEN 'failed' THEN COALESCE(finished_at, updated_at) ELSE updated_at END
     WHERE status IN ('needs_human', 'failed') OR (status = 'ready' AND attention IS NOT NULL);
   `,
+  portfolioMigrationDDL,
 ];
 
 export type Db = DatabaseSync;

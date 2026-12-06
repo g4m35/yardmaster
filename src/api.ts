@@ -1,4 +1,6 @@
 import { readT3Overview } from './t3-overview.ts';
+import { Portfolio } from './portfolio/service.ts';
+import { portfolioMethods } from './portfolio/rpc.ts';
 import { RunPatchSchema, ScopePattern, LiteralPath, TouchedSchema } from './run-schema.ts';
 import { submitSessionHandoff } from './handoff.ts';
 import * as z from 'zod/v4';
@@ -50,6 +52,8 @@ export interface HubHooks {
   cleanPlan?: (projectId?: string) => Promise<unknown>;
   cleanRun?: (projectId?: string, planId?: string) => Promise<unknown>;
   captureNative?: (params: Parameters<typeof submitSessionHandoff>[2]) => Promise<Task>;
+  /** One Projects service per hub, shared by its local and HTTP method tables (its caches and chat poller live there). */
+  portfolio?: Portfolio;
 }
 
 const Id = z.string().min(1);
@@ -726,6 +730,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       if (!hooks.cleanRun) throw new Error('Cleanup runs on the hub machine.');
       return hooks.cleanRun(p.projectId, p.planId);
     }),
+    ...portfolioMethods(hooks.portfolio ?? new Portfolio(coord)),
   };
 }
 

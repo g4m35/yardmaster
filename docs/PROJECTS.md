@@ -1,0 +1,167 @@
+# Projects
+
+The Projects view gives one row per project you care about: whether its build passes, what is open on GitHub, how its last
+deployment went, which chats are working on it, and what renews soon. It reads; it never changes anything on GitHub,
+Vercel, Codex or T3 Code.
+
+Everything is fetched by the hub. The dashboard only talks to the hub, over owner-only API calls (`portfolio.*`); paired
+worker machines are refused. Tokens stay on the hub and are never sent to the page or written to the log.
+
+## Which projects are listed
+
+- **Every project Yardmaster manages** appears automatically, with its GitHub repository read from the folder's `origin`
+  remote. Removing one only hides it from Projects; add its folder again to bring it back with its links and renewals.
+- **Watch-only projects** can be added by local folder or by GitHub repository (`owner/name` or a github.com address).
+  You can rename them, change the linked repository or Vercel project, and remove them. Renewals of a removed project
+  stay, marked as shared.
+- **Discover** suggests child folders of your project folders that look like projects (they hold `.git`, `package.json`,
+  `pyproject.toml`, `Cargo.toml` or `go.mod`), and, when GitHub is connected, your 50 most recently pushed repositories.
+
+### Allowed folders
+
+A folder can only be added when it is inside one of these, after following every symbolic link to where it really is:
+
+- `~/dev`, `~/Developer`, `~/Desktop` and `~/Documents`;
+- the folder of any project Yardmaster manages;
+- folders you list under `portfolio.roots` in `~/.yardmaster/config.json`.
+
+A link inside an allowed folder that points somewhere else is refused, and so is anything that is not a folder. Error
+messages never repeat the path you sent.
+
+## What each signal means, and its limits
+
+| Signal | Meaning | Limits |
+| --- | --- | --- |
+| **Build** | The latest run of each active GitHub Actions workflow on the default branch. "Recent builds passed" only when every active workflow's latest run passed. | Pull request runs and other branches are ignored. A workflow with no recent run makes coverage incomplete, so it never shows as passing. Only Actions is read, not other CI. |
+| **Issues** | Count of open issues and the 50 most recently updated, with labels. | Pull requests are not counted as issues. |
+| **Pull requests** | Open pull requests (up to 100, newest activity first) with draft flag, review decision and the combined check state of the latest commit. "Waiting for review" means not a draft and either GitHub says a review is required or a reviewer was requested. | The wait is counted from when the pull request was opened, not from when it was marked ready. |
+| **Workflow runs** | The 10 most recent runs on any branch. | |
+| **Deployments** | The latest production deployment of the linked Vercel project and the 10 most recent deployments. | Read when you open the page or refresh; Vercel webhooks are not used yet. |
+| **Stack** | Services found in the project folder (frameworks, databases, payment and email services, hosting) with the file that proved each one. | Reads up to 3 folders deep and about 600 folders, skips `node_modules`, build output, examples and fixtures, never follows links, and never runs anything. Projects added by repository only have no stack. Rescan after big changes. |
+| **Chats** | Codex and T3 Code chats matched to the project (see below). | Off until you turn it on. |
+| **Renewals** | Subscriptions and bills you enter. Monthly and yearly ones whose date has passed show their next date; the saved date is kept as entered. A per-month total is shown for each currency (yearly ones count as a twelfth). | Amounts are not converted between currencies. |
+
+GitHub and Vercel answers are kept for one minute; **Refresh** asks again. A provider that fails shows its own error and
+is asked again next time; it is never shown as healthy.
+
+### Health
+
+Each project gets one label, decided by the first rule that applies:
+
+1. **Needs you**: the latest default-branch build failed, the latest production deployment failed, or a chat is waiting
+   for your answer.
+2. **At risk**: a renewal of this project is due within 3 days, or a pull request has waited more than 3 days for review.
+3. **On track**: at least one signal (GitHub, Vercel, or chats matched to the project) answered and nothing above applies.
+4. **Unknown** (gray): nothing is connected for the project, or nothing connected could be checked.
+
+The label always comes with a one-sentence reason.
+
+## Connect GitHub
+
+Yardmaster uses the GitHub login you already have, in this order: `YM_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, then the
+GitHub CLI (`gh auth login`). Sign in, then restart the hub with `ym hub restart`. The token is sent only to the
+GitHub API.
+
+## Connect Vercel
+
+1. Make a token at vercel.com/account/tokens with access to the teams you want to see.
+2. Set it as `YARDMASTER_VERCEL_TOKEN` in the environment the hub starts from, or as `portfolio.vercelToken` in
+   `~/.yardmaster/config.json` (the environment wins). Restart the hub with `ym hub restart`.
+3. Link each project to a Vercel project (the list comes from your token). A folder with `.vercel/project.json` is linked
+   automatically when added.
+
+The token is sent only to `api.vercel.com`, and redirects are refused so it cannot travel further. The Vercel CLI's own
+login file is never read.
+
+## Chat reading
+
+Chat reading is **off** by default. To turn it on, add this to `~/.yardmaster/config.json` and reload the page:
+
+```json
+{ "portfolio": { "chats": { "enabled": true } } }
+```
+
+**What is read**: from Codex (`~/.codex/state_5.sqlite`, or `$CODEX_HOME`) and T3 Code (`~/.t3/userdata/statev2.sqlite`,
+or the older `state.sqlite`), for the 200 most recently updated chats that are not archived and are not helper agents:
+the chat id, its title (Codex uses the name you gave it, otherwise its title; at most the first line, 160 characters),
+when it was last updated, its working folder and that folder's GitHub remote (read from the repository's git config),
+whether T3 Code reports a run in progress, a failed run, or a question waiting for you, and for Codex the time its log
+file last changed (file metadata only; the log is never opened).
+
+**What is never read**: message text, prompts, previews, tool output or log contents. The databases are opened read-only.
+
+**What the page sees**: only chats matched to a listed project, with id, app, title, state, last update time, the matched
+project and a link to open it. Working folders are used for matching on the hub and are not sent. To also see chats that
+match no project, set `"includeUnmatched": true` next to `"enabled"`.
+
+**Matching**: a chat belongs to the project with the same GitHub repository; otherwise to the listed project whose folder
+most closely contains the chat's folder. Chat titles are not used for matching.
+
+**States**: *needs you* means T3 Code reports a question or approval waiting; *working* means the chat was active
+recently (T3 Code reports a run in progress, or the chat changed in the last 90 seconds). It does not prove a task is
+running right now. *error* means T3 Code reports the last run failed. Everything else is *idle*.
+
+**How reads stay out of the way**: the T3 Code database can be many gigabytes, so each read runs in a separate,
+short-lived Yardmaster process with a 20-second limit, and the hub only ever reads the last result. Reads happen at most
+every 15 seconds, and only while a dashboard has asked in the last 2 minutes. If an app's database changes shape, that
+app shows "The T3 Code chat database changed shape; update Yardmaster." instead of guessing.
+
+When `~/.yardmaster/t3-overview.json` is present and less than 30 minutes old (see [DASHBOARD.md](DASHBOARD.md)), its goal,
+next step, blocker and link are added to the matching T3 Code chat.
+
+## Coming from Project Hub
+
+Project Hub's useful parts now live here; Yardmaster is the place to use them.
+
+**Moved**: the project list (now with remove), stack detection (as a list with evidence), GitHub build health, issues,
+pull requests (now with draft, review and check states) and recent runs, Vercel deployments, Codex and T3 Code chat
+activity, and subscriptions (now "renewals").
+
+**Dropped or deferred**: cloud mode and its Neon database and sign-in; the stack graph; demo and setup scripts; Vercel
+webhooks and the Mac chat uploader (deferred); reading the Vercel CLI login; the `gh api` fallback; matching chats by
+title prefix; scanning a GitHub-only repository's files for its stack.
+
+**Re-entering your data**: Project Hub's data is not imported automatically.
+
+- Projects: Yardmaster-managed projects are already there. Add the rest with **Add project** by folder or repository
+  (Discover lists likely folders), then link Vercel projects from the list.
+- Renewals: for each subscription in Project Hub's `.data/hub.json` (or your Neon database), add a renewal with the same
+  name, amount, currency, next due date and period, and choose its project or leave it shared.
+- Chat reading: Project Hub's `HUB_ENABLE_CHATS` becomes `portfolio.chats.enabled`; including unassigned chats becomes
+  `portfolio.chats.includeUnmatched`.
+- Tokens: `HUB_GITHUB_TOKEN` becomes `YM_GITHUB_TOKEN` (or keep using the GitHub CLI); `HUB_VERCEL_TOKEN` becomes
+  `YARDMASTER_VERCEL_TOKEN`. `HUB_PROJECT_ROOTS` becomes `portfolio.roots`.
+
+## Settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `portfolio.roots` | `[]` | Extra folders projects may be added from. |
+| `portfolio.vercelToken` | none | Vercel token; `YARDMASTER_VERCEL_TOKEN` takes precedence. |
+| `portfolio.chats.enabled` | `false` | Read chat titles and activity from Codex and T3 Code. |
+| `portfolio.chats.includeUnmatched` | `false` | Also show chats that match no listed project. |
+
+These are read from `~/.yardmaster/config.json` only, never from a repository's `yardmaster.json`.
+
+## API
+
+All owner-only. Results are typed in `src/portfolio-types.ts`.
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `portfolio.projects` | `{}` | `PortfolioProject[]` |
+| `portfolio.addProject` | `{ path }` or `{ repo }`, optional `name` | `PortfolioProject` |
+| `portfolio.updateProject` | `{ id, name?, repo?, vercel? }` (`null` unlinks) | `PortfolioProject` |
+| `portfolio.removeProject` | `{ id }` | `{ removed: true, hidden }` |
+| `portfolio.rescan` | `{ id }` | `PortfolioProject` |
+| `portfolio.discover` | `{}` | `DiscoverResult` |
+| `portfolio.vercelProjects` | `{}` | `VercelProjectsSection` |
+| `portfolio.chats` | `{ projectId? }` | `ChatSection` |
+| `portfolio.renewals` | `{ projectId? }` | `RenewalsResult` |
+| `portfolio.saveRenewal` | `RenewalInput` | `Renewal` |
+| `portfolio.removeRenewal` | `{ id }` | `{ removed: true }` |
+| `portfolio.overview` | `{ refresh? }` | `PortfolioOverview` |
+| `portfolio.project` | `{ id, refresh? }` | `ProjectDetail` |
+| `portfolio.connections` | `{}` | `Connections` |
+
+A change to a project or renewal adds a `portfolio.changed` event, so open pages refresh.

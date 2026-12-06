@@ -5,6 +5,7 @@ import * as z from 'zod/v4';
 import { expandHome, paths, yardHome } from './paths.ts';
 import { ScopePattern } from './run-schema.ts';
 import { ServicesConfigSchema } from './provider-contract.ts';
+import { PortfolioConfigSchema } from './portfolio/config.ts';
 
 export const TIERS = ['cheap', 'standard', 'strong'] as const;
 export type Tier = (typeof TIERS)[number];
@@ -344,6 +345,8 @@ export const ConfigSchema = z.object({
   hub: z
     .object({ host: z.string().default('127.0.0.1'), port: z.number().int().default(7777) })
     .default({ host: '127.0.0.1', port: 7777 }),
+  /** The Projects view (docs/PROJECTS.md). Read from the global config only. */
+  portfolio: PortfolioConfigSchema,
 });
 export type Config = z.infer<typeof ConfigSchema>;
 export type ConfigInput = z.input<typeof ConfigSchema>;

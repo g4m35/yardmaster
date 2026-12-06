@@ -1270,6 +1270,7 @@ async function cmdDemo(a: Args) {
 
 async function main() {
   if (process.argv[2] === '__mock-agent') return runMockAgent();
+  if (process.argv[2] === '__portfolio-chats') return (await import('./portfolio/chat-child.ts')).runChatChild();
   const a = parseArgs(process.argv.slice(2));
   const cmd = a._[0];
   if (a.flags.version && !cmd) return console.log(VERSION);

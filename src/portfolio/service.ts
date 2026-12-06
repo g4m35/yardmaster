@@ -1,0 +1,279 @@
+import { createGitHub, mapLimit, type GitHub } from '../ci/github.ts';
+import { findToken } from '../ci/token.ts';
+import { loadConfig } from '../config.ts';
+import type { Coordinator } from '../coordinator.ts';
+import type {
+  ChatSection, Connections, DiscoverResult, GitHubSection, OverviewRow, PortfolioOverview, PortfolioProject, ProjectDetail,
+  Renewal, RenewalsResult, SectionError, VercelLink, VercelProjectsSection, VercelSection,
+} from '../portfolio-types.ts';
+import { TtlCache } from './cache.ts';
+import { ChatService, type ChatServiceOptions } from './chats.ts';
+import type { PortfolioConfig } from './config.ts';
+import { GITHUB_OFF, readGitHub, readRecentRepos } from './github.ts';
+import { projectHealth, type HealthSignals } from './health.ts';
+import { ProjectRegistry, type ProjectPatch } from './registry.ts';
+import { localDate, RenewalStore, type RenewalInputParsed } from './renewals.ts';
+import { allowedRoots } from './roots.ts';
+import { readVercel, readVercelProjects, vercelClient, vercelToken, type FetchLike, type VercelGet } from './vercel.ts';
+
+export const CACHE_MS = 60_000;
+const PROVIDER_CONCURRENCY = 3;
+const DAY_MS = 86_400_000;
+const NO_REPO = 'Link a GitHub repository to see issues, pull requests and builds.';
+const NO_VERCEL = 'Link a Vercel project to see deployments.';
+
+export type PortfolioHost = Pick<Coordinator, 'db' | 'listProjects' | 'event'>;
+
+export interface PortfolioOptions {
+  config?: () => PortfolioConfig;
+  /** The GitHub client, or null when no login is found. */
+  github?: () => Promise<GitHub | null>;
+  vercelFetch?: FetchLike;
+  env?: NodeJS.ProcessEnv;
+  chats?: ChatServiceOptions;
+  now?: () => number;
+  home?: string;
+}
+
+async function defaultGitHub(): Promise<GitHub | null> {
+  const token = await findToken();
+  return token ? createGitHub(token, { timeoutMs: 15_000, retries: 1 }) : null;
+}
+
+const keepReady = (section: { state: string }) => section.state === 'ready';
+
+/** The Projects view: a registry of watched projects plus read-only signals from GitHub, Vercel, chats and renewals. */
+export class Portfolio {
+  readonly registry: ProjectRegistry;
+  readonly renewalStore: RenewalStore;
+  readonly chats: ChatService;
+  private readonly host: PortfolioHost;
+  private readonly opts: PortfolioOptions;
+  private readonly now: () => number;
+  private readonly githubCache: TtlCache<GitHubSection>;
+  private readonly vercelCache: TtlCache<VercelSection>;
+
+  constructor(host: PortfolioHost, opts: PortfolioOptions = {}) {
+    this.host = host;
+    this.opts = opts;
+    this.now = opts.now ?? Date.now;
+    this.registry = new ProjectRegistry(host.db, () => host.listProjects());
+    this.renewalStore = new RenewalStore(host.db);
+    this.chats = new ChatService({ now: this.now, ...opts.chats });
+    this.githubCache = new TtlCache(CACHE_MS, this.now);
+    this.vercelCache = new TtlCache(CACHE_MS, this.now);
+  }
+
+  stop(): void {
+    this.chats.stop();
+  }
+
+  private config(): PortfolioConfig {
+    return this.opts.config ? this.opts.config() : loadConfig().portfolio;
+  }
+
+  private roots(cfg: PortfolioConfig): string[] {
+    return allowedRoots(cfg.roots, this.host.listProjects().map((p) => p.root), this.opts.home);
+  }
+
+  private github(): Promise<GitHub | null> {
+    return (this.opts.github ?? defaultGitHub)();
+  }
+
+  private vercelGet(cfg: PortfolioConfig): VercelGet | null {
+    const token = vercelToken(cfg.vercelToken, this.opts.env);
+    return token ? vercelClient(token, this.opts.vercelFetch) : null;
+  }
+
+  private changed(kind: 'project' | 'renewal', id: string, message: string): void {
+    this.host.event(null, null, 'info', 'portfolio.changed', message, { kind, id });
+  }
+
+  // ---------------- projects ----------------
+
+  async projects(): Promise<PortfolioProject[]> {
+    await this.registry.sync();
+    return this.registry.list();
+  }
+
+  async addProject(input: { path?: string; repo?: string; name?: string }): Promise<PortfolioProject> {
+    const project = input.path !== undefined
+      ? await this.registry.addFolder(input.path, this.roots(this.config()), input.name)
+      : this.registry.addRepo(input.repo ?? '', input.name);
+    this.changed('project', project.id, `"${project.name}" was added to Projects.`);
+    return project;
+  }
+
+  updateProject(id: string, patch: ProjectPatch): PortfolioProject {
+    const project = this.registry.update(id, patch);
+    this.githubCache.forget('gh:');
+    this.vercelCache.forget(`vc:${id}`);
+    this.changed('project', id, `"${project.name}" was updated.`);
+    return project;
+  }
+
+  removeProject(id: string): { removed: true; hidden: boolean } {
+    const project = this.registry.require(id);
+    const result = this.registry.remove(id);
+    // Renewals stay, shared, rather than vanishing with the project.
+    if (!result.hidden) this.renewalStore.detachProject(id);
+    this.changed('project', id, `"${project.name}" was removed from Projects.`);
+    return result;
+  }
+
+  async rescan(id: string): Promise<PortfolioProject> {
+    const project = await this.registry.rescan(id);
+    this.changed('project', id, `"${project.name}" was scanned again.`);
+    return project;
+  }
+
+  async discover(): Promise<DiscoverResult> {
+    const cfg = this.config();
+    // Managed project roots are not searched: their child folders are parts of a project, not projects.
+    const folders = this.registry.discoverFolders(allowedRoots(cfg.roots, [], this.opts.home));
+    return { folders, repos: await readRecentRepos(await this.github(), this.now()) };
+  }
+
+  vercelProjects(): Promise<VercelProjectsSection> {
+    return readVercelProjects(this.vercelGet(this.config()), this.now());
+  }
+
+  // ---------------- provider reads (cached) ----------------
+
+  private async githubFor(repo: string, refresh: boolean): Promise<GitHubSection> {
+    const client = await this.github();
+    if (!client) return { state: 'off', reason: GITHUB_OFF };
+    return this.githubCache.get(`gh:${repo.toLowerCase()}`, () => readGitHub(client, repo, this.now()), { refresh, keep: keepReady });
+  }
+
+  private vercelFor(projectId: string, link: VercelLink, refresh: boolean, cfg: PortfolioConfig): Promise<VercelSection> {
+    const get = this.vercelGet(cfg);
+    if (!get) return readVercel(null, link);
+    return this.vercelCache.get(`vc:${projectId}:${link.projectId}:${link.teamId ?? ''}`, () => readVercel(get, link, this.now()), { refresh, keep: keepReady });
+  }
+
+  // ---------------- chats and renewals ----------------
+
+  chatsFor(projectId?: string): ChatSection {
+    if (projectId !== undefined) this.registry.require(projectId);
+    return this.chats.view(this.config().chats, this.registry.matchTargets(), projectId);
+  }
+
+  renewals(projectId?: string): RenewalsResult {
+    if (projectId !== undefined) this.registry.require(projectId);
+    return this.renewalStore.list(localDate(this.now()), projectId);
+  }
+
+  saveRenewal(input: RenewalInputParsed): Renewal {
+    const renewal = this.renewalStore.save(input, (id) => this.registry.get(id) !== null, localDate(this.now()), this.now());
+    this.changed('renewal', renewal.id, `The "${renewal.name}" renewal was saved.`);
+    return renewal;
+  }
+
+  removeRenewal(id: string): { removed: true } {
+    const renewal = this.renewalStore.get(id, localDate(this.now()));
+    if (!renewal || !this.renewalStore.remove(id)) throw new Error('That renewal no longer exists.');
+    this.changed('renewal', id, `The "${renewal.name}" renewal was removed.`);
+    return { removed: true };
+  }
+
+  // ---------------- overview ----------------
+
+  async overview(refresh = false): Promise<PortfolioOverview> {
+    await this.registry.sync();
+    const cfg = this.config();
+    const projects = this.registry.list();
+    const github = new Map<string, GitHubSection>();
+    const vercel = new Map<string, VercelSection>();
+    const calls: (() => Promise<void>)[] = [];
+    for (const p of projects) {
+      const { repo, vercel: link } = p;
+      if (repo) calls.push(async () => void github.set(p.id, await this.githubFor(repo, refresh)));
+      if (link) calls.push(async () => void vercel.set(p.id, await this.vercelFor(p.id, link, refresh, cfg)));
+    }
+    await mapLimit(calls, PROVIDER_CONCURRENCY, (call) => call());
+    const chats = this.chats.view(cfg.chats, this.registry.matchTargets());
+    const renewals = this.renewalStore.list(localDate(this.now())).renewals;
+    const rows = projects.map((p) => this.row(p, github.get(p.id) ?? null, vercel.get(p.id) ?? null, chats, renewals));
+    return { rows, generatedAt: this.now() };
+  }
+
+  async project(id: string, refresh = false): Promise<ProjectDetail> {
+    await this.registry.sync();
+    const project = this.registry.require(id);
+    const cfg = this.config();
+    const [github, vercel] = await Promise.all([
+      project.repo ? this.githubFor(project.repo, refresh) : Promise.resolve<GitHubSection>({ state: 'off', reason: NO_REPO }),
+      project.vercel ? this.vercelFor(project.id, project.vercel, refresh, cfg) : Promise.resolve<VercelSection>({ state: 'off', reason: NO_VERCEL }),
+    ]);
+    const chats = this.chats.view(cfg.chats, this.registry.matchTargets(), id);
+    const renewals = this.renewalStore.list(localDate(this.now()), id).renewals;
+    const own = renewals.filter((r) => r.projectId === id);
+    return { project, github, vercel, chats, renewals, ...projectHealth(this.signals(github, vercel, chats, own, id)) };
+  }
+
+  private row(p: PortfolioProject, gh: GitHubSection | null, vc: VercelSection | null, chats: ChatSection, renewals: readonly Renewal[]): OverviewRow {
+    const own = renewals.filter((r) => r.projectId === p.id);
+    const github: GitHubSection = gh ?? { state: 'off', reason: NO_REPO };
+    const vercel: VercelSection = vc ?? { state: 'off', reason: NO_VERCEL };
+    const build: OverviewRow['build'] = github.state !== 'ready' ? github
+      : github.build.state === 'ready' ? { state: 'ready', fetchedAt: github.build.fetchedAt, tone: github.build.tone, label: github.build.label, branch: github.build.branch }
+      : github.build;
+    const counts: OverviewRow['github'] = github.state !== 'ready' ? github : {
+      state: 'ready', fetchedAt: github.fetchedAt, openIssues: github.openIssueCount, openPullRequests: github.openPullRequestCount,
+      waitingForReview: github.pullRequests.filter((pr) => pr.waitingForReview).length,
+    };
+    const deployment: OverviewRow['deployment'] = vercel.state !== 'ready' ? vercel
+      : { state: 'ready', fetchedAt: vercel.fetchedAt, latestProduction: vercel.latestProduction };
+    const mine = chats.state === 'ready' ? chats.chats.filter((c) => c.projectId === p.id) : null;
+    const nextRenewal = own.find((r) => r.dueInDays >= 0 && r.dueInDays <= 14) ?? null;
+    return {
+      project: p, build, github: counts, deployment,
+      chats: mine && { working: mine.filter((c) => c.state === 'working').length, needsYou: mine.filter((c) => c.state === 'needs_you').length },
+      nextRenewal,
+      ...projectHealth(this.signals(github, vercel, chats, own, p.id)),
+    };
+  }
+
+  private signals(github: GitHubSection, vercel: VercelSection, chats: ChatSection, own: readonly Renewal[], projectId: string): HealthSignals {
+    const now = this.now();
+    const mine = chats.state === 'ready' ? chats.chats.filter((c) => c.projectId === projectId) : [];
+    const soon = own.find((r) => r.dueInDays >= 0 && r.dueInDays <= 3);
+    const waits = github.state === 'ready'
+      ? github.pullRequests.filter((pr) => pr.waitingForReview).map((pr) => Math.floor((now - Date.parse(pr.createdAt)) / DAY_MS)).filter(Number.isFinite)
+      : [];
+    const problems = [github, vercel].filter((s): s is SectionError => s.state === 'error').map((s) => s.message);
+    if (github.state === 'ready' && github.build.state === 'error') problems.push(github.build.message);
+    return {
+      buildFailing: github.state === 'ready' && github.build.state === 'ready' && github.build.tone === 'bad',
+      productionFailed: vercel.state === 'ready' && vercel.latestProduction?.state === 'ERROR',
+      chatsNeedYou: mine.filter((c) => c.state === 'needs_you').length,
+      renewalSoon: soon ? { name: soon.name, days: soon.dueInDays } : null,
+      longestReviewWaitDays: waits.length ? Math.max(...waits) : null,
+      connected: { github: github.state === 'ready', vercel: vercel.state === 'ready', chats: mine.length > 0 },
+      problems,
+    };
+  }
+
+  // ---------------- connections ----------------
+
+  async connections(): Promise<Connections> {
+    const cfg = this.config();
+    const github = (await this.github()) !== null;
+    const vercel = vercelToken(cfg.vercelToken, this.opts.env) !== null;
+    return {
+      github: { connected: github, detail: github ? 'Connected with your GitHub login.' : GITHUB_OFF },
+      vercel: { connected: vercel, detail: vercel ? 'Connected with a Vercel token.' : 'Vercel is not connected. Make a token at vercel.com/account/tokens, set it as YARDMASTER_VERCEL_TOKEN, then restart Yardmaster.' },
+      chats: {
+        connected: cfg.chats.enabled,
+        detail: cfg.chats.enabled ? 'Chat titles and activity from Codex and T3 Code are read for your listed projects. Message text is never read.'
+          : 'Chat reading is off. Set portfolio.chats.enabled to true in the Yardmaster config to see chat titles and activity.',
+      },
+      unmatchedChats: {
+        connected: cfg.chats.enabled && cfg.chats.includeUnmatched,
+        detail: cfg.chats.enabled && cfg.chats.includeUnmatched ? 'Chats that match no listed project are shown too.'
+          : 'Only chats that match a listed project are shown. Set portfolio.chats.includeUnmatched to true to see the rest.',
+      },
+    };
+  }
+}

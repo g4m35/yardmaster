@@ -32,6 +32,7 @@ import { VERSION } from './version.ts';
 import { EventStream } from './event-stream.ts';
 import { submitSessionHandoff } from './handoff.ts';
 import { PairingStore, authorizeWorkerRpc, authorizeWorkerBaseBundle, authorizeWorkerUpload, type WorkerIdentity } from './pairing.ts';
+import { Portfolio } from './portfolio/service.ts';
 
 const BRANCH_RE = /^yardmaster\/t-[a-z0-9]+$/;
 const MAX_BUNDLE_BYTES = 2e9;
@@ -81,6 +82,7 @@ export class Hub {
   private lastPressureClean = 0;
   private readonly opts: HubOptions;
   url = '';
+  readonly portfolio: Portfolio;
 
   constructor(opts: HubOptions = {}) {
     this.opts = opts;
@@ -95,6 +97,7 @@ export class Hub {
     this.integrator = new Integrator(this.coord, new Semaphore(1));
     this.supervisor = new Supervisor(this.coord);
     const cleanup = createCleanupSession(this.coord);
+    this.portfolio = new Portfolio(this.coord);
     const hooks: HubHooks = {
       machineId: this.machineId,
       captureNative: (params) => {
@@ -113,6 +116,7 @@ export class Hub {
       adoptIntegration: (projectId, head, by, note) => this.integrator.adopt(projectId, head, by, note),
       cleanPlan: (projectId) => cleanup.plan(projectId),
       cleanRun: (projectId, planId) => cleanup.run(projectId, planId),
+      portfolio: this.portfolio,
     };
     this.methods = buildMethods(this.coord, hooks);
     this.httpMethods = buildMethods(this.coord, { ...hooks, externalWorker: true });
@@ -382,6 +386,7 @@ export class Hub {
   async stop(): Promise<void> {
     this.captureAbort.abort('The hub is shutting down.');
     this.eventStream.close();
+    this.portfolio.stop();
     for (const t of this.timers) clearInterval(t);
     this.coord.onChange = null;
     if (this.kickTimer) clearTimeout(this.kickTimer);
@@ -433,6 +438,10 @@ export class Hub {
         if (method === 'owner.t3Overview') {
           res.setHeader('cache-control', 'no-store');
           if (!isOwner) return json(res, 403, { ok: false, error: 'The T3 overview requires owner access.' });
+        }
+        if (method.startsWith('portfolio.')) {
+          res.setHeader('cache-control', 'no-store');
+          if (!isOwner) return json(res, 403, { ok: false, error: 'Projects need owner access.' });
         }
         const body = await readBody(req, method === 'owner.t3Overview' ? 1024 : 5 * 1024 * 1024);
         try {
