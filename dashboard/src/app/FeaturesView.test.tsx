@@ -879,10 +879,12 @@ describe('moving a piece', () => {
     expect(within(panel).queryByRole('combobox', { name: 'Piece' })).toBeNull();
     expect(within(panel).getByRole('combobox', { name: 'Move to' }).textContent).toMatch(/Beta/);
     // Back the other way, from Beta's panel, its last-but-one piece.
-    hub.respond((m, p) => m === 'features.list' ? featureList([alpha(['t2', 't1']), beta(['t3'])]) : m === 'features.assign' ? {} : featureAnswers({}, rest)(m, p));
     route('#/features/feature/beta');
     panel = await screen.findByRole('dialog', { name: 'Beta' });
     await choose(panel, 'Piece', 'Piece t1');
+    // Only now does the hub answer with the result of the move back: answering sooner lets a refresh on the way to
+    // Beta's panel take t1 out of the list before it can be chosen.
+    hub.respond((m, p) => m === 'features.list' ? featureList([alpha(['t2', 't1']), beta(['t3'])]) : m === 'features.assign' ? {} : featureAnswers({}, rest)(m, p));
     await userEvent.click(within(panel).getByRole('button', { name: 'Move piece' }));
     await waitFor(() => expect(pieceIds(panel)).toEqual(['t3']));
     expect(errors.filter((e) => /error|Error/.test(e))).toEqual([]);
