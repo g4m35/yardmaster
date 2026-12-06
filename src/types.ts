@@ -2,6 +2,7 @@ import { ScopePattern } from './run-schema.ts';
 import * as z from 'zod/v4';
 import { TierSchema, type Tier } from './config.ts';
 import { FEATURE_NAME_MAX, FEATURE_OUTCOME_MAX } from './features-types.ts';
+import { clip } from './text.ts';
 
 export const TASK_STATUSES = ['queued', 'running', 'verifying', 'ready', 'merging', 'done', 'needs_human', 'failed', 'canceled'] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
@@ -177,6 +178,15 @@ export interface Machine {
   is_hub: boolean;
 }
 
+// An agent's or planner's feature words are tidied, never a reason to refuse the whole batch: spaces are collapsed,
+// a long name or outcome is clipped, a name too short to mean anything leaves the piece ungrouped, and null is absent.
+// Only an owner renaming a feature is told the rules, because there a person is typing (src/features.ts).
+export const FeatureName = z.string().nullish().transform((s) => {
+  const name = clip(s, FEATURE_NAME_MAX);
+  return name.length >= 3 ? name : undefined;
+}).optional();
+export const FeatureOutcome = z.string().nullish().transform((s) => clip(s, FEATURE_OUTCOME_MAX) || undefined).optional();
+
 export const NewTaskSchema = z.object({
   key: z.string().optional().describe('Optional local key so other tasks in the same batch can depend on this one via "after".'),
   title: z.string().min(3).max(200).describe('Short name for the work.'),
@@ -191,9 +201,9 @@ export const NewTaskSchema = z.object({
   allowNoChanges: z.boolean().optional().describe('True for research/review tasks that may not edit files.'),
   bestOf: z.number().int().min(1).max(4).optional().describe('Race this many agents on the same task; the first verified result wins.'),
   review: z.enum(['always', 'never']).optional().describe('Force or skip a cross-model review before merging.'),
-  feature: z.string().trim().min(3).max(FEATURE_NAME_MAX).optional()
+  feature: FeatureName
     .describe('The feature this piece belongs to, named by what a person will be able to do, for example "Renters can pay a deposit". Pieces with the same feature name are grouped together.'),
-  outcome: z.string().trim().max(FEATURE_OUTCOME_MAX).optional()
+  outcome: FeatureOutcome
     .describe('One sentence on what the owner will see when the feature is finished.'),
 });
 export type NewTask = z.infer<typeof NewTaskSchema>;

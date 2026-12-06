@@ -59,7 +59,7 @@ export function FeaturesView({ offline }: { offline: boolean }) {
   const failed = error && (
     <Alert tone="warning" title="Your features could not be read">
       <span className={styles.alertText}>{error}{list ? ' Showing what was read last.' : ''}</span>
-      <Button size="sm" variant="secondary" loading={pending} disabled={pending} onClick={() => { void features.read(); }}>Read again</Button>
+      <Button size="sm" variant="secondary" loading={pending} disabled={pending} onClick={() => { void features.read({ scorecard: true }); }}>Read again</Button>
     </Alert>
   );
   if (!list || !groups) return failed || <Loading />;

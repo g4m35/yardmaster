@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { WorkLists } from '@/lib/derive';
+import { featuresOf } from '@/lib/features';
 import { go, type Route } from '@/lib/route';
 import { armApproval, isArmed } from './approve';
 import { useStore } from './hub';
@@ -34,9 +35,18 @@ export function useShortcuts(o: { lists: WorkLists | null; route: Route; openAdd
       const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
       if (key === 'n') { event.preventDefault(); openAdd(); return; }
       if (key === '?') { event.preventDefault(); openHelp(); return; }
+      if ((key === 'j' || key === 'k') && route.view === 'features' && route.task) {
+        // Like Work with a task open: the open piece moves to the next or previous piece of its feature.
+        const pieces = featuresOf(store).getState().list?.features.find((f) => f.pieces.some((p) => p.taskId === route.task))?.pieces ?? [];
+        const at = pieces.findIndex((p) => p.taskId === route.task);
+        if (at < 0) return;
+        event.preventDefault();
+        const next = pieces[Math.max(0, Math.min(pieces.length - 1, at + (key === 'j' ? 1 : -1)))]!;
+        if (next.taskId !== route.task) go({ ...route, task: next.taskId, entry: null });
+        return;
+      }
       if ((key === 'j' || key === 'k') && route.view === 'features') {
-        // A piece open from a feature has no list of its own to step through; the feature list stays where it is.
-        if (route.task || route.entry) return;
+        if (route.entry) return;
         const rows = featuresInOrder();
         if (!rows.length) return;
         event.preventDefault();

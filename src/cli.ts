@@ -18,6 +18,7 @@ import { isAlive, run, which } from './proc.ts';
 import { ago, clip, formatUsd, taskTitle } from './text.ts';
 import { STATUS_LABEL, type Task } from './types.ts';
 import { FLAG_LABEL, STAGE_LABEL } from './features-types.ts';
+import { noteLanded } from './features.ts';
 import { WorkerLoop } from './worker.ts';
 import { connectWorker, fleetClient, joinFleet, isLoopbackHub, normalizeHubUrl, workerCredentialDirectory } from './fleet-client.ts';
 import { resolveEffort, describeEffort } from './effort.ts';
@@ -609,8 +610,10 @@ async function cmdLand(a: Args) {
   const finishedBefore = Date.now();
   const ff = await git(root, ['merge', '--ff-only', integration], { allowFail: true });
   if (ff.code === 0) {
-    await client['features.landed']({ projectId: project.id, finishedBefore });
-    return console.log(green(`✔ ${project.base_branch} now includes ${ahead} commit(s) of finished agent work.`));
+    console.log(green(`✔ ${project.base_branch} now includes ${ahead} commit(s) of finished agent work.`));
+    const warning = await noteLanded((p) => client['features.landed'](p), { projectId: project.id, finishedBefore });
+    if (warning) console.log(yellow(warning));
+    return;
   }
   console.log(yellow(`${project.base_branch} has new commits of its own, so this is not a fast-forward.`));
   console.log(`Review and merge yourself:  ${cyan(`git merge ${integration}`)}`);

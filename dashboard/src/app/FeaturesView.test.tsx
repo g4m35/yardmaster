@@ -148,9 +148,11 @@ describe('states', () => {
     expect(screen.getByRole('button', { name: /Search the catalog/ })).toBeTruthy();
     fail = false;
     const reads = hub.calls.filter((c) => c.method === 'features.list').length;
+    const cards = hub.calls.filter((c) => c.method === 'features.scorecard').length;
     await userEvent.click(screen.getByRole('button', { name: 'Read again' }));
     await waitFor(() => expect(screen.queryByText('Your features could not be read')).toBeNull());
     expect(hub.calls.filter((c) => c.method === 'features.list').length).toBeGreaterThan(reads);
+    expect(hub.calls.filter((c) => c.method === 'features.scorecard').length, 'Read again reads every number').toBeGreaterThan(cards);
   });
 
   test('a hub older than this page gets one calm note, and Work still works', async () => {
@@ -162,6 +164,24 @@ describe('states', () => {
     expect(screen.getByRole('heading', { level: 1, name: /1 task working/ })).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Open Work' }));
     expect(await screen.findByRole('button', { name: /Running fixture/ })).toBeTruthy();
+  });
+
+  test('steady board changes never starve the list, and the scorecard is read at most once a minute', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    try {
+      let version = 0;
+      // Each answer takes longer than the pause between board changes.
+      const hub = hubWith(() => { const v = ++version; return new Promise((resolve) => { setTimeout(() => resolve(featureList([feature('f' + v, { name: 'Answer ' + v })])), 1000); }); });
+      const { store } = page();
+      await waitFor(() => expect(hub.calls.some((c) => c.method === 'features.list')).toBe(true));
+      for (let i = 0; i < 12; i++) await act(async () => { await store.refresh(); await vi.advanceTimersByTimeAsync(300); });
+      expect(screen.getByRole('button', { name: /Answer \d/ })).toBeTruthy();
+      const reads = hub.calls.filter((c) => c.method === 'features.list').length;
+      expect(reads).toBeLessThanOrEqual(5);
+      expect(hub.calls.filter((c) => c.method === 'features.scorecard')).toHaveLength(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(61_000); await store.refresh(); await vi.advanceTimersByTimeAsync(2000); });
+      expect(hub.calls.filter((c) => c.method === 'features.scorecard')).toHaveLength(2);
+    } finally { vi.useRealTimers(); }
   });
 
   test('reads follow the chosen project and drop answers for one the owner has left', async () => {
@@ -230,6 +250,33 @@ describe('since you last looked', () => {
   });
 });
 
+test('an unread digest keeps its mark through a long tab switch, until Mark as read', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+  try {
+    const since = now - 3600_000;
+    localStorage.setItem('ym-last-looked', String(since));
+    const item = { featureId: 'receipts', name: 'Email receipts', projectName: 'Fixture', at: now - 60_000 };
+    const hub = fakeHub(featureAnswers({ list: all, digest: digest({ since, finished: [item] }) }, rest));
+    page();
+    await screen.findByRole('region', { name: 'Since you last looked' });
+    const hidden = (value: boolean) => { Object.defineProperty(document, 'hidden', { configurable: true, value }); document.dispatchEvent(new Event('visibilitychange')); };
+    act(() => hidden(true));
+    expect(localStorage.getItem('ym-left-at'), 'a page closed now would not skip the unread digest').toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2 * 60_000); });
+    const digests = hub.calls.filter((c) => c.method === 'features.digest').length;
+    act(() => hidden(false));
+    await waitFor(() => expect(hub.calls.filter((c) => c.method === 'features.digest').length).toBeGreaterThan(digests));
+    expect(hub.calls.filter((c) => c.method === 'features.digest').at(-1)!.params.since).toBe(since);
+    expect(Number(localStorage.getItem('ym-last-looked'))).toBe(since);
+    const band = screen.getByRole('region', { name: 'Since you last looked' });
+    await userEvent.click(within(band).getByRole('button', { name: 'Mark as read' }));
+    expect(Number(localStorage.getItem('ym-last-looked'))).toBeGreaterThan(since);
+  } finally {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    vi.useRealTimers();
+  }
+});
+
 describe('the scorecard', () => {
   test('five tiles in plain words, and a count instead of a bare percent', async () => {
     fakeHub(featureAnswers({ list: all, scorecard: scorecard({ estimated: true }) }, rest));
@@ -283,6 +330,16 @@ describe('a feature in view', () => {
     expect(location.hash).toBe('#/features');
   });
 
+  test('a long-lived feature says how many earlier finished pieces are not listed', async () => {
+    location.hash = '#/features/feature/search';
+    fakeHub(featureAnswers({ list: featureList([feature('search', { ...building, piecesDone: 33, piecesTotal: 35, piecesOmitted: 30 })]) }, rest));
+    page();
+    const panel = await screen.findByRole('dialog', { name: 'Search the catalog' });
+    expect(within(panel).getByText('And 30 earlier finished pieces.')).toBeTruthy();
+    expect(within(panel).getByRole('heading', { level: 3, name: 'Pieces 35' })).toBeTruthy();
+    expect(within(panel).getAllByRole('button').filter((b) => b.hasAttribute('data-piece'))).toHaveLength(5);
+  });
+
   test('rename saves the name and the sentence together and confirms in place; a refusal is said in place', async () => {
     let refuse = true;
     const hub = fakeHub(featureAnswers({ list: featureList([building]) }, (m, p) => m === 'features.rename' ? (refuse ? { hubError: 'Name already used' } : {}) : rest(m, p)));
@@ -331,6 +388,22 @@ describe('a feature in view', () => {
     const link = within(task).getByRole('link', { name: 'Search the catalog' });
     expect(link.closest('div')!.textContent).toBe('Part ofSearch the catalog');
     expect(link.getAttribute('href')).toBe('#/features/feature/search');
+  });
+
+  test('with a piece open, J and K move to the next and previous piece of its feature', async () => {
+    location.hash = '#/features/task/t-s3';
+    fakeHub(featureAnswers({ list: featureList([building]) }, (m, p) => m === 'task.get' ? detail(p.id as string, { status: 'running' }) : rest(m, p)));
+    page();
+    await screen.findByRole('dialog', { name: 'Exact t-s3' });
+    await screen.findByRole('button', { name: /Search the catalog/, hidden: true });
+    fireEvent.keyDown(document.body, { key: 'j' });
+    expect(location.hash).toBe('#/features/task/t-s4');
+    fireEvent.keyDown(document.body, { key: 'j' });
+    expect(location.hash, 'the last piece stays put').toBe('#/features/task/t-s4');
+    fireEvent.keyDown(document.body, { key: 'k' });
+    fireEvent.keyDown(document.body, { key: 'k' });
+    expect(location.hash).toBe('#/features/task/t-s2');
+    expect(await screen.findByRole('dialog', { name: 'Exact t-s2' })).toBeTruthy();
   });
 
   test('J and K move through feature rows and Enter opens one', async () => {
@@ -390,12 +463,35 @@ describe('adding work to a feature', () => {
     choose.focus();
     await userEvent.keyboard('{Enter}');
     expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['None yet', 'Dark mode', 'Sign in with email', 'Search the catalog', 'Export reports', 'Email receipts', 'A new feature']);
-    await userEvent.click(screen.getByRole('option', { name: 'Search the catalog' }));
+    await userEvent.click(screen.getByRole('option', { name: 'Dark mode' }));
     await userEvent.type(within(dialog).getByRole('textbox', { name: 'What you will be able to do' }), 'You can narrow results by price.');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Queue task' }));
     expect(await within(dialog).findByText('Task queued')).toBeTruthy();
     const sent = hub.calls.find((c) => c.method === 'task.add')!.params as { tasks: Record<string, unknown>[] };
-    expect(sent.tasks[0]).toMatchObject({ prompt: 'Add a filter for price', feature: 'Search the catalog', outcome: 'You can narrow results by price.' });
+    expect(sent.tasks[0]).toMatchObject({ prompt: 'Add a filter for price', feature: 'Dark mode', outcome: 'You can narrow results by price.' });
+  });
+
+  test('joining a feature that already has an outcome shows it instead of asking again', async () => {
+    const hub = fakeHub(featureAnswers({ list: all }, (m, p) => m === 'task.add' ? { created: [{ id: 't-new', title: 'Add a filter' }], duplicates: [] } : rest(m, p)));
+    page();
+    await screen.findByRole('button', { name: /Dark mode/ });
+    await userEvent.click(screen.getByRole('button', { name: 'New AI task' }));
+    const dialog = await screen.findByRole('dialog', { name: 'New AI task' });
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }), 'Add a filter for price');
+    await userEvent.type(within(dialog).getByRole('textbox', { name: 'What you will be able to do' }), 'Typed before choosing.');
+    const choose = within(dialog).getByRole('combobox', { name: 'Feature' });
+    choose.focus();
+    await userEvent.keyboard('{Enter}');
+    await userEvent.click(screen.getByRole('option', { name: 'Search the catalog' }));
+    const fixed = within(dialog).getByRole('textbox', { name: 'What you will be able to do' }) as HTMLInputElement;
+    expect(fixed.value).toBe('You can find any product by typing its name.');
+    expect(fixed.readOnly).toBe(true);
+    expect(within(dialog).getByText('Set on this feature. You can change it from the feature.')).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Queue task' }));
+    await within(dialog).findByText('Task queued');
+    const task = (hub.calls.find((c) => c.method === 'task.add')!.params as { tasks: Record<string, unknown>[] }).tasks[0]!;
+    expect(task).toMatchObject({ feature: 'Search the catalog' });
+    expect('outcome' in task).toBe(false);
   });
 
   test('with no features yet, the feature is typed in, and nothing is sent when left empty', async () => {

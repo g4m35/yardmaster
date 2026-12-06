@@ -10,6 +10,7 @@ import { buildMethods, localClient } from '../src/api.ts';
 import { PairingStore, authorizeWorkerRpc } from '../src/pairing.ts';
 import { recordDeviceEvidence, type DeviceEvidence } from '../src/device-evidence.ts';
 import { PlanSchema, planTasks } from '../src/planner.ts';
+import { noteLanded } from '../src/features.ts';
 import type { NewTask } from '../src/types.ts';
 import { featureStage, pieceStage, type FeatureRow, type PieceFacts } from '../src/features-types.ts';
 import { sandbox } from './helpers.ts';
@@ -130,7 +131,14 @@ test('adding work with a feature name groups pieces whatever the case, and keeps
     assert.equal(new Set(race.map((t) => t.feature_id)).size, 1);
     assert.ok(race[0]!.feature_id);
 
-    await assert.rejects(f.api['task.add']({ projectId: f.project.id, tasks: [{ title: 'Too short a feature', feature: 'ab' }] }), /feature/);
+    // An agent's feature words are tidied rather than refusing the whole batch.
+    const short = await f.api['task.add']({ projectId: f.project.id, tasks: [{ title: 'Too short a feature', feature: ' ab ' }, { title: 'Null feature', feature: null, outcome: null }] });
+    assert.deepEqual(short.created.map((t) => t.feature_id), [null, null], 'a name too short to mean anything leaves the piece ungrouped');
+    const long = await f.api['task.add']({ projectId: f.project.id, tasks: [{ title: 'Long words', feature: `Renters   can ${'x'.repeat(200)}`, outcome: 'y'.repeat(300) }] });
+    const tidied = f.db.prepare('SELECT name, outcome FROM features WHERE id = ?').get(long.created[0]!.feature_id!) as { name: string; outcome: string };
+    assert.equal(tidied.name.length, 120);
+    assert.ok(tidied.name.startsWith('Renters can x'));
+    assert.equal(tidied.outcome.length, 240);
     const viaRpc = await f.api['task.add']({ projectId: f.project.id, tasks: [{ title: 'Dashboard add with feature', feature: 'Renters can search', outcome: 'Search shows results.' }], createdBy: 'dashboard' });
     assert.equal(viaRpc.created[0]!.feature_id, race[0]!.feature_id);
   } finally { f.close(); }
@@ -149,6 +157,10 @@ test('the planner returns one feature per plan, with a per-task override', () =>
   ]);
   const unnamed = planTasks(PlanSchema.parse({ tasks: [{ title: 'Only task' }] }));
   assert.equal(unnamed[0]!.feature, undefined);
+  // A planner that answers null for a feature has still made a plan worth keeping.
+  const nulls = PlanSchema.safeParse({ feature: null, outcome: null, tasks: [{ title: 'Only task', feature: null, outcome: null }] });
+  assert.ok(nulls.success, nulls.success ? '' : nulls.error.message);
+  assert.deepEqual(planTasks(nulls.data).map((t) => [t.feature, t.outcome]), [[undefined, undefined]]);
   assert.equal(PlanSchema.parse({ feature: 'y'.repeat(400), tasks: [{ title: 'Long' }] }).feature!.length, 120);
 });
 
@@ -309,6 +321,124 @@ test('features.list computes stages, flags and pieces from stored task state', a
   } finally { f.close(); }
 });
 
+test('a finished feature has no flags, even when a piece was sent back twice before it finished', async () => {
+  const f = await fixture();
+  try {
+    const now = Date.now();
+    const done = f.one('Finished after three tries', { feature: 'Renters can print' });
+    f.coord.updateTask(done.id, { status: 'done', attempts: 3, finished_at: now });
+    f.set(done.id, { review_rounds: 1 });
+    const mixed = f.one('Finished after a rework', { feature: 'Renters can share links' });
+    f.coord.updateTask(mixed.id, { status: 'done', attempts: 3, finished_at: now });
+    const open = f.one('Still being built', { feature: 'Renters can share links' });
+    f.coord.updateTask(open.id, { status: 'running', attempts: 1 });
+    f.run(open.id, { phase: 'agent' });
+    f.coord.setPaused(f.project.id, true, 'you');
+
+    const rows = (await f.api['features.list']({})).features;
+    const print = rowNamed(rows, 'Renters can print');
+    assert.equal(print.stage, 'finished');
+    assert.deepEqual(print.flags, []);
+    assert.equal(print.why, null);
+    assert.deepEqual(rowNamed(rows, 'Renters can share links').flags, ['paused'], 'a finished piece sent back twice does not make the rest stuck');
+  } finally { f.close(); }
+});
+
+test('a race whose winner failed after its rivals were canceled still stands for its piece', async () => {
+  const f = await fixture();
+  try {
+    const now = Date.now();
+    const race = f.coord.addTasks(f.project.id, [{ title: 'Race the checkout', bestOf: 3, feature: 'Renters can check out' }], 'test').created;
+    assert.equal(race.length, 3);
+    const [winner, ...rivals] = race;
+    for (const rival of rivals) f.set(rival.id, { status: 'canceled', finished_at: now - 5000, updated_at: now - 5000 });
+    f.coord.updateTask(winner!.id, { status: 'failed', attempts: 2, last_error: 'merge checks failed', finished_at: now });
+    const row = rowNamed((await f.api['features.list']({})).features, 'Renters can check out');
+    assert.equal(row.piecesTotal, 1);
+    assert.equal(row.pieces.length, 1);
+    assert.equal(row.pieces[0]!.taskId, winner!.id);
+    assert.equal(row.stage, 'building');
+    assert.deepEqual(row.flags, ['stuck']);
+    assert.equal(row.pieces[0]!.wait, 'failure');
+  } finally { f.close(); }
+});
+
+test('the waiting-on-you tile counts the same features as the Needs you heading, failed work included', async () => {
+  const f = await fixture();
+  try {
+    const now = Date.now();
+    const failed = f.one('Break the export', { feature: 'Renters can export' });
+    f.coord.updateTask(failed.id, { status: 'failed', attempts: 3, last_error: 'tests failed', finished_at: now });
+    f.set(failed.id, { attention_since: now - 7200_000 });
+    const approval = f.one('Approve the copy', { feature: 'Owners approve copy' });
+    f.coord.updateTask(approval.id, { status: 'ready', attempts: 1, attention: 'Waiting for your approval to merge' });
+    f.set(approval.id, { attention_since: now - 3600_000 });
+    const twice = f.one('Sent back twice', { feature: 'Renters can filter' });
+    f.set(twice.id, { attempts: 1, review_rounds: 2 });
+    const finished = f.one('Finished after rework', { feature: 'Renters can print' });
+    f.coord.updateTask(finished.id, { status: 'done', attempts: 3, finished_at: now });
+    const running = f.one('Quietly running', { feature: 'Renters can search' });
+    f.coord.updateTask(running.id, { status: 'running', attempts: 1 });
+
+    const needs = (await f.api['features.list']({ project: f.project.id })).features.filter((r) => r.flags.includes('needs_you') || r.flags.includes('stuck'));
+    assert.deepEqual(needs.map((r) => r.name).sort(), ['Owners approve copy', 'Renters can export', 'Renters can filter']);
+    const card = await f.api['features.scorecard']({ project: f.project.id });
+    assert.deepEqual(card.waitingOnYou, { count: needs.length, oldestSince: now - 7200_000 });
+  } finally { f.close(); }
+});
+
+test('a long-lived feature lists every unfinished piece and only its 20 most recent finished ones, with exact counts', async () => {
+  const f = await fixture();
+  try {
+    const now = Date.now();
+    const F = 'Owners keep improving search';
+    const done = f.add(Array.from({ length: 25 }, (_, i) => ({ title: `Finished search piece ${i}`, feature: F })));
+    done.forEach((t, i) => f.coord.updateTask(t.id, { status: 'done', attempts: 1, finished_at: now - (25 - i) * 1000, cost_usd: 1 }));
+    const open = f.add([{ title: 'Open search piece one', feature: F }, { title: 'Open search piece two', feature: F }]);
+    f.coord.updateTask(open[0]!.id, { status: 'running', attempts: 1 });
+    const canceled = f.one('Dropped search piece', { feature: F });
+    f.coord.control(canceled.id, 'cancel', 'you');
+
+    const runs = join(f.box.home, 'service-runs', randomUUID());
+    mkdirSync(runs, { recursive: true });
+    const oldShot = join(runs, 'old.png');
+    writeFileSync(oldShot, png(100));
+    recordDeviceEvidence(f.db, evidence(f.project.id, done[0]!.id, oldShot), null);
+
+    const row = rowNamed((await f.api['features.list']({})).features, F);
+    assert.equal(row.piecesDone, 25);
+    assert.equal(row.piecesTotal, 27);
+    assert.equal(row.piecesOmitted, 5);
+    assert.equal(row.cost, 25, 'cost still counts every piece');
+    const finishedShown = row.pieces.filter((p) => p.stage === 'finished').map((p) => p.taskId);
+    assert.deepEqual(new Set(finishedShown), new Set(done.slice(5).map((t) => t.id)), 'the 20 most recently finished');
+    assert.ok(open.every((t) => row.pieces.some((p) => p.taskId === t.id)), 'every unfinished piece is there');
+    assert.ok(row.pieces.some((p) => p.taskId === canceled.id && p.stage === 'dropped'));
+    assert.equal(row.screenshotTaskId, null, 'a piece left out of the row is not searched for a screenshot');
+
+    // Evidence recorded later is found even though the task row itself did not change.
+    const newShot = join(runs, 'new.png');
+    writeFileSync(newShot, png(100));
+    recordDeviceEvidence(f.db, evidence(f.project.id, done[24]!.id, newShot), null);
+    recordDeviceEvidence(f.db, evidence(f.project.id, done[10]!.id, newShot), null);
+    const again = rowNamed((await f.api['features.list']({})).features, F);
+    assert.equal(again.screenshotTaskId, done[24]!.id, 'the newest finished piece with a screenshot');
+    assert.equal(again.pieces.find((p) => p.taskId === done[24]!.id)!.hasScreenshot, true);
+
+    const other = f.one('A single piece', { feature: 'One piece only' });
+    f.coord.updateTask(other.id, { status: 'done', attempts: 1, finished_at: now });
+    assert.equal(rowNamed((await f.api['features.list']({})).features, 'One piece only').piecesOmitted, undefined);
+  } finally { f.close(); }
+});
+
+test('ym land treats a hub that cannot record the landing as a warning, not a failure', async () => {
+  const p = { projectId: 'p-x', finishedBefore: 1 };
+  assert.equal(await noteLanded(async () => ({ landed: 2 }), p), null);
+  const warning = await noteLanded(async () => { throw new Error('Unknown method features.landed'); }, p);
+  assert.match(warning!, /^The hub could not record this landing/);
+  assert.match(warning!, /Unknown method features\.landed/);
+});
+
 test('features.list orders needs-you, stuck, closest to finished, planned, then finished, and leaves out old finished work', async () => {
   const f = await fixture();
   try {
@@ -397,8 +527,13 @@ test('features.assign moves pieces in, across and out, and deletes a feature lef
     assert.equal(raced.taskIds.length, 2, 'race copies move together');
     assert.ok(race.every((t) => f.coord.getTask(t.id)!.feature_id === raced.featureId));
 
+    // Regrouping is not work on the task: old finished work must not reappear in reports as recent.
+    f.set(kept.id, { status: 'done', finished_at: 1000, updated_at: 2000 });
+    await f.api['features.assign']({ taskIds: [kept.id], feature: { name: 'Regrouped later' } });
+    assert.equal(f.coord.getTask(kept.id)!.updated_at, 2000);
+
     const kinds = f.coord.eventsSince(0, f.project.id, 100).filter((e) => e.kind === 'feature.assigned');
-    assert.equal(kinds.length, 5);
+    assert.equal(kinds.length, 6);
     await assert.rejects(f.api['features.assign']({ taskIds: ['t-missing'], feature: null }), /No task t-missing/);
     await assert.rejects(f.api['features.assign']({ taskIds: [], feature: null }), /taskIds/);
   } finally { f.close(); }
@@ -639,6 +774,35 @@ test('a wide screenshot is served as a smaller copy and the evidence folder is n
     assert.equal(readdirSync(join(f.box.home, 'cache', 'screenshots')).length, 1);
     await f.api['features.screenshot']({ taskId: t.id });
     assert.equal(readdirSync(join(f.box.home, 'cache', 'screenshots')).length, 1, 'the smaller copy is made once');
+  } finally { f.close(); }
+});
+
+test('two requests for the same wide screenshot share one smaller copy, and errors never show hub paths', { skip: process.platform !== 'darwin' && 'sips runs on macOS only' }, async () => {
+  const f = await fixture();
+  try {
+    const dir = join(f.box.home, 'service-runs', randomUUID());
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'wide.png');
+    writeFileSync(file, png(1800));
+    const t = f.one('Wide screenshot twice');
+    recordDeviceEvidence(f.db, evidence(f.project.id, t.id, file), null);
+    const [a, b] = await Promise.all([f.api['features.screenshot']({ taskId: t.id }), f.api['features.screenshot']({ taskId: t.id })]);
+    assert.equal(a.state, 'ready');
+    assert.deepEqual(b, a);
+    assert.deepEqual(readdirSync(join(f.box.home, 'cache', 'screenshots')).length, 1, 'one copy and no temporary files left');
+
+    // A cache folder the hub cannot use fails the request without naming where the hub keeps its files.
+    const other = join(dir, 'other.png');
+    writeFileSync(other, png(1900));
+    const u = f.one('Wide screenshot, broken cache');
+    recordDeviceEvidence(f.db, evidence(f.project.id, u.id, other), null);
+    rmSync(join(f.box.home, 'cache'), { recursive: true, force: true });
+    writeFileSync(join(f.box.home, 'cache'), 'not a folder');
+    await assert.rejects(f.api['features.screenshot']({ taskId: u.id }), (err: Error) => {
+      assert.doesNotMatch(err.message, /\//);
+      assert.match(err.message, /could not be read on the hub/);
+      return true;
+    });
   } finally { f.close(); }
 });
 

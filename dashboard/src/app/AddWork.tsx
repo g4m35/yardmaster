@@ -69,12 +69,15 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
   const availableDependencies = dependencies?.scope === scope ? dependencies.items : board?.active ?? [];
   const featureList = useFeatures((s) => s.list);
   const oldHub = useFeatures((s) => s.oldHub);
-  // Names of the project's features, once each, so new work can join one.
-  const existing = target && featureList ? [...new Map(featureList.features
+  // The project's features, once each by name, so new work can join one.
+  const known = target && featureList ? [...new Map(featureList.features
     .filter((f) => f.named && f.projectId === target.id)
-    .map((f) => [featureNameKey(f.name), f.name])).values()] : [];
+    .map((f) => [featureNameKey(f.name), f])).values()] : [];
+  const existing = known.map((f) => f.name);
   const chosenFeature = featureChoice === NEW_FEATURE || featureChoice === NO_FEATURE || existing.includes(featureChoice) ? featureChoice : NO_FEATURE;
   const typesName = !existing.length || chosenFeature === NEW_FEATURE;
+  // The hub keeps a feature's first outcome, so joining one that has an outcome shows it instead of asking again.
+  const joinedOutcome = typesName || chosenFeature === NO_FEATURE ? null : known.find((f) => f.name === chosenFeature)?.outcome ?? null;
   useEffect(() => { if (open) featuresOf(store).ensureList(); }, [open, store]);
   useReturnFocus(open, mainRegion);
   useEffect(() => { if (open && result.kind === 'queued') viewButton.current?.focus(); }, [open, result.kind]);
@@ -113,7 +116,7 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
     if (tier !== 'auto') task.tier = tier;
     if (after !== SOON) task.after = [after];
     if (feature) task.feature = feature;
-    if (outcome.trim() && !oldHub) task.outcome = outcome.replace(/\s+/g, ' ').trim();
+    if (outcome.trim() && !oldHub && !joinedOutcome) task.outcome = outcome.replace(/\s+/g, ' ').trim();
     setResult({ kind: 'pending' });
     try {
       const r = await store.act<{ created: { id: string; title: string }[]; duplicates: { existing: string; existingTitle: string }[] }>('task.add', { projectId: target.id, tasks: [task], createdBy: 'dashboard' });
@@ -169,9 +172,14 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
                     error={problem === 'feature' ? 'A feature name needs at least 3 characters.' : undefined}
                     onChange={(e) => { setFeatureName(e.target.value); if (problem === 'feature') setProblem(null); }} />
                 )}
-                <Input label="What you will be able to do" value={outcome} maxLength={FEATURE_OUTCOME_MAX} autoComplete="off"
-                  description="Optional. One sentence, for example: Switch the app to dark mode from Settings."
-                  onChange={(e) => setOutcome(e.target.value)} />
+                {joinedOutcome ? (
+                  <Input label="What you will be able to do" value={joinedOutcome} readOnly
+                    description="Set on this feature. You can change it from the feature." />
+                ) : (
+                  <Input label="What you will be able to do" value={outcome} maxLength={FEATURE_OUTCOME_MAX} autoComplete="off"
+                    description="Optional. One sentence, for example: Switch the app to dark mode from Settings."
+                    onChange={(e) => setOutcome(e.target.value)} />
+                )}
               </div>
             )}
             {/* The request is the form; the rest has sensible defaults and folds away. */}

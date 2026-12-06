@@ -4,22 +4,15 @@ import { agentSettings, type Config } from './config.ts';
 import { runOneShot, type OneShotHooks, type OneShotResult } from './oneshot.ts';
 import type { Client } from './api.ts';
 import { processStartTime } from './proc.ts';
-import { NewTaskSchema, type NewTask } from './types.ts';
+import { FeatureName, FeatureOutcome, NewTaskSchema, type NewTask } from './types.ts';
 import { normalizePlanningHub, PlanningJournal } from './planning-journal.ts';
-import { FEATURE_NAME_MAX, FEATURE_OUTCOME_MAX } from './features-types.ts';
-import { clip } from './text.ts';
 
-// A plan with a slightly long or empty feature name is still a good plan: the name is tidied, never a reason to
-// throw away (and pay again for) the planning run.
-const PlanFeature = z.string().optional().transform((s) => {
-  const name = s?.replace(/\s+/g, ' ').trim() ?? '';
-  return name.length >= 3 ? clip(name, FEATURE_NAME_MAX) : undefined;
-});
-const PlanOutcome = z.string().optional().transform((s) => (s?.trim() ? clip(s, FEATURE_OUTCOME_MAX) : undefined));
+// A plan with a long, short, empty or null feature name is still a good plan: the words are tidied the same way as
+// every task's (src/types.ts), never a reason to throw away (and pay again for) the planning run.
 export const PlanSchema = z.object({
-  feature: PlanFeature,
-  outcome: PlanOutcome,
-  tasks: z.array(NewTaskSchema.extend({ feature: PlanFeature, outcome: PlanOutcome })).min(1).max(30),
+  feature: FeatureName,
+  outcome: FeatureOutcome,
+  tasks: z.array(NewTaskSchema).min(1).max(30),
 });
 
 /** A plan is one feature, except for a task the planner put in another one with its own "feature". */

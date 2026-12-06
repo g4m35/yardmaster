@@ -10,7 +10,7 @@ import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { Stepper } from '@/components/arc/stepper/stepper';
 import { Textarea } from '@/components/arc/textarea/textarea';
 import { featureOfTask, featuresOf } from '@/lib/features';
-import { usd } from '@/lib/format';
+import { plural, usd } from '@/lib/format';
 import { go, type Route } from '@/lib/route';
 import { FEATURE_NAME_MAX, FEATURE_OUTCOME_MAX, FEATURE_STAGES, STAGE_LABEL, type FeatureList, type FeaturePiece, type FeatureRow } from '../../../src/features-types';
 import { useAction } from './action';
@@ -89,8 +89,9 @@ function FeatureDetail({ feature: f, list, offline }: { feature: FeatureRow; lis
         </p>
       </section>
       <section className={styles.block} aria-labelledby="f-pieces-h">
-        <h3 id="f-pieces-h" className={styles.blockTitle}>Pieces <span className={styles.count}>{counted.length}</span></h3>
+        <h3 id="f-pieces-h" className={styles.blockTitle}>Pieces <span className={styles.count}>{f.piecesTotal}</span></h3>
         <ul className={styles.pieceList}>{f.pieces.map((p) => <PieceItem key={p.taskId} piece={p} />)}</ul>
+        {f.piecesOmitted ? <p className={styles.note}>And {plural(f.piecesOmitted, 'earlier finished piece', 'earlier finished pieces')}.</p> : null}
       </section>
       {counted.length > 0 && <MovePiece feature={f} list={list} offline={offline} />}
     </div>

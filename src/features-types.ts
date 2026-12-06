@@ -120,6 +120,8 @@ export interface FeatureRow {
   piecesDone: number;
   piecesTotal: number;
   pieces: FeaturePiece[];
+  /** Finished pieces counted in `piecesDone` but left out of `pieces`, which keeps only the most recent ones. */
+  piecesOmitted?: number;
   startedAt: number;
   updatedAt: number;
   /** When the last counted piece finished, once all are finished. */

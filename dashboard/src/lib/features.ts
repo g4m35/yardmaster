@@ -4,8 +4,11 @@ import type { HubStore } from './store';
 
 /**
  * The Features view's reads: the list, the scorecard and what changed since the owner last looked. They follow the
- * project the owner chose, like the board, and are read again shortly after the board changes. Only the latest read
- * answers, and an answer for a project the owner has left is dropped. A failed read keeps the last good answer.
+ * project the owner chose, like the board, and are read again shortly after the board changes. Like the board's own
+ * refresh, one read is out at a time with one more to follow however many changes arrive meanwhile, and every answer
+ * for the project in view is shown, so steady activity can never starve the page. An answer for a project the owner
+ * has left is dropped. A failed read keeps the last good answer. The scorecard moves slowly, so it is read at most
+ * once a minute, and again on a new project or when the owner asks.
  */
 export interface FeaturesState {
   /** The project the data below belongs to; null is every project. */
@@ -27,6 +30,7 @@ const LEFT_AT = 'ym-left-at';
 /** Away for longer than this, and coming back counts as a new visit. */
 export const AWAY_MS = 60_000;
 const DEBOUNCE_MS = 400;
+export const SCORECARD_MS = 60_000;
 const UNKNOWN_METHOD = /^Unknown method features\./;
 const UNREADABLE = 'The hub sent an answer this page cannot read. Update Yardmaster on the hub, then read again.';
 
@@ -49,6 +53,9 @@ const isDigest = (v: unknown): v is Digest => isObject(v) && ['finished', 'needs
 const empty = (scope: string | null, since: number | null): FeaturesState =>
   ({ scope, list: null, scorecard: null, digest: null, error: null, oldHub: false, pending: false, since });
 
+/** Nothing on screen still waits to be read: no digest, or one with nothing in it. */
+const digestRead = (d: Digest | null) => !d || (!d.finished.length && !d.needsYou.length && !d.stuck.length && !d.started.length);
+
 export class FeatureStore {
   private state: FeaturesState;
   private readonly listeners = new Set<() => void>();
@@ -59,6 +66,11 @@ export class FeatureStore {
   private seenBoard: unknown = null;
   private hiddenAt: number | null = null;
   private sinceLoaded = false;
+  /** The read that is out, and the one that follows it. */
+  private current: { scope: string | null; done: Promise<void> } | null = null;
+  private trailing: Promise<void> | null = null;
+  private scorecardAt = 0;
+  private scorecardDue = false;
 
   constructor(private readonly hub: HubStore) { this.state = empty(hub.scope, null); }
 
@@ -97,6 +109,7 @@ export class FeatureStore {
     const board = this.hub.getState().board;
     if (this.hub.scope !== this.state.scope) {
       ++this.generation;
+      this.scorecardAt = 0;
       if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
       this.set(empty(this.hub.scope, this.state.since));
       this.seenBoard = board;
@@ -133,15 +146,22 @@ export class FeatureStore {
     this.set({ since });
   }
 
+  /**
+   * Coming back after a minute away starts a new visit, but the mark only moves past what the owner has read: a digest
+   * still on screen and not marked read keeps its mark, here and for a page closed while hidden.
+   */
   private onVisibility = () => {
     const now = Date.now();
-    if (document.hidden) { this.hiddenAt = now; write(LEFT_AT, now); return; }
+    const read = digestRead(this.state.digest);
+    if (document.hidden) { this.hiddenAt = now; write(LEFT_AT, read ? now : null); return; }
     const away = this.hiddenAt;
     this.hiddenAt = null;
     write(LEFT_AT, null);
     if (away === null || now - away <= AWAY_MS) return;
-    write(LAST_LOOKED, away);
-    this.set({ since: away, digest: null });
+    if (read) {
+      write(LAST_LOOKED, away);
+      this.set({ since: away, digest: null });
+    }
     void this.read();
   };
 
@@ -159,16 +179,42 @@ export class FeatureStore {
     void this.read();
   }
 
-  read = async (): Promise<void> => {
-    const attempt = ++this.generation;
+  /**
+   * Reads the list, the digest and, when due, the scorecard. While a read for the same project is out, one more follows
+   * it, shared by every caller meanwhile; the promise settles once a read that started after the call has answered.
+   * `scorecard` asks for the scorecard whatever its last read, as "Read again" does.
+   */
+  read = (opts: { scorecard?: boolean } = {}): Promise<void> => {
+    if (opts.scorecard) this.scorecardDue = true;
     const scope = this.hub.scope;
-    if (scope !== this.state.scope) this.set(empty(scope, this.state.since));
+    const current = this.current;
+    if (current && current.scope === scope) {
+      const next = () => { this.trailing = null; return this.read(); };
+      const trailing = this.trailing ?? current.done.then(next, next);
+      this.trailing = trailing;
+      return trailing;
+    }
+    // A read for a project the owner has left is not waited for; its answer is dropped when it lands.
+    this.trailing = null;
+    const entry: { scope: string | null; done: Promise<void> } = { scope, done: Promise.resolve() };
+    entry.done = this.readOnce().finally(() => { if (this.current === entry) this.current = null; });
+    this.current = entry;
+    return entry.done;
+  };
+
+  private async readOnce(): Promise<void> {
+    const attempt = this.generation;
+    const scope = this.hub.scope;
+    if (scope !== this.state.scope) { this.scorecardAt = 0; this.set(empty(scope, this.state.since)); }
     const since = this.state.since;
     const project = scope ? { project: scope } : {};
+    const now = Date.now();
+    const wantScorecard = this.scorecardDue || now - this.scorecardAt >= SCORECARD_MS;
+    if (wantScorecard) { this.scorecardDue = false; this.scorecardAt = now; }
     this.set({ pending: true });
     const [list, scorecard, digest] = await Promise.allSettled([
       this.hub.rpc<unknown>('features.list', project),
-      this.hub.rpc<unknown>('features.scorecard', project),
+      wantScorecard ? this.hub.rpc<unknown>('features.scorecard', project) : Promise.resolve(null),
       since === null ? Promise.resolve(null) : this.hub.rpc<unknown>('features.digest', { ...project, since }),
     ]);
     if (attempt !== this.generation || scope !== this.hub.scope) return;
@@ -181,14 +227,14 @@ export class FeatureStore {
     const patch: Partial<FeaturesState> = { pending: false, oldHub: false };
     const errors = [...failures];
     if (list.status === 'fulfilled') { if (isList(list.value)) patch.list = list.value; else errors.push(UNREADABLE); }
-    if (scorecard.status === 'fulfilled') { if (isScorecard(scorecard.value)) patch.scorecard = scorecard.value; else errors.push(UNREADABLE); }
+    if (wantScorecard && scorecard.status === 'fulfilled') { if (isScorecard(scorecard.value)) patch.scorecard = scorecard.value; else errors.push(UNREADABLE); }
     // A digest asked for an older mark is not what the owner is reading now.
     if (digest.status === 'fulfilled' && since !== null && since === this.state.since) {
       if (isDigest(digest.value)) patch.digest = digest.value; else errors.push(UNREADABLE);
     }
     patch.error = errors[0] ?? null;
     this.set(patch);
-  };
+  }
 
   /** Owner changes go through the hub, then the list is read again so the page shows their effect. */
   async rename(id: string, name: string, outcome: string): Promise<void> {

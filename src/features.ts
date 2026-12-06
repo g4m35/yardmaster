@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, sep } from 'node:path';
 import { promisify } from 'node:util';
 import * as z from 'zod/v4';
@@ -41,13 +41,17 @@ const STEP: Record<string, string> = {
 const SCREENSHOT_FILE = /\.(png|jpe?g)$/i;
 const MAX_SCREENSHOT_BYTES = 1.5 * 1024 * 1024;
 const SCREENSHOT_WIDTH = 960;
+/** Finished pieces described one by one in a feature's row; older ones are only counted. */
+const FINISHED_SHOWN = 20;
 
 const execFileAsync = promisify(execFile);
 
 // ---------- request schemas ----------
 
 const Project = z.string().min(1).nullish();
-export const ListSchema = z.object({ project: Project, finishedDays: z.number().int().min(1).max(90).default(14) });
+/** How many days finished work stays on the list unless the caller asks otherwise. */
+const LIST_DAYS = 14;
+export const ListSchema = z.object({ project: Project, finishedDays: z.number().int().min(1).max(90).default(LIST_DAYS) });
 export const RenameSchema = z.object({ id: z.string().min(1), name: z.string().optional(), outcome: z.string().nullable().optional() });
 export const AssignSchema = z.object({
   taskIds: z.array(z.string().min(1)).min(1).max(50),
@@ -124,7 +128,9 @@ function evidenceFor(coord: Coordinator, ids: string[]): Map<string, EvidenceRow
   for (const row of rows) {
     const parsed = DeviceEvidenceSchema.safeParse(JSON.parse(row.evidence));
     if (!parsed.success) continue;
-    out.set(row.task_id, [...(out.get(row.task_id) ?? []), { evidence: parsed.data, recordedAt: row.created_at }]);
+    const list = out.get(row.task_id);
+    const entry = { evidence: parsed.data, recordedAt: row.created_at };
+    if (list) list.push(entry); else out.set(row.task_id, [entry]);
   }
   return out;
 }
@@ -176,12 +182,7 @@ function findScreenshot(rows: EvidenceRow[], machineId: string, root: string | n
 interface ImageInfo { mime: 'image/png' | 'image/jpeg'; ext: '.png' | '.jpg'; width: number | null }
 
 /** The image type from its first bytes, never its name, and its width when the header says. */
-function imageInfo(file: string): ImageInfo | null {
-  const head = Buffer.alloc(256 * 1024);
-  const fd = openSync(file, 'r');
-  let n = 0;
-  try { n = readSync(fd, head, 0, head.length, 0); } finally { closeSync(fd); }
-  const b = head.subarray(0, n);
+function imageInfo(b: Buffer): ImageInfo | null {
   if (b.length >= 24 && b.readUInt32BE(0) === 0x89504e47) return { mime: 'image/png', ext: '.png', width: b.readUInt32BE(16) };
   if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { mime: 'image/jpeg', ext: '.jpg', width: jpegWidth(b) };
   return null;
@@ -201,40 +202,134 @@ function jpegWidth(b: Buffer): number | null {
   return null;
 }
 
-/** A smaller copy in the hub's cache, made once per version of the file. The evidence folder is never written. */
-async function downscaled(file: string, ext: string): Promise<string> {
-  const st = statSync(file);
-  const dir = join(yardHome(), 'cache', 'screenshots');
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const key = createHash('sha256').update(`${file}\0${st.size}\0${st.mtimeMs}`).digest('hex').slice(0, 32);
-  const out = join(dir, `${key}${ext}`);
-  if (existsSync(out)) return out;
-  const temp = join(dir, `${key}-${process.pid}.tmp${ext}`);
-  try {
-    await execFileAsync('sips', ['-Z', String(SCREENSHOT_WIDTH), file, '--out', temp], { timeout: 20_000 });
-    renameSync(temp, out);
-  } finally {
-    rmSync(temp, { force: true });
+function readAt(fd: number, length: number, position: number): Buffer {
+  const out = Buffer.alloc(length);
+  let n = 0;
+  while (n < length) {
+    const read = readSync(fd, out, n, length - n, position + n);
+    if (!read) break;
+    n += read;
   }
-  return out;
+  return out.subarray(0, n);
+}
+
+/** A wide original is read whole before it is made smaller; past this it is not worth the hub's memory. */
+const MAX_SOURCE_BYTES = 24 * 1024 * 1024;
+const HEAD_BYTES = 256 * 1024;
+
+type Opened = { state: 'ready'; info: ImageInfo; bytes: Buffer; wide: boolean } | { state: 'unavailable'; reason: 'missing' | 'too-large' };
+
+/**
+ * The evidence file read through one descriptor, so what is checked is what is read. A link put in its place after
+ * the path was resolved is refused rather than followed.
+ */
+function openScreenshot(path: string, canShrink: boolean): Opened {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (err) {
+    if (UNREADABLE.has((err as NodeJS.ErrnoException).code ?? '')) return { state: 'unavailable', reason: 'missing' };
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return { state: 'unavailable', reason: 'missing' };
+    const head = readAt(fd, Math.min(HEAD_BYTES, st.size), 0);
+    const info = imageInfo(head);
+    if (!info) return { state: 'unavailable', reason: 'missing' };
+    const wide = canShrink && info.width !== null && info.width > SCREENSHOT_WIDTH;
+    if (st.size > (wide ? MAX_SOURCE_BYTES : MAX_SCREENSHOT_BYTES)) return { state: 'unavailable', reason: 'too-large' };
+    const bytes = st.size > head.length ? Buffer.concat([head, readAt(fd, st.size - head.length, head.length)]) : head;
+    return { state: 'ready', info, bytes, wide };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const CACHE_KEEP = 200;
+const TEMP_FILE = /\.(src|tmp)\./;
+const TEMP_MAX_AGE = 3_600_000;
+
+/** Keeps the newest smaller copies, and clears temporary files a stopped hub left behind. */
+function pruneCache(dir: string, keep: string) {
+  const now = Date.now();
+  const kept: { name: string; at: number }[] = [];
+  for (const name of readdirSync(dir)) {
+    let at: number;
+    try { at = statSync(join(dir, name)).mtimeMs; } catch (err) {
+      // Another request finished or pruned it in the meantime.
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw err;
+    }
+    if (TEMP_FILE.test(name)) { if (now - at > TEMP_MAX_AGE) rmSync(join(dir, name), { force: true }); continue; }
+    if (name !== keep) kept.push({ name, at });
+  }
+  kept.sort((a, b) => b.at - a.at);
+  for (const old of kept.slice(CACHE_KEEP - 1)) rmSync(join(dir, old.name), { force: true });
+}
+
+/** One smaller copy per original being made at a time, shared by every request that asks for it meanwhile. */
+const shrinking = new Map<string, Promise<Buffer>>();
+
+/**
+ * A smaller copy in the hub's cache, made once per original. sips reads a private copy written from the bytes already
+ * read, never the evidence path, and the evidence folder is never written.
+ */
+function downscaled(bytes: Buffer, ext: string): Promise<Buffer> {
+  const key = createHash('sha256').update(bytes).digest('hex').slice(0, 32);
+  const running = shrinking.get(key);
+  if (running) return running;
+  const made = (async () => {
+    const dir = join(yardHome(), 'cache', 'screenshots');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const out = join(dir, `${key}${ext}`);
+    try { return readFileSync(out); } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    const tag = randomBytes(8).toString('hex');
+    const source = join(dir, `${key}-${tag}.src${ext}`);
+    const temp = join(dir, `${key}-${tag}.tmp${ext}`);
+    try {
+      writeFileSync(source, bytes, { mode: 0o600, flag: 'wx' });
+      await execFileAsync('sips', ['-Z', String(SCREENSHOT_WIDTH), source, '--out', temp], { timeout: 20_000 });
+      const small = readFileSync(temp);
+      renameSync(temp, out);
+      pruneCache(dir, `${key}${ext}`);
+      return small;
+    } finally {
+      rmSync(source, { force: true });
+      rmSync(temp, { force: true });
+    }
+  })().finally(() => shrinking.delete(key));
+  shrinking.set(key, made);
+  return made;
+}
+
+/** Errors reach the page, which must never see where the hub keeps its files. */
+function screenshotError(err: unknown): Error {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return new Error(`The screenshot could not be read on the hub${typeof code === 'string' && /^[A-Z0-9_]+$/.test(code) ? ` (${code})` : ''}. Try again, or run ym doctor.`, { cause: err });
 }
 
 export async function featureScreenshot(coord: Coordinator, p: { taskId: string; machineId: string }): Promise<FeatureScreenshot> {
-  const found = findScreenshot(evidenceFor(coord, [p.taskId]).get(p.taskId) ?? [], p.machineId, evidenceRoot());
-  if (found.state !== 'ready') return { state: 'unavailable', reason: found.state };
-  const info = imageInfo(found.path);
-  if (!info) return { state: 'unavailable', reason: 'missing' };
-  const wide = info.width !== null && info.width > SCREENSHOT_WIDTH;
-  const served = process.platform === 'darwin' && wide ? await downscaled(found.path, info.ext) : found.path;
-  if (statSync(served).size > MAX_SCREENSHOT_BYTES) return { state: 'unavailable', reason: 'too-large' };
-  const e = found.row.evidence;
-  const completed = Date.parse(e.completedAt);
-  return {
-    state: 'ready',
-    dataUri: `data:${info.mime};base64,${readFileSync(served).toString('base64')}`,
-    capturedAt: Number.isFinite(completed) ? completed : found.row.recordedAt,
-    label: e.device ? `${e.device.model}, ${e.device.runtime}` : null,
-  };
+  try {
+    const found = findScreenshot(evidenceFor(coord, [p.taskId]).get(p.taskId) ?? [], p.machineId, evidenceRoot());
+    if (found.state !== 'ready') return { state: 'unavailable', reason: found.state };
+    const opened = openScreenshot(found.path, process.platform === 'darwin');
+    if (opened.state !== 'ready') return opened;
+    const served = opened.wide ? await downscaled(opened.bytes, opened.info.ext) : opened.bytes;
+    if (served.length > MAX_SCREENSHOT_BYTES) return { state: 'unavailable', reason: 'too-large' };
+    const e = found.row.evidence;
+    const completed = Date.parse(e.completedAt);
+    return {
+      state: 'ready',
+      dataUri: `data:${opened.info.mime};base64,${served.toString('base64')}`,
+      capturedAt: Number.isFinite(completed) ? completed : found.row.recordedAt,
+      label: e.device ? `${e.device.model}, ${e.device.runtime}` : null,
+    };
+  } catch (err) {
+    throw screenshotError(err);
+  }
 }
 
 // ---------- pieces and features ----------
@@ -279,8 +374,11 @@ function pieceOf(copies: TaskRow[], phases: Map<string, string | null>): Piece {
   const staged = copies.map(t => ({
     t, stage: pieceStage({ status: t.status, phase: phases.get(t.id) ?? null, attempts: t.attempts, needsApproval: needsApproval(t), reworked: isReworked(t) }),
   }));
-  // A failed copy is behind any copy still racing; otherwise the copy that got furthest, most recently active first.
-  const rank = (s: { t: TaskRow; stage: FeatureStage | 'dropped' }) => [s.t.status === 'done' ? 1 : 0, s.t.status === 'failed' ? 0 : 1, STAGE_RANK[s.stage], s.t.updated_at];
+  // A finished copy first; then live copies, then failed ones, each by how far it got, most recently active first.
+  // Canceled copies come last: rivals are canceled before the winner merges, and a winner that later fails is still
+  // the piece, so it must not read as dropped.
+  const tier = (t: TaskRow) => t.status === 'done' ? 3 : t.status === 'canceled' ? 0 : t.status === 'failed' ? 1 : 2;
+  const rank = (s: { t: TaskRow; stage: FeatureStage | 'dropped' }) => [tier(s.t), STAGE_RANK[s.stage], s.t.updated_at];
   const better = (a: number[], b: number[]) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i]! > b[i]!; return false; };
   let chosen = staged[0]!;
   for (const s of staged.slice(1)) if (better(rank(s), rank(chosen))) chosen = s;
@@ -295,12 +393,20 @@ function pieceOf(copies: TaskRow[], phases: Map<string, string | null>): Piece {
   };
 }
 
-/** One piece per task, except a best-of race, which is one piece however many copies ran. */
-function piecesOf(tasks: TaskRow[], phases: Map<string, string | null>): Piece[] {
+/** Every copy of each piece: one task, except a best-of race, which is one piece however many copies ran. */
+function copiesOf(tasks: TaskRow[]): TaskRow[][] {
   const groups = new Map<string, TaskRow[]>();
-  for (const t of tasks) groups.set(t.race_group ?? t.id, [...(groups.get(t.race_group ?? t.id) ?? []), t]);
-  return [...groups.values()].map(copies => pieceOf(copies, phases)).sort((a, b) => a.task.created_at - b.task.created_at || (a.task.id < b.task.id ? -1 : 1));
+  for (const t of tasks) {
+    const key = t.race_group ?? t.id;
+    const group = groups.get(key);
+    if (group) group.push(t); else groups.set(key, [t]);
+  }
+  return [...groups.values()];
 }
+
+/** When a piece's copy stopped counting as current work: finished, failed or canceled. */
+const endedAt = (t: TaskRow) => t.finished_at ?? t.updated_at;
+const byCreated = (a: Piece, b: Piece) => a.task.created_at - b.task.created_at || (a.task.id < b.task.id ? -1 : 1);
 
 interface Unit { key: string; projectId: string; feature: FeatureRecord | null; tasks: TaskRow[] }
 
@@ -311,6 +417,8 @@ interface Summary {
   /** Counted pieces that stopped or failed. */
   stopped: Piece[];
   firstTry: boolean;
+  /** The returned pieces that may hold the feature's screenshot, the one to prefer first. */
+  shotCandidates: TaskRow[];
 }
 
 interface Context {
@@ -318,17 +426,18 @@ interface Context {
   slow: Map<string, 'slow_progress' | 'queue_stall'>;
   paused: (projectId: string) => boolean;
   projectNames: Map<string, string>;
-  screenshots: Set<string>;
 }
 
 const quoted = (t: TaskRow) => `"${clip(taskTitle(t.title), 60)}"`;
 const oldest = (pieces: Piece[]) => pieces.reduce((a, b) => ((b.waitingSince ?? Infinity) < (a.waitingSince ?? Infinity) ? b : a));
 
 function flagsOf(unit: Unit, counted: Piece[], finished: boolean, ctx: Context) {
-  const needsYou = counted.filter(p => p.needsApproval || (p.task.status === 'needs_human' && p.wait !== null && NEEDS_YOU_KINDS.has(p.wait)));
-  const stopped = counted.filter(p => p.task.status === 'failed' || (p.task.status === 'needs_human' && p.wait !== null && STOP_KINDS.has(p.wait)));
-  const sentBackTwice = counted.filter(p => sentBack(p.task) >= 2);
-  const slowTask = unit.tasks.find(t => ctx.slow.has(t.id));
+  // Flags describe work still to do: a finished or dropped piece never raises one, and a finished feature has none.
+  const open = finished ? [] : counted.filter(p => p.stage !== 'finished' && p.stage !== 'dropped');
+  const needsYou = open.filter(p => p.needsApproval || (p.task.status === 'needs_human' && p.wait !== null && NEEDS_YOU_KINDS.has(p.wait)));
+  const stopped = open.filter(p => p.task.status === 'failed' || (p.task.status === 'needs_human' && p.wait !== null && STOP_KINDS.has(p.wait)));
+  const sentBackTwice = open.filter(p => sentBack(p.task) >= 2);
+  const slowTask = finished ? undefined : unit.tasks.find(t => OPEN_STATUSES.includes(t.status) && ctx.slow.has(t.id));
   const paused = !finished && ctx.paused(unit.projectId);
   const on: Record<FeatureFlag, boolean> = { needs_you: needsYou.length > 0, stuck: stopped.length + sentBackTwice.length > 0, slow: !!slowTask, paused };
   const flags = FEATURE_FLAGS.filter(f => on[f]);
@@ -360,16 +469,40 @@ function flagsOf(unit: Unit, counted: Piece[], finished: boolean, ctx: Context) 
   return { flags, why: why(flags[0]), needsYou, stopped };
 }
 
+function toPiece(p: Piece): FeaturePiece {
+  return {
+    taskId: p.task.id, title: taskTitle(p.task.title), stage: p.stage, wait: p.wait, waitingSince: p.waitingSince, why: p.why,
+    step: p.step, attempts: p.task.attempts, reworked: p.reworked, cost: p.cost, createdAt: p.task.created_at,
+    finishedAt: p.stage === 'finished' ? p.task.finished_at : null, hasScreenshot: false,
+  };
+}
+
+/**
+ * One feature from its tasks. A long-lived feature keeps gaining finished pieces, so those are counted from their
+ * stored rows and only the most recent FINISHED_SHOWN are described piece by piece; unfinished pieces are always all
+ * there. Dropped pieces do not count toward the feature, and only the most recent few are listed.
+ */
 function summarize(unit: Unit, ctx: Context): Summary | null {
-  const pieces = piecesOf(unit.tasks, ctx.phases);
-  const stage = featureStage(pieces.map(p => p.stage));
+  const current: Piece[] = [];
+  const dropped: Piece[] = [];
+  const finished: { copies: TaskRow[]; task: TaskRow }[] = [];
+  for (const copies of copiesOf(unit.tasks)) {
+    // A finished copy always stands for its piece; the most recently changed one when a race finished twice.
+    const done = copies.filter(t => t.status === 'done');
+    if (done.length) { finished.push({ copies, task: done.reduce((a, b) => (b.updated_at > a.updated_at ? b : a)) }); continue; }
+    const piece = pieceOf(copies, ctx.phases);
+    (piece.stage === 'dropped' ? dropped : current).push(piece);
+  }
+  const stage = featureStage([...current.map(p => p.stage), ...(finished.length ? ['finished' as const] : [])]);
   if (stage === 'dropped') return null;
-  const counted = pieces.filter(p => p.stage !== 'dropped');
-  const finished = stage === 'finished';
-  const { flags, why, needsYou, stopped } = flagsOf(unit, counted, finished, ctx);
-  const waiting = counted.flatMap(p => p.waitingSince === null ? [] : [p.waitingSince]);
-  const shots = counted.filter(p => ctx.screenshots.has(p.task.id))
-    .sort((a, b) => (b.task.finished_at ?? -1) - (a.task.finished_at ?? -1) || b.task.created_at - a.task.created_at);
+  const isFinished = stage === 'finished';
+  const { flags, why, needsYou, stopped } = flagsOf(unit, current, isFinished, ctx);
+  finished.sort((a, b) => endedAt(b.task) - endedAt(a.task) || b.task.created_at - a.task.created_at);
+  const recent = finished.slice(0, FINISHED_SHOWN).map(f => pieceOf(f.copies, ctx.phases));
+  const shown = [...current, ...recent, ...dropped.sort((a, b) => endedAt(b.task) - endedAt(a.task)).slice(0, FINISHED_SHOWN)].sort(byCreated);
+  const counted = [...current.map(p => p.task), ...finished.map(f => f.task)];
+  const waiting = current.flatMap(p => p.waitingSince === null ? [] : [p.waitingSince]);
+  const omitted = finished.length - recent.length;
   // An ungrouped race is named after the request it raced, not after one copy's "(try 2)" title.
   const original = unit.tasks.find(t => !t.race_group || t.race_group === t.id) ?? unit.tasks[0]!;
   const row: FeatureRow = {
@@ -382,22 +515,64 @@ function summarize(unit: Unit, ctx: Context): Summary | null {
     stage,
     flags,
     why,
-    piecesDone: counted.filter(p => p.stage === 'finished').length,
-    piecesTotal: counted.length,
-    pieces: pieces.map((p): FeaturePiece => ({
-      taskId: p.task.id, title: taskTitle(p.task.title), stage: p.stage, wait: p.wait, waitingSince: p.waitingSince, why: p.why,
-      step: p.step, attempts: p.task.attempts, reworked: p.reworked, cost: p.cost, createdAt: p.task.created_at,
-      finishedAt: p.stage === 'finished' ? p.task.finished_at : null, hasScreenshot: ctx.screenshots.has(p.task.id),
-    })),
-    startedAt: Math.min(...counted.map(p => p.task.created_at)),
-    updatedAt: Math.max(unit.feature?.updated_at ?? 0, ...unit.tasks.map(t => t.updated_at)),
-    finishedAt: finished ? Math.max(...counted.map(p => p.task.finished_at ?? p.task.updated_at)) : null,
-    landedAt: finished && counted.every(p => p.task.landed_at !== null) ? Math.max(...counted.map(p => p.task.landed_at ?? 0)) : null,
+    piecesDone: finished.length,
+    piecesTotal: current.length + finished.length,
+    pieces: shown.map(toPiece),
+    ...(omitted > 0 ? { piecesOmitted: omitted } : {}),
+    startedAt: counted.reduce((n, t) => Math.min(n, t.created_at), Infinity),
+    updatedAt: unit.tasks.reduce((n, t) => Math.max(n, t.updated_at), unit.feature?.updated_at ?? 0),
+    finishedAt: isFinished ? endedAt(finished[0]!.task) : null,
+    landedAt: isFinished && finished.every(f => f.task.landed_at !== null) ? finished.reduce((n, f) => Math.max(n, f.task.landed_at ?? 0), 0) : null,
     waitingSince: waiting.length ? Math.min(...waiting) : null,
     cost: Math.round(unit.tasks.reduce((n, t) => n + t.cost_usd, 0) * 1e6) / 1e6,
-    screenshotTaskId: shots[0]?.task.id ?? null,
+    screenshotTaskId: null,
   };
-  return { row, needsYou, stopped, firstTry: finished && counted.every(p => p.task.attempts === 1 && !p.reworked) };
+  const shotCandidates = [...current, ...recent].map(p => p.task)
+    .sort((a, b) => (b.status === 'done' ? endedAt(b) : -1) - (a.status === 'done' ? endedAt(a) : -1) || b.created_at - a.created_at);
+  return { row, needsYou, stopped, firstTry: isFinished && finished.every(f => f.task.attempts === 1 && !isReworked(f.task)), shotCandidates };
+}
+
+/** The latest stored evidence row per task, which changes whenever evidence is recorded or replaced. */
+function evidenceVersions(coord: Coordinator, ids: string[]): Map<string, number> {
+  if (!ids.length) return new Map();
+  const rows = coord.db.prepare(`SELECT task_id, MAX(rowid) AS version FROM device_evidence WHERE task_id IN (SELECT value FROM json_each(?)) GROUP BY task_id`)
+    .all(JSON.stringify(ids)) as unknown as { task_id: string; version: number }[];
+  return new Map(rows.map(r => [r.task_id, r.version]));
+}
+
+const SHOT_CACHE_MAX = 2000;
+/** Whether a task has a readable screenshot, kept until the task or its evidence changes, so a list reads evidence once. */
+const shotCache = new Map<string, { key: string; ready: boolean }>();
+
+function hasReadableShot(coord: Coordinator, t: TaskRow, version: number, machineId: string, root: string | null): boolean {
+  const key = `${t.updated_at}\0${version}\0${machineId}\0${root ?? ''}`;
+  const known = shotCache.get(t.id);
+  if (known?.key === key) return known.ready;
+  const ready = findScreenshot(evidenceFor(coord, [t.id]).get(t.id) ?? [], machineId, root).state === 'ready';
+  shotCache.delete(t.id);
+  shotCache.set(t.id, { key, ready });
+  if (shotCache.size > SHOT_CACHE_MAX) {
+    const first = shotCache.keys().next();
+    if (!first.done) shotCache.delete(first.value);
+  }
+  return ready;
+}
+
+/** Each feature's screenshot: the newest finished piece with one, looked for only among the pieces returned. */
+function attachScreenshots(coord: Coordinator, summaries: Summary[], machineId: string) {
+  const versions = evidenceVersions(coord, summaries.flatMap(s => s.shotCandidates.map(t => t.id)));
+  if (!versions.size) return;
+  const root = evidenceRoot();
+  for (const s of summaries) {
+    const hit = s.shotCandidates.find(t => {
+      const version = versions.get(t.id);
+      return version !== undefined && hasReadableShot(coord, t, version, machineId, root);
+    });
+    if (!hit) continue;
+    s.row.screenshotTaskId = hit.id;
+    const piece = s.row.pieces.find(p => p.taskId === hit.id);
+    if (piece) piece.hasScreenshot = true;
+  }
 }
 
 /** Groups tasks into features (and ungrouped tasks or races) and computes each one. */
@@ -416,21 +591,15 @@ function summarizeAll(coord: Coordinator, tasks: TaskRow[], opts: { supervisor?:
   for (const w of opts.supervisor?.current() ?? []) {
     if (w.taskId && (w.kind === 'slow_progress' || w.kind === 'queue_stall') && !slow.has(w.taskId)) slow.set(w.taskId, w.kind);
   }
-  const screenshots = new Set<string>();
-  if (opts.machineId) {
-    const root = evidenceRoot();
-    for (const [taskId, rows] of evidenceFor(coord, tasks.map(t => t.id))) {
-      if (findScreenshot(rows, opts.machineId, root).state === 'ready') screenshots.add(taskId);
-    }
-  }
   const ctx: Context = {
     phases: latestPhases(coord, tasks.filter(t => PHASED.includes(t.status)).map(t => t.id)),
     slow,
     paused: (projectId) => coord.pausedState(projectId).paused,
     projectNames: new Map(coord.listProjects().map(p => [p.id, p.name])),
-    screenshots,
   };
-  return [...units.values()].flatMap(unit => summarize(unit, ctx) ?? []);
+  const summaries = [...units.values()].flatMap(unit => summarize(unit, ctx) ?? []);
+  if (opts.machineId) attachScreenshots(coord, summaries, opts.machineId);
+  return summaries;
 }
 
 /** Needs you (longest waiting first), then stuck, then unfinished by how close to finished, then planned, then finished. */
@@ -448,14 +617,19 @@ function compareRows(a: FeatureRow, b: FeatureRow): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
+/** Open work, plus anything that ended inside the window. Old failures drop out with old finished work. */
+function listedTasks(coord: Coordinator, project: string | null | undefined, cutoff: number): TaskRow[] {
+  const scope = scoped(project);
+  const seed = `${seedOf(`status IN (${OPEN_STATUSES.map(() => '?').join(',')})${scope.sql}`)}
+    UNION ${seedOf(`status IN ('done', 'canceled', 'failed') AND finished_at >= ?${scope.sql}`)}`;
+  return unitTasks(coord, seed, [...OPEN_STATUSES, ...scope.args, cutoff, ...scope.args]);
+}
+
+
 export function listFeatures(coord: Coordinator, p: { project?: string | null; finishedDays: number; supervisor?: Supervisor; machineId?: string }): FeatureList {
   const now = Date.now();
   const cutoff = now - p.finishedDays * DAY;
-  const scope = scoped(p.project);
-  // Open work, plus anything that ended inside the window. Old failures drop out with old finished work.
-  const seed = `${seedOf(`status IN (${OPEN_STATUSES.map(() => '?').join(',')})${scope.sql}`)}
-    UNION ${seedOf(`status IN ('done', 'canceled', 'failed') AND finished_at >= ?${scope.sql}`)}`;
-  const tasks = unitTasks(coord, seed, [...OPEN_STATUSES, ...scope.args, cutoff, ...scope.args]);
+  const tasks = listedTasks(coord, p.project, cutoff);
   const rows = coord.pass(() => summarizeAll(coord, tasks, p))
     .map(s => s.row)
     .filter(r => r.stage !== 'finished' || (r.finishedAt ?? 0) >= cutoff)
@@ -484,9 +658,11 @@ export function featureScorecard(coord: Coordinator, p: { project?: string | nul
     return { start, end, finished: finished.filter(s => s.finishedAt >= start && (i === 3 ? s.finishedAt <= end : s.finishedAt < end)).length };
   });
   const durations = finished.map(s => s.finishedAt - s.row.startedAt).sort((a, b) => a - b);
-  const waiting = coord.pass(() => summarizeAll(coord, unitTasks(coord, seedOf(`status IN ('ready', 'needs_human')${scope.sql}`), scope.args)))
-    .filter(s => s.needsYou.length);
-  const waitStarts = waiting.flatMap(s => s.needsYou.flatMap(piece => piece.waitingSince === null ? [] : [piece.waitingSince]));
+  // The same features the page lists under "Needs you": anything unfinished that waits on the owner or is stuck,
+  // failed work included, read from the same window as the list.
+  const waiting = coord.pass(() => summarizeAll(coord, listedTasks(coord, p.project, now - LIST_DAYS * DAY)))
+    .filter(s => s.row.stage !== 'finished' && (s.row.flags.includes('needs_you') || s.row.flags.includes('stuck')));
+  const waitStarts = waiting.flatMap(s => s.row.waitingSince === null ? [] : [s.row.waitingSince]);
   const firstTries = finished.filter(s => s.firstTry).length;
   // Spend and thrown-away work use the report's own definitions, over the same 28 days.
   const report = buildReport(coord.db, { projectId: p.project ?? null, days: 28, now, until: now });
@@ -602,9 +778,10 @@ export function assignFeature(coord: Coordinator, p: z.infer<typeof AssignSchema
     }
     const targetId = target?.id ?? null;
     const previous = [...new Set(moving.flatMap(t => t.feature_id && t.feature_id !== targetId ? [t.feature_id] : []))];
-    // Only the grouping changes: the request identity and fingerprint stay exactly as they were.
-    coord.db.prepare('UPDATE tasks SET feature_id = ?, updated_at = ? WHERE id IN (SELECT value FROM json_each(?))').run(targetId, now, JSON.stringify(moving.map(t => t.id)));
-    if (targetId) coord.db.prepare('UPDATE features SET updated_at = ? WHERE id = ?').run(now, targetId);
+    // Only the grouping changes: the request identity, the fingerprint and the task's own updated_at stay as they were.
+    // Reports read a task's updated_at as "worked on lately", and regrouping old finished work is not work on it.
+    coord.db.prepare('UPDATE tasks SET feature_id = ? WHERE id IN (SELECT value FROM json_each(?))').run(targetId, JSON.stringify(moving.map(t => t.id)));
+    coord.db.prepare('UPDATE features SET updated_at = ? WHERE id IN (SELECT value FROM json_each(?))').run(now, JSON.stringify([...previous, ...(targetId ? [targetId] : [])]));
     const removed = (coord.db.prepare(`DELETE FROM features WHERE id IN (SELECT value FROM json_each(?))
       AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.feature_id = features.id) RETURNING id`).all(JSON.stringify(previous)) as { id: string }[]).map(r => r.id);
     const count = `${moving.length} piece${moving.length === 1 ? '' : 's'}`;
@@ -626,4 +803,17 @@ export function recordLanded(coord: Coordinator, p: z.infer<typeof LandedSchema>
   const landed = Number(r.changes);
   if (landed) coord.event(p.projectId, null, 'success', 'feature.landed', `${landed} finished piece${landed === 1 ? ' is' : 's are'} now in your own branch`, { landed });
   return { landed };
+}
+
+/**
+ * After `ym land` has moved the branch, records the landing on the hub. The landing already happened, so a hub that
+ * is stopped or older than this command only costs the record: the warning says so instead of failing the command.
+ */
+export async function noteLanded(record: (p: { projectId: string; finishedBefore: number }) => Promise<unknown>, p: { projectId: string; finishedBefore: number }): Promise<string | null> {
+  try {
+    await record(p);
+    return null;
+  } catch (err) {
+    return `The hub could not record this landing, so Features may not show the work as in your branch yet (${clip((err as Error).message, 160)}).`;
+  }
 }
