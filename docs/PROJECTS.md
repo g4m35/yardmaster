@@ -129,11 +129,13 @@ project's reason. A project with neither a repository nor a working Vercel link 
 repository with no records says so.
 
 **Production**: an environment is production when its name has "prod" or "production" as a whole word (any case; a word
-ends at anything that is not a letter) and no word in it starts with a non-production marker: preview, staging, stage,
-preprod or pre-prod, nonprod or non-prod, dev, development, test, qa, sandbox, canary. So "Production", "prod",
-"Production – web", "cloudflare-production" and "prod-eu" are production; "Preview – productivity", "prod-site
-(Preview)", "preprod", "non-prod" and "staging-prod" are not. GitHub Pages' environment, `github-pages`, is production
-too: it is the live site. When a repository has several production environments (a monorepo), each one counts by its
+ends at anything that is not a letter) and no whole word in it is a non-production marker: preview, staging, stage,
+preprod or pre-prod, nonprod or non-prod, dev, development, test, testing, qa, sandbox, canary. Where the host puts the
+project's name in the environment's name, only the part that names the kind is read: the part before the dash in
+Vercel's "Production – web", and the part in brackets in Cloudflare Pages' "web (Preview)". So "Production", "prod",
+"Production – web", "Production – devtools", "cloudflare-production" and "prod-eu" are production; "Preview –
+productivity", "prod-site (Preview)", "preprod", "non-prod" and "staging-prod" are not. GitHub Pages' environment,
+`github-pages`, is production too: it is the live site. When a repository has several production environments (a monorepo), each one counts by its
 latest deployment, and the worst of those that deployed in the last 30 days decides (failed, then a state Yardmaster
 does not recognize, then waiting for approval or deploying, then the rest, then live, then never finished); the reason
 names that environment. The panel shows the deciding deployment at the top, lists the other production environments when

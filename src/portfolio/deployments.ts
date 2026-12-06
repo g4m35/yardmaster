@@ -18,17 +18,31 @@ const short = (value: unknown, max = 300): string => (typeof value === 'string' 
 
 // Boundaries are any non-letter, so "prod-eu" and "Production – web" match while "productivity" and "preprod" do not.
 const PRODUCTION_WORD = /(?:^|[^a-z])(?:prod|production)(?:$|[^a-z])/i;
-// A word that starts with one of these marks a non-production environment even when "prod" is in the name too.
-const NOT_PRODUCTION = /(?:^|[^a-z])(?:preview|staging|stage|pre-?prod|non-?prod|dev|development|test|qa|sandbox|canary)/i;
+// These mark a non-production environment even when "prod" is in the name too. They are whole words, so a project
+// called "devtools" or "testimonials" is not taken for a dev or test environment.
+const NOT_PRODUCTION = /(?:^|[^a-z])(?:preview|staging|stage|pre[-_ ]?prod(?:uction)?|non[-_ ]?prod(?:uction)?|dev|development|test|testing|qa|sandbox|canary)(?:$|[^a-z])/i;
 
 /**
- * "Production", "cloudflare-production", "prod-eu" and "Production – web" are production; "Preview – productivity",
- * "staging-prod", "preprod" and "non-prod" are not. GitHub Pages has one environment, "github-pages", and it is the live site.
+ * The part of the name that says what kind of environment it is. Vercel names a monorepo's environments
+ * "Production – web" and Cloudflare Pages "web (Preview)"; the rest is the project's name, which must not decide.
+ */
+function environmentKind(environment: string): string {
+  const pages = /\((production|preview)\)\s*$/i.exec(environment);
+  if (pages?.[1]) return pages[1];
+  const vercel = /^([^–]+?)\s+–\s+\S/.exec(environment);
+  return vercel?.[1] ?? environment;
+}
+
+/**
+ * "Production", "cloudflare-production", "prod-eu", "Production – web" and "Production – devtools" are production;
+ * "Preview – productivity", "prod-site (Preview)", "staging-prod", "preprod" and "non-prod" are not. GitHub Pages has
+ * one environment, "github-pages", and it is the live site.
  */
 export function isProduction(environment: string | null): boolean {
   if (environment === null) return false;
   if (environment.trim().toLowerCase() === 'github-pages') return true;
-  return PRODUCTION_WORD.test(environment) && !NOT_PRODUCTION.test(environment);
+  const kind = environmentKind(environment);
+  return PRODUCTION_WORD.test(kind) && !NOT_PRODUCTION.test(kind);
 }
 
 /** GitHub's deployment and deployment status states. Anything new stays unknown rather than being guessed healthy. */

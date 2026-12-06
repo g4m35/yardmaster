@@ -19,12 +19,16 @@ const node = (over: Partial<GitHubDeploymentInput> = {}): GitHubDeploymentInput 
 const map = (over: Partial<GitHubDeploymentInput>, i = 0) => mapGitHubDeployment(node(over), 'acme/app', i);
 
 test('an environment is production when "prod" or "production" is a whole word and nothing marks it otherwise', () => {
-  const yes = ['Production', 'production', 'prod', 'PROD', 'Production – web', 'cloudflare-production', 'prod-eu', 'prod2', 'github-pages'];
+  const yes = ['Production', 'production', 'prod', 'PROD', 'Production – web', 'cloudflare-production', 'prod-eu', 'prod2', 'github-pages',
+    // The project's own name never decides: only the part that names the kind of environment does.
+    'Production – devtools', 'Production – test-app', 'Production – staging-tools', 'web (Production)', 'preview-tools (Production)',
+    'devtools-production', 'testimonials-prod', 'Production (Vercel)'];
   for (const name of yes) assert.equal(isProduction(name), true, name);
   // A longer word holding "prod" is not production, and neither is a name with a non-production word in it.
   const no = ['Preview – productivity', 'Preview – products-api', 'prod-site (Preview)', 'preprod', 'pre-prod', 'non-prod', 'nonprod',
     'staging-prod', 'Preview', 'staging', 'stage', 'Preview – web', 'dev-prod', 'development', 'prod-test', 'qa-prod', 'sandbox prod',
-    'canary-production', 'products', 'reproduction', 'github-pages-preview'];
+    'canary-production', 'products', 'reproduction', 'github-pages-preview', 'web (Preview)', 'production-site (Preview)',
+    'Preview – production-site', 'test – web', 'pre_prod', 'non prod', 'pre-production', 'testing-prod'];
   for (const name of no) assert.equal(isProduction(name), false, name);
   assert.equal(isProduction(null), false);
 });
