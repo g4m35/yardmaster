@@ -35,7 +35,7 @@ export function Renewals({ offline, projects }: { offline: boolean; projects: Pr
 
   const heading = (
     <h2 id="p-renewals-h" className={styles.heading}>
-      <Term word="renewal">Renewals</Term>{renewals && renewals.length > 0 && <span className={styles.count}>{' '}{renewals.length}</span>}
+      <Term word="renewal" standalone>Renewals</Term>{renewals && renewals.length > 0 && <span className={styles.count}>{' '}{renewals.length}</span>}
     </h2>
   );
   let body: ReactNode;

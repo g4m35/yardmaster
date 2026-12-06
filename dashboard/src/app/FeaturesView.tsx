@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Alert } from '@/components/arc/alert/alert';
 import { Badge } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
@@ -13,7 +13,7 @@ import { go, routeHash } from '@/lib/route';
 import type { FeatureRow, Scorecard } from '../../../src/features-types';
 import type { OverviewRow, PortfolioChat, Renewal } from '../../../src/portfolio-types';
 import { Pips, piecesText, Screenshot, StageBadges } from './FeatureParts';
-import { mainRegion } from './focus';
+import { focusAfterRemoval, mainRegion } from './focus';
 import { useFeatures, useHub, useNow, usePortfolio, useStore, useTapSize } from './hub';
 import { NeedRow } from './NeedRow';
 import { ExternalLink } from './ProjectParts';
@@ -116,10 +116,19 @@ function Loading() {
   );
 }
 
-function Section({ id, title, count, children }: { id: string; title: ReactNode; count?: number; children: ReactNode }) {
+/**
+ * `next` names the heading that takes focus when this section leaves the page while focus is inside it (Needs you
+ * empties and its last piece of work moves on), so focus never falls to the top of the page.
+ */
+function Section({ id, title, count, next, children }: { id: string; title: ReactNode; count?: number; next?: string | undefined; children: ReactNode }) {
+  const ref = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    return () => { if (node?.hasAttribute('data-focus-after') && node.contains(document.activeElement)) focusAfterRemoval(node); };
+  }, []);
   return (
-    <section className={styles.section} aria-labelledby={id + '-h'}>
-      <h2 id={id + '-h'} className={styles.heading}>{title}{count !== undefined && <span className={styles.count}>{' '}{count}</span>}</h2>
+    <section ref={ref} className={styles.section} aria-labelledby={id + '-h'} data-focus-after={next}>
+      <h2 id={id + '-h'} className={styles.heading} tabIndex={-1}>{title}{count !== undefined && <span className={styles.count}>{' '}{count}</span>}</h2>
       {children}
     </section>
   );
@@ -218,7 +227,7 @@ function FirstTryTile({ card }: { card: Scorecard }) {
 // ---------- the list ----------
 
 function Group({ id, title, items, now, offline, projects = [], renewals = [], needs, primaryNeed }: {
-  id: string; title: string; items: FeatureRow[]; now: number; offline: boolean; projects?: OverviewRow[];
+  id: string; title: string; items: FeatureRow[]; now: number; offline: boolean; projects?: HomeRow[];
   /** Set on Needs you only: shared renewals that are overdue, each its own line. */
   renewals?: Renewal[];
   /** Set on Needs you only: the board's need rows, so each feature's waiting pieces get their controls in place. */
@@ -226,7 +235,7 @@ function Group({ id, title, items, now, offline, projects = [], renewals = [], n
 }) {
   if (!items.length && !projects.length && !renewals.length) return null;
   return (
-    <Section id={id} title={title} count={items.length + projects.length + renewals.length}>
+    <Section id={id} title={title} count={items.length + projects.length + renewals.length} next={needs ? 'f-progress-h' : undefined}>
       {items.length > 0 && (
         <ul className={styles.group}>
           {items.map((f) => <FeatureItem key={f.id} feature={f} now={now} offline={offline} needs={needs ? featureNeeds(f, needs) : []} primaryNeed={primaryNeed} />)}
@@ -238,13 +247,16 @@ function Group({ id, title, items, now, offline, projects = [], renewals = [], n
   );
 }
 
-/** A managed project's line says only what it needs apart from its own features, which are listed above it. */
-function ProjectLines({ rows, label }: { rows: OverviewRow[]; label: string }) {
+/** A project as the home counts it: `home` leaves out its own features when they are listed on the page. */
+type HomeRow = { row: OverviewRow; home: ReturnType<typeof homeHealth> };
+
+/** A managed project's line says only what it needs apart from its own features, when they are listed above it. */
+function ProjectLines({ rows, label }: { rows: HomeRow[]; label: string }) {
   return (
     <ul className={styles.projectLines} aria-label={label}>
-      {rows.map((row) => (
+      {rows.map(({ row, home }) => (
         <li key={row.project.id}>
-          <a className={styles.link} href={routeHash({ view: 'projects', project: row.project.id, task: null, entry: null })}>{row.project.name}</a>: {homeHealth(row).why}
+          <a className={styles.link} href={routeHash({ view: 'projects', project: row.project.id, task: null, entry: null })}>{row.project.name}</a>: {home.why}
         </li>
       ))}
     </ul>
@@ -268,7 +280,7 @@ function RenewalLines({ renewals, label }: { renewals: Renewal[]; label: string 
  * At-risk projects and shared renewals due within 3 days: nothing to do yet, so short lines after the work in progress
  * and its chats, not under Needs you. An overdue renewal needs the owner, so it sits under Needs you instead.
  */
-function WorthALook({ rows, renewals }: { rows: OverviewRow[]; renewals: Renewal[] }) {
+function WorthALook({ rows, renewals }: { rows: HomeRow[]; renewals: Renewal[] }) {
   if (!rows.length && !renewals.length) return null;
   return (
     <Section id="f-worth" title="Worth a look" count={rows.length + renewals.length}>
@@ -286,17 +298,18 @@ function WorthALook({ rows, renewals }: { rows: OverviewRow[]; renewals: Renewal
  * they never hold it up, and a failure shows nothing here. A managed project counts for what it needs apart from its
  * own features, which are listed already.
  */
-function useHomeProjects(): { needs: OverviewRow[]; worth: OverviewRow[]; overdue: Renewal[]; soon: Renewal[]; chats: PortfolioChat[]; names: Map<string, string> } {
+function useHomeProjects(): { needs: HomeRow[]; worth: HomeRow[]; overdue: Renewal[]; soon: Renewal[]; chats: PortfolioChat[]; names: Map<string, string> } {
   const store = useStore();
   const portfolio = portfolioOf(store);
   useEffect(() => portfolio.retain('home'), [portfolio]);
   const overview = usePortfolio((s) => s.overview);
   const failed = usePortfolio((s) => !!s.overviewError || s.oldHub);
   const section = usePortfolio((s) => s.chats);
+  const scope = useHub((s) => s.choice) || null;
   const shown = overview && !failed ? overview : null;
-  const rows = useMemo(() => shown ? orderRows(shown.rows) : [], [shown]);
-  const needs = useMemo(() => rows.filter((r) => homeHealth(r).health === 'needs_you'), [rows]);
-  const worth = useMemo(() => rows.filter((r) => homeHealth(r).health === 'at_risk'), [rows]);
+  const rows = useMemo(() => shown ? orderRows(shown.rows).map((row) => ({ row, home: homeHealth(row, scope) })) : [], [shown, scope]);
+  const needs = useMemo(() => rows.filter((r) => r.home.health === 'needs_you'), [rows]);
+  const worth = useMemo(() => rows.filter((r) => r.home.health === 'at_risk'), [rows]);
   const { overdue, soon } = useMemo(() => sharedRenewals(shown), [shown]);
   const chats = useMemo(() => section?.state === 'ready' ? activeChats(section.chats) : [], [section]);
   const names = useMemo(() => new Map(overview?.rows.map((r) => [r.project.id, r.project.name]) ?? []), [overview]);
@@ -337,12 +350,14 @@ const currentStep = (f: FeatureRow) => f.pieces.find((p) => p.step && p.stage !=
 
 /**
  * The row's second line. A flagged feature says why; a stuck one adds the stopped piece's own reason, so the owner
- * reads what went wrong without opening it. Otherwise the outcome, or what is happening now.
+ * reads what went wrong without opening it, unless a control shown under the row (`shown`) already says it. Otherwise
+ * the outcome, or what is happening now.
  */
-export function featureLine(f: FeatureRow): string | null {
+export function featureLine(f: FeatureRow, shown: readonly NeedItem[] = []): string | null {
   if (f.flags.length > 0 && f.why) {
     const reason = stopReason(f);
-    return reason && !f.why.includes(reason) ? `${f.why} ${reason}` : f.why;
+    const said = shown.some((n) => n.why === reason || n.question === reason);
+    return reason && !said && !f.why.includes(reason) ? `${f.why} ${reason}` : f.why;
   }
   return f.outcome || currentStep(f);
 }
@@ -359,7 +374,7 @@ export function featureTime(f: FeatureRow, now: number): string {
  * same rows Work shows: one piece shows its controls directly, several each get a sub-row naming the piece.
  */
 function FeatureItem({ feature: f, now, offline, needs, primaryNeed }: { feature: FeatureRow; now: number; offline: boolean; needs: NeedItem[]; primaryNeed?: string | undefined }) {
-  const line = featureLine(f);
+  const line = featureLine(f, needs);
   const tap = useTapSize();
   const shots = new Set(f.pieces.filter((p) => p.hasScreenshot).map((p) => p.taskId));
   return (

@@ -116,7 +116,7 @@ function ProjectBody({ detail, error, pending, offline }: { detail: ProjectDetai
       <DeploymentsBlock vercel={vercel} now={now} />
       <ChatsBlock chats={chats} now={now} />
       <StackBlock project={project} offline={offline} />
-      <Block id="pp-renewals-h" title={<Term word="renewal">Renewals</Term>} count={own.length}>
+      <Block id="pp-renewals-h" title={<Term word="renewal" standalone>Renewals</Term>} count={own.length}>
         {!own.length ? <p className={styles.note}>No renewals for this project. Add one under Renewals on the Projects page.</p> : (
           <ul className={styles.list}>
             {own.map((r) => (
@@ -142,7 +142,7 @@ function ProjectBody({ detail, error, pending, offline }: { detail: ProjectDetai
 
 function BuildBlock({ github, now }: { github: GitHubSection; now: number }) {
   return (
-    <Block id="pp-build-h" title={<Term word="build">Build</Term>}>
+    <Block id="pp-build-h" title={<Term word="build" standalone>Build</Term>}>
       {github.state !== 'ready' ? <NotReady section={github} what="GitHub" /> : (
         <>
           {github.build.state !== 'ready' ? <NotReady section={github.build} what="the build" /> : (
@@ -177,7 +177,7 @@ function BuildBlock({ github, now }: { github: GitHubSection; now: number }) {
 
 function PullRequestsBlock({ github, now }: { github: GitHubSection; now: number }) {
   return (
-    <Block id="pp-pulls-h" title={<Term word="pull request">Pull requests</Term>} count={github.state === 'ready' ? github.openPullRequestCount : undefined}>
+    <Block id="pp-pulls-h" title={<Term word="pull request" standalone>Pull requests</Term>} count={github.state === 'ready' ? github.openPullRequestCount : undefined}>
       {github.state !== 'ready' ? <NotReady section={github} what="GitHub" />
         : !github.pullRequests.length ? <p className={styles.note}>No open pull requests.</p> : (
           <>
@@ -208,7 +208,7 @@ function PullRequestsBlock({ github, now }: { github: GitHubSection; now: number
 
 function IssuesBlock({ github, now }: { github: GitHubSection; now: number }) {
   return (
-    <Block id="pp-issues-h" title={<Term word="issue">Issues</Term>} count={github.state === 'ready' ? github.openIssueCount : undefined}>
+    <Block id="pp-issues-h" title={<Term word="issue" standalone>Issues</Term>} count={github.state === 'ready' ? github.openIssueCount : undefined}>
       {github.state !== 'ready' ? <NotReady section={github} what="GitHub" />
         : !github.issues.length ? <p className={styles.note}>No open issues.</p> : (
           <>
@@ -254,7 +254,7 @@ function DeploymentLine({ d, now }: { d: VercelDeployment; now: number }) {
 
 function DeploymentsBlock({ vercel, now }: { vercel: VercelSection; now: number }) {
   return (
-    <Block id="pp-deploys-h" title={<Term word="deployment">Deployments</Term>}>
+    <Block id="pp-deploys-h" title={<Term word="deployment" standalone>Deployments</Term>}>
       {vercel.state !== 'ready' ? <NotReady section={vercel} what="Vercel" /> : (
         <>
           <div className={styles.buildHead}>
@@ -320,7 +320,7 @@ function StackBlock({ project, offline }: { project: PortfolioProject; offline: 
   const stack = project.stack;
   const services = stack?.services ?? [];
   return (
-    <Block id="pp-stack-h" title={<Term word="stack">Stack</Term>} count={stack?.services.length}>
+    <Block id="pp-stack-h" title={<Term word="stack" standalone>Stack</Term>} count={stack?.services.length}>
       {!project.path ? <p className={styles.note}>The stack is read from a project folder. This project was added by its GitHub repository only.</p>
         : !services.length ? <p className={styles.note}>{stack ? 'Nothing was detected in this folder.' : 'This folder has not been scanned yet.'}</p> : (
           <ul className={styles.list}>

@@ -8,7 +8,7 @@ import { featureGroups, featureSentence, firstFeatureNeed, hasNeedAction, needsP
 import { plural, when } from '@/lib/format';
 import { featuresOf } from '@/lib/features';
 import { go, routeHash, useRoute, type View } from '@/lib/route';
-import { homeNeedCounts, projectSentence } from '@/lib/portfolio';
+import { homeNeedCounts, projectSentence, sharedRenewals } from '@/lib/portfolio';
 import { linkOf } from '@/lib/store';
 import { ActivityView } from './ActivityView';
 import { AddProject } from './AddProject';
@@ -65,13 +65,13 @@ function Shell() {
   // On Features the sentence speaks in features. Until they are read it waits, unless the hub cannot give them.
   const speaksFeatures = onFeatures && !!board?.projects.length && !oldHub;
   // The home also lists projects and shared renewals that need the owner (FeaturesView), so its sentence counts them too.
-  const homeCounts = useMemo(() => homeNeedCounts(projectOverview && !projectError && !projectsOld ? projectOverview : null), [projectOverview, projectError, projectsOld]);
+  const homeCounts = useMemo(() => homeNeedCounts(projectOverview && !projectError && !projectsOld ? projectOverview : null, choice || null), [projectOverview, projectError, projectsOld, choice]);
   const projectNeeds = speaksFeatures ? homeCounts.projects : 0;
   const renewalNeeds = speaksFeatures ? homeCounts.renewals : 0;
   const featureLine = speaksFeatures && groups ? featureSentence(groups, paused, projectNeeds, renewalNeeds) : null;
   const waitingForFeatures = speaksFeatures && !groups && !featureError;
   // On Projects the sentence speaks in projects, the same way; an old hub or a failed first read falls back to tasks.
-  const projectLine = onProjects && !projectsOld && projectOverview ? projectSentence(projectOverview.rows) : null;
+  const projectLine = onProjects && !projectsOld && projectOverview ? projectSentence(projectOverview.rows, sharedRenewals(projectOverview).overdue.length) : null;
   const waitingForProjects = onProjects && !projectsOld && !projectOverview && !projectError;
   const sentence = board && lists && !waitingForFeatures && !waitingForProjects ? projectLine ?? featureLine ?? statusSentence(board, lists, paused) : null;
   const needs = lists?.needs.length ?? 0;
@@ -87,7 +87,9 @@ function Shell() {
   const countsFeatures = homeView && !!board?.projects.length && !oldHub;
   useEffect(() => countsFeatures ? featuresOf(store).retain() : undefined, [store, countsFeatures]);
   const portfolioAnswered = !!projectOverview || !!projectError || projectsOld;
-  const titleCount = !countsFeatures ? needs : groups && portfolioAnswered ? groups.needs.length + homeCounts.projects + homeCounts.renewals : null;
+  // A first features read that failed leaves no features number, so the tab keeps the task count the heading shows.
+  const titleCount = !countsFeatures ? needs : groups && portfolioAnswered ? groups.needs.length + homeCounts.projects + homeCounts.renewals
+    : featureError && !groups ? needs : null;
   const canAdd = !overview && !onProjects && !!board?.projects.length;
   const canAddProject = onProjects && !!board && !projectsOld;
 
@@ -136,8 +138,8 @@ function Shell() {
                 <Plus size={18} aria-hidden="true" />Add project
               </Button>}
             </div>
-            {!overview && <p className="sr-only" role="status">{homeNeeds !== null ? (homeNeeds ? needsParts(groups?.needs.length ?? 0, projectNeeds, renewalNeeds).join(' ').replace(/\.$/, '') : 'Nothing needs you')
-              : lists ? (needs ? `${plural(needs, 'task needs', 'tasks need')} you` : 'Nothing needs you') : ''}</p>}
+            {!overview && <p className="sr-only" role="status">{projectLine ?? (homeNeeds !== null ? (homeNeeds ? needsParts(groups?.needs.length ?? 0, projectNeeds, renewalNeeds).join(' ').replace(/\.$/, '') : 'Nothing needs you')
+              : lists ? (needs ? `${plural(needs, 'task needs', 'tasks need')} you` : 'Nothing needs you') : '')}</p>}
             <Tabs value={route.view} onValueChange={setView} className={styles.tabs}>
               <TabsList aria-label="Sections">
                 <TabsTrigger className={styles.sectionTab} value="features">Features</TabsTrigger>

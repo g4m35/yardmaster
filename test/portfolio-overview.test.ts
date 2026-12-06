@@ -336,6 +336,13 @@ test('a managed project with work waiting for the owner needs you, and the overv
     const after = (await portfolio.overview()).rows.find((r) => r.project.yardProjectId === managed.id)!;
     assert.equal(after.health, 'unknown');
     assert.equal(after.withoutFeatures, undefined);
+
+    // A hidden managed project keeps its renewals; while it is not listed, its overdue one is counted as shared.
+    portfolio.saveRenewal({ name: 'Own audit', amount: 30, currency: 'USD', nextDue: day(-1), interval: 'one-time', projectId: row.project.id, notes: '' });
+    portfolio.removeProject(row.project.id);
+    const hidden = await portfolio.overview();
+    assert.equal(hidden.rows.length, 0);
+    assert.deepEqual(hidden.sharedRenewals.overdue.map((r) => r.name), ['Old audit', 'Own audit']);
   } finally {
     portfolio.stop();
     coord.db.close();

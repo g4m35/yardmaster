@@ -16,9 +16,10 @@
 @media (hover: hover) and (pointer: fine) { .term:hover { text-decoration-color: currentColor; } }
 .text { color: var(--foreground); font-size: var(--text-sm); font-weight: 400; line-height: var(--leading-body); }
 /*
- * On phones the word keeps its place in the sentence but its own box spans a 40px band, so a finger lands on it: padding
- * grows the box, and the matching negative margin keeps the line where it was.
+ * A word inside a sentence keeps its text size, so its box never reaches over the line above or below (the popover also
+ * opens from the keyboard). A word that is a label on its own, such as a section heading, takes the 40px touch size on
+ * phones.
  */
 @media (max-width: 639px) {
-  .term { padding-block: 10px; margin-block: -10px; }
+  .standalone { display: inline-flex; align-items: center; min-width: 40px; min-height: 40px; }
 }

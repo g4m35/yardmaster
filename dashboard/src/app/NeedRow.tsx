@@ -44,13 +44,19 @@ export function NeedRow({ item, primary, disabled, plain = false, head = true, s
   const label = item.status === 'failed' ? 'Failed'
     : item.kind === 'approval' ? (plain ? 'Ready for your OK' : <>Ready to <Term word="merge">merge</Term></>) : kind.label;
   const rowRef = useRef<HTMLLIElement>(null);
+  // A control used here (by click, Enter or the A key) is disabled once its work is done, and a browser then drops focus
+  // to the page body before the row leaves; the row remembers it was used so focus still moves on.
+  const used = useRef(false);
   // Runs before the row leaves the page, while focus is still inside it.
   useLayoutEffect(() => {
     const row = rowRef.current;
-    return () => { if (row?.contains(document.activeElement)) focusAfterRemoval(row); };
+    return () => {
+      const active = document.activeElement;
+      if (row?.contains(active) || (row && used.current && (!active || active === document.body))) focusAfterRemoval(row);
+    };
   }, []);
   return (
-    <li ref={rowRef} className={styles.need} data-kind={item.kind}>
+    <li ref={rowRef} className={styles.need} data-kind={item.kind} onClick={() => { used.current = true; }}>
       {head ? (
         <div className={styles.head}>
           <Badge size="sm" tone={kind.tone}>{label}</Badge>
@@ -89,6 +95,8 @@ export function Answer({ item, primary, disabled }: { item: NeedItem; primary: b
   const [state, run] = useAction();
   const send = () => { const sent = takeDraft(key); return run(async () => { await store.act('task.control', { id: item.id, action: 'redirect', note: sent.text.trim(), by: 'dashboard' }); clearSent(sent); }); };
   const running = item.status === 'running';
+  // Filled only while it can be pressed: a disabled filled button would be the page's one primary action.
+  const off = disabled || !text.trim();
   return (
     <>
       <blockquote className={styles.question}>{item.question || clip(item.why, 600)}</blockquote>
@@ -97,7 +105,7 @@ export function Answer({ item, primary, disabled }: { item: NeedItem; primary: b
         onChange={(e) => setText(e.target.value)} />
       {state.status === 'error' && <Failed error={state.error} />}
       <div className={styles.actions}>
-        <Button variant={primary ? 'primary' : 'secondary'} disabled={disabled || !text.trim()} loading={state.status === 'pending'} onClick={send}>
+        <Button variant={primary && !off ? 'primary' : 'secondary'} disabled={off} loading={state.status === 'pending'} onClick={send}>
           {state.status === 'done' && !text ? 'Answer sent' : 'Answer and restart'}
         </Button>
         <CancelTask id={item.id} disabled={disabled} />
@@ -124,7 +132,7 @@ export function Approve({ item, primary, disabled, onRead, plain = false, screen
       ) : <Why text={item.why} />}
       {state.status === 'error' && <Failed error={state.error} />}
       <div className={styles.actions} data-approve-for={item.id}>
-        <Button variant={primary ? 'primary' : 'secondary'} data-approve={item.id} aria-keyshortcuts="A" disabled={disabled || done} loading={state.status === 'pending'}
+        <Button variant={primary && !disabled && !done ? 'primary' : 'secondary'} data-approve={item.id} aria-keyshortcuts="A" disabled={disabled || done} loading={state.status === 'pending'}
           onClick={() => run(() => store.act('task.control', { id: item.id, action: 'approve', by: 'dashboard', expectedCommit: item.headSha ?? undefined }))}>
           {plain ? (done ? 'Approved' : 'Approve') : (done ? 'Approved, merging' : 'Approve and merge')}
         </Button>
@@ -196,7 +204,7 @@ export function Retry({ item, primary, disabled, foldNote = false, onReview }: {
       {state.status === 'error' && <Failed error={`It was not queued again. ${state.error}`} />}
       <div className={styles.actions}>
         {review && <Button variant={primary ? 'primary' : 'secondary'} onClick={review}>Review allowed files</Button>}
-        <Button variant={primary && !review ? 'primary' : 'secondary'} disabled={disabled || state.status === 'done'} loading={state.status === 'pending'} onClick={retry}>
+        <Button variant={primary && !review && !disabled && state.status !== 'done' ? 'primary' : 'secondary'} disabled={disabled || state.status === 'done'} loading={state.status === 'pending'} onClick={retry}>
           {state.status === 'done' ? 'Queued again' : 'Try again'}
         </Button>
         {foldNote && notes && (

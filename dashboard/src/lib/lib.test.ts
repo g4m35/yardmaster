@@ -222,10 +222,12 @@ describe('features in plain words', () => {
     const item = (featureId: string, why?: string) => ({ featureId, name: 'Name ' + featureId, projectName: 'Fixture', at: now, why });
     expect(digestSummary(digest(), now)).toBeNull();
     const summary = digestSummary(digest({ since: now - 60_000, finished: [item('a'), item('b')], needsYou: [item('c', 'It asked which color.')], stuck: [item('d')], started: [item('a'), item('e'), item('f'), item('g')] }), now)!;
-    expect(summary.lead).toMatch(/^Since .+: 2 features finished, 1 needs you, 1 got stuck, 4 added\.$/);
+    expect(summary.lead).toMatch(/^Since .+: 2 features finished, 1 needs you, 1 got stuck, 4 features added\.$/);
     expect(summary.lines.map((l) => [l.featureId, l.text])).toEqual([['c', 'needs you: It asked which color.'], ['d', 'got stuck'], ['a', 'finished'], ['b', 'finished'], ['e', 'added']]);
     expect(digestSummary(digest({ stuck: [item('d'), item('e')] }), now)!.lead).toMatch(/: 2 features got stuck\.$/);
-    expect(digestSummary(digest({ needsYou: [item('d')], started: [item('e'), item('f')] }), now)!.lead).toMatch(/: 1 feature needs you, 2 added\.$/);
+    expect(digestSummary(digest({ needsYou: [item('d')], started: [item('e'), item('f')] }), now)!.lead).toMatch(/: 1 feature needs you, 2 features added\.$/);
+    expect(digestSummary(digest({ finished: [item('a')], started: [item('e')] }), now)!.lead).toMatch(/: 1 feature finished, 1 feature added\.$/);
+    expect(digestSummary(digest({ started: [item('e')] }), now)!.lead).toMatch(/: 1 feature added\.$/);
   });
 });
 

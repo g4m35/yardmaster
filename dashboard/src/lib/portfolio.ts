@@ -313,9 +313,10 @@ export function orderRows(rows: readonly OverviewRow[]): OverviewRow[] {
   return rows.map((row, i) => ({ row, i })).sort((a, b) => HEALTH[a.row.health].rank - HEALTH[b.row.health].rank || a.i - b.i).map((x) => x.row);
 }
 
-/** The Projects view's one heading: "1 project needs you. 3 on track". */
-export function projectSentence(rows: readonly OverviewRow[]): string {
-  if (!rows.length) return 'No projects yet';
+/** The Projects view's one heading: "1 project needs you. 3 on track. 1 renewal is overdue". */
+export function projectSentence(rows: readonly OverviewRow[], overdueRenewals = 0): string {
+  const overdue = overdueRenewals === 1 ? '1 renewal is overdue' : `${overdueRenewals} renewals are overdue`;
+  if (!rows.length) return overdueRenewals ? `No projects yet. ${overdue}` : 'No projects yet';
   const count = (h: ProjectHealth) => rows.filter((r) => r.health === h).length;
   const parts: string[] = [];
   const add = (n: number, one: string, many: string, rest: string) => {
@@ -326,16 +327,20 @@ export function projectSentence(rows: readonly OverviewRow[]): string {
   add(count('at_risk'), 'project at risk', 'projects at risk', 'at risk');
   add(count('on_track'), 'project on track', 'projects on track', 'on track');
   add(count('unknown'), 'project not connected', 'projects not connected', 'not connected');
-  if (!count('needs_you') && !count('at_risk')) parts.push('Nothing needs you');
+  if (overdueRenewals) parts.push(overdue);
+  else if (!count('needs_you') && !count('at_risk')) parts.push('Nothing needs you');
   return parts.join('. ');
 }
 
 /**
  * A project's health as the home uses it. Yardmaster's own features waiting on the owner are listed by the Features
- * view itself, so a managed project counts and shows here only for what else it needs: the hub sends that apart.
+ * view itself, so a managed project counts and shows here only for what else it needs: the hub sends that apart. That
+ * holds only while the features shown cover the project (`scope` is every project, null, or this one); otherwise its
+ * features are not on the page and it counts in full.
  */
-export function homeHealth(row: OverviewRow): { health: ProjectHealth; why: string } {
-  return row.withoutFeatures ?? { health: row.health, why: row.why };
+export function homeHealth(row: OverviewRow, scope: string | null): { health: ProjectHealth; why: string } {
+  const covered = scope === null || scope === row.project.yardProjectId;
+  return (covered ? row.withoutFeatures : undefined) ?? { health: row.health, why: row.why };
 }
 
 /** Shared renewals as the hub sorted them: overdue ones need the owner, ones due within 3 days are worth a look. */
@@ -344,9 +349,9 @@ export function sharedRenewals(overview: PortfolioOverview | null): { overdue: R
 }
 
 /** The projects and shared renewals the home lists under Needs you, counted once each beside the features. */
-export function homeNeedCounts(overview: PortfolioOverview | null): { projects: number; renewals: number } {
+export function homeNeedCounts(overview: PortfolioOverview | null, scope: string | null): { projects: number; renewals: number } {
   if (!overview) return { projects: 0, renewals: 0 };
-  return { projects: overview.rows.filter((r) => homeHealth(r).health === 'needs_you').length, renewals: sharedRenewals(overview).overdue.length };
+  return { projects: overview.rows.filter((r) => homeHealth(r, scope).health === 'needs_you').length, renewals: sharedRenewals(overview).overdue.length };
 }
 
 /** A Vercel deployment's state in plain words. */
@@ -455,9 +460,12 @@ export function money(amount: number, currency: string): string {
 
 // ---------- the hub's refusals ----------
 
-/** A refusal that a setting can lift ends with "Setting name: <key>"; the page keeps the key behind Details. */
+/**
+ * A refusal that a setting can lift ends with "Setting name: <key>", or "<key> (or <other key>)" when either works; the
+ * page keeps the key behind Details.
+ */
 export function splitSetting(text: string): { text: string; setting: string | null } {
-  const m = /^([\s\S]*?)\s*Setting name: (\S+)$/.exec(text);
+  const m = /^([\s\S]*?)\s*Setting name: (\S+(?: \(or \S+\))?)$/.exec(text);
   return m ? { text: m[1] ?? text, setting: m[2] ?? null } : { text, setting: null };
 }
 

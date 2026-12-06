@@ -119,9 +119,12 @@ export function featureGroups(features: readonly FeatureRow[], retried: readonly
     const waiting = f.pieces.filter((p) => p.wait !== null);
     return waiting.length > 0 && waiting.every((p) => sentBack.has(p.taskId));
   };
-  for (const f of features) {
-    if (needsOwner(f) && !(sentBack.size && handled(f))) groups.needs.push(f);
-    else if (f.stage === 'finished') groups.finished.push(f);
+  for (const row of features) {
+    const sent = sentBack.size > 0 && handled(row);
+    if (needsOwner(row) && !sent) { groups.needs.push(row); continue; }
+    // Sent back is no longer stuck, so the flag goes with it until the next read of the list says so too.
+    const f = sent && row.flags.includes('stuck') ? { ...row, flags: row.flags.filter((flag) => flag !== 'stuck') } : row;
+    if (f.stage === 'finished') groups.finished.push(f);
     else if (f.stage === 'planned') groups.planned.push(f);
     else groups.progress.push(f);
   }

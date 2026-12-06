@@ -223,8 +223,10 @@ export class Portfolio {
     const renewals = this.renewalStore.list(localDate(this.now())).renewals;
     const waiting = waitingFeatureCounts(this.host, this.now());
     const rows = projects.map((p) => this.row(p, github.get(p.id) ?? null, vercel.get(p.id) ?? null, chats, renewals, waiting));
-    // One rule for every renewal: overdue needs the owner. A shared one raises no project's health, so the overview names it.
-    const shared = renewals.filter((r) => r.projectId === null).sort((a, b) => a.dueInDays - b.dueInDays);
+    // One rule for every renewal: overdue needs the owner. A shared one raises no project's health, so the overview names
+    // it; so does one whose project is not listed (a hidden managed project keeps its renewals), or it would count nowhere.
+    const listed = new Set(projects.map((p) => p.id));
+    const shared = renewals.filter((r) => r.projectId === null || !listed.has(r.projectId)).sort((a, b) => a.dueInDays - b.dueInDays);
     const sharedRenewals = { overdue: shared.filter((r) => r.dueInDays < 0), soon: shared.filter((r) => r.dueInDays >= 0 && r.dueInDays <= 3) };
     return { rows, sharedRenewals, generatedAt: this.now() };
   }

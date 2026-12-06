@@ -154,7 +154,7 @@ function Queue({ queued, board, paused }: { queued: ActiveTask[]; board: Board; 
     return () => { current = false; };
   }, [board, currentPage, extraPages, offline, retry, store]);
   return (
-    <Section id="queued" title={<Term word="queue">Queued</Term>} count={total}>
+    <Section id="queued" title={<Term word="queue" standalone>Queued</Term>} count={total}>
       <div className={styles.queue}>
         <p className={styles.queueLine}>
           <button type="button" className={styles.inlineLink} data-item={total === 1 ? first.id : undefined} onClick={() => open(first.id)}>{shortTitle(first.title, 80)}</button>

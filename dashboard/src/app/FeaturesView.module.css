@@ -24,11 +24,13 @@
 }
 @media (hover: hover) and (pointer: fine) { .link:hover { text-decoration-color: currentColor; } }
 /*
- * On phones an inline link keeps its place in the sentence but its own box spans a 40px band, so a finger lands on it:
- * padding grows the box, and the matching negative margin keeps the line where it was.
+ * On phones each line these links lead (since you last looked, projects, renewals) is a 40px row and its link fills
+ * the row's height, so a finger lands on it. Nothing reaches outside its own line, so no two rows' boxes overlap; the
+ * lines get taller instead.
  */
 @media (max-width: 639px) {
-  .link { padding-block: 10px; margin-block: -10px; }
+  .digestLines > li, .projectLines > li { min-height: 40px; }
+  .link { display: inline-flex; align-items: center; min-height: 40px; padding-block: var(--space-1); }
 }
 
 /* What changed since the last look: a quiet band, facts only. */
@@ -89,6 +91,7 @@
 .group > li + li { border-top: 1px solid var(--border-subtle); }
 .row { display: grid; min-width: 0; }
 .rowButton {
+  scroll-margin-top: var(--top-bar-height);
   width: 100%;
   min-height: var(--control-height-lg);
   display: grid;

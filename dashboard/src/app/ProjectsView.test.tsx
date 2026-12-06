@@ -549,6 +549,20 @@ describe('plain words', () => {
     expect(projectSentence([site, site])).toBe('2 projects on track. Nothing needs you');
     expect(projectSentence([shop, shop, site])).toBe('2 projects need you. 1 on track');
     expect(projectSentence([docs, blog])).toBe('1 project at risk. 1 not connected');
+    // An overdue shared renewal needs the owner, so the sentence never says nothing does.
+    expect(projectSentence([site, site], 1)).toBe('2 projects on track. 1 renewal is overdue');
+    expect(projectSentence([shop, site], 2)).toBe('1 project needs you. 1 on track. 2 renewals are overdue');
+    expect(projectSentence([], 1)).toBe('No projects yet. 1 renewal is overdue');
+  });
+
+  test('the heading and the screen reader status say the same sentence, overdue shared renewals included', async () => {
+    const tasks = Array.from({ length: 3 }, (_, i) => ({ id: 't-other' + i, title: 'Other ' + i, status: 'needs_human' as const, kind: 'failure' as const, why: 'Stopped.' }));
+    fakeHub(portfolioAnswers({ overview: overview([site], { overdue: [renewal('rn-000000000001', { name: 'Domain', dueInDays: -2, projectId: null })], soon: [] }) },
+      (m, p) => m === 'board.status' ? board({ attention: tasks }) : defaults(m, p)));
+    page();
+    const sentence = '1 project on track. 1 renewal is overdue';
+    expect(await screen.findByRole('heading', { level: 1, name: sentence })).toBeTruthy();
+    expect(document.querySelector('main [role="status"].sr-only')?.textContent).toBe(sentence);
   });
 
   test('the home heading counts features that need you, then projects, and drops "Nothing needs you" when one does', () => {
@@ -563,6 +577,8 @@ describe('plain words', () => {
     expect(splitSetting('Choose a folder inside dev. You can allow more places in the Yardmaster settings. Setting name: portfolio.roots'))
       .toEqual({ text: 'Choose a folder inside dev. You can allow more places in the Yardmaster settings.', setting: 'portfolio.roots' });
     expect(splitSetting('That folder is already listed.')).toEqual({ text: 'That folder is already listed.', setting: null });
+    expect(splitSetting('Vercel did not accept the token. Setting name: YARDMASTER_VERCEL_TOKEN (or portfolio.vercelToken)'))
+      .toEqual({ text: 'Vercel did not accept the token.', setting: 'YARDMASTER_VERCEL_TOKEN (or portfolio.vercelToken)' });
   });
 
   test('due dates, money and refusals in words', () => {

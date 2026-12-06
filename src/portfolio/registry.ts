@@ -76,7 +76,7 @@ export interface ProjectPatch {
 export interface RegistryOptions {
   /** The home folder that folder labels are relative to. */
   home?: string;
-  /** Called after a background scan stored a project's stack, so open pages read again. */
+  /** Called once the background scans waiting have all run and at least one stored a stack, so open pages read again. */
   onScanned?: () => void;
 }
 
@@ -89,6 +89,8 @@ export class ProjectRegistry {
   private readonly toScan: string[] = [];
   private readonly tried = new Set<string>();
   private scanTimer: NodeJS.Immediate | null = null;
+  /** A stack was stored since the queue last drained. */
+  private scannedAny = false;
   private stopped = false;
 
   constructor(db: Db, yardProjects: () => Project[], opts: RegistryOptions = {}) {
@@ -147,26 +149,34 @@ export class ProjectRegistry {
   }
 
   private nextScan(): void {
-    if (this.stopped || this.scanTimer || !this.toScan.length) return;
+    if (this.stopped || this.scanTimer) return;
+    if (!this.toScan.length) {
+      // One "Projects changed." for the whole queue, not one per project, so a first start does not fill Activity.
+      if (this.scannedAny && this.db.isOpen) { this.scannedAny = false; this.opts.onScanned?.(); }
+      return;
+    }
     this.scanTimer = setImmediate(() => {
       this.scanTimer = null;
       const id = this.toScan.shift();
-      if (id !== undefined && !this.stopped && this.db.isOpen && this.firstScan(id)) this.opts.onScanned?.();
+      if (id !== undefined && !this.stopped && this.db.isOpen && this.firstScan(id)) this.scannedAny = true;
       this.nextScan();
     });
   }
 
   /**
    * Best effort: a folder that is gone, that the hub may not read, or that fails in any other way leaves the project
-   * listed with no stack, and "Scan again" says why. Returns whether a stack was stored.
+   * listed with no stack, and "Scan again" says why. A scan that failed with the folder still there is tried again at
+   * the next sync (once per sync, so never in a loop); a folder that is gone is not. A project hidden while it waited
+   * is skipped. Returns whether a stack was stored.
    */
   private firstScan(id: string): boolean {
-    const row = this.db.prepare('SELECT path, repo FROM portfolio_projects WHERE id = ? AND stack IS NULL').get(id) as { path: string | null; repo: string | null } | undefined;
+    const row = this.db.prepare('SELECT path, repo FROM portfolio_projects WHERE id = ? AND hidden = 0 AND stack IS NULL').get(id) as { path: string | null; repo: string | null } | undefined;
     if (!row?.path || !existsSync(row.path)) return false;
     let stack: StackScan;
     try {
       stack = scanStack(row.path, row.repo);
     } catch {
+      this.tried.delete(id);
       return false;
     }
     return Number(this.db.prepare('UPDATE portfolio_projects SET stack = ?, updated_at = ? WHERE id = ? AND stack IS NULL')

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeDeployment, readVercel, readVercelProjects, vercelClient, vercelToken, type FetchLike } from '../src/portfolio/vercel.ts';
+import { normalizeDeployment, readVercel, readVercelProjects, VERCEL_OFF, vercelClient, vercelToken, type FetchLike } from '../src/portfolio/vercel.ts';
 
 const link = { projectId: 'prj_fixture', teamId: 'team_fixture', name: 'Fixture' };
 
@@ -59,7 +59,10 @@ test('no token is "off"; Vercel failures are plain error states that never repea
     const text = section.state === 'error' ? section.message : '';
     assert.match(text, message);
     assert.doesNotMatch(text, /fixture-vercel-token/);
+    // A refused token says where a new one goes, the same way the off state does.
+    if (status === 401) assert.match(text, /\. Setting name: YARDMASTER_VERCEL_TOKEN \(or portfolio\.vercelToken\)$/);
   }
+  assert.match(VERCEL_OFF, /\. Setting name: YARDMASTER_VERCEL_TOKEN \(or portfolio\.vercelToken\)$/);
   const { fetchImpl } = fake(() => ({ status: 200, body: { deployments: 'nope' } }));
   const odd = await readVercel(vercelClient('t', fetchImpl), link);
   assert.match(odd.state === 'error' ? odd.message : '', /did not expect/);

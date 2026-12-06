@@ -73,7 +73,8 @@ function FeatureDetail({ feature: f, list, offline, needs }: { feature: FeatureR
   const waiting = featureNeeds(f, needs);
   const lead = waiting.find(hasNeedAction)?.id;
   const shots = new Set(f.pieces.filter((p) => p.hasScreenshot).map((p) => p.taskId));
-  const [moved, setMoved] = useState(false);
+  /** The feature the last piece moved to, while its confirmation shows. */
+  const [moved, setMoved] = useState<string | null>(null);
   // The move form starts fresh whenever the pieces or the places they can go change, so no choice points at a piece
   // or a feature that left the list.
   const moveKey = [...counted.map((p) => p.taskId), '|', ...list.features.filter((o) => o.projectId === f.projectId && o.named).map((o) => o.id)].join(' ');
@@ -99,7 +100,7 @@ function FeatureDetail({ feature: f, list, offline, needs }: { feature: FeatureR
       )}
       {offline && <p className={styles.note}>Reconnect to the hub to rename this feature or move its pieces.</p>}
       {/* Only the latest confirmation shows: a move clears the one beside Rename, and a rename clears the move's. */}
-      {f.named ? <Rename feature={f} offline={offline} moved={moved} onSaved={() => setMoved(false)} /> : <NameIt feature={f} list={list} offline={offline} />}
+      {f.named ? <Rename feature={f} offline={offline} moved={moved !== null} onSaved={() => setMoved(null)} /> : <NameIt feature={f} list={list} offline={offline} />}
       {f.screenshotTaskId && <Screenshot key={f.screenshotTaskId} taskId={f.screenshotTaskId} large alt={`Screenshot of ${f.name}`} />}
       <section className={styles.block} aria-labelledby="f-stages-h">
         <h3 id="f-stages-h" className={styles.blockTitle}>Stages</h3>
@@ -257,7 +258,7 @@ const NEW = '__new';
  * pieces and the project's features, so after a move it starts again from choices that exist; a choice that is not
  * among the options is never kept or sent.
  */
-function MovePiece({ feature: f, list, offline, moved, onMoved }: { feature: FeatureRow; list: FeatureList; offline: boolean; moved: boolean; onMoved: (moved: boolean) => void }) {
+function MovePiece({ feature: f, list, offline, moved, onMoved }: { feature: FeatureRow; list: FeatureList; offline: boolean; moved: string | null; onMoved: (to: string | null) => void }) {
   const store = useStore();
   const tap = useTapSize();
   const pieces = f.pieces.filter((p) => p.stage !== 'dropped');
@@ -274,11 +275,12 @@ function MovePiece({ feature: f, list, offline, moved, onMoved }: { feature: Fea
     if (offline || !piece || move.status === 'pending') return;
     if (chosen === NEW && nameProblem(name)) { setProblem(nameProblem(name)); return; }
     const destination = chosen === NEW ? { name: trimmed(name) } : { id: chosen };
-    onMoved(false);
+    const to = chosen === NEW ? trimmed(name) : targets.find((o) => o.id === chosen)?.name ?? '';
+    onMoved(null);
     const ok = await run(() => featuresOf(store).assign([piece], destination));
     if (!ok) return;
     // The panel keeps the confirmation, since this form has usually started fresh by now.
-    onMoved(true);
+    onMoved(to);
     const after = featuresOf(store).getState().list;
     // When the last piece leaves, this feature is gone; follow the piece to where it went.
     if (after && !after.features.some((o) => o.id === f.id)) {
@@ -287,9 +289,9 @@ function MovePiece({ feature: f, list, offline, moved, onMoved }: { feature: Fea
     }
   };
   // A select inside a form can report an empty choice while its options change; that is never the owner's choice.
-  const choosePiece = (v: string) => { if (v) { setPieceId(v); reset(); onMoved(false); } };
-  const chooseTarget = (v: string) => { if (v) { setTarget(v); setProblem(null); reset(); onMoved(false); } };
-  const done = moved && move.status !== 'pending' && move.status !== 'error';
+  const choosePiece = (v: string) => { if (v) { setPieceId(v); reset(); onMoved(null); } };
+  const chooseTarget = (v: string) => { if (v) { setTarget(v); setProblem(null); reset(); onMoved(null); } };
+  const done = moved !== null && move.status !== 'pending' && move.status !== 'error';
   return (
     <section className={styles.block} aria-labelledby="f-move-h">
       <h3 id="f-move-h" className={styles.blockTitle}>Move a piece to another feature</h3>
@@ -299,11 +301,11 @@ function MovePiece({ feature: f, list, offline, moved, onMoved }: { feature: Fea
         <Select label="Move to" value={chosen} onValueChange={chooseTarget}
           options={[...targets.map((o) => ({ value: o.id, label: o.name })), { value: NEW, label: 'A new feature' }]} />
         {chosen === NEW && <Input label="New feature name" value={name} maxLength={FEATURE_NAME_MAX} autoComplete="off"
-          error={problem ?? undefined} onChange={(e) => { setName(e.target.value); setProblem(null); reset(); onMoved(false); }} />}
+          error={problem ?? undefined} onChange={(e) => { setName(e.target.value); setProblem(null); reset(); onMoved(null); }} />}
         {move.status === 'error' && <p className={styles.error} role="alert">{`The piece was not moved. ${move.error}`}</p>}
         <div className={styles.actions}>
           <Button type="submit" size={tap} variant="secondary" loading={move.status === 'pending'} disabled={offline || !piece}>Move piece</Button>
-          <span className={styles.success} role="status">{done ? 'Piece moved' : ''}</span>
+          <span className={styles.success} role="status">{done ? (moved ? `Piece moved to ${moved}` : 'Piece moved') : ''}</span>
         </div>
       </form>
     </section>

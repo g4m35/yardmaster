@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from '../src/db.ts';
 import { Coordinator } from '../src/coordinator.ts';
@@ -318,10 +318,57 @@ test('first scans run after the listing, one project per turn, and stop() drops 
     assert.ok(listed.every((p) => p.stack === null), 'the first listing does not wait for any scan');
     await turns(1);
     assert.equal((await f.portfolio.projects()).filter((p) => p.stack).length, 1, 'one project per turn of the event loop');
-    assert.equal(f.coord.eventsSince(0).filter((e) => e.kind === 'portfolio.changed').length, before + 1, 'a stored scan tells open pages');
+    assert.equal(f.coord.eventsSince(0).filter((e) => e.kind === 'portfolio.changed').length, before, 'open pages hear once the queue is done');
     f.portfolio.stop();
     await turns(5);
     assert.equal(f.portfolio.registry.list().filter((p) => p.stack).length, 1, 'stopping drops the scans still waiting');
+  } finally {
+    f.close();
+  }
+});
+
+test('a first start with several managed projects tells open pages once, when every first scan has run', async () => {
+  const f = fixture();
+  try {
+    for (const name of ['one', 'two', 'three']) {
+      const dir = join(f.dev, name);
+      committedRepo(dir, `# ${name}\n`);
+      await f.coord.registerProject(dir);
+    }
+    const changes = () => f.coord.eventsSince(0).filter((e) => e.kind === 'portfolio.changed').length;
+    const before = changes();
+    await f.portfolio.projects();
+    await turns(6);
+    assert.equal(f.portfolio.registry.list().filter((p) => p.stack).length, 3);
+    assert.equal(changes(), before + 1, 'one "Projects changed." for the whole queue');
+    await f.portfolio.projects();
+    await turns(3);
+    assert.equal(changes(), before + 1, 'nothing left to scan tells nobody');
+  } finally {
+    f.close();
+  }
+});
+
+test('a project hidden while its first scan waits is not scanned; one whose folder is gone is not tried again', async () => {
+  const f = fixture();
+  try {
+    const hiddenDir = join(f.dev, 'hidden-soon');
+    const goneDir = join(f.dev, 'gone-soon');
+    committedRepo(hiddenDir, '# hidden\n');
+    committedRepo(goneDir, '# gone\n');
+    await f.coord.registerProject(hiddenDir);
+    await f.coord.registerProject(goneDir);
+    const listed = await f.portfolio.projects();
+    const byName = new Map(listed.map((p) => [p.name, p]));
+    f.portfolio.removeProject(byName.get('hidden-soon')!.id);
+    rmSync(goneDir, { recursive: true, force: true });
+    await turns(4);
+    const stackOf = (id: string) => (f.coord.db.prepare('SELECT stack FROM portfolio_projects WHERE id = ?').get(id) as { stack: string | null }).stack;
+    assert.equal(stackOf(byName.get('hidden-soon')!.id), null, 'the hidden project was not scanned');
+    committedRepo(goneDir, '# back\n');
+    await f.portfolio.projects();
+    await turns(4);
+    assert.equal(stackOf(byName.get('gone-soon')!.id), null, 'a folder that was gone is left to Scan again');
   } finally {
     f.close();
   }
@@ -347,6 +394,11 @@ test('a managed folder Yardmaster may not list is still listed beside a healthy 
     assert.equal((await f.portfolio.projects()).length, 2, 'every later read still lists both');
     await assert.rejects(f.portfolio.rescan(byName.get('locked-managed')!.id), (err: Error) =>
       err.message.startsWith('Yardmaster is not allowed to read that folder.') && !err.message.includes(f.box.root));
+    // A scan that failed while the folder was there is tried again at the next read, without a restart.
+    chmodSync(lockedDir, 0o755);
+    await f.portfolio.projects();
+    await turns(3);
+    assert.ok(f.portfolio.registry.list().find((p) => p.name === 'locked-managed')?.stack, 'the folder is scanned once it can be read');
   } finally {
     chmodSync(lockedDir, 0o755);
     f.close();
