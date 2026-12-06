@@ -163,9 +163,10 @@ export type DeploymentSource = 'vercel' | 'github';
 export type DeploymentHost = 'Vercel' | 'Cloudflare' | 'Netlify' | 'GitHub Pages';
 /**
  * A deployment's state in plain terms, the same for every source. "replaced" means a newer deployment took its place;
- * "unknown" is a state Yardmaster does not recognize and is never counted as healthy.
+ * "unknown" is a state Yardmaster does not recognize and is never counted as healthy; "unfinished" is a deployment left
+ * deploying or waiting for more than a day, which never reported back and so says nothing about the live site.
  */
-export type DeploymentState = 'live' | 'failed' | 'building' | 'waiting' | 'replaced' | 'removed' | 'canceled' | 'unknown';
+export type DeploymentState = 'live' | 'failed' | 'building' | 'waiting' | 'replaced' | 'removed' | 'canceled' | 'unknown' | 'unfinished';
 
 export interface Deployment {
   id: string;
@@ -173,7 +174,10 @@ export interface Deployment {
   host: DeploymentHost | null;
   /** The environment as recorded: "Production", "Preview", "cloudflare-production", "Production – web". */
   environment: string | null;
-  /** The environment's name contains "prod" (any case). */
+  /**
+   * The environment's name has "prod" or "production" as a whole word and no non-production word (preview, staging,
+   * dev, test and the like), or it is GitHub Pages' "github-pages".
+   */
   production: boolean;
   state: DeploymentState;
   /** The source's own word for the state (READY, FAILURE, ...), shown when the state is unknown. */
@@ -201,6 +205,13 @@ export interface DeploymentData {
   latest: Deployment | null;
   /** The 10 most recent deployments of any kind, newest first. */
   deployments: Deployment[];
+  /**
+   * The production environments the repository lists on GitHub, whether or not a deployment of each was found; null when
+   * that list was not read (Vercel, or GitHub did not answer it). Empty means the repository has no production environment.
+   */
+  productionEnvironments: string[] | null;
+  /** A plain sentence about what could not be read, shown beside the deployments (such as Vercel failing), or null. */
+  note: string | null;
 }
 
 export type DeploymentSection = Section<DeploymentData>;
@@ -332,7 +343,10 @@ export interface PortfolioOverview {
 export interface ProjectDetail {
   project: PortfolioProject;
   github: GitHubSection;
-  /** From Vercel when a linked project's read succeeds, otherwise from GitHub's deployment records. */
+  /**
+   * From Vercel when a linked project's read succeeds, otherwise from GitHub's deployment records (with a note when a
+   * Vercel read failed). Replaces `vercel` from 0.10.0.
+   */
   deployments: DeploymentSection;
   chats: ChatSection;
   renewals: Renewal[];

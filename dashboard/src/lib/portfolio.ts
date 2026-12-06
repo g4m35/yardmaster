@@ -1,6 +1,6 @@
 import type { BadgeTone } from '@/components/arc/badge/badge';
 import type {
-  ChatApp, ChatSection, ChatState, CheckState, Connections, Deployment, DeploymentState, DiscoverResult, GitHubPullRequest, OverviewRow,
+  ChatApp, ChatSection, ChatState, CheckState, Connections, Deployment, DeploymentData, DeploymentState, DiscoverResult, GitHubPullRequest, OverviewRow,
   PortfolioChat, PortfolioOverview, PortfolioProject, ProjectDetail, ProjectHealth, Renewal, RenewalInput, RenewalInterval, RenewalsResult,
   VercelLink, VercelProjectsSection,
 } from '../../../src/portfolio-types';
@@ -363,13 +363,18 @@ export const DEPLOYMENT_STATE: Record<DeploymentState, { label: string; tone: Ba
   removed: { label: 'Removed', tone: 'neutral' },
   canceled: { label: 'Canceled', tone: 'neutral' },
   unknown: { label: 'Unrecognized state', tone: 'neutral' },
+  unfinished: { label: 'Never finished', tone: 'neutral' },
 };
 
-/** A deployment's state in plain words, the same whichever source recorded it. A state the page does not know is never shown as healthy. */
-export function deploymentWords(d: Pick<Deployment, 'state' | 'providerState'>): { text: string; tone: BadgeTone } {
+/**
+ * A deployment's state in plain words, the same whichever source recorded it. A state the page does not know is never
+ * shown as healthy, and only a production deployment is called live: a working preview is "Ready".
+ */
+export function deploymentWords(d: Pick<Deployment, 'state' | 'providerState' | 'production'>): { text: string; tone: BadgeTone } {
   const known = Object.hasOwn(DEPLOYMENT_STATE, d.state) ? DEPLOYMENT_STATE[d.state] : null;
-  if (known && d.state !== 'unknown') return { text: known.label, tone: known.tone };
-  return { text: `Unrecognized state (${d.providerState.toLowerCase()})`, tone: 'neutral' };
+  if (!known || d.state === 'unknown') return { text: `Unrecognized state (${d.providerState.toLowerCase()})`, tone: 'neutral' };
+  if (d.state === 'live' && !d.production) return { text: 'Ready', tone: known.tone };
+  return { text: known.label, tone: known.tone };
 }
 
 /** Where it went: "Cloudflare (cloudflare-production)", "Vercel (Production)", or just the environment's name. */
@@ -378,13 +383,24 @@ export function deploymentWhere(d: Pick<Deployment, 'host' | 'environment'>): st
   return d.host ?? d.environment;
 }
 
-/** "Failed 3 hours ago on Cloudflare (cloudflare-production)". */
+/** "Failed 3 hours ago on Cloudflare (cloudflare-production)", or "Ready 1 hour ago on Vercel (Preview)". */
 export function deploymentSentence(d: Deployment, now: number): string {
   const where = deploymentWhere(d);
   return [deploymentWords(d).text, d.createdAt ? agoWords(d.createdAt, now) : null, where ? `on ${where}` : null].filter(Boolean).join(' ');
 }
 
 export const DEPLOYMENT_SOURCE: Record<Deployment['source'], string> = { github: 'From GitHub\'s deployment records.', vercel: 'From Vercel.' };
+
+/**
+ * Why the deployment shown is not a production one. "No production environment" only when GitHub's list of the
+ * repository's environments has none; otherwise production exists and its records were not among those read.
+ */
+export function noProductionWords(data: Pick<DeploymentData, 'source' | 'productionEnvironments'>): string {
+  if (data.productionEnvironments?.length === 0) return 'No production environment is recorded, so this is the latest deployment.';
+  return data.source === 'github'
+    ? 'No production deployment was found in GitHub\'s recent records. This is the latest deployment.'
+    : 'No production deployment was found on Vercel, so this is the latest deployment.';
+}
 
 /** A workflow run's result (GitHub's conclusion or status) in plain words. */
 export function runWords(state: string): { text: string; tone: BadgeTone } {

@@ -11,12 +11,25 @@ const DAY_MS = 86_400_000;
 /** A production environment quiet for longer than this no longer decides the project's status, unless none deployed since. */
 export const RECENT_PRODUCTION_MS = 30 * DAY_MS;
 export const NO_DEPLOYMENT_SOURCE = 'Link a GitHub repository to see deployments.';
+export const VERCEL_FELL_BACK = 'Vercel could not be read, so deployments come from GitHub\'s records.';
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 const short = (value: unknown, max = 300): string => (typeof value === 'string' ? value.trim().slice(0, max) : '');
 
-/** "Production", "cloudflare-production", "prod-eu" and "Production – web" are production; "Preview" and "staging" are not. */
-export const isProduction = (environment: string | null): boolean => environment !== null && /prod/i.test(environment);
+// Boundaries are any non-letter, so "prod-eu" and "Production – web" match while "productivity" and "preprod" do not.
+const PRODUCTION_WORD = /(?:^|[^a-z])(?:prod|production)(?:$|[^a-z])/i;
+// A word that starts with one of these marks a non-production environment even when "prod" is in the name too.
+const NOT_PRODUCTION = /(?:^|[^a-z])(?:preview|staging|stage|pre-?prod|non-?prod|dev|development|test|qa|sandbox|canary)/i;
+
+/**
+ * "Production", "cloudflare-production", "prod-eu" and "Production – web" are production; "Preview – productivity",
+ * "staging-prod", "preprod" and "non-prod" are not. GitHub Pages has one environment, "github-pages", and it is the live site.
+ */
+export function isProduction(environment: string | null): boolean {
+  if (environment === null) return false;
+  if (environment.trim().toLowerCase() === 'github-pages') return true;
+  return PRODUCTION_WORD.test(environment) && !NOT_PRODUCTION.test(environment);
+}
 
 /** GitHub's deployment and deployment status states. Anything new stays unknown rather than being guessed healthy. */
 export function githubState(state: string): DeploymentState {
@@ -69,19 +82,30 @@ export function siteLink(value: string | null | undefined): string | null {
   return u && SITE_SUFFIXES.some((s) => under(u.hostname, s)) ? u.href : null;
 }
 
+const SITE_HOSTS: readonly [string, DeploymentHost][] = [
+  ['.vercel.app', 'Vercel'], ['.workers.dev', 'Cloudflare'], ['.pages.dev', 'Cloudflare'], ['.netlify.app', 'Netlify'], ['.github.io', 'GitHub Pages'],
+];
+const HOST_WORDS: readonly [RegExp, DeploymentHost][] = [
+  [/(?:^|[^a-z])vercel(?:$|[^a-z])/i, 'Vercel'], [/(?:^|[^a-z])cloudflare(?:$|[^a-z])/i, 'Cloudflare'], [/(?:^|[^a-z])netlify(?:$|[^a-z])/i, 'Netlify'],
+];
+
 /**
- * Where it is hosted, only from plain evidence and in this order: Vercel's own creator login or a vercel.app address;
- * an environment name or address naming Cloudflare (or workers.dev, pages.dev); Netlify; GitHub Pages. Addresses count
- * by host name only, so a repository called "cloudflare-tools" on github.com proves nothing.
+ * Where it is hosted, only from plain evidence and in this order: an address on a host's own domain (vercel.app,
+ * workers.dev, pages.dev, netlify.app, github.io); Vercel's own creator login; an environment named for a host as a whole
+ * word ("cloudflare-production"); the "github-pages" environment. Addresses count by their ending only, so
+ * "cloudflare-status.netlify.app" is Netlify and a repository called "cloudflare-tools" on github.com proves nothing.
  */
 export function hostOf(creator: string | null, environment: string | null, urls: readonly (string | null | undefined)[]): DeploymentHost | null {
-  const hosts = urls.map((u) => httpsUrl(u)?.hostname ?? '').filter(Boolean);
-  const env = (environment ?? '').toLowerCase();
-  if (creator === 'vercel' || hosts.some((h) => under(h, '.vercel.app'))) return 'Vercel';
-  if (env.includes('cloudflare') || hosts.some((h) => h.includes('cloudflare') || under(h, '.workers.dev') || under(h, '.pages.dev'))) return 'Cloudflare';
-  if (env.includes('netlify') || hosts.some((h) => h.includes('netlify'))) return 'Netlify';
-  if (env === 'github-pages' || hosts.some((h) => under(h, '.github.io'))) return 'GitHub Pages';
-  return null;
+  for (const url of urls) {
+    const hostname = httpsUrl(url)?.hostname ?? '';
+    const site = SITE_HOSTS.find(([suffix]) => under(hostname, suffix));
+    if (site) return site[1];
+  }
+  if (creator === 'vercel') return 'Vercel';
+  const env = environment ?? '';
+  const named = HOST_WORDS.find(([word]) => word.test(env));
+  if (named) return named[1];
+  return env.trim().toLowerCase() === 'github-pages' ? 'GitHub Pages' : null;
 }
 
 /** One deployment as GitHub's GraphQL API records it (Repository.deployments). */
@@ -96,8 +120,12 @@ export interface GitHubDeploymentInput {
   ref?: { name: string } | null;
   creator?: { login: string } | null;
   commit?: { messageHeadline: string } | null;
-  latestStatus?: { state?: string | null; environmentUrl?: string | null; logUrl?: string | null } | null;
+  latestStatus?: { state?: string | null; description?: string | null; environmentUrl?: string | null; logUrl?: string | null } | null;
 }
+
+/** Vercel's GitHub app marks a deployment canceled in Vercel as INACTIVE, saying so only in the status description. */
+const canceledInactive = (providerState: string, description: string | null | undefined) =>
+  providerState.toUpperCase() === 'INACTIVE' && /^cancel/i.test((description ?? '').trim());
 
 export function mapGitHubDeployment(node: GitHubDeploymentInput, repo: string, index: number): Deployment {
   const environment = short(node.environment ?? node.latestEnvironment, 100) || null;
@@ -109,10 +137,10 @@ export function mapGitHubDeployment(node: GitHubDeploymentInput, repo: string, i
   return {
     id: node.databaseId != null ? `gh-${node.databaseId}` : `gh-${index}`,
     source: 'github',
-    host: hostOf(node.creator?.login ?? null, environment, [log, site]),
+    host: hostOf(node.creator?.login ?? null, environment, [site, log]),
     environment,
     production: isProduction(environment),
-    state: githubState(providerState),
+    state: canceledInactive(providerState, node.latestStatus?.description) ? 'canceled' : githubState(providerState),
     providerState,
     branch: short(node.ref?.name, 120) || null,
     title: short(node.commit?.messageHeadline) || short(node.description) || commit || 'Deployment',
@@ -122,17 +150,37 @@ export function mapGitHubDeployment(node: GitHubDeploymentInput, repo: string, i
   };
 }
 
-const SEVERITY: Record<DeploymentState, number> = { failed: 7, unknown: 6, waiting: 5, building: 4, canceled: 3, removed: 2, replaced: 1, live: 0 };
+/** A deployment still deploying or waiting this long never reported back; it says nothing about the live site. */
+export const UNFINISHED_MS = DAY_MS;
+
+/**
+ * A record left deploying or waiting for more than a day becomes "unfinished": GitHub keeps such records forever when a
+ * deploy never sent its final status. Unlike "unknown" (a state Yardmaster does not recognize, which puts the project
+ * at risk), it raises nothing and ranks below live, so it never hides another production environment's real state.
+ */
+export function settle(d: Deployment, now: number): Deployment {
+  const open = d.state === 'building' || d.state === 'waiting';
+  return open && d.createdAt !== null && now - d.createdAt > UNFINISHED_MS ? { ...d, state: 'unfinished' } : d;
+}
+
+const SEVERITY: Record<DeploymentState, number> = { failed: 7, unknown: 6, waiting: 5, building: 4, canceled: 3, removed: 2, replaced: 1, live: 0, unfinished: -1 };
 const newestFirst = (a: Deployment, b: Deployment) => (b.createdAt ?? 0) - (a.createdAt ?? 0);
 const worstFirst = (a: Deployment, b: Deployment) => SEVERITY[b.state] - SEVERITY[a.state] || newestFirst(a, b);
+
+export interface SummaryExtras {
+  /** Production environments the repository lists, or null when that list was not read. */
+  productionEnvironments?: string[] | null;
+  note?: string | null;
+}
 
 /**
  * The production status from a list of deployments. Each production environment counts by its latest deployment; in a
  * monorepo with several ("Production – web", "Production – docs"), the worst of those that deployed in the last 30 days
  * decides, so a failed app is not hidden by a live one and an environment nobody deploys to any more does not linger.
+ * When none deployed in the last 30 days, the newest production environment's latest deployment counts.
  */
-export function summarizeDeployments(source: DeploymentSource, list: readonly Deployment[], now: number): DeploymentData {
-  const sorted = [...list].sort(newestFirst);
+export function summarizeDeployments(source: DeploymentSource, list: readonly Deployment[], now: number, extras: SummaryExtras = {}): DeploymentData {
+  const sorted = list.map((d) => settle(d, now)).sort(newestFirst);
   const latestByEnvironment = new Map<string, Deployment>();
   for (const d of sorted) {
     const key = (d.environment ?? '').toLowerCase();
@@ -141,19 +189,35 @@ export function summarizeDeployments(source: DeploymentSource, list: readonly De
   const candidates = [...latestByEnvironment.values()];
   const recent = candidates.filter((d) => d.createdAt !== null && now - d.createdAt <= RECENT_PRODUCTION_MS);
   const production = (recent.length ? recent : candidates.slice(0, 1)).sort(worstFirst);
-  return { source, latestProduction: production[0] ?? null, production, latest: sorted[0] ?? null, deployments: sorted.slice(0, 10) };
+  return {
+    source, latestProduction: production[0] ?? null, production, latest: sorted[0] ?? null, deployments: sorted.slice(0, 10),
+    productionEnvironments: extras.productionEnvironments ?? null, note: extras.note ?? null,
+  };
 }
+
+/** Deployments from two reads of the same repository as one list, newest first, each record once. */
+export function mergeDeployments(first: readonly Deployment[], second: readonly Deployment[]): Deployment[] {
+  const byId = new Map<string, Deployment>();
+  for (const d of [...first, ...second]) if (!byId.has(d.id)) byId.set(d.id, d);
+  return [...byId.values()].sort(newestFirst);
+}
+
+const joinNotes = (...notes: (string | null)[]) => notes.filter(Boolean).join(' ') || null;
 
 /**
  * Which deployment records a project shows. A linked Vercel project read with a token wins, for its richer detail;
  * otherwise GitHub's records, which need no token beyond the GitHub login. A failed Vercel read falls back to GitHub
- * when GitHub answered, and is shown only when there is nothing to fall back to.
- * `github` is null when the project has no repository; `vercel` is null when no Vercel read was made.
+ * when GitHub answered, with a note saying so, and is shown as the section's error only when there is nothing to fall
+ * back to. `github` is null when the project has no repository; `vercel` is null when no Vercel read was made.
  */
 export function chooseDeployments(github: GitHubSection | null, vercel: DeploymentSection | null): DeploymentSection {
   if (vercel?.state === 'ready') return vercel;
   const fromGitHub: DeploymentSection | null = !github ? null : github.state === 'ready' ? github.deployments : github;
-  if (fromGitHub?.state === 'ready') return fromGitHub;
+  if (fromGitHub?.state === 'ready') {
+    if (vercel?.state !== 'error') return fromGitHub;
+    // Vercel's sentence goes last: it can end with the setting to fix, which the page keeps behind Details.
+    return { ...fromGitHub, note: joinNotes(fromGitHub.note, `${VERCEL_FELL_BACK} ${vercel.message}`) };
+  }
   if (vercel?.state === 'error') return vercel;
   return fromGitHub ?? { state: 'off', reason: NO_DEPLOYMENT_SOURCE };
 }

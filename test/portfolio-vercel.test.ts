@@ -46,6 +46,8 @@ test('the latest production deployment and recent deployments come from api.verc
   assert.deepEqual(section.production.map((d) => d.id), ['dpl_p']);
   assert.equal(section.latest?.id, 'dpl_0');
   assert.equal(section.deployments.length, 10);
+  // Vercel has no environment list to read, and nothing failed beside it.
+  assert.deepEqual([section.productionEnvironments, section.note], [null, null]);
   assert.ok(calls.length === 2 && calls.every((c) => c.url.origin === 'https://api.vercel.com' && c.auth === 'Bearer fixture-vercel-token' && c.redirect === 'error'));
   assert.ok(calls.every((c) => c.url.searchParams.get('projectId') === 'prj_fixture' && c.url.searchParams.get('teamId') === 'team_fixture'));
   // A path that tries to leave the API host is refused before any request carries the token.

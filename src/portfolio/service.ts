@@ -11,7 +11,7 @@ import { TtlCache } from './cache.ts';
 import { ChatService, type ChatServiceOptions } from './chats.ts';
 import type { PortfolioConfig } from './config.ts';
 import { chooseDeployments } from './deployments.ts';
-import { GITHUB_OFF, githubLimitReset, githubRateLimited, readGitHub, readRecentRepos } from './github.ts';
+import { DeploymentRefusals, GITHUB_OFF, githubLimitReset, githubRateLimited, readGitHub, readRecentRepos } from './github.ts';
 import { projectHealth, type HealthSignals } from './health.ts';
 import { ProjectRegistry, type ProjectPatch } from './registry.ts';
 import { localDate, RenewalStore, type RenewalInputParsed } from './renewals.ts';
@@ -20,8 +20,9 @@ import { readVercel, readVercelProjects, vercelClient, vercelToken, type FetchLi
 
 /**
  * How long a GitHub or Vercel answer is reused for background rereads. Each linked repository costs about 3 REST calls
- * and 1 GraphQL query per read (deployments come in that query), shared with Yardmaster's own CI features, so a page
- * left open must not spend much. "Read again" (refresh) always asks afresh.
+ * and 1 GraphQL query per read (deployments come in that query; see docs/PROJECTS.md for the rare second query),
+ * shared with Yardmaster's own CI features, so a page left open must not spend much. "Read again" (refresh) always asks
+ * afresh, including for deployments GitHub refused within the last hour.
  */
 export const CACHE_MS = 5 * 60_000;
 /** A used-up GitHub limit pauses reads until GitHub's reset time, but never less than this or longer than an hour. */
@@ -63,6 +64,7 @@ export class Portfolio {
   private readonly now: () => number;
   private readonly githubCache: TtlCache<GitHubSection>;
   private readonly vercelCache: TtlCache<DeploymentSection>;
+  private readonly refusals = new DeploymentRefusals();
   /** Set when GitHub said its request limit is used up: every repository is answered with that until the pause ends. */
   private githubPause: { until: number; section: SectionError } | null = null;
 
@@ -125,7 +127,11 @@ export class Portfolio {
   updateProject(id: string, patch: ProjectPatch): PortfolioProject {
     const before = this.registry.require(id);
     const project = this.registry.update(id, patch);
-    for (const repo of [before.repo, project.repo]) if (repo) this.githubCache.delete(githubKey(repo));
+    for (const repo of [before.repo, project.repo]) {
+      if (!repo) continue;
+      this.githubCache.delete(githubKey(repo));
+      this.refusals.forget(repo);
+    }
     this.vercelCache.forget(`vc:${id}:`);
     this.changed('project');
     return project;
@@ -164,7 +170,8 @@ export class Portfolio {
     if (!client) return { state: 'off', reason: GITHUB_OFF };
     // Asking again while the limit is used up only fails again and delays the reset, so even "Read again" waits.
     if (this.githubPause && this.now() < this.githubPause.until) return this.githubPause.section;
-    const section = await this.githubCache.get(githubKey(repo), () => readGitHub(client, repo, this.now()), { refresh, keep: keepReady });
+    const read = () => readGitHub(client, repo, this.now(), { refusals: this.refusals, fresh: refresh });
+    const section = await this.githubCache.get(githubKey(repo), read, { refresh, keep: keepReady });
     if (section.state === 'error' && githubRateLimited(section)) {
       const now = this.now();
       const reset = githubLimitReset(section);
@@ -287,14 +294,16 @@ export class Portfolio {
       : [];
     const problems = [github, deployments].filter((s): s is SectionError => s.state === 'error').map((s) => s.message);
     if (github.state === 'ready' && github.build.state === 'error') problems.push(github.build.message);
+    // Deployments that answered in part (Vercel failed, or older production records could not be read) say so too.
+    if (deployments.state === 'ready' && deployments.note) problems.push(deployments.note);
+    // An "unfinished" deployment (left deploying or waiting for over a day) raises nothing: it never reported back, so it
+    // says nothing about the live site. An "unknown" one is a state Yardmaster does not recognize, never taken as healthy.
     const production = deployments.state === 'ready' ? deployments.latestProduction : null;
-    if (production?.state === 'unknown') {
-      problems.push(`Yardmaster does not recognize the state of the latest deployment${production.environment ? ` to ${production.environment}` : ''} (${production.providerState}).`);
-    }
     return {
       featuresWaiting: project.yardProjectId ? waiting.get(project.yardProjectId) ?? 0 : 0,
       buildFailing: github.state === 'ready' && github.build.state === 'ready' && github.build.tone === 'bad',
       productionFailed: production?.state === 'failed' ? { environment: production.source === 'github' ? production.environment : null } : null,
+      productionUnknown: production?.state === 'unknown' ? { environment: production.environment, providerState: production.providerState } : null,
       chatsNeedYou: mine.filter((c) => c.state === 'needs_you').length,
       renewalSoon: soon ? { name: soon.name, days: soon.dueInDays } : null,
       renewalOverdue: overdue ? { name: overdue.name, daysAgo: -overdue.dueInDays } : null,

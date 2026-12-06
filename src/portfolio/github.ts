@@ -4,14 +4,18 @@ import type {
   BuildHealth, CheckState, DeploymentSection, DiscoveredRepo, GitHubIssue, GitHubPullRequest, GitHubSection, RecentWorkflowRun,
   ReviewDecision, Section, SectionError, WorkflowRunSummary,
 } from '../portfolio-types.ts';
-import { mapGitHubDeployment, summarizeDeployments } from './deployments.ts';
+import { isProduction, mapGitHubDeployment, mergeDeployments, summarizeDeployments } from './deployments.ts';
 
 /** The page shows the text before "Setting name:" and keeps the setting behind Details (see roots.ts REFUSED). */
 export const GITHUB_OFF = 'GitHub is not connected. Run "gh auth login" in Terminal, then restart Yardmaster. Setting name: GH_TOKEN';
 const DEPLOYMENTS_REFUSED = 'Your GitHub login is not allowed to read this repository\'s deployments.';
+export const OLDER_PRODUCTION_UNREAD = 'Older production deployments could not be read from GitHub, so the latest one may be missing.';
 const PR_PAGE = 50;
 const PR_PAGES = 2;
 const DEPLOYMENT_PAGE = 20;
+const ENVIRONMENT_PAGE = 100;
+/** How long a refusal to show deployments is remembered, so each read of such a repository costs one query, not two. */
+export const REFUSAL_MS = 60 * 60_000;
 
 /** "owner/name" from what the owner typed: the slug itself or a github.com address. */
 export function repoName(value: string): string | null {
@@ -129,9 +133,15 @@ const DeploymentNode = z.object({
   ref: z.object({ name: z.string() }).nullish(),
   creator: z.object({ login: z.string() }).nullish(),
   commit: z.object({ messageHeadline: z.string() }).nullish(),
-  latestStatus: z.object({ state: z.string().nullish(), environmentUrl: z.string().nullish(), logUrl: z.string().nullish() }).nullish(),
+  latestStatus: z.object({ state: z.string().nullish(), description: z.string().nullish(), environmentUrl: z.string().nullish(), logUrl: z.string().nullish() }).nullish(),
 });
+const RecordList = z.object({ nodes: z.array(z.unknown()) });
+const EnvironmentNode = z.object({ name: z.string() });
 const GraphError = z.object({ type: z.string().optional(), message: z.string(), path: z.array(z.union([z.string(), z.number()])).optional() });
+const OlderProductionAnswer = z.object({
+  data: z.object({ repository: z.object({ deployments: RecordList.nullable() }).nullable() }).nullable(),
+  errors: z.array(GraphError).optional(),
+});
 const OverviewAnswer = z.object({
   data: z.object({
     repository: z.object({
@@ -145,8 +155,10 @@ const OverviewAnswer = z.object({
         }).nullable()),
       }),
       pullRequests: PullRequestPage,
-      // Absent when the query left it out after GitHub refused it; null alongside GitHub's error saying why.
-      deployments: z.object({ nodes: z.array(DeploymentNode.nullable()) }).nullish(),
+      // Absent when the query left them out; null alongside GitHub's error saying why. Each record is checked on its own,
+      // so one GitHub could not finish (an error inside it) does not cost the others.
+      deployments: RecordList.nullish(),
+      environments: RecordList.nullish(),
     }).nullable(),
   }).nullable(),
   errors: z.array(GraphError).optional(),
@@ -158,16 +170,25 @@ const MorePullRequests = z.object({
 
 const PULL_FIELDS = `totalCount pageInfo { hasNextPage endCursor } nodes { number title url createdAt updatedAt isDraft reviewDecision
   reviewRequests(first: 0) { totalCount } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }`;
-const DEPLOYMENT_FIELDS = `deployments(first: ${DEPLOYMENT_PAGE}, orderBy: { field: CREATED_AT, direction: DESC }) { nodes {
-  databaseId environment latestEnvironment createdAt state commitOid description ref { name } creator { login }
-  commit { messageHeadline } latestStatus { state environmentUrl logUrl } } }`;
-/** Deployments ride along in the same query as issues and pull requests, so reading them costs no extra request. */
-const overviewQuery = (withDeployments: boolean) => `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {
+const DEPLOYMENT_NODE = `databaseId environment latestEnvironment createdAt state commitOid description ref { name } creator { login }
+  commit { messageHeadline } latestStatus { state description environmentUrl logUrl }`;
+/** Extra parts of the overview query that GitHub may refuse on their own, as a fine-grained token without access can. */
+type Extra = 'deployments' | 'environments';
+const ALL_EXTRAS: readonly Extra[] = ['deployments', 'environments'];
+const EXTRA_FIELDS: Record<Extra, string> = {
+  deployments: `deployments(first: ${DEPLOYMENT_PAGE}, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { ${DEPLOYMENT_NODE} } }`,
+  environments: `environments(first: ${ENVIRONMENT_PAGE}) { nodes { name } }`,
+};
+/** Deployments and environments ride along in the same query as issues and pull requests, so they cost no extra request. */
+const overviewQuery = (extras: readonly Extra[]) => `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {
   nameWithOwner defaultBranchRef { name }
   issues(states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) { totalCount
     nodes { number title url updatedAt labels(first: 10) { nodes { name } } } }
   pullRequests(states: OPEN, first: ${PR_PAGE}, orderBy: { field: UPDATED_AT, direction: DESC }) { ${PULL_FIELDS} }
-  ${withDeployments ? DEPLOYMENT_FIELDS : ''} } }`;
+  ${extras.map((e) => EXTRA_FIELDS[e]).join('\n  ')} } }`;
+/** The newest records of named environments, for production environments too quiet to be among the newest records. */
+const OLDER_PRODUCTION_QUERY = `query($owner: String!, $name: String!, $environments: [String!]) { repository(owner: $owner, name: $name) {
+  deployments(first: ${DEPLOYMENT_PAGE}, environments: $environments, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { ${DEPLOYMENT_NODE} } } } }`;
 const MORE_PULLS_QUERY = `query($owner: String!, $name: String!, $after: String!) { repository(owner: $owner, name: $name) {
   pullRequests(states: OPEN, first: ${PR_PAGE}, after: $after, orderBy: { field: UPDATED_AT, direction: DESC }) { ${PULL_FIELDS} } } }`;
 
@@ -184,13 +205,38 @@ class GraphQLProblem extends Error {
   }
 }
 
+type GraphErr = z.infer<typeof GraphError>;
+
+/** Which extra part of the query an error is about, wherever inside it; null for an error about anything else. */
+function extraOf(e: GraphErr): Extra | null {
+  const [root, field] = e.path ?? [];
+  return root === 'repository' && (field === 'deployments' || field === 'environments') ? field : null;
+}
+
 /**
- * Every error is about the deployments field alone, as when a fine-grained token may read code but not deployments.
- * That must not cost the issues and pull requests: GitHub can drop the whole repository from such an answer, because
- * the field may not be empty, so the repository is then asked for again without it.
+ * Repositories whose deployments (or environments) GitHub refused to show this login, remembered in memory for an hour
+ * so the overview query leaves them out instead of failing and being asked again on every read. "Read again" asks afresh.
  */
-function onlyDeploymentsFailed(errors: z.infer<typeof GraphError>[] | undefined): boolean {
-  return !!errors?.length && errors.every((e) => e.path !== undefined && e.path[0] === 'repository' && e.path[1] === 'deployments');
+export class DeploymentRefusals {
+  private readonly refused = new Map<string, { until: number; skip: Extra }>();
+
+  /** The extra parts to ask for this repository now. */
+  extras(repo: string, now: number): readonly Extra[] {
+    const kept = this.refused.get(repo.toLowerCase());
+    if (!kept || now >= kept.until) return ALL_EXTRAS;
+    // Environments only serve to find production deployments, so without deployments they are not asked for either.
+    return kept.skip === 'deployments' ? [] : ['deployments'];
+  }
+
+  /** What GitHub just answered: a refused part is remembered for an hour; an answer without one forgets an earlier one. */
+  record(repo: string, skip: Extra | null, now: number): void {
+    if (skip) this.refused.set(repo.toLowerCase(), { until: now + REFUSAL_MS, skip });
+    else this.refused.delete(repo.toLowerCase());
+  }
+
+  forget(repo: string): void {
+    this.refused.delete(repo.toLowerCase());
+  }
 }
 
 function reviewDecision(value: z.infer<typeof PullRequestNode>['reviewDecision']): ReviewDecision {
@@ -270,12 +316,12 @@ function failed(err: unknown): SectionError {
 
 // ---------------- reads ----------------
 
-function checked<T extends { errors?: z.infer<typeof GraphError>[] | undefined }>(answer: T): T {
+function checked<T extends { errors?: GraphErr[] | undefined }>(answer: T): T {
   if (answer.errors?.length) throw new GraphQLProblem(answer.errors);
   return answer;
 }
 
-function ask(github: GitHub, query: string, variables: Record<string, string>): Promise<unknown> {
+function ask(github: GitHub, query: string, variables: Record<string, string | string[]>): Promise<unknown> {
   return github.post<unknown>('/graphql', { query, variables });
 }
 
@@ -307,35 +353,112 @@ async function readRecentRuns(github: GitHub, repo: string, now: number): Promis
   }
 }
 
-type Overview = z.infer<typeof OverviewAnswer>;
+type Repository = NonNullable<NonNullable<z.infer<typeof OverviewAnswer>['data']>['repository']>;
+interface OverviewRead { repository: Repository; asked: readonly Extra[]; errors: GraphErr[] }
 
-/** The overview answer, and the deployments section when GitHub refused that part alone. */
-async function readOverview(github: GitHub, owner: string, name: string): Promise<{ answer: Overview; refused: DeploymentSection | null }> {
-  const answer = OverviewAnswer.parse(await ask(github, overviewQuery(true), { owner, name }));
-  if (!onlyDeploymentsFailed(answer.errors)) return { answer: checked(answer), refused: null };
-  const problem = new GraphQLProblem(answer.errors ?? []);
-  const refused: DeploymentSection = { state: 'error', message: problem.forbidden ? DEPLOYMENTS_REFUSED : githubMessage(problem) };
-  if (answer.data?.repository) return { answer: { data: answer.data }, refused };
-  return { answer: checked(OverviewAnswer.parse(await ask(github, overviewQuery(false), { owner, name }))), refused };
+/**
+ * The overview, keeping issues and pull requests when GitHub refuses deployments or environments alone. An error inside
+ * those parts leaves the rest of the answer as it is. GitHub can also drop the whole repository over such an error,
+ * since those fields may not be empty; the repository is then asked once more without the part that failed.
+ */
+async function readOverview(github: GitHub, owner: string, name: string, extras: readonly Extra[]): Promise<OverviewRead> {
+  const answer = OverviewAnswer.parse(await ask(github, overviewQuery(extras), { owner, name }));
+  const errors = answer.errors ?? [];
+  if (errors.some((e) => extraOf(e) === null)) throw new GraphQLProblem(errors);
+  const repository = answer.data?.repository;
+  if (repository) return { repository, asked: extras, errors };
+  if (!errors.length) throw new GraphQLProblem([{ type: 'NOT_FOUND', message: 'Repository not found' }]);
+  const left = errors.some((e) => extraOf(e) === 'deployments') ? [] : extras.filter((e) => e !== 'environments');
+  const again = await readOverview(github, owner, name, left);
+  return { ...again, errors: [...errors, ...again.errors] };
 }
 
-function deploymentsOf(nodes: { nodes: (z.infer<typeof DeploymentNode> | null)[] } | null | undefined, repo: string, now: number): DeploymentSection {
-  if (!nodes) return { state: 'error', message: UNEXPECTED };
-  const list = nodes.nodes.flatMap((n, i) => (n ? [mapGitHubDeployment(n, repo, i)] : []));
-  return { state: 'ready', fetchedAt: now, ...summarizeDeployments('github', list, now) };
+function records(list: z.infer<typeof RecordList>, repo: string, offset: number) {
+  return list.nodes.flatMap((n, i) => {
+    const parsed = DeploymentNode.safeParse(n);
+    return parsed.success ? [mapGitHubDeployment(parsed.data, repo, offset + i)] : [];
+  });
+}
+
+function environmentNames(list: z.infer<typeof RecordList> | null | undefined): string[] | null {
+  if (!list) return null;
+  return list.nodes.flatMap((n) => {
+    const parsed = EnvironmentNode.safeParse(n);
+    return parsed.success ? [parsed.data.name] : [];
+  });
+}
+
+/**
+ * The part GitHub refused this login outright: it came back empty with a FORBIDDEN error about it. A refusal inside one
+ * record (its creator, say) leaves the part itself readable, so it is not remembered.
+ */
+function refusedPart(read: OverviewRead): Extra | null {
+  const refused = (extra: Extra) => read.errors.some((e) => e.type === 'FORBIDDEN' && extraOf(e) === extra)
+    && !(read.asked.includes(extra) && read.repository[extra]);
+  return refused('deployments') ? 'deployments' : refused('environments') ? 'environments' : null;
+}
+
+/** Why there are no deployment records: left out for a remembered refusal, or GitHub's own error about them. */
+function deploymentsProblem(read: OverviewRead): string {
+  const about = read.errors.filter((e) => extraOf(e) === 'deployments');
+  if (!about.length) return read.asked.includes('deployments') ? UNEXPECTED : DEPLOYMENTS_REFUSED;
+  const problem = new GraphQLProblem(about);
+  return problem.forbidden ? DEPLOYMENTS_REFUSED : githubMessage(problem);
+}
+
+/** One more query, at most, for production environments with no record among the newest ones. */
+async function readOlderProduction(github: GitHub, owner: string, name: string, environments: string[], repo: string) {
+  const answer = OlderProductionAnswer.parse(await ask(github, OLDER_PRODUCTION_QUERY, { owner, name, environments }));
+  const list = answer.data?.repository?.deployments;
+  if (!list || answer.errors?.some((e) => extraOf(e) === null)) throw new GraphQLProblem(answer.errors ?? []);
+  return records(list, repo, DEPLOYMENT_PAGE);
+}
+
+/**
+ * The deployments section from the overview. The 20 newest records come first; a busy repository records a preview per
+ * push, so a production environment the repository lists with no record among them is read with one more query.
+ */
+async function readDeployments(github: GitHub, owner: string, name: string, read: OverviewRead, repo: string, now: number): Promise<DeploymentSection> {
+  const list = read.asked.includes('deployments') ? read.repository.deployments : null;
+  if (!list) return { state: 'error', message: deploymentsProblem(read) };
+  const newest = records(list, repo, 0);
+  const production = environmentNames(read.asked.includes('environments') ? read.repository.environments : null)?.filter(isProduction) ?? null;
+  const seen = new Set(newest.map((d) => (d.environment ?? '').toLowerCase()));
+  const missing = (production ?? []).filter((env) => !seen.has(env.toLowerCase()));
+  let all = newest;
+  let note: string | null = null;
+  if (missing.length) {
+    try {
+      all = mergeDeployments(newest, await readOlderProduction(github, owner, name, missing, repo));
+    } catch {
+      // The newest records still stand; the page says the older ones are missing rather than that there are none.
+      note = OLDER_PRODUCTION_UNREAD;
+    }
+  }
+  return { state: 'ready', fetchedAt: now, ...summarizeDeployments('github', all, now, { productionEnvironments: production, note }) };
+}
+
+export interface ReadGitHubOptions {
+  /** Remembered refusals, shared across reads. */
+  refusals?: DeploymentRefusals;
+  /** Ask afresh even when a refusal is remembered ("Read again"). */
+  fresh?: boolean;
 }
 
 /**
  * Everything the Projects view shows for one repository. Issues, pull requests and deployments come from one GraphQL
- * query; build health and recent runs from the Actions REST API.
+ * query (one more for a second page of pull requests, or for production environments too quiet to be among the newest
+ * deployment records); build health and recent runs from the Actions REST API.
  */
-export async function readGitHub(github: GitHub | null, repo: string, now = Date.now()): Promise<GitHubSection> {
+export async function readGitHub(github: GitHub | null, repo: string, now = Date.now(), opts: ReadGitHubOptions = {}): Promise<GitHubSection> {
   if (!github) return { state: 'off', reason: GITHUB_OFF };
   const [owner, name] = repo.split('/') as [string, string];
   try {
-    const { answer: first, refused } = await readOverview(github, owner, name);
-    const repository = first.data?.repository;
-    if (!repository) throw new GraphQLProblem([{ type: 'NOT_FOUND', message: 'Repository not found' }]);
+    const extras = opts.refusals && !opts.fresh ? opts.refusals.extras(repo, now) : ALL_EXTRAS;
+    const read = await readOverview(github, owner, name, extras);
+    // Only an answer to the whole question says whether a refusal still holds.
+    if (extras.length === ALL_EXTRAS.length) opts.refusals?.record(repo, refusedPart(read), now);
+    const { repository } = read;
     const pulls = repository.pullRequests.nodes.filter((n) => n !== null);
     let page = repository.pullRequests.pageInfo;
     for (let i = 1; i < PR_PAGES && page.hasNextPage && page.endCursor; i++) {
@@ -346,17 +469,17 @@ export async function readGitHub(github: GitHub | null, repo: string, now = Date
     }
     const slug = repository.nameWithOwner;
     const branch = repository.defaultBranchRef?.name ?? null;
-    const [build, recentRuns] = await Promise.all([
+    const [build, recentRuns, deployments] = await Promise.all([
       branch ? readBuild(github, slug, branch, now) : Promise.resolve<Section<BuildHealth>>({ state: 'off', reason: 'This repository has no commits yet, so there is no build to check.' }),
       readRecentRuns(github, slug, now),
+      readDeployments(github, owner, name, read, slug, now),
     ]);
     const issues: GitHubIssue[] = repository.issues.nodes.filter((n) => n !== null).map((n) => ({
       number: n.number, title: n.title, url: n.url, updatedAt: n.updatedAt,
       labels: (n.labels?.nodes ?? []).flatMap((l) => (l ? [l.name] : [])),
     }));
     return {
-      state: 'ready', fetchedAt: now, repo: slug, defaultBranch: branch, build,
-      deployments: refused ?? deploymentsOf(repository.deployments, slug, now),
+      state: 'ready', fetchedAt: now, repo: slug, defaultBranch: branch, build, deployments,
       openIssueCount: repository.issues.totalCount, issues,
       openPullRequestCount: repository.pullRequests.totalCount, pullRequests: pulls.map(mapPullRequest),
       pullRequestsTruncated: repository.pullRequests.totalCount > pulls.length,

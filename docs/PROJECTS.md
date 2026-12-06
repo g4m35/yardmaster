@@ -51,20 +51,34 @@ unreadable instead. A broken `.vercel/project.json` only means the folder has no
 | **Issues** | Count of open issues and the 50 most recently updated, with labels. | Pull requests are not counted as issues. |
 | **Pull requests** | Open pull requests (up to 100, newest activity first) with draft flag, review decision and the combined check state of the latest commit. "Waiting for review" means not a draft and either GitHub says a review is required or a reviewer was requested. | The wait is counted from when the pull request was opened, not from when it was marked ready. |
 | **Workflow runs** | The 10 most recent runs on any branch. | |
-| **Deployments** | The latest production deployment and the 10 most recent deployments, from GitHub's deployment records for any host (Vercel, Cloudflare, Netlify, GitHub Pages or a deploy workflow), or from Vercel's API for a linked Vercel project when a Vercel token is set. See [Deployments](#deployments). | Only hosts that record deployments on GitHub show up without a token: Vercel's GitHub app does, and so does a workflow job with `environment:`. The 20 newest records are read. Read when you open the page or refresh; webhooks are not used. |
+| **Deployments** | The latest production deployment and the 10 most recent deployments, from GitHub's deployment records for any host (Vercel, Cloudflare, Netlify, GitHub Pages or a deploy workflow), or from Vercel's API for a linked Vercel project when a Vercel token is set. See [Deployments](#deployments). | Only hosts that record deployments on GitHub show up without a token: Vercel's GitHub app does, and so does a workflow job with `environment:`. The 20 newest records are read, plus the newest records of any production environment missing from them. Read when you open the page or refresh; webhooks are not used. |
 | **Stack** | Services found in the project folder (frameworks, databases, payment and email services, hosting such as Vercel from `vercel.json` or Cloudflare from `wrangler.toml`, `wrangler.json` or `wrangler.jsonc`) with the file that proved each one. | Reads up to 3 folders deep and about 600 folders, skips `node_modules`, build output, examples and fixtures, never follows links, and never runs anything. Projects added by repository only have no stack. Rescan after big changes. |
 | **Chats** | Codex and T3 Code chats matched to the project (see below). | Off until you turn it on. |
 | **Renewals** | Subscriptions and bills you enter. Monthly and yearly ones roll to their next date once the saved date passes, so they are never overdue; the saved date is kept as entered. A one-time renewal whose date has passed is overdue. A per-month total is shown for each currency (yearly ones count as a twelfth). | Amounts are not converted between currencies. |
 
 GitHub and Vercel answers are kept for five minutes, and an open page reads again every five minutes, so each linked
-repository costs at most 12 reads an hour: about 36 REST calls and 12 GraphQL queries (one more query when it has more
-than 50 open pull requests, and one more when GitHub refuses to show its deployments, as below), out of GitHub's 5,000
-REST calls an hour, which Yardmaster's own CI features share. Deployments come in the same GraphQL query as issues and
-pull requests, so they cost no extra request. **Read again** always
-asks afresh. A provider that fails shows its own error and is asked again next time; it is never shown as healthy. When
-GitHub says its request limit is used up, every project shows that with the reset time GitHub gave, and GitHub is not
-asked again until that time, even by Read again: at least five minutes, and never more than an hour. A refusal that is
-not the request limit (a login without access, for example) pauses nothing.
+repository is read at most 12 times an hour. Each read costs 3 REST calls (the default branch's runs, the workflow list
+and the 10 most recent runs) and 1 GraphQL query, which carries issues, pull requests, the 20 newest deployment records
+and the repository's environments, so deployments cost no extra request. A read costs one more GraphQL query in each of
+these cases:
+
+- the repository has more than 50 open pull requests (the second page);
+- the repository lists a production environment with no record among the 20 newest (a busy repository records a
+  preview per push): one query for the newest records of those environments, never more than one per read;
+- GitHub refuses to show deployments or environments and drops the whole repository from its answer: the repository is
+  asked again without the refused part (once, or twice when environments were refused and then deployments too). A
+  refusal is remembered for an hour, and reads in that hour leave the refused part out, so they cost one query again.
+
+That makes about 36 REST calls and 12 to 36 GraphQL queries an hour per repository. GitHub allows 5,000 REST calls an
+hour and a separate GraphQL allowance, and Yardmaster's own CI features share both. **Read again** always asks afresh,
+including for deployments GitHub refused in the last hour.
+
+A provider read that fails is not kept, so it is asked again on the next read, and it is never shown as healthy. A
+GitHub answer that arrived without its deployments (GitHub could not answer that part, or refused it) is kept for five
+minutes like any other GitHub answer, so its deployments are asked again after five minutes or on Read again; a refusal
+is also remembered for an hour, as above. When GitHub says its request limit is used up, every project shows that with
+the reset time GitHub gave, and GitHub is not asked again until that time, even by Read again: at least five minutes, and
+never more than an hour. A refusal that is not the request limit (a login without access, for example) pauses nothing.
 
 ### Health
 
@@ -76,9 +90,14 @@ Each project gets one label, decided by the first rule that applies:
    cloudflare-production failed." from GitHub's records, which name the environment; "The latest live deployment
    failed." from Vercel); a chat is waiting for your answer; or a renewal of this project is overdue. A deployment that
    is still deploying or waiting for approval does not raise the label, and neither does one outside production.
-2. **At risk**: a renewal of this project is due within 3 days, or a pull request has waited more than 3 days for review.
+2. **At risk**: the production deployment that decides is in a state Yardmaster does not recognize ("Yardmaster does
+   not recognize the state of the latest deployment to Production (SOMETHING_NEW)."), since an unknown state is never
+   taken as healthy; a renewal of this project is due within 3 days; or a pull request has waited more than 3 days for
+   review. A deployment that never finished (see [Deployments](#deployments)) is the one exception: it raises nothing,
+   because a deploy that never reported back says nothing about the live site.
 3. **On track**: at least one signal (GitHub, deployments, or chats matched to the project) answered and nothing above
-   applies. A production deployment in a state Yardmaster does not recognize is named in the reason, never passed over.
+   applies. Anything linked that could not be read is named in the reason ("Nothing needs you in what could be
+   checked." and why), including a Vercel read that failed while GitHub's records answered.
 4. **Unknown** (gray): nothing is connected for the project, or nothing connected could be checked. A project whose only
    signal is a renewal that is not due soon is unknown too ("Nothing due soon. Nothing else is connected."): an overdue
    or soon renewal still raises the label on its own.
@@ -104,32 +123,60 @@ same request as issues and pull requests.
 **Where they come from**: a project linked to a Vercel project, with a Vercel token set, reads Vercel's API, which adds
 the deployment's own page and Vercel's view of its state. Otherwise, or when that read fails, a project with a GitHub
 repository reads GitHub's records. The project panel says which ("From GitHub's deployment records." or "From
-Vercel."). A project with neither a repository nor a working Vercel link says to link a GitHub repository. A
+Vercel."). When a Vercel read failed and GitHub's records are shown instead, the panel says so under the deployments
+("Vercel could not be read, so deployments come from GitHub's records." with Vercel's reason), and so does the
+project's reason. A project with neither a repository nor a working Vercel link says to link a GitHub repository. A
 repository with no records says so.
 
-**Production**: an environment is production when its name contains "prod" (any case), so "Production",
-"cloudflare-production" and "prod-eu" are, and "Preview" and "staging" are not. When a repository has several production
-environments (a monorepo), each one counts by its latest deployment, and the worst of those that deployed in the last
-30 days decides (failed, then a state Yardmaster does not recognize, then waiting for approval or deploying, then the
-rest, then live); the reason names that environment, and the panel lists each one. With a single production environment
-its latest deployment counts however old it is. When nothing went to a production environment, the latest deployment is
-shown with its environment's name, and it never raises the label.
+**Production**: an environment is production when its name has "prod" or "production" as a whole word (any case; a word
+ends at anything that is not a letter) and no word in it starts with a non-production marker: preview, staging, stage,
+preprod or pre-prod, nonprod or non-prod, dev, development, test, qa, sandbox, canary. So "Production", "prod",
+"Production – web", "cloudflare-production" and "prod-eu" are production; "Preview – productivity", "prod-site
+(Preview)", "preprod", "non-prod" and "staging-prod" are not. GitHub Pages' environment, `github-pages`, is production
+too: it is the live site. When a repository has several production environments (a monorepo), each one counts by its
+latest deployment, and the worst of those that deployed in the last 30 days decides (failed, then a state Yardmaster
+does not recognize, then waiting for approval or deploying, then the rest, then live, then never finished); the reason
+names that environment. The panel shows the deciding deployment at the top, lists the other production environments when
+there are two or more, then the recent deployments. When no production environment deployed in the last 30 days, the
+newest production environment's latest deployment counts, however old.
 
-**States in words**: Live (GitHub's ACTIVE or SUCCESS, Vercel's READY), Failed (FAILURE, ERROR), Deploying
+**Quiet production in a busy repository**: the 20 newest records can all be previews. Yardmaster also reads the list of
+environments the repository has deployed to (in the same query), and when a production environment has no record among
+the 20 newest, it asks once more for the newest records of those environments. If that extra query fails, the newest
+records are still shown, with a note that older production deployments could not be read. When nothing went to
+production, the latest deployment is shown with its environment's name and never raises the label; the panel says "No
+production environment is recorded" only when GitHub's environment list has none, and otherwise "No production
+deployment was found in GitHub's recent records."
+
+**States in words**: Live (GitHub's ACTIVE or SUCCESS, Vercel's READY, for a production deployment), Ready (the same
+states outside production, such as a preview: only production is called live), Failed (FAILURE, ERROR), Deploying
 (IN_PROGRESS, QUEUED, PENDING, and Vercel's BUILDING, QUEUED, INITIALIZING), Waiting for approval (WAITING), Replaced by a
-newer one (INACTIVE), Removed (DESTROYED, ABANDONED), Canceled (Vercel's CANCELED). Any other state is shown as
-"Unrecognized state" with GitHub's or Vercel's own word, and never as healthy.
+newer one (INACTIVE), Removed (DESTROYED, ABANDONED), Canceled (Vercel's CANCELED, and an INACTIVE record whose latest
+status says "Canceled", as Vercel's GitHub app writes for a deployment canceled from the Vercel dashboard). A deployment still deploying or waiting more than 24 hours after
+it started reads **Never finished**: a deploy that never sent its final status stays that way on GitHub forever. It
+ranks below live, so it never hides another production environment's real state, and it does not change the label.
+Any other state is shown as "Unrecognized state" with GitHub's or Vercel's own word, and is never healthy: it puts the
+project at risk.
 
-**Where it is hosted** is named only from plain evidence, in this order: Vercel when the record was made by Vercel's app
-or points at a `vercel.app` address; Cloudflare when the environment's name or an address names Cloudflare, `workers.dev`
-or `pages.dev`; Netlify likewise; GitHub Pages for the `github-pages` environment or a `github.io` address. Otherwise only
-the environment's name is shown. Links go only to GitHub, Vercel, Netlify or Cloudflare pages; "Open the site" appears
-only for a host's own address (`vercel.app`, `workers.dev`, `pages.dev`, `netlify.app`, `github.io`), never a custom
-domain.
+**Where it is hosted** is named only from plain evidence, in this order: an address on a host's own domain
+(`vercel.app` is Vercel, `workers.dev` and `pages.dev` are Cloudflare, `netlify.app` is Netlify, `github.io` is GitHub
+Pages), the deployment's address first and its log's second; Vercel when Vercel's app made the record; an environment
+named for a host as a whole word ("cloudflare-production", "netlify-prod", "Production (Vercel)"); GitHub Pages for the
+`github-pages` environment. An address counts by its ending only, so `cloudflare-status.netlify.app` is Netlify.
+Otherwise only the environment's name is shown.
+
+**Links**: a deployment's log or page links only to `github.com`, `vercel.com`, `app.netlify.com`,
+`dash.cloudflare.com` or an address under `vercel.app` (where Vercel's GitHub app puts its logs); "Open the site"
+appears only for a host's own address under `vercel.app`, `workers.dev`, `pages.dev`, `netlify.app` or `github.io`,
+never a custom domain. Every link is https, without a user name or password. From Vercel's API, only `vercel.com` pages
+and `vercel.app` sites are linked.
 
 **When GitHub refuses**: a fine-grained token without read access to deployments still shows issues, pull requests and
-builds; the deployments section then says the login is not allowed to read them. The repository is asked once more
-without deployments in that case.
+builds; the deployments section then says the login is not allowed to read them. When GitHub drops the whole repository
+from its answer over that, the repository is asked once more without deployments. The refusal is remembered for an
+hour, so reads in that hour leave deployments out and cost one query; Read again asks afresh. A login refused only the
+environment list keeps its deployments, without the quiet-production check. An error inside one record (its creator,
+say) keeps every other record, and a record without the expected shape is skipped on its own.
 
 ## Connect GitHub
 

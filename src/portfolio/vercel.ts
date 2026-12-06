@@ -1,6 +1,6 @@
 import * as z from 'zod/v4';
 import type { Deployment, DeploymentSection, VercelLink, VercelProjectChoice, VercelProjectsSection } from '../portfolio-types.ts';
-import { vercelState } from './deployments.ts';
+import { settle, vercelState } from './deployments.ts';
 
 export const VERCEL_ORIGIN = 'https://api.vercel.com';
 /**
@@ -130,11 +130,12 @@ export async function readVercel(get: VercelGet | null, link: VercelLink, now = 
       get('/v7/deployments', { ...scope, target: 'production', limit: 1 }).then((r) => DeploymentsSchema.parse(r)),
     ]);
     const first = production.deployments[0];
-    const latestProduction = first ? normalizeDeployment(first) : null;
-    const deployments = recent.deployments.slice(0, 10).map(normalizeDeployment);
+    const latestProduction = first ? settle(normalizeDeployment(first), now) : null;
+    const deployments = recent.deployments.slice(0, 10).map((d) => settle(normalizeDeployment(d), now));
     return {
       state: 'ready', fetchedAt: now, source: 'vercel',
       latestProduction, production: latestProduction ? [latestProduction] : [], latest: deployments[0] ?? null, deployments,
+      productionEnvironments: null, note: null,
     };
   } catch (err) {
     return { state: 'error', message: vercelMessage(err) };

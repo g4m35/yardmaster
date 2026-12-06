@@ -8,12 +8,12 @@ import { Hub } from '../src/hub.ts';
 import { authorizeWorkerRpc, PairingStore } from '../src/pairing.ts';
 import { projectHealth, type HealthSignals } from '../src/portfolio/health.ts';
 import { localDate, addMonths } from '../src/portfolio/renewals.ts';
-import { Portfolio } from '../src/portfolio/service.ts';
+import { CACHE_MS, Portfolio } from '../src/portfolio/service.ts';
 import type { FetchLike } from '../src/portfolio/vercel.ts';
 import { sandbox } from './helpers.ts';
 
 const calm: HealthSignals = {
-  featuresWaiting: 0, buildFailing: false, productionFailed: null, chatsNeedYou: 0, renewalSoon: null, renewalOverdue: null, longestReviewWaitDays: null,
+  featuresWaiting: 0, buildFailing: false, productionFailed: null, productionUnknown: null, chatsNeedYou: 0, renewalSoon: null, renewalOverdue: null, longestReviewWaitDays: null,
   connected: { github: true, deployments: false, chats: false, renewals: false }, problems: [],
 };
 
@@ -47,6 +47,18 @@ test('a failed production deployment read from GitHub names its environment', ()
   assert.equal(projectHealth({ ...calm, productionFailed: { environment: null } }).why, 'The latest live deployment failed.');
   // A failing build still comes first.
   assert.equal(projectHealth({ ...calm, buildFailing: true, productionFailed: { environment: 'Production – web' } }).why, 'The latest build on the main branch failed.');
+});
+
+test('a production state Yardmaster does not recognize is at risk, never on track, and comes before other risks', () => {
+  const unknown = { ...calm, productionUnknown: { environment: 'Production', providerState: 'SOMETHING_NEW' } };
+  assert.deepEqual(projectHealth(unknown),
+    { health: 'at_risk', why: 'Yardmaster does not recognize the state of the latest deployment to Production (SOMETHING_NEW).' });
+  assert.equal(projectHealth({ ...unknown, productionUnknown: { environment: null, providerState: 'X' } }).why,
+    'Yardmaster does not recognize the state of the latest deployment (X).');
+  assert.equal(projectHealth({ ...unknown, renewalSoon: { name: 'Domain', days: 1 }, longestReviewWaitDays: 9 }).why,
+    'Yardmaster does not recognize the state of the latest deployment to Production (SOMETHING_NEW).');
+  // Anything that needs the owner still comes first.
+  assert.equal(projectHealth({ ...unknown, chatsNeedYou: 1 }).health, 'needs_you');
 });
 
 test('Yardmaster\'s own work waiting for the owner comes first for a project it manages', () => {
@@ -207,6 +219,13 @@ test('with no Vercel token, deployments come from GitHub\'s records whatever the
   DEPLOYMENTS['staging-only'] = [record(20, 'staging', 'FAILURE', now - 3_600_000)];
   DEPLOYMENTS['approval'] = [record(30, 'prod', 'WAITING', now - 3_600_000)];
   DEPLOYMENTS['mystery'] = [record(40, 'Production', 'SOMETHING_NEW', now - 3_600_000)];
+  // A deploy that never reported back 20 days ago, next to a live one: the live one decides, and nothing is raised.
+  DEPLOYMENTS['stuck'] = [record(61, 'Production – web', 'ACTIVE', now - 2 * DAY), record(60, 'Production – docs', 'PENDING', now - 20 * DAY)];
+  DEPLOYMENTS['stuck-alone'] = [record(62, 'Production', 'IN_PROGRESS', now - 3 * DAY)];
+  // Names that hold "prod" without being production: their failures do not raise the label.
+  DEPLOYMENTS['previews'] = [record(70, 'Preview – productivity', 'FAILURE', now - 600_000), record(71, 'staging-prod', 'FAILURE', now - 900_000),
+    record(72, 'Production', 'ACTIVE', now - DAY)];
+  const names = ['cf-worker', 'monorepo', 'staging-only', 'approval', 'mystery', 'stuck', 'stuck-alone', 'previews'];
   const fake = githubFetch(now);
   let vercelCalls = 0;
   const portfolio = new Portfolio(coord, {
@@ -216,12 +235,12 @@ test('with no Vercel token, deployments come from GitHub\'s records whatever the
   });
   try {
     const ids: Record<string, string> = {};
-    for (const name of ['cf-worker', 'monorepo', 'staging-only', 'approval', 'mystery']) ids[name] = portfolio.registry.addRepo('acme/' + name).id;
+    for (const name of names) ids[name] = portfolio.registry.addRepo('acme/' + name).id;
     // A linked Vercel project without a token is not read: GitHub's records answer instead.
     portfolio.updateProject(ids['monorepo']!, { vercel: { projectId: 'prj_mono', teamId: null, name: 'mono' } });
     const overview = await portfolio.overview();
     assert.equal(vercelCalls, 0);
-    const graphqlPerRepo = fake.stats().calls / 5 - 3;
+    const graphqlPerRepo = fake.stats().calls / names.length - 3;
     assert.equal(graphqlPerRepo, 1, 'one GraphQL query per repository, deployments included');
     const row = (name: string) => overview.rows.find((r) => r.project.id === ids[name])!;
 
@@ -246,8 +265,22 @@ test('with no Vercel token, deployments come from GitHub\'s records whatever the
     assert.equal(staging.deployment.state === 'ready' && staging.deployment.latest?.environment, 'staging');
 
     assert.deepEqual([row('approval').health, row('approval').why], ['on_track', 'Nothing needs you right now.']);
-    // A state Yardmaster does not know is said, and never called healthy without a word.
-    assert.equal(row('mystery').why, 'Nothing needs you in what could be checked. Yardmaster does not recognize the state of the latest deployment to Production (SOMETHING_NEW).');
+    // A state Yardmaster does not know is never healthy: the project is at risk and the reason says why.
+    assert.deepEqual([row('mystery').health, row('mystery').why],
+      ['at_risk', 'Yardmaster does not recognize the state of the latest deployment to Production (SOMETHING_NEW).']);
+
+    // A deploy that never finished is not unknown: it raises nothing, and never outranks a live environment.
+    const stuck = row('stuck');
+    assert.deepEqual([stuck.health, stuck.why], ['on_track', 'Nothing needs you right now.']);
+    assert.deepEqual(stuck.deployment.state === 'ready' && [stuck.deployment.latestProduction?.environment, stuck.deployment.latestProduction?.state],
+      ['Production – web', 'live']);
+    const alone = row('stuck-alone');
+    assert.deepEqual([alone.health, alone.why], ['on_track', 'Nothing needs you right now.']);
+    assert.equal(alone.deployment.state === 'ready' && alone.deployment.latestProduction?.state, 'unfinished');
+
+    const previews = row('previews');
+    assert.deepEqual([previews.health, previews.why], ['on_track', 'Nothing needs you right now.']);
+    assert.equal(previews.deployment.state === 'ready' && previews.deployment.latestProduction?.environment, 'Production');
 
     const detail = await portfolio.project(ids['cf-worker']!);
     assert.equal(detail.deployments.state === 'ready' && detail.deployments.source, 'github');
@@ -263,7 +296,7 @@ test('with no Vercel token, deployments come from GitHub\'s records whatever the
   }
 });
 
-test('a linked Vercel project with a token reads Vercel; when Vercel fails, GitHub\'s records answer instead of an error', async () => {
+test('a linked Vercel project with a token reads Vercel; when Vercel fails, GitHub\'s records answer with a note saying so', async () => {
   const box = sandbox();
   const coord = new Coordinator(openDb(join(box.home, 'fallback.db')));
   const now = Date.now();
@@ -293,7 +326,12 @@ test('a linked Vercel project with a token reads Vercel; when Vercel fails, GitH
     vercelUp = false;
     const fellBack = await portfolio.project(site.id, true);
     assert.equal(fellBack.deployments.state === 'ready' && fellBack.deployments.source, 'github');
-    assert.deepEqual([fellBack.health, fellBack.why], ['on_track', 'Nothing needs you right now.']);
+    // GitHub's records answer, and the owner is told Vercel failed: in the deployments section and in the reason.
+    const note = 'Vercel could not be read, so deployments come from GitHub\'s records. Vercel had a problem (error 503). Try again in a minute.';
+    assert.equal(fellBack.deployments.state === 'ready' && fellBack.deployments.note, note);
+    assert.deepEqual([fellBack.health, fellBack.why], ['on_track', `Nothing needs you in what could be checked. ${note}`]);
+    const fellBackRow = (await portfolio.overview()).rows.find((r) => r.project.id === site.id)!;
+    assert.equal(fellBackRow.why, `Nothing needs you in what could be checked. ${note}`);
     // With no repository there is nothing to fall back to, so Vercel's problem is said.
     const hosted = await portfolio.project(hostedOnly.id, true);
     assert.equal(hosted.deployments.state, 'error');
@@ -439,6 +477,47 @@ test('a GitHub refusal that is not the rate limit does not pause reads', async (
     assert.ok(calls > seen, 'Read again asks GitHub again');
   } finally {
     globalThis.fetch = original;
+    portfolio.stop();
+    coord.db.close();
+  }
+});
+
+test('deployments GitHub refused are left out of background rereads for an hour; Read again asks for them afresh', async () => {
+  const box = sandbox();
+  const coord = new Coordinator(openDb(join(box.home, 'refused.db')));
+  let clock = Date.now();
+  const fake = githubFetch(clock);
+  const answer = globalThis.fetch;
+  const asked: boolean[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const query = typeof init?.body === 'string' ? (JSON.parse(init.body) as { query: string }).query : null;
+    if (query !== null) asked.push(query.includes('deployments('));
+    if (query?.includes('deployments(')) {
+      return new Response(JSON.stringify({ data: { repository: null },
+        errors: [{ type: 'FORBIDDEN', path: ['repository', 'deployments'], message: 'Resource not accessible by personal access token' }] }), { status: 200 });
+    }
+    return answer(input, init);
+  }) as typeof fetch;
+  const portfolio = new Portfolio(coord, {
+    github: async () => createGitHub('fixture-token', { base: 'https://api.github.com', retries: 0, timeoutMs: 5000 }),
+    env: {}, home: box.root, now: () => clock, config: () => ({ roots: [], chats: { enabled: false, includeUnmatched: false } }),
+  });
+  try {
+    const one = portfolio.registry.addRepo('acme/one');
+    const read = async (refresh: boolean) => {
+      asked.length = 0;
+      const detail = await portfolio.project(one.id, refresh);
+      assert.deepEqual(detail.deployments, { state: 'error', message: 'Your GitHub login is not allowed to read this repository\'s deployments.' });
+      assert.equal(detail.github.state === 'ready' && detail.github.openIssueCount, 2);
+      return [...asked];
+    };
+    assert.deepEqual(await read(false), [true, false]);
+    clock += CACHE_MS + 1;
+    assert.deepEqual(await read(false), [false], 'a background reread is one query, without deployments');
+    assert.deepEqual(await read(true), [true, false], 'Read again asks for deployments afresh');
+  } finally {
+    globalThis.fetch = answer;
+    fake.restore();
     portfolio.stop();
     coord.db.close();
   }

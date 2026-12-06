@@ -10,7 +10,7 @@ import { Select } from '@/components/arc/select/select';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { agoWords, plural } from '@/lib/format';
 import {
-  CHAT_APP, CHAT_LINK_SCHEMES, CHAT_STATE, CHECKS, dateWords, DEPLOYMENT_SOURCE, deploymentWhere, deploymentWords, dueWords, INTERVAL, money, portfolioOf,
+  CHAT_APP, CHAT_LINK_SCHEMES, CHAT_STATE, CHECKS, dateWords, DEPLOYMENT_SOURCE, deploymentWhere, deploymentWords, dueWords, INTERVAL, money, noProductionWords, portfolioOf,
   refusal, reviewWords, runWords,
 } from '@/lib/portfolio';
 import { go, type Route } from '@/lib/route';
@@ -259,10 +259,14 @@ function DeploymentLine({ d, now }: { d: Deployment; now: number }) {
   );
 }
 
-/** The production deployment that decides health first, or the latest one when nothing went to production; then the rest. */
+/**
+ * The deployment that decides health once, at the top (or the latest one when nothing went to production). Other
+ * production environments are listed only when there are several, and Recent deployments is the history.
+ */
 function DeploymentsReady({ data, now }: { data: DeploymentData; now: number }) {
   const shown = data.latestProduction ?? data.latest;
   const words = shown ? deploymentWords(shown) : null;
+  const otherProduction = data.production.length > 1 ? data.production.filter((d) => d.id !== shown?.id) : [];
   return (
     <>
       {!shown || !words ? (
@@ -275,12 +279,12 @@ function DeploymentsReady({ data, now }: { data: DeploymentData; now: number }) 
           </div>
           <DeploymentMeta d={shown} now={now} />
           {shown.siteUrl && <span className={styles.links}><ExternalLink url={shown.siteUrl}>Open the site</ExternalLink></span>}
-          {!data.latestProduction && <p className={styles.note}>No production environment is recorded, so this is the latest deployment.</p>}
+          {!data.latestProduction && <p className={styles.note}>{noProductionWords(data)}</p>}
         </div>
       )}
-      {data.production.length > 1 && (
-        <ul className={styles.list} aria-label="Production environments">
-          {data.production.map((d) => <DeploymentLine key={d.id} d={d} now={now} />)}
+      {otherProduction.length > 0 && (
+        <ul className={styles.list} aria-label="Other production environments">
+          {otherProduction.map((d) => <DeploymentLine key={d.id} d={d} now={now} />)}
         </ul>
       )}
       {data.deployments.some((d) => d.id !== shown?.id) && (
@@ -288,6 +292,7 @@ function DeploymentsReady({ data, now }: { data: DeploymentData; now: number }) 
           {data.deployments.map((d) => <DeploymentLine key={d.id} d={d} now={now} />)}
         </ul>
       )}
+      {data.note && <OffReason text={data.note} />}
       <p className={styles.note}>{DEPLOYMENT_SOURCE[data.source]}</p>
     </>
   );

@@ -61,6 +61,14 @@
 }
 .signal { min-width: 0; overflow-wrap: anywhere; }
 .signal button, .signal a { position: relative; z-index: 1; }
+/*
+ * On phones the deployment's title link is a 40px target, as on Features: the link grows its own line in flow, so the
+ * signal line gets taller instead of the link reaching over the lines above and below. Only the link sits above the
+ * row's button, so a tap beside it still opens the project.
+ */
+@media (max-width: 639px) {
+  .signal[data-signal="deployment"] a { display: inline-flex; align-items: center; min-height: 40px; padding-block: var(--space-1); }
+}
 .problem {
   padding: 0;
   border: 0;

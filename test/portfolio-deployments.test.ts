@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  chooseDeployments, githubState, hostOf, isProduction, logLink, mapGitHubDeployment, NO_DEPLOYMENT_SOURCE, siteLink,
-  summarizeDeployments, vercelState, type GitHubDeploymentInput,
+  chooseDeployments, githubState, hostOf, isProduction, logLink, mapGitHubDeployment, mergeDeployments, NO_DEPLOYMENT_SOURCE, settle, siteLink,
+  summarizeDeployments, VERCEL_FELL_BACK, vercelState, type GitHubDeploymentInput,
 } from '../src/portfolio/deployments.ts';
 import type { Deployment, DeploymentSection, GitHubSection } from '../src/portfolio-types.ts';
 
@@ -18,9 +18,14 @@ const node = (over: Partial<GitHubDeploymentInput> = {}): GitHubDeploymentInput 
 });
 const map = (over: Partial<GitHubDeploymentInput>, i = 0) => mapGitHubDeployment(node(over), 'acme/app', i);
 
-test('an environment is production when its name says so, in any case', () => {
-  for (const name of ['Production', 'cloudflare-production', 'PROD', 'prod-eu', 'Production – web']) assert.equal(isProduction(name), true, name);
-  for (const name of ['Preview', 'staging', 'github-pages', 'Preview – web']) assert.equal(isProduction(name), false, name);
+test('an environment is production when "prod" or "production" is a whole word and nothing marks it otherwise', () => {
+  const yes = ['Production', 'production', 'prod', 'PROD', 'Production – web', 'cloudflare-production', 'prod-eu', 'prod2', 'github-pages'];
+  for (const name of yes) assert.equal(isProduction(name), true, name);
+  // A longer word holding "prod" is not production, and neither is a name with a non-production word in it.
+  const no = ['Preview – productivity', 'Preview – products-api', 'prod-site (Preview)', 'preprod', 'pre-prod', 'non-prod', 'nonprod',
+    'staging-prod', 'Preview', 'staging', 'stage', 'Preview – web', 'dev-prod', 'development', 'prod-test', 'qa-prod', 'sandbox prod',
+    'canary-production', 'products', 'reproduction', 'github-pages-preview'];
+  for (const name of no) assert.equal(isProduction(name), false, name);
   assert.equal(isProduction(null), false);
 });
 
@@ -29,6 +34,15 @@ test('GitHub and Vercel states map into the same plain set; anything else is unk
   assert.deepEqual(github.map(githubState), ['live', 'live', 'failed', 'failed', 'building', 'building', 'building', 'waiting', 'replaced', 'removed', 'removed', 'unknown']);
   const vercel = ['READY', 'ERROR', 'BUILDING', 'QUEUED', 'INITIALIZING', 'CANCELED', 'DELETED'];
   assert.deepEqual(vercel.map(vercelState), ['live', 'failed', 'building', 'building', 'building', 'canceled', 'unknown']);
+});
+
+test('a deployment Vercel canceled is canceled, not replaced, while a real Vercel failure is failed', () => {
+  const canceled = map({ state: 'INACTIVE', creator: { login: 'vercel' },
+    latestStatus: { state: 'INACTIVE', description: 'Canceled from the Vercel Dashboard', environmentUrl: null, logUrl: null } });
+  assert.deepEqual([canceled.state, canceled.providerState], ['canceled', 'INACTIVE']);
+  assert.equal(map({ state: 'INACTIVE', latestStatus: { state: 'INACTIVE', description: 'Deployment has completed', environmentUrl: null, logUrl: null } }).state, 'replaced');
+  assert.equal(map({ state: 'INACTIVE', latestStatus: null }).state, 'replaced');
+  assert.equal(map({ state: 'FAILURE', creator: { login: 'vercel' }, latestStatus: { state: 'FAILURE', description: 'Deployment has failed', environmentUrl: null, logUrl: null } }).state, 'failed');
 });
 
 test('a row from Vercel\'s GitHub app is hosted on Vercel, with its site and log on vercel.app', () => {
@@ -77,6 +91,20 @@ test('hosts are named only from plain evidence, in order, and never from a path'
   assert.equal(hostOf(null, 'production', ['https://vercel.app.example.com']), null);
 });
 
+test('a host\'s own address decides before a creator or an environment name, and a host name inside another address proves nothing', () => {
+  assert.equal(hostOf(null, 'production', ['https://cloudflare-status.netlify.app']), 'Netlify');
+  assert.equal(hostOf(null, 'cloudflare-production', ['https://site.netlify.app']), 'Netlify');
+  assert.equal(hostOf('vercel', 'production', ['https://docs.pages.dev']), 'Cloudflare');
+  assert.equal(hostOf(null, 'production', ['https://cloudflare.example.com', 'https://netlify-mirror.example.com']), null);
+  // The site's address is looked at before the log's: a deploy workflow logs to github.com and serves on workers.dev.
+  assert.equal(mapGitHubDeployment(node({ environment: 'production', latestStatus: { state: 'SUCCESS',
+    environmentUrl: 'https://api.acme.workers.dev', logUrl: 'https://github.com/acme/app/actions/runs/1' } }), 'acme/app', 0).host, 'Cloudflare');
+  // Host words count whole: "vercelish" and "cloudflared" are not Vercel or Cloudflare.
+  assert.equal(hostOf(null, 'vercelish-production', []), null);
+  assert.equal(hostOf(null, 'cloudflared-prod', []), null);
+  assert.equal(hostOf(null, 'Production (Vercel)', []), 'Vercel');
+});
+
 test('links survive only as https on a host that runs deployments; sites only on a host\'s own address', () => {
   assert.equal(logLink('https://github.com/acme/app/actions/runs/1'), 'https://github.com/acme/app/actions/runs/1');
   assert.equal(logLink('https://dash.cloudflare.com/x'), 'https://dash.cloudflare.com/x');
@@ -96,7 +124,7 @@ test('in a monorepo the worst latest production deployment of the last 30 days d
   const list = [
     dep({ id: 'web-new', environment: 'Production – web', state: 'live', createdAt: NOW - DAY }),
     dep({ id: 'web-old', environment: 'Production – web', state: 'failed', createdAt: NOW - 2 * DAY }),
-    dep({ id: 'docs', environment: 'Production – docs', state: 'building', createdAt: NOW - 3 * DAY }),
+    dep({ id: 'docs', environment: 'Production – docs', state: 'building', createdAt: NOW - 3 * 3600_000 }),
     dep({ id: 'api', environment: 'Production – api', state: 'failed', createdAt: NOW - 5 * DAY }),
     dep({ id: 'gone', environment: 'Production – old', state: 'failed', createdAt: NOW - 40 * DAY }),
     dep({ id: 'preview', environment: 'Preview – web', production: false, state: 'failed', createdAt: NOW }),
@@ -111,9 +139,15 @@ test('in a monorepo the worst latest production deployment of the last 30 days d
   assert.equal(noFailure.latestProduction?.id, 'docs');
 });
 
-test('a single production environment counts however old it is; with none, the latest deployment is kept apart', () => {
+test('with no production environment deployed in the last 30 days the newest one counts; with none, the latest deployment is kept apart', () => {
   const old = summarizeDeployments('github', [dep({ id: 'p', environment: 'cloudflare-production', state: 'failed', createdAt: NOW - 90 * DAY })], NOW);
   assert.equal(old.latestProduction?.id, 'p');
+  const two = summarizeDeployments('github', [
+    dep({ id: 'a', environment: 'Production – a', state: 'failed', createdAt: NOW - 90 * DAY }),
+    dep({ id: 'b', environment: 'Production – b', state: 'live', createdAt: NOW - 60 * DAY }),
+  ], NOW);
+  assert.deepEqual(two.production.map((d) => d.id), ['b']);
+  assert.deepEqual([old.productionEnvironments, old.note], [null, null]);
   const none = summarizeDeployments('github', [dep({ id: 's', environment: 'staging', production: false, state: 'failed' })], NOW);
   assert.equal(none.latestProduction, null);
   assert.deepEqual(none.production, []);
@@ -131,6 +165,31 @@ test('an unknown production state ranks above deploying, so it is never hidden b
   assert.deepEqual(data.production.map((d) => d.id), ['b', 'c', 'a']);
 });
 
+test('a deployment left deploying or waiting for over a day never finished: it ranks below live and is not unknown', () => {
+  assert.equal(settle(dep({ state: 'building', createdAt: NOW - 25 * 3600_000 }), NOW).state, 'unfinished');
+  assert.equal(settle(dep({ state: 'waiting', createdAt: NOW - 3 * DAY }), NOW).state, 'unfinished');
+  assert.equal(settle(dep({ state: 'building', createdAt: NOW - 23 * 3600_000 }), NOW).state, 'building');
+  assert.equal(settle(dep({ state: 'failed', createdAt: NOW - 30 * DAY }), NOW).state, 'failed');
+  assert.equal(settle(dep({ state: 'building', createdAt: null }), NOW).state, 'building');
+  const data = summarizeDeployments('github', [
+    dep({ id: 'stuck', environment: 'Production – docs', state: 'building', providerState: 'PENDING', createdAt: NOW - 20 * DAY }),
+    dep({ id: 'web', environment: 'Production – web', state: 'live', createdAt: NOW - 2 * DAY }),
+  ], NOW);
+  assert.deepEqual(data.production.map((d) => [d.id, d.state]), [['web', 'live'], ['stuck', 'unfinished']]);
+  assert.equal(data.latestProduction?.id, 'web');
+  assert.equal(data.deployments.find((d) => d.id === 'stuck')?.providerState, 'PENDING');
+  // A failed environment still decides over a stuck one.
+  const failed = summarizeDeployments('github', [dep({ id: 'stuck', environment: 'Production – a', state: 'building', createdAt: NOW - 5 * DAY }),
+    dep({ id: 'bad', environment: 'Production – b', state: 'failed', createdAt: NOW - 6 * DAY })], NOW);
+  assert.equal(failed.latestProduction?.id, 'bad');
+});
+
+test('records from two reads merge newest first, each once', () => {
+  const merged = mergeDeployments([dep({ id: 'a', createdAt: NOW }), dep({ id: 'b', createdAt: NOW - 5 * DAY })],
+    [dep({ id: 'b', createdAt: NOW - 5 * DAY }), dep({ id: 'c', createdAt: NOW - 2 * DAY })]);
+  assert.deepEqual(merged.map((d) => d.id), ['a', 'c', 'b']);
+});
+
 const ready = (source: 'vercel' | 'github'): DeploymentSection => ({ state: 'ready', fetchedAt: 1, ...summarizeDeployments(source, [dep({ source })], NOW) });
 const githubWith = (deployments: DeploymentSection): GitHubSection => ({
   state: 'ready', fetchedAt: 1, repo: 'acme/app', defaultBranch: 'main', build: { state: 'off', reason: 'x' }, deployments,
@@ -143,6 +202,13 @@ test('a working Vercel read wins; a failed one falls back to GitHub; with neithe
   assert.equal(vercelWins.state === 'ready' && vercelWins.source, 'vercel');
   const fellBack = chooseDeployments(githubWith(ready('github')), vercelDown);
   assert.equal(fellBack.state === 'ready' && fellBack.source, 'github');
+  // The fallback is never silent: the section says Vercel failed and why, last so a setting behind it stays at the end.
+  assert.equal(fellBack.state === 'ready' && fellBack.note, `${VERCEL_FELL_BACK} Vercel could not be reached.`);
+  const both = chooseDeployments(githubWith({ ...ready('github'), note: 'Older ones are missing.' } as DeploymentSection), vercelDown);
+  assert.equal(both.state === 'ready' && both.note, `Older ones are missing. ${VERCEL_FELL_BACK} Vercel could not be reached.`);
+  // No Vercel read, or one that worked: no note.
+  const plain = chooseDeployments(githubWith(ready('github')), null);
+  assert.equal(plain.state === 'ready' && plain.note, null);
   // GitHub could not read deployments either: the Vercel problem is the one shown.
   assert.deepEqual(chooseDeployments(githubWith({ state: 'error', message: 'refused' }), vercelDown), vercelDown);
   assert.deepEqual(chooseDeployments(null, vercelDown), vercelDown);
