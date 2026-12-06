@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.0
+
+### Features: see what is being built, in plain words
+- The dashboard opens on **Features**. A feature is what a person will be able to do; tasks are its pieces. Each feature shows one stage (Planned, Being built, Being checked, Ready for your OK, Finished), "3 of 5 pieces done", and a flag when it needs you or is stuck. Stage and flags are computed from stored task state, so an agent cannot set them.
+- What needs you comes first, with the answer box, approval and retry on each waiting piece. A band says what changed since you last looked. Five numbers show how work is going: finished in the last 7 days, typical time to finish, features waiting on you, worked first try, and cost per finished feature with the share spent on work that was thrown away.
+- Name the feature when adding work: `ym add "..." --feature "Renters can pay a deposit" --outcome "A renter can pay by card from the listing page"`. The planner and the MCP `yard_add_tasks` tool send both. Tasks without a feature still appear and can be named from the page. `ym features` prints the list in the terminal.
+- Plain-word explanations sit behind the technical words that remain on the page.
+
+### Projects: Project Hub moves into Yardmaster
+- A **Projects** tab shows one row per project with a health word and its reason: default-branch build health, open issues and pull requests (draft, review and check state), Vercel deployments, Codex and T3 Code chat activity, and subscription renewals. Every Yardmaster project is listed; add others by folder or GitHub repository.
+- Chat reading is off by default, reads titles and activity only, and runs in a separate process. Tokens stay on the hub. See [docs/PROJECTS.md](docs/PROJECTS.md), including what moved from Project Hub and what was left out.
+
+### Upgrade notes
+- The database gains two migrations (features, then projects). A database upgraded by this version cannot be opened by an older one.
+
 ## 0.9.14
 
 - Add a visible **New AI task** button, show the target project, and link to the task after it queues.
