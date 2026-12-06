@@ -7,10 +7,13 @@ import { appendFileSync, readFileSync } from "node:fs";
 var GitHubError = class extends Error {
   status;
   path;
-  constructor(status, path, message) {
+  /** When GitHub's request limit resets (epoch ms), from x-ratelimit-reset; null when the answer was not a rate limit. */
+  resetAt;
+  constructor(status, path, message, resetAt = null) {
     super(`GitHub API ${status} for ${path}: ${message}`);
     this.status = status;
     this.path = path;
+    this.resetAt = resetAt;
   }
 };
 function apiBase() {
@@ -70,6 +73,7 @@ function createGitHub(token, opts = {}) {
     const path = new URL(url).pathname;
     if (!res.ok) {
       let message = text.slice(0, 300);
+      let resetAt = null;
       try {
         message = JSON.parse(text).message ?? message;
       } catch {
@@ -77,8 +81,9 @@ function createGitHub(token, opts = {}) {
       if ((res.status === 403 || res.status === 429) && res.headers.get("x-ratelimit-remaining") === "0") {
         const reset = Number(res.headers.get("x-ratelimit-reset") ?? 0) * 1e3;
         message = `rate limit reached${reset ? `; resets ${new Date(reset).toLocaleTimeString()}` : ""}`;
+        resetAt = Number.isFinite(reset) && reset > 0 ? reset : null;
       }
-      throw new GitHubError(res.status, path, message);
+      throw new GitHubError(res.status, path, message, resetAt);
     }
     return { data: text ? JSON.parse(text) : null, link: res.headers.get("link") };
   }
