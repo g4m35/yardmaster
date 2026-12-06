@@ -2,3 +2,5 @@
 .band:empty { display: none; }
 .text { display: block; margin-bottom: var(--space-3); }
 .error { display: block; margin-bottom: var(--space-3); color: var(--danger); }
+.details { margin-bottom: var(--space-3); }
+.technical { color: var(--text-secondary); font-size: var(--text-sm); overflow-wrap: anywhere; }

@@ -66,6 +66,39 @@ export function when(ts: number, now: number): string {
 
 export const plural = (count: number, one: string, many: string) => count + ' ' + (count === 1 ? one : many);
 
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/** A length of time in the words a person would say: "under a minute", "40 minutes", "5 hours", "2 days". */
+export function duration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < MINUTE) return 'under a minute';
+  if (ms < HOUR) return plural(Math.floor(ms / MINUTE), 'minute', 'minutes');
+  if (ms < 2 * DAY) return plural(Math.max(1, Math.round(ms / HOUR)), 'hour', 'hours');
+  return plural(Math.round(ms / DAY), 'day', 'days');
+}
+
+/** How long ago, in words: "just now", "5 minutes ago", "2 hours ago". */
+export function agoWords(at: number, now: number): string {
+  return now - at < MINUTE ? 'just now' : duration(now - at) + ' ago';
+}
+
+/** A day as a person names it: "today", "yesterday", a weekday within the week, otherwise the date. */
+export function dayName(ts: number, now: number): string {
+  const start = (t: number) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+  const days = Math.round((start(now) - start(ts)) / DAY);
+  if (days <= 0) return 'today';
+  if (days === 1) return 'yesterday';
+  if (days < 7) return new Date(ts).toLocaleDateString([], { weekday: 'long' });
+  return new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+/** A moment with its day when it is not today: "4:10 PM", "yesterday 4:10 PM", "Tuesday 4:10 PM". */
+export function dayAndClock(ts: number, now: number): string {
+  const day = dayName(ts, now);
+  return day === 'today' ? clock(ts) : day + ' ' + clock(ts);
+}
+
 export function phaseOf(t: { status: TaskStatus; phase?: string | null; needsApproval?: boolean; attention?: string | null }): string {
   if (t.status === 'ready') return t.needsApproval || t.attention ? 'Waiting for your approval' : 'Merging soon';
   // A phase describes live work; a stopped or finished task keeps its last one only as history.

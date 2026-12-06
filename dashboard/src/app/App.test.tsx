@@ -7,7 +7,7 @@ import type { Board } from '@/lib/types';
 
 let cleanupApp: (() => void) | null = null;
 const page = (options?: Parameters<typeof renderApp>[0]) => { const r = renderApp(options); cleanupApp = r.unmount; return r; };
-beforeEach(() => { location.hash = ''; document.documentElement.removeAttribute('data-theme'); });
+beforeEach(() => { location.hash = '#/work'; document.documentElement.removeAttribute('data-theme'); });
 afterEach(() => { cleanupApp?.(); cleanupApp = null; vi.unstubAllGlobals(); });
 
 const withBoard = (b: Board, reg = registry([])) => fakeHub((m) => m === 'board.status' ? b : m === 'registry.list' ? reg : m === 'events.since' ? [] : m === 'task.control' || m === 'fleet.pause' || m === 'fleet.resume' ? {} : null);
@@ -495,11 +495,11 @@ describe('live, stale and offline', () => {
     const hub = withBoard(board());
     page();
     await screen.findByRole('heading', { level: 1, name: 'All quiet. Nothing is running' });
-    expect(screen.getByText('Polling every 10s')).toBeTruthy();
+    expect(screen.getByText('Checking every 10 seconds')).toBeTruthy();
     await act(async () => { hub.streams[0]!.push(': keepalive\n\n'); await settle(); });
     expect(screen.getByText('Live')).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(7000); await settle(); });
-    expect(screen.getByText('Polling every 10s')).toBeTruthy();
+    expect(screen.getByText('Checking every 10 seconds')).toBeTruthy();
     expect(screen.getByText(/Updated just now/)).toBeTruthy();
   });
 
@@ -761,8 +761,10 @@ describe('keyboard', () => {
     page();
     await screen.findByRole('textbox', { name: 'Your answer' });
     const order = [...document.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), textarea, input, [tabindex="0"]')].filter((n) => !n.closest('[aria-hidden="true"]'));
-    const names = order.map((n) => n.getAttribute('aria-label') || n.textContent?.trim()).slice(0, 12);
+    const names = order.map((n) => n.getAttribute('aria-label') || n.textContent?.trim()).slice(0, 14);
     expect(names[0]).toBe('Skip to work');
+    // The section tabs come in page order, Projects second.
+    expect(names.indexOf('Projects')).toBe(names.indexOf('Features') + 1);
     const firstDecision = names.indexOf('Add a schema field');
     expect(firstDecision).toBeGreaterThan(names.indexOf('New AI task'));
     expect(firstDecision).toBeGreaterThan(names.indexOf('Hub'));

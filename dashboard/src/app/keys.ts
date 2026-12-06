@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { WorkLists } from '@/lib/derive';
+import { featuresOf } from '@/lib/features';
 import { go, type Route } from '@/lib/route';
 import { armApproval, isArmed } from './approve';
 import { useStore } from './hub';
@@ -9,6 +10,10 @@ function itemsInOrder(): HTMLElement[] {
   // Items inside a folded list or a hidden panel are skipped.
   return [...document.querySelectorAll<HTMLElement>('[data-item]')].filter((node) => !node.closest('[hidden], [inert], [data-state="closed"], [data-state="inactive"]'));
 }
+
+/** Feature rows on the Features view, or project rows on Projects, in page order. */
+const rowsInOrder = (attribute: 'data-feature' | 'data-project') =>
+  [...document.querySelectorAll<HTMLElement>(`[${attribute}]`)].filter((node) => !node.closest('[hidden], [inert], [data-state="inactive"]'));
 
 /** The open task panel's copy of a control wins over the page's copy behind it. */
 const inView = <T extends Element>(selector: string) => document.querySelector<T>(`[role="dialog"] ${selector}`) ?? document.querySelector<T>(selector);
@@ -31,6 +36,43 @@ export function useShortcuts(o: { lists: WorkLists | null; route: Route; openAdd
       const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
       if (key === 'n') { event.preventDefault(); openAdd(); return; }
       if (key === '?') { event.preventDefault(); openHelp(); return; }
+      if ((key === 'j' || key === 'k') && route.view === 'features' && route.task) {
+        // Like Work with a task open: the open piece moves to the next or previous piece of its feature.
+        const pieces = featuresOf(store).getState().list?.features.find((f) => f.pieces.some((p) => p.taskId === route.task))?.pieces ?? [];
+        const at = pieces.findIndex((p) => p.taskId === route.task);
+        if (at < 0) return;
+        event.preventDefault();
+        const next = pieces[Math.max(0, Math.min(pieces.length - 1, at + (key === 'j' ? 1 : -1)))]!;
+        if (next.taskId !== route.task) go({ ...route, task: next.taskId, entry: null });
+        return;
+      }
+      if ((key === 'j' || key === 'k') && route.view === 'features') {
+        if (route.entry) return;
+        const rows = rowsInOrder('data-feature');
+        if (!rows.length) return;
+        event.preventDefault();
+        const current = (document.activeElement as HTMLElement | null)?.closest?.('[data-feature]')?.getAttribute('data-feature') ?? route.feature ?? null;
+        const at = rows.findIndex((node) => node.getAttribute('data-feature') === current);
+        const down = key === 'j';
+        const next = rows[at < 0 ? (down ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, at + (down ? 1 : -1)))]!;
+        // With a feature open, moving shows the next one there; otherwise focus moves and Enter opens it.
+        if (route.feature) go({ ...route, feature: next.getAttribute('data-feature'), task: null, entry: null });
+        else { next.focus(); next.scrollIntoView?.({ block: 'nearest' }); }
+        return;
+      }
+      if ((key === 'j' || key === 'k') && route.view === 'projects') {
+        const rows = rowsInOrder('data-project');
+        if (!rows.length) return;
+        event.preventDefault();
+        const current = (document.activeElement as HTMLElement | null)?.closest?.('[data-project]')?.getAttribute('data-project') ?? route.project ?? null;
+        const at = rows.findIndex((node) => node.getAttribute('data-project') === current);
+        const down = key === 'j';
+        const next = rows[at < 0 ? (down ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, at + (down ? 1 : -1)))]!;
+        // With a project open, moving shows the next one there; otherwise focus moves and Enter opens it.
+        if (route.project) go({ ...route, project: next.getAttribute('data-project'), task: null, entry: null });
+        else { next.focus(); next.scrollIntoView?.({ block: 'nearest' }); }
+        return;
+      }
       if (key === 'j' || key === 'k') {
         const items = itemsInOrder();
         if (!items.length) return;

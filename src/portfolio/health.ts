@@ -1,0 +1,58 @@
+import type { ProjectHealth } from '../portfolio-types.ts';
+
+export interface HealthSignals {
+  /** Features of this project, when Yardmaster manages it, that wait for the owner or are stuck: the Features view's needs-you set. */
+  featuresWaiting: number;
+  /** The latest default-branch build failed. */
+  buildFailing: boolean;
+  /** The latest production deployment failed. */
+  productionFailed: boolean;
+  chatsNeedYou: number;
+  /** The soonest renewal of this project due today or within the next 3 days. */
+  renewalSoon: { name: string; days: number } | null;
+  /** The longest overdue renewal of this project: its due date has passed and it was not rolled forward. */
+  renewalOverdue: { name: string; daysAgo: number } | null;
+  /** Longest wait, in whole days, of a pull request still waiting on a review. */
+  longestReviewWaitDays: number | null;
+  /** Which signals answered: GitHub, Vercel, chats matched to this project, and the project's own renewals. */
+  connected: { github: boolean; vercel: boolean; chats: boolean; renewals: boolean };
+  /** Plain sentences for signals that are linked but could not be checked. */
+  problems: string[];
+}
+
+const plural = (n: number, one: string, many: string) => (n === 1 ? one : many.replace('{n}', String(n)));
+
+function renewsIn(days: number): string {
+  return days <= 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`;
+}
+
+/**
+ * One label per project, decided by the first rule that applies:
+ * Yardmaster's own work waiting for the owner, a failing build, a failed live deployment, a chat waiting for an
+ * answer or an overdue renewal needs you; a renewal within 3 days or a pull request waiting more than 3 days for review
+ * is at risk; anything connected with nothing wrong is on track. A project whose only signal is its renewals, none due
+ * soon, says so and stays unknown, like a project with nothing connected: nothing tells how the project itself is doing.
+ */
+export function projectHealth(s: HealthSignals): { health: ProjectHealth; why: string } {
+  if (s.featuresWaiting > 0) {
+    return { health: 'needs_you', why: plural(s.featuresWaiting, '1 feature is waiting for you.', '{n} features are waiting for you.') };
+  }
+  if (s.buildFailing) return { health: 'needs_you', why: 'The latest build on the main branch failed.' };
+  if (s.productionFailed) return { health: 'needs_you', why: 'The latest live deployment failed.' };
+  if (s.chatsNeedYou > 0) return { health: 'needs_you', why: plural(s.chatsNeedYou, 'A chat is waiting for your answer.', '{n} chats are waiting for your answer.') };
+  if (s.renewalOverdue) {
+    const ago = s.renewalOverdue.daysAgo;
+    return { health: 'needs_you', why: `"${s.renewalOverdue.name}" was due ${ago <= 1 ? 'yesterday' : `${ago} days ago`}.` };
+  }
+  if (s.renewalSoon && s.renewalSoon.days >= 0 && s.renewalSoon.days <= 3) {
+    return { health: 'at_risk', why: `"${s.renewalSoon.name}" renews ${renewsIn(s.renewalSoon.days)}.` };
+  }
+  if (s.longestReviewWaitDays !== null && s.longestReviewWaitDays > 3) {
+    return { health: 'at_risk', why: `A pull request has waited ${s.longestReviewWaitDays} days for a review.` };
+  }
+  if (s.connected.github || s.connected.vercel || s.connected.chats) {
+    return { health: 'on_track', why: s.problems.length ? `Nothing needs you in what could be checked. ${s.problems.join(' ')}` : 'Nothing needs you right now.' };
+  }
+  if (s.connected.renewals) return { health: 'unknown', why: ['Nothing due soon.', ...(s.problems.length ? s.problems : ['Nothing else is connected.'])].join(' ') };
+  return { health: 'unknown', why: s.problems.length ? s.problems.join(' ') : 'Nothing is connected for this project yet.' };
+}

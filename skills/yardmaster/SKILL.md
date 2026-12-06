@@ -19,7 +19,11 @@ or each step depends on seeing the last one.
    - `title`: short, and `prompt`: self-contained (the background agent does not see this conversation),
    - `files`: the files or globs it will change. This is what prevents collisions; be specific,
    - `after`: keys of tasks it truly needs first (use `key` to reference tasks in the same call),
-   - `tier`: `cheap` for docs and small edits, `strong` for tricky or risky logic, otherwise leave it out.
+   - `tier`: `cheap` for docs and small edits, `strong` for tricky or risky logic, otherwise leave it out,
+   - `feature`: what a person will be able to do once the work is finished, in plain words the user would use
+     (for example "Renters can pay a deposit"). Tasks that build the same thing share the same feature name,
+   - `outcome`: one sentence on what the user will see when it is finished. Write both for a non-technical
+     reader; never use words like PR, CI, merge or refactor in them.
 2. Call `yard_wait` with the returned ids instead of polling `yard_status`.
 3. Report back with what merged and anything listed as needing the user.
 

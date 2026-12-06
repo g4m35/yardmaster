@@ -9,14 +9,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/arc/tabs/
 import { Textarea } from '@/components/arc/textarea/textarea';
 import { hasNeedAction, NATIVE_GUIDANCE, takesGuidance, type NeedItem, type WorkLists } from '@/lib/derive';
 import { clearSent, takeDraft, useDraft } from '@/lib/drafts';
+import { featureOfTask } from '@/lib/features';
 import { clip, clock, costOf, elapsed, LABEL, phaseOf, roughAgo, shortQuoted, shortTitle, tidyPaths, usd } from '@/lib/format';
 import { chosenPanel, choosePanel, type Panel } from '@/lib/panels';
+import { routeHash } from '@/lib/route';
 import { canStop, linkOf } from '@/lib/store';
 import type { TaskDetail, TaskRecord } from '@/lib/types';
 import { useAction } from './action';
 import { ChangeView, useChangeCount } from './ChangeView';
 import { DeviceEvidenceView } from './DeviceEvidence';
-import { useHub, useNow, useStore } from './hub';
+import { useFeatures, useHub, useNow, useStore } from './hub';
 import { Answer, Approve, CancelTask, KIND, Retry } from './NeedRow';
 import styles from './TaskDetail.module.css';
 
@@ -246,6 +248,21 @@ function FullRequest({ prompt }: { prompt: string }) {
   );
 }
 
+/** The feature this task is a piece of, when the board links it and the feature list names it. */
+function PartOf({ taskId }: { taskId: string }) {
+  const board = useHub((s) => s.board);
+  const list = useFeatures((s) => s.list);
+  const row = board ? [...board.active, ...board.attention, ...board.recentDone, ...(board.recentCanceled ?? [])].find((r) => r.id === taskId) : undefined;
+  const feature = featureOfTask(list, taskId, row?.featureId);
+  if (!feature?.named) return null;
+  return (
+    <div className={styles.fact}>
+      <dt>Part of</dt>
+      <dd><a className={styles.link} href={routeHash({ view: 'features', feature: feature.id, task: null, entry: null })}>{feature.name}</a></dd>
+    </div>
+  );
+}
+
 function Details({ data }: { data: TaskDetail }) {
   const t = data.task;
   const run = [...data.runs].reverse().find((r) => r.role !== 'review') ?? data.runs.at(-1);
@@ -273,7 +290,7 @@ function Details({ data }: { data: TaskDetail }) {
   const prompt = t.prompt && t.prompt !== shortTitle(t.title) ? t.prompt : null;
   return (
     <div className={styles.panel}>
-      <dl className={styles.facts}>{facts.map(([k, v]) => <div key={k} className={styles.fact}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+      <dl className={styles.facts}><PartOf taskId={t.id} />{facts.map(([k, v]) => <div key={k} className={styles.fact}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
       {prompt && <FullRequest key={t.id} prompt={prompt} />}
       {t.branch && t.base_sha
         ? <section className={styles.block} aria-labelledby="cmd-h"><h3 id="cmd-h" className={styles.blockTitle}>Read the exact change in your repository</h3><CodeBlock code={`git diff ${t.base_sha.slice(0, 12)}...${t.branch}`} language="bash" /></section>

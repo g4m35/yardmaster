@@ -55,6 +55,8 @@ ym add "Add CSV export to the reports page with tests" --files "src/reports/**"
 ym dashboard            # live view in your browser
 ```
 
+The dashboard opens on **Features**: what is being built, what stage each feature is at, and what needs you, in plain words. **Projects** shows which project needs you (build health, issues, pull requests, deployments, chats and renewals); see [docs/PROJECTS.md](docs/PROJECTS.md).
+
 In an interactive terminal, `ym setup` asks which client to connect. In a noninteractive shell without `--agent`, it only initializes the repo and prints the connect commands; it does not change native client settings. The choices are `claude`, `codex`, `cursor`, `opencode`, `gemini`, `all` and `none`. Restart the client afterwards so it loads the new tools. `ym init` and `ym connect AGENT` also work on their own.
 
 Or let an agent plan it: `ym plan "add dark mode across the app" --yes`.
@@ -69,6 +71,7 @@ When work is done, it waits on the `yardmaster/integration` branch. Bring it int
 | `ym show <id>` / `ym logs <id> -f` | One task's details and live activity |
 | `ym stop`, `cancel`, `approve` `<id>` | Control a task |
 | `ym retry <id> [--note "start the database first"]` | Queue stopped or failed work again. To send an optional note in the same call, use the shown form or `--note="Use FOO=bar"`. |
+| `ym features` | What is being built, in plain words: each feature, its stage, and how many pieces are done |
 | `ym land` | Fast-forward your branch to the finished work |
 | `ym tell <id> "use the existing date helper"` | Redirect a running agent; it restarts with your guidance and keeps its work |
 | `ym pause [--now]` / `ym resume` | Stop new work from starting (`--now` parks coding agents and saves their work; checks/reviews already running finish) |
@@ -81,7 +84,7 @@ When work is done, it waits on the `yardmaster/integration` branch. Bring it int
 | `ym licenses` | Licenses and notices for the third-party code and fonts in the dashboard |
 | `ym help` | Command reference |
 
-`ym add` options: `--files a,b` (what it will change), `--after t-123`, `--agent codex`, `--tier cheap|standard|strong`, `--verify "npm run e2e"` (extra checks, on top of the project's), `--budget 1.5`, `--best-of 2`, `--review always|never`, `--no-changes-ok` (for reviews and research). The first sentence of the request becomes the task's name; the whole request goes to the agent.
+`ym add` options: `--feature "Renters can pay a deposit"` and `--outcome "one sentence on what you will see"` (group the work under a feature on the dashboard), `--files a,b` (what it will change), `--after t-123`, `--agent codex`, `--tier cheap|standard|strong`, `--verify "npm run e2e"` (extra checks, on top of the project's), `--budget 1.5`, `--best-of 2`, `--review always|never`, `--no-changes-ok` (for reviews and research). The first sentence of the request becomes the task's name; the whole request goes to the agent.
 
 ## Making agents better
 

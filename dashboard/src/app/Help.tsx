@@ -4,14 +4,15 @@ import { mainRegion, useReturnFocus } from './focus';
 
 const GROUPS = [
   { label: 'Work', items: [
-    { label: 'Next item', shortcut: 'j' },
-    { label: 'Previous item', shortcut: 'k' },
+    { label: 'Next item, feature or project', shortcut: 'j' },
+    { label: 'Previous item, feature or project', shortcut: 'k' },
+    { label: 'Open the focused row', shortcut: 'enter', keywords: 'open row feature project task' },
     { label: 'Approve and merge (press twice)', shortcut: 'a', keywords: 'approve merge' },
     { label: 'Write to the open task', shortcut: 'r', keywords: 'guidance answer note redirect' },
     { label: 'New AI task', shortcut: 'n' },
   ] },
   { label: 'Anywhere', items: [
-    { label: 'Close the open task or dialog', shortcut: 'escape' },
+    { label: 'Close the open panel or dialog, back to its row', shortcut: 'escape', keywords: 'close back' },
     { label: 'Keyboard shortcuts', shortcut: 'shift+/', keywords: 'help question mark' },
   ] },
 ];

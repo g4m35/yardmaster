@@ -1,9 +1,12 @@
 import { describe, expect, test } from 'vitest';
-import { board, now } from '@/test/fixtures';
-import { pauseView, queueReason, statusSentence, warningGroups, workLists } from './derive';
+import { board, digest, feature, now, piece } from '@/test/fixtures';
+import { featureGroups, featureNeeds, featureSentence, firstFeatureNeed, needsParts, pauseView, queueReason, reviewOf, statusSentence, stopReason, warningGroups, workLists } from './derive';
 import { parsePatch } from './diff';
-import { ago, elapsed, feedText, phaseOf, roughAgo, shortTitle, tidyActivity, tidyPaths } from './format';
+import { digestSummary } from './features';
+import { agoWords, ago, duration, elapsed, feedText, phaseOf, roughAgo, shortTitle, tidyActivity, tidyPaths } from './format';
+import { parseRoute, routeHash } from './route';
 import { listed, outsideFiles } from './scope';
+import { trackInputModality } from './modality';
 
 describe('plain words for a row', () => {
   test('a row on a slow clock says just now under a minute; exact ages keep their seconds', () => {
@@ -117,5 +120,131 @@ describe('the change', () => {
     expect(sections[0]!.lines.filter((l) => l.kind === 'add').map((l) => l.number)).toEqual([2, 3]);
     expect(sections[0]!.lines.filter((l) => l.kind === 'del').map((l) => l.text)).toEqual(['-old line', '--- counter;']);
     expect(sections[0]!.lines.some((l) => /index 1111111|\+\+\+ b\//.test(l.text))).toBe(false);
+  });
+});
+
+describe('routes', () => {
+  test('an empty or unknown address opens Features, the home', () => {
+    expect(parseRoute('')).toEqual({ view: 'features', task: null, entry: null, feature: null, project: null, invalidLink: null });
+    expect(parseRoute('#/')).toMatchObject({ view: 'features', task: null, feature: null });
+    expect(parseRoute('#/nowhere/else')).toMatchObject({ view: 'features', task: null, feature: null });
+  });
+  test('existing links keep working', () => {
+    expect(parseRoute('#/work/task/t-one')).toMatchObject({ view: 'work', task: 't-one', feature: null });
+    expect(parseRoute('#/activity')).toMatchObject({ view: 'activity', task: null });
+    expect(parseRoute('#/hub/agent/run%3Ar-one')).toMatchObject({ view: 'hub', entry: 'run:r-one' });
+    expect(parseRoute('#/t3/task/x')).toMatchObject({ view: 't3', task: null });
+    expect(parseRoute('#/work/task/%ZZ')).toMatchObject({ view: 'work', task: null, invalidLink: '#/work/task/%ZZ' });
+  });
+  test('a feature and a piece open on Features, and both survive a round trip through the address', () => {
+    const open = parseRoute('#/features/feature/task%3At-lone');
+    expect(open).toMatchObject({ view: 'features', feature: 'task:t-lone', task: null });
+    expect(routeHash(open)).toBe('#/features/feature/task%3At-lone');
+    const pieceRoute = parseRoute('#/features/task/t-one');
+    expect(pieceRoute).toMatchObject({ view: 'features', task: 't-one', feature: null });
+    expect(routeHash(pieceRoute)).toBe('#/features/task/t-one');
+    // A feature belongs to Features only; elsewhere the segment is ignored.
+    expect(parseRoute('#/work/feature/x')).toMatchObject({ view: 'work', feature: null, invalidLink: null });
+    expect(routeHash({ view: 'work', task: null, entry: null, feature: 'x' })).toBe('#/work');
+    expect(parseRoute('#/features/feature/')).toMatchObject({ view: 'features', feature: null, invalidLink: '#/features/feature/' });
+  });
+  test('Projects lists, and a project opens on Projects only, surviving a round trip through the address', () => {
+    expect(parseRoute('#/projects')).toEqual({ view: 'projects', task: null, entry: null, feature: null, project: null, invalidLink: null });
+    const open = parseRoute('#/projects/project/pp-0123456789ab');
+    expect(open).toMatchObject({ view: 'projects', project: 'pp-0123456789ab', task: null, feature: null });
+    expect(routeHash(open)).toBe('#/projects/project/pp-0123456789ab');
+    expect(routeHash({ view: 'projects', task: null, entry: null, project: 'a/b c' })).toBe('#/projects/project/a%2Fb%20c');
+    expect(parseRoute('#/projects/project/a%2Fb%20c')).toMatchObject({ project: 'a/b c' });
+    // A project belongs to Projects only; elsewhere the segment is ignored.
+    expect(parseRoute('#/features/project/pp-0123456789ab')).toMatchObject({ view: 'features', project: null, invalidLink: null });
+    expect(routeHash({ view: 'work', task: null, entry: null, project: 'x' })).toBe('#/work');
+    expect(parseRoute('#/projects/project/')).toMatchObject({ view: 'projects', project: null, invalidLink: '#/projects/project/' });
+    expect(parseRoute('#/projects/project/%ZZ')).toMatchObject({ view: 'projects', project: null, invalidLink: '#/projects/project/%ZZ' });
+  });
+});
+
+describe('features in plain words', () => {
+  const groups = (list: Parameters<typeof featureGroups>[0]) => featureGroups(list);
+  test('the sentence speaks in features, counting a flagged feature once, as needing the owner', () => {
+    const list = [
+      feature('a', { stage: 'ready', flags: ['needs_you'] }), feature('b', { flags: ['stuck'] }),
+      feature('c'), feature('d', { stage: 'checking', flags: ['slow'] }), feature('e', { stage: 'checking' }), feature('f', { stage: 'building' }),
+      feature('g', { stage: 'planned' }), feature('h', { stage: 'finished' }),
+    ];
+    const g = groups(list);
+    expect([g.needs, g.progress, g.planned, g.finished].map((x) => x.map((f) => f.id))).toEqual([['a', 'b'], ['c', 'd', 'e', 'f'], ['g'], ['h']]);
+    expect(featureSentence(g, null)).toBe('2 features need you. 4 in progress. 1 planned. 1 finished recently');
+    expect(featureSentence(groups([feature('a', { flags: ['needs_you'] })]), null)).toBe('1 feature needs you');
+    expect(featureSentence(groups([feature('c'), feature('d'), feature('e'), feature('f', { flags: ['needs_you'] })]), null)).toBe('1 feature needs you. 3 in progress');
+    expect(featureSentence(groups([feature('c')]), null)).toBe('1 feature in progress. Nothing needs you');
+    expect(featureSentence(groups([feature('g', { stage: 'planned' })]), pauseView(board({ paused: { paused: true, scope: 'all', by: 'you', since: 1 } }), null))).toBe('1 feature planned while paused. Nothing needs you');
+    expect(featureSentence(groups([]), null)).toBe('No features yet');
+  });
+  test('one needs-you number: features first, then projects, and a count after a project names features again', () => {
+    const g = groups([feature('a', { flags: ['needs_you'] }), feature('b', { flags: ['stuck'] }), feature('c'), feature('d', { stage: 'planned' })]);
+    expect(featureSentence(g, null, 1)).toBe('2 features need you. 1 project needs you. 1 feature in progress. 1 planned');
+    expect(featureSentence(groups([feature('c')]), null, 2)).toBe('2 projects need you. 1 feature in progress');
+    expect(featureSentence(groups([]), null, 1)).toBe('1 project needs you');
+    expect(needsParts(3, 1)).toEqual(['3 features need you.', '1 project needs you.']);
+    expect(needsParts(0, 0)).toEqual([]);
+  });
+  test('a feature\'s waiting pieces become the board\'s need rows, longest waiting first; the first with an action leads the page', () => {
+    const asked = { id: 't-ask', title: 'Ask', status: 'needs_human' as const, kind: 'question' as const, why: '', question: 'Which color?' };
+    const ready = { id: 't-ok', title: 'Ok', status: 'ready' as const, kind: 'approval' as const, why: 'Waiting.' };
+    const needs = workLists(board({ attention: [asked, ready] })).needs;
+    const f = feature('a', { flags: ['needs_you'], pieces: [piece('t-ok', { wait: 'approval', waitingSince: now - 10 }), piece('t-ask', { wait: 'question', waitingSince: now - 900 }), piece('t-gone', { wait: 'failure', waitingSince: now - 5000 })] });
+    expect(featureNeeds(f, needs).map((n) => n.id)).toEqual(['t-ask', 't-ok']);
+    expect(firstFeatureNeed(featureGroups([feature('quiet'), f]), needs)).toBe('t-ask');
+    expect(firstFeatureNeed(featureGroups([feature('quiet')]), needs)).toBeUndefined();
+  });
+  test('a stuck feature gives its stopped piece\'s reason', () => {
+    const f = feature('s', { flags: ['stuck'], pieces: [piece('t1', { wait: 'failure', why: 'The checks failed the same way twice.', waitingSince: now - 100 }), piece('t2')] });
+    expect(stopReason(f)).toBe('The checks failed the same way twice.');
+    expect(stopReason(feature('n', { flags: ['needs_you'], pieces: [piece('t3', { wait: 'question', why: 'Which?' })] }))).toBeNull();
+  });
+  test('Review starts at the piece that has waited longest in the first feature that needs the owner', () => {
+    const late = piece('t-late', { wait: 'approval', waitingSince: now - 1000 });
+    const early = piece('t-early', { wait: 'question', waitingSince: now - 9000 });
+    const g = featureGroups([feature('quiet'), feature('a', { flags: ['needs_you'], pieces: [piece('t-ok'), late, early] })]);
+    expect(reviewOf(g)).toMatchObject({ feature: { id: 'a' }, piece: { taskId: 't-early' } });
+    expect(reviewOf(featureGroups([feature('quiet')]))).toBeNull();
+  });
+  test('durations read the way a person says them', () => {
+    expect(duration(20_000)).toBe('under a minute');
+    expect(duration(40 * 60_000)).toBe('40 minutes');
+    expect(duration(5 * 3600_000)).toBe('5 hours');
+    expect(duration(30 * 3600_000)).toBe('30 hours');
+    expect(duration(2 * 86400_000)).toBe('2 days');
+    expect(agoWords(now - 10_000, now)).toBe('just now');
+    expect(agoWords(now - 2 * 3600_000, now)).toBe('2 hours ago');
+  });
+  test('the digest says facts in sentences, most urgent named first, and nothing when nothing changed', () => {
+    const item = (featureId: string, why?: string) => ({ featureId, name: 'Name ' + featureId, projectName: 'Fixture', at: now, why });
+    expect(digestSummary(digest(), now)).toBeNull();
+    const summary = digestSummary(digest({ since: now - 60_000, finished: [item('a'), item('b')], needsYou: [item('c', 'It asked which color.')], stuck: [item('d')], started: [item('a'), item('e'), item('f'), item('g')] }), now)!;
+    expect(summary.lead).toMatch(/^Since .+: 2 features finished, 1 needs you, 1 got stuck, 4 features added\.$/);
+    expect(summary.lines.map((l) => [l.featureId, l.text])).toEqual([['c', 'needs you: It asked which color.'], ['d', 'got stuck'], ['a', 'finished'], ['b', 'finished'], ['e', 'added']]);
+    expect(digestSummary(digest({ stuck: [item('d'), item('e')] }), now)!.lead).toMatch(/: 2 features got stuck\.$/);
+    expect(digestSummary(digest({ needsYou: [item('d')], started: [item('e'), item('f')] }), now)!.lead).toMatch(/: 1 feature needs you, 2 features added\.$/);
+    expect(digestSummary(digest({ finished: [item('a')], started: [item('e')] }), now)!.lead).toMatch(/: 1 feature finished, 1 feature added\.$/);
+    expect(digestSummary(digest({ started: [item('e')] }), now)!.lead).toMatch(/: 1 feature added\.$/);
+  });
+});
+
+describe('pointer focus on tabs', () => {
+  test('a press marks pointer input and a key marks keyboard input, and the style sheet keeps tabs ringless only after a press', async () => {
+    const stop = trackInputModality(document);
+    try {
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      expect(document.documentElement.dataset.input).toBe('pointer');
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      expect(document.documentElement.dataset.input).toBe('keyboard');
+    } finally { stop(); }
+    expect(document.documentElement.dataset.input).toBeUndefined();
+    const fs = await import(/* @vite-ignore */ 'node:fs' as string) as { readFileSync: (path: URL, encoding: 'utf8') => string };
+    // Read through a variable: Vite rewrites a literal new URL(path, import.meta.url) into a served address.
+    const read = (file: string) => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
+    expect(read('../styles/app.css')).toMatch(/:root\[data-input="pointer"\] \[role="tab"\]:focus-visible \{ outline: none !important; \}/);
+    expect(read('../main.tsx')).toMatch(/trackInputModality\(\);/);
   });
 });

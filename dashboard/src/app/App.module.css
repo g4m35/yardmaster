@@ -30,7 +30,8 @@
 @media (max-width: 639px) {
   .summary { grid-template-columns: minmax(0, 1fr); }
   .tabs { gap: var(--space-4); }
-  .tabs .sectionTab { min-width: 0; }
+  /* Arc's tabs have no size option; on phones each tab takes the 40px touch height. */
+  .tabs .sectionTab { min-width: 0; min-height: var(--control-height-md); }
 }
 @media (max-width: 359px) {
   .tabs .sectionTab { padding-inline: var(--space-2); }

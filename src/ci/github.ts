@@ -6,10 +6,13 @@
 export class GitHubError extends Error {
   readonly status: number;
   readonly path: string;
-  constructor(status: number, path: string, message: string) {
+  /** When GitHub's request limit resets (epoch ms), from x-ratelimit-reset; null when the answer was not a rate limit. */
+  readonly resetAt: number | null;
+  constructor(status: number, path: string, message: string, resetAt: number | null = null) {
     super(`GitHub API ${status} for ${path}: ${message}`);
     this.status = status;
     this.path = path;
+    this.resetAt = resetAt;
   }
 }
 
@@ -86,6 +89,7 @@ export function createGitHub(token: string | null, opts: { base?: string; timeou
     const path = new URL(url).pathname;
     if (!res.ok) {
       let message = text.slice(0, 300);
+      let resetAt: number | null = null;
       try {
         message = (JSON.parse(text) as { message?: string }).message ?? message;
       } catch {
@@ -94,8 +98,9 @@ export function createGitHub(token: string | null, opts: { base?: string; timeou
       if ((res.status === 403 || res.status === 429) && res.headers.get('x-ratelimit-remaining') === '0') {
         const reset = Number(res.headers.get('x-ratelimit-reset') ?? 0) * 1000;
         message = `rate limit reached${reset ? `; resets ${new Date(reset).toLocaleTimeString()}` : ''}`;
+        resetAt = Number.isFinite(reset) && reset > 0 ? reset : null;
       }
-      throw new GitHubError(res.status, path, message);
+      throw new GitHubError(res.status, path, message, resetAt);
     }
     return { data: text ? JSON.parse(text) : null, link: res.headers.get('link') };
   }

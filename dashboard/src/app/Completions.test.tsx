@@ -13,7 +13,7 @@ import { useAction } from './action';
 
 let cleanupApp: (() => void) | null = null;
 const page = () => { const r = renderApp(); cleanupApp = r.unmount; return r; };
-beforeEach(() => { location.hash = ''; });
+beforeEach(() => { location.hash = '#/work'; });
 afterEach(() => { cleanupApp?.(); cleanupApp = null; vi.unstubAllGlobals(); });
 
 /** A promise the test settles when it chooses. */

@@ -28,6 +28,8 @@ export interface ActiveTask {
   asking?: string | null;
   waiting?: string | null;
   scope?: string[];
+  /** The feature this task is a piece of. Sent by hubs with the Features view. */
+  featureId?: string | null;
 }
 
 export interface AttentionItem {
@@ -39,10 +41,11 @@ export interface AttentionItem {
   why: string;
   kind?: AttentionKind;
   question?: string | null;
+  featureId?: string | null;
 }
 
-export interface DoneTask { id: string; title: string; summary?: string | null; cost?: number | null; finishedAt?: number | null }
-export interface CanceledTask { id: string; title: string; cost?: number | null; finishedAt?: number | null }
+export interface DoneTask { id: string; title: string; summary?: string | null; cost?: number | null; finishedAt?: number | null; featureId?: string | null }
+export interface CanceledTask { id: string; title: string; cost?: number | null; finishedAt?: number | null; featureId?: string | null }
 
 export interface Machine {
   id?: string;
@@ -122,7 +125,7 @@ export interface Registry {
   coverage?: { historyLimit?: number; unknownSignals?: string[]; sessionsTruncated?: boolean; machinesTruncated?: boolean };
 }
 
-export interface YardEvent { id: number; ts: number; level: string; message: string; project_id?: string | null; task_id?: string | null }
+export interface YardEvent { id: number; ts: number; level: string; message: string; project_id?: string | null; task_id?: string | null; kind?: string }
 
 export interface Run {
   role: string;

@@ -187,7 +187,7 @@ test('released schema5 upgrades preserve usage, live reservations and rows acros
   s.coord.db.close();
   const db = openDb(s.file);
   try {
-    assert.equal(SCHEMA_VERSION, 15); const coord = new Coordinator(db);
+    assert.equal(SCHEMA_VERSION, 17); const coord = new Coordinator(db);
     assert.equal(coord.getTask(task.id)!.native_handoff, null);
     assert.equal(coord.getTask(task.id)!.approved, false);
     assert.equal(coord.getTask(task.id)!.approved_sha, null);

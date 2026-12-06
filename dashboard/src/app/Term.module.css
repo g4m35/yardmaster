@@ -1,0 +1,25 @@
+/* Reads as part of the sentence: same type, a dotted underline says there is more to it. */
+.term {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: inherit;
+  text-decoration: underline dotted;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+  cursor: help;
+}
+@media (hover: hover) and (pointer: fine) { .term:hover { text-decoration-color: currentColor; } }
+.text { color: var(--foreground); font-size: var(--text-sm); font-weight: 400; line-height: var(--leading-body); }
+/*
+ * A word inside a sentence keeps its text size, so its box never reaches over the line above or below (the popover also
+ * opens from the keyboard). A word that is a label on its own, such as a section heading, takes the 40px touch size on
+ * phones.
+ */
+@media (max-width: 639px) {
+  .standalone { display: inline-flex; align-items: center; min-width: 40px; min-height: 40px; }
+}

@@ -1,3 +1,4 @@
+import type { FeaturePiece, FeatureRow } from '../../../src/features-types';
 import { plural } from './format';
 import type { ActiveTask, AttentionKind, Board, PausedProject, TaskStatus, Warning, WarningKind } from './types';
 
@@ -99,6 +100,108 @@ export function statusSentence(board: Board, lists: WorkLists, paused: PauseView
   if (waiting) parts.push(`${plural(waiting, 'task', 'tasks')} queued${paused ? ' while paused' : ''}.`);
   if (!parts.length) return paused ? 'Paused. Nothing is running' : 'All quiet. Nothing is running';
   if (!needs) parts.push('Nothing needs you.');
+  return parts.join(' ').replace(/\.$/, '');
+}
+
+/** Features in the hub's order under the four headings of the Features view. A flag that needs the owner wins over the stage. */
+export interface FeatureGroups { needs: FeatureRow[]; progress: FeatureRow[]; planned: FeatureRow[]; finished: FeatureRow[] }
+
+export const needsOwner = (f: Pick<FeatureRow, 'flags'>) => f.flags.includes('needs_you') || f.flags.includes('stuck');
+
+/**
+ * `retried` holds pieces the owner just sent back with Try again: a feature whose every waiting piece is among them is
+ * being built again, so it leaves Needs you before the next list read says so.
+ */
+export function featureGroups(features: readonly FeatureRow[], retried: readonly string[] = []): FeatureGroups {
+  const groups: FeatureGroups = { needs: [], progress: [], planned: [], finished: [] };
+  const sentBack = new Set(retried);
+  const handled = (f: FeatureRow) => {
+    const waiting = f.pieces.filter((p) => p.wait !== null);
+    return waiting.length > 0 && waiting.every((p) => sentBack.has(p.taskId));
+  };
+  for (const row of features) {
+    const sent = sentBack.size > 0 && handled(row);
+    if (needsOwner(row) && !sent) { groups.needs.push(row); continue; }
+    // Sent back is no longer stuck, so the flag goes with it until the next read of the list says so too.
+    const f = sent && row.flags.includes('stuck') ? { ...row, flags: row.flags.filter((flag) => flag !== 'stuck') } : row;
+    if (f.stage === 'finished') groups.finished.push(f);
+    else if (f.stage === 'planned') groups.planned.push(f);
+    else groups.progress.push(f);
+  }
+  return groups;
+}
+
+/** The piece that has waited on the owner longest, which is where a review starts. */
+export function waitingPiece(f: FeatureRow): FeaturePiece | null {
+  const waiting = f.pieces.filter((p) => p.wait !== null);
+  return waiting.sort((a, b) => (a.waitingSince ?? Infinity) - (b.waitingSince ?? Infinity))[0] ?? null;
+}
+
+/** The Features view's one primary action: review the first feature that needs the owner, when one does. */
+export function reviewOf(groups: FeatureGroups): { feature: FeatureRow; piece: FeaturePiece } | null {
+  for (const feature of groups.needs) {
+    const piece = waitingPiece(feature);
+    if (piece) return { feature, piece };
+  }
+  return null;
+}
+
+/**
+ * The pieces of a feature that wait on the owner, as the board's own need rows, longest waiting first. A piece the
+ * board does not list (another project in view, or a read still on its way) has no controls here; its row still opens.
+ */
+export function featureNeeds(f: FeatureRow, needs: readonly NeedItem[]): NeedItem[] {
+  const byId = new Map(needs.map((n) => [n.id, n]));
+  return f.pieces.filter((p) => p.wait !== null)
+    .sort((a, b) => (a.waitingSince ?? Infinity) - (b.waitingSince ?? Infinity))
+    .flatMap((p) => byId.get(p.taskId) ?? []);
+}
+
+/** The Features view's one primary action: the first control in Needs you, in the order the page shows them. */
+export function firstFeatureNeed(groups: FeatureGroups, needs: readonly NeedItem[]): string | undefined {
+  for (const f of groups.needs) {
+    const item = featureNeeds(f, needs).find(hasNeedAction);
+    if (item) return item.id;
+  }
+  return undefined;
+}
+
+/** The reason a stuck feature's stopped piece gave, in the hub's words, or null. */
+export function stopReason(f: FeatureRow): string | null {
+  if (!f.flags.includes('stuck')) return null;
+  const stopped = f.pieces.filter((p) => (p.wait === 'failure' || p.wait === 'stuck' || p.wait === 'other') && p.why)
+    .sort((a, b) => (a.waitingSince ?? Infinity) - (b.waitingSince ?? Infinity));
+  return stopped[0]?.why ?? null;
+}
+
+/**
+ * The opening of the Features heading: features that need the owner, then projects that do, then shared renewals that
+ * are overdue. Together they are the one needs-you number the page uses for the Needs you heading and the tab title.
+ * "3 features need you. 1 project needs you. 1 renewal is overdue".
+ */
+export function needsParts(features: number, projects: number, renewals = 0): string[] {
+  const parts: string[] = [];
+  if (features) parts.push(`${plural(features, 'feature needs', 'features need')} you.`);
+  if (projects) parts.push(`${plural(projects, 'project needs', 'projects need')} you.`);
+  if (renewals) parts.push(`${plural(renewals, 'renewal is', 'renewals are')} overdue.`);
+  return parts;
+}
+
+/**
+ * The one sentence at the top of the Features view, in the same shape as statusSentence:
+ * "1 feature needs you. 1 project needs you. 3 features in progress". `projects` counts projects that need the owner.
+ */
+export function featureSentence(groups: FeatureGroups, paused: PauseView | null, projects = 0, renewals = 0): string {
+  const needs = groups.needs.length;
+  const parts = needsParts(needs, projects, renewals);
+  // A count names what it counts when the clause before it named something else, or nothing.
+  let named = needs > 0 && !projects && !renewals;
+  const count = (n: number) => { const words = named ? String(n) : plural(n, 'feature', 'features'); named = true; return words; };
+  if (groups.progress.length) parts.push(`${count(groups.progress.length)} in progress.`);
+  if (groups.planned.length) parts.push(`${count(groups.planned.length)} planned${paused ? ' while paused' : ''}.`);
+  if (groups.finished.length) parts.push(`${count(groups.finished.length)} finished recently.`);
+  if (!parts.length) return paused ? 'Paused. Nothing in progress' : 'No features yet';
+  if (!needs && !projects && !renewals) parts.push('Nothing needs you.');
   return parts.join(' ').replace(/\.$/, '');
 }
 

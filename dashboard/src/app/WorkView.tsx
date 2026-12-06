@@ -11,6 +11,7 @@ import { linkOf } from '@/lib/store';
 import type { ActiveTask, Board, CanceledTask, DoneTask, QueuePage, Warning } from '@/lib/types';
 import { useHub, useNow, useStore } from './hub';
 import { NeedRow } from './NeedRow';
+import { Term } from './Term';
 import styles from './WorkView.module.css';
 
 export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | null; paused: PauseView | null; primaryNeed: string | undefined }) {
@@ -63,7 +64,7 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
   );
 }
 
-function Section({ id, title, count, children }: { id: string; title: string; count?: number; children: ReactNode }) {
+function Section({ id, title, count, children }: { id: string; title: ReactNode; count?: number; children: ReactNode }) {
   return (
     <section className={styles.section} aria-labelledby={id + '-h'}>
       <h2 id={id + '-h'} className={styles.heading}>{title}{count !== undefined && <span className={styles.count}>{' '}{count}</span>}</h2>
@@ -153,7 +154,7 @@ function Queue({ queued, board, paused }: { queued: ActiveTask[]; board: Board; 
     return () => { current = false; };
   }, [board, currentPage, extraPages, offline, retry, store]);
   return (
-    <Section id="queued" title="Queued" count={total}>
+    <Section id="queued" title={<Term word="queue" standalone>Queued</Term>} count={total}>
       <div className={styles.queue}>
         <p className={styles.queueLine}>
           <button type="button" className={styles.inlineLink} data-item={total === 1 ? first.id : undefined} onClick={() => open(first.id)}>{shortTitle(first.title, 80)}</button>

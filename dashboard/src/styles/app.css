@@ -19,6 +19,22 @@ code, kbd, pre { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospac
 @media (max-width: 639px), (pointer: coarse) {
   :root { --control-height-md: 2.75rem; }
 }
+/* Arc's drawer, sheet and dialog close buttons have no size option; on phones they take the same touch size. */
+@media (max-width: 639px) {
+  [role="dialog"] button[aria-label^="Close"] { min-width: var(--control-height-md); min-height: var(--control-height-md); }
+  /* The same for the code block's copy button, the tab row's scroll arrows and the sheet's grab handle. The handle's
+     negative top margin keeps the sheet's header near the height it was; nothing covers its bottom, so all of it stays
+     tappable. */
+  section[aria-label$="source code"] { --control-height-sm: var(--control-height-md); }
+  button[aria-label^="Scroll tabs"] { width: var(--control-height-md); }
+  [role="dialog"] [data-grabber] { height: var(--control-height-md); margin-top: calc(-1 * var(--space-2)); margin-bottom: 0; }
+  .skip { display: inline-flex; align-items: center; min-height: var(--control-height-md); }
+}
+
+/* The top bar stays in view on wide screens (TopBar.module.css): about 6rem tall at most, with the project chooser and
+   its label. Rows that J and K scroll into view stop below it. */
+:root { --top-bar-height: 0px; }
+@media (min-width: 1024px) { :root { --top-bar-height: 6rem; } }
 
 .sr-only {
   position: absolute;
@@ -41,4 +57,7 @@ code, kbd, pre { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospac
   box-shadow: var(--shadow-floating);
 }
 .skip:not(:focus-visible) { box-shadow: none; clip-path: inset(50%); }
+
+/* A tab pressed with a pointer shows no ring, whatever the browser decides; arrow keys and Tab still show Arc's ring. */
+:root[data-input="pointer"] [role="tab"]:focus-visible { outline: none !important; }
 .skip:focus-visible { top: var(--space-2); }

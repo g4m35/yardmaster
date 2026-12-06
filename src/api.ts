@@ -1,4 +1,6 @@
 import { readT3Overview } from './t3-overview.ts';
+import { Portfolio } from './portfolio/service.ts';
+import { portfolioMethods } from './portfolio/rpc.ts';
 import { RunPatchSchema, ScopePattern, LiteralPath, TouchedSchema } from './run-schema.ts';
 import { submitSessionHandoff } from './handoff.ts';
 import * as z from 'zod/v4';
@@ -31,6 +33,8 @@ import { listLeases, queuePosition } from './leases.ts';
 import { QUESTION } from './watchdog.ts';
 import { inspectTaskPullRequest } from './task-pull-request.ts';
 import { parsePatch } from './unified-diff.ts';
+import { attentionKind, attentionReason, needsApproval, waitsOnOwner } from './attention.ts';
+import { AssignSchema, DigestSchema, LandedSchema, ListSchema, RenameSchema, ScorecardSchema, ScreenshotSchema, assignFeature, featureDigest, featureScorecard, featureScreenshot, listFeatures, recordLanded, renameFeature } from './features.ts';
 
 /**
  * The single API surface. The hub serves it over HTTP, the CLI and MCP server call it locally or
@@ -48,6 +52,8 @@ export interface HubHooks {
   cleanPlan?: (projectId?: string) => Promise<unknown>;
   cleanRun?: (projectId?: string, planId?: string) => Promise<unknown>;
   captureNative?: (params: Parameters<typeof submitSessionHandoff>[2]) => Promise<Task>;
+  /** One Projects service per hub, shared by its local and HTTP method tables (its caches and chat poller live there). */
+  portfolio?: Portfolio;
 }
 
 const Id = z.string().min(1);
@@ -64,33 +70,26 @@ function method<S extends z.ZodType, R>(schema: S, fn: (p: z.infer<S>) => R | Pr
   return { schema, fn };
 }
 
+const EventsSinceSchema = z.object({ after: z.number().int().default(0), projectId: z.string().nullish(), taskId: z.string().nullish(), limit: z.number().int().max(1000).default(200) });
+
+/** What a paired worker reads for events.since: the same page without the owner-only Projects events. */
+export function workerEventsSince(coord: Coordinator) {
+  return method(EventsSinceSchema, (p) => coord.eventsSince(p.after, p.projectId, p.limit, p.taskId, { ownerOnly: false }));
+}
+
 export function activityLogPath(runId: string): string {
   if (!/^r-[a-z0-9]+$/.test(runId)) throw new Error('bad run id');
   return join(paths.logs(), `${runId}.log`);
 }
 
-/** What the owner is being asked to do. Clients choose the main action from this instead of parsing the sentence. */
-export type AttentionKind = 'approval' | 'question' | 'stuck' | 'scope' | 'failure' | 'other';
-
-const ASKED = /^The agent stopped to ask a question: "([\s\S]*)"\. Answer it by adding details/;
-const STUCK = /^(?:The agent ran longer than the|The agent has been silent for)/;
-
-function attentionKind(t: Task): AttentionKind {
-  if (t.status === 'ready') return 'approval';
-  const why = t.attention ?? t.last_error ?? '';
-  if (ASKED.test(why)) return 'question';
-  if (t.error_fp?.startsWith('stuck:') || STUCK.test(why)) return 'stuck';
-  if (/Changed files outside its declared scope/.test(t.last_error ?? '')) return 'scope';
-  if (t.status === 'failed' || t.error_fp || t.last_error) return 'failure';
-  return 'other';
-}
+export type { AttentionKind } from './attention.ts';
 
 function attentionItems(coord: Coordinator, tasks: Task[]) {
   return tasks
-    .filter((t) => t.status === 'needs_human' || t.status === 'failed' || (t.status === 'ready' && t.attention))
+    .filter(waitsOnOwner)
     .map((t) => {
-      const why = t.attention ?? t.last_error ?? 'Needs a decision';
-      return { id: t.id, title: t.title, status: t.status, native: Boolean(t.native_handoff), headSha: t.head_sha, why, kind: attentionKind(t), question: ASKED.exec(why)?.[1] ?? null };
+      const { why, question } = attentionReason(t);
+      return { id: t.id, title: t.title, status: t.status, native: Boolean(t.native_handoff), headSha: t.head_sha, why, kind: attentionKind(t), question };
     });
 }
 
@@ -148,11 +147,12 @@ function boardTask(coord: Coordinator, t: Task, now: number, machines?: Machine[
     machine: t.machine_id, assignee: t.assignee, cost: t.cost_usd, budget: t.budget_usd,
     attempt: t.attempts, maxAttempts: t.max_attempts, phase: run?.phase ?? null,
     createdAt: t.created_at, startedAt: t.started_at, readyAt: t.ready_at,
-    needsApproval: t.status === 'ready' && !!t.attention,
+    needsApproval: needsApproval(t),
     lastActivity: t.status === 'running' ? run?.last_activity ?? null : null,
     asking: t.status === 'running' ? runAsking(coord, run) : null,
     waiting: t.status === 'queued' ? machines ? queueWaiting(coord, t, now, machines) : coord.blocker(t, now) : null,
     scope: t.scope,
+    featureId: t.feature_id ?? null,
   };
 }
 
@@ -310,6 +310,14 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       coord.confirmRunExit(p.runId, p.taskId, p.owner, p.process, p.noLaunchPhase);
     }),
     'owner.t3Overview': method(z.strictObject({}), () => readT3Overview()),
+    // Features: owner-only like every method scoped worker authorization does not list (src/pairing.ts denies by default).
+    'features.list': method(ListSchema, (p) => listFeatures(coord, { ...p, supervisor: hooks.supervisor, machineId: hooks.machineId })),
+    'features.rename': method(RenameSchema, (p) => renameFeature(coord, p)),
+    'features.assign': method(AssignSchema, (p) => assignFeature(coord, p)),
+    'features.scorecard': method(ScorecardSchema, (p) => featureScorecard(coord, p)),
+    'features.digest': method(DigestSchema, (p) => featureDigest(coord, p)),
+    'features.screenshot': method(ScreenshotSchema, (p) => featureScreenshot(coord, { taskId: p.taskId, machineId: hooks.machineId })),
+    'features.landed': method(LandedSchema, (p) => recordLanded(coord, p)),
     'fleet.identity': method(z.object({}), () => ({ kind: 'owner' } as { kind: 'owner' | 'worker'; machineId?: string; projectId?: string; expiresAt?: number })),
     'integration.confirmStopped': method(z.object({ projectId: Id, by: z.string().default('you'), note: z.string().min(12).max(4000) }),
       (p) => coord.confirmIntegrationStopped(p.projectId, p.by, p.note)),
@@ -541,9 +549,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       return coord.pausedState(p.projectId);
     }),
     'disk.report': method(z.object({ projectId: z.string().nullish() }), (p) => diskReport(coord, p.projectId ?? null)),
-    'events.since': method(z.object({ after: z.number().int().default(0), projectId: z.string().nullish(), taskId: z.string().nullish(), limit: z.number().int().max(1000).default(200) }), (p) =>
-      coord.eventsSince(p.after, p.projectId, p.limit, p.taskId),
-    ),
+    'events.since': method(EventsSinceSchema, (p) => coord.eventsSince(p.after, p.projectId, p.limit, p.taskId)),
 
     'lock.claim': method(
       z.object({ projectId: Id, holder: Id, patterns: z.array(ScopePattern).min(1).max(100), reason: z.string().nullish(), ttlMinutes: z.number().min(1).max(24 * 60).default(30) }),
@@ -729,6 +735,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       if (!hooks.cleanRun) throw new Error('Cleanup runs on the hub machine.');
       return hooks.cleanRun(p.projectId, p.planId);
     }),
+    ...portfolioMethods(hooks.portfolio ?? new Portfolio(coord)),
   };
 }
 

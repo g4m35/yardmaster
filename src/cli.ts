@@ -17,6 +17,8 @@ import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, revParse } fr
 import { isAlive, run, which } from './proc.ts';
 import { ago, clip, formatUsd, taskTitle } from './text.ts';
 import { STATUS_LABEL, type Task } from './types.ts';
+import { FLAG_LABEL, STAGE_LABEL } from './features-types.ts';
+import { noteLanded } from './features.ts';
 import { WorkerLoop } from './worker.ts';
 import { connectWorker, fleetClient, joinFleet, isLoopbackHub, normalizeHubUrl, workerCredentialDirectory } from './fleet-client.ts';
 import { resolveEffort, describeEffort } from './effort.ts';
@@ -76,7 +78,7 @@ const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journa
 
 // Only these flags take prose, which may begin with a dash. Every other flag keeps the rule that a dash-leading
 // argument is never its value, so a switch missing from BOOLEAN_FLAGS cannot swallow the option after it.
-const FREE_TEXT_FLAGS = new Set(['note']);
+const FREE_TEXT_FLAGS = new Set(['note', 'feature', 'outcome']);
 const looksLikeOption = (arg: string) => arg === '--' || /^--[A-Za-z][\w-]*(=|$)/.test(arg) || /^-[A-Za-z]$/.test(arg);
 
 const flag = (a: Args, k: string) => (typeof a.flags[k] === 'string' ? (a.flags[k] as string) : undefined);
@@ -181,8 +183,11 @@ ${bold('Get started')}
   ym connect [agent|all]       add Yardmaster tools + skill to Claude Code, Codex, Cursor, OpenCode, Gemini
                                (also installs zero-token hooks for Claude Code and Codex; --no-hooks to skip)
   ym add "what you want"       queue work (--files, --after, --agent, --tier cheap|standard|strong)
+                               --feature "Renters can pay a deposit" groups it with the rest of that feature;
+                               --outcome "..." says in one sentence what you will see when it is finished
   ym plan "a bigger goal"      let an agent split a goal into parallel tasks (--yes to queue them)
   ym status                    what's happening (--watch, --all, --json)
+  ym features [--project ID]   each feature, how far along it is, and what needs you (--json)
   ym dashboard                 open the live dashboard
 
 ${bold('Manage work')}
@@ -277,6 +282,8 @@ async function cmdAdd(a: Args) {
       allowNoChanges: Boolean(a.flags['no-changes-ok']),
       bestOf: flag(a, 'best-of') ? Number(flag(a, 'best-of')) : undefined,
       review: flag(a, 'review') === 'always' || flag(a, 'review') === 'never' ? (flag(a, 'review') as 'always' | 'never') : undefined,
+      feature: flag(a, 'feature'),
+      outcome: flag(a, 'outcome'),
     }],
   });
   for (const t of res.created) console.log(green(`✔ Queued ${bold(t.id)}`) + ` ${t.title} ${dim(`[${t.tier}${t.scope.length ? `; files ${t.scope.join(', ')}` : ''}]`)}`);
@@ -556,6 +563,21 @@ async function cmdReport(a: Args) {
   }
 }
 
+async function cmdFeatures(a: Args) {
+  const client = await getClient(a);
+  const list = await client['features.list']({ project: flag(a, 'project') ?? null });
+  if (a.flags.json) return console.log(JSON.stringify(list, null, 2));
+  if (!list.features.length) return console.log(dim(`No features yet. Group work with: ym add "..." --feature "what a person will be able to do"`));
+  const several = new Set(list.features.map((f) => f.projectId)).size > 1;
+  for (const f of list.features) {
+    const first = f.flags[0];
+    const color = first === 'needs_you' || first === 'stuck' ? yellow : f.stage === 'finished' ? green : (s: string) => s;
+    const pieces = `${f.piecesDone} of ${f.piecesTotal} piece${f.piecesTotal === 1 ? '' : 's'} done`;
+    console.log(`${color(STAGE_LABEL[f.stage].padEnd(18))} ${bold(clip(f.name, 70))}${several ? dim(` · ${f.projectName}`) : ''}${dim(` · ${pieces}`)}`);
+    if (first) console.log(`${' '.repeat(19)}${yellow(FLAG_LABEL[first])}${f.why ? `: ${clip(f.why, 160)}` : ''}`);
+  }
+}
+
 async function cmdService(a: Args) {
   const sub = a._[1] ?? 'status';
   const files = serviceFiles(flag(a, 'host'), flag(a, 'port'));
@@ -584,8 +606,15 @@ async function cmdLand(a: Args) {
   if (branch !== project.base_branch) die(`Switch to ${project.base_branch} first (you are on ${branch ?? 'a detached HEAD'}).`);
   const tracked = (await git(root, ['status', '--porcelain', '--untracked-files=no'])).stdout.trim();
   if (tracked) die('You have uncommitted changes to tracked files. Commit or stash them, then run ym land again.');
+  // Read before the branch moves: work that finishes while it moves is not in this landing.
+  const finishedBefore = Date.now();
   const ff = await git(root, ['merge', '--ff-only', integration], { allowFail: true });
-  if (ff.code === 0) return console.log(green(`✔ ${project.base_branch} now includes ${ahead} commit(s) of finished agent work.`));
+  if (ff.code === 0) {
+    console.log(green(`✔ ${project.base_branch} now includes ${ahead} commit(s) of finished agent work.`));
+    const warning = await noteLanded((p) => client['features.landed'](p), { projectId: project.id, finishedBefore });
+    if (warning) console.log(yellow(warning));
+    return;
+  }
   console.log(yellow(`${project.base_branch} has new commits of its own, so this is not a fast-forward.`));
   console.log(`Review and merge yourself:  ${cyan(`git merge ${integration}`)}`);
 }
@@ -1241,6 +1270,7 @@ async function cmdDemo(a: Args) {
 
 async function main() {
   if (process.argv[2] === '__mock-agent') return runMockAgent();
+  if (process.argv[2] === '__portfolio-chats') return (await import('./portfolio/chat-child.ts')).runChatChild();
   const a = parseArgs(process.argv.slice(2));
   const cmd = a._[0];
   if (a.flags.version && !cmd) return console.log(VERSION);
@@ -1255,6 +1285,7 @@ async function main() {
     case 'recover': return cmdRecover(a);
     case 'integration': return cmdIntegration(a);
     case 'status': case 'ls': return cmdStatus(a);
+    case 'features': return cmdFeatures(a);
     case 'show': return cmdShow(a);
     case 'logs': return cmdLogs(a);
     case 'retry': case 'cancel': case 'stop': case 'approve': return cmdControl(a, cmd);

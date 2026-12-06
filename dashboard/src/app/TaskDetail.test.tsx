@@ -7,7 +7,7 @@ import { setMedia } from '@/test/setup';
 import type { TaskDetail } from '@/lib/types';
 
 let cleanupApp: (() => void) | null = null;
-beforeEach(() => { location.hash = ''; });
+beforeEach(() => { location.hash = '#/work'; });
 afterEach(() => { cleanupApp?.(); cleanupApp = null; vi.unstubAllGlobals(); });
 
 /** Opens one task on a page whose hub answers with `respond`, falling back to an empty board. */
@@ -242,7 +242,7 @@ describe('a task in view', () => {
       }
       cleanupApp?.();
       cleanupApp = null;
-      location.hash = '';
+      location.hash = '#/work';
     }
   });
 

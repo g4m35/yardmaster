@@ -2,6 +2,7 @@ import { afterEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
 import { forgetChanges } from '@/app/ChangeView';
 import { clearDrafts } from '@/lib/drafts';
+import { forgetScreenshots } from '@/lib/features';
 import { forgetPanels } from '@/lib/panels';
 
 // jsdom drives animation frames from an interval it starts on demand, with whatever setInterval is current, and stops
@@ -37,4 +38,4 @@ Element.prototype.releasePointerCapture ??= () => {};
 window.HTMLElement.prototype.scrollTo ??= function scrollTo() {};
 window.scrollTo = () => {};
 
-afterEach(() => { cleanup(); clearDrafts(); forgetPanels(); forgetChanges(); media.clear(); localStorage.clear(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); clearDrafts(); forgetScreenshots(); forgetPanels(); forgetChanges(); media.clear(); localStorage.clear(); vi.useRealTimers(); });

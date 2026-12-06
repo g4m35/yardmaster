@@ -1,0 +1,41 @@
+/* The same panel size and padding as a task or a feature, so moving between them does not jump. */
+.drawer.drawer { --drawer-size: min(40rem, calc(100% - var(--space-4))); }
+.body { min-width: 0; padding-bottom: var(--space-8); }
+.detail { display: grid; gap: var(--space-8); min-width: 0; }
+.detail > * { min-width: 0; }
+.status { display: grid; gap: var(--space-2); }
+.statusHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.why { overflow-wrap: anywhere; }
+.facts { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); color: var(--text-secondary); font-size: var(--text-sm); }
+.path { overflow-wrap: anywhere; }
+.note { color: var(--text-secondary); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.problem { color: var(--danger); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.success { color: var(--text-secondary); font-size: var(--text-sm); }
+.success:empty { display: none; }
+.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.block { display: grid; gap: var(--space-3); min-width: 0; }
+.blockTitle { font-size: var(--text-base); font-weight: 500; }
+.count { color: var(--text-secondary); font-weight: 400; font-variant-numeric: tabular-nums; }
+.buildHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.links { display: inline-flex; flex-wrap: wrap; gap: var(--space-3); font-size: var(--text-sm); }
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius-surface) - 4px);
+  overflow: hidden;
+}
+.list > li + li { border-top: 1px solid var(--border-subtle); }
+.item { display: grid; gap: var(--space-1); min-width: 0; padding: var(--space-3) var(--space-4); }
+.itemHead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-1) var(--space-3); min-width: 0; }
+.itemTitle { overflow-wrap: anywhere; }
+.meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); color: var(--text-secondary); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.line { color: var(--text-secondary); font-size: var(--text-sm); overflow-wrap: anywhere; }
+
+.form { display: grid; gap: var(--space-3); min-width: 0; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+/* Arc's confirm control has no size option; on phones it takes the touch height of the buttons around it. */
+@media (max-width: 639px) { .remove { --control-height-sm: var(--control-height-md); } }
