@@ -141,6 +141,8 @@ export interface GitHubData {
   repo: string;
   defaultBranch: string | null;
   build: Section<BuildHealth>;
+  /** GitHub's deployment records for the repository: what Vercel's GitHub app and deploy workflows report. */
+  deployments: DeploymentSection;
   openIssueCount: number;
   /** The 50 most recently updated open issues. */
   issues: GitHubIssue[];
@@ -153,29 +155,57 @@ export interface GitHubData {
 
 export type GitHubSection = Section<GitHubData>;
 
-// ---------------- Vercel ----------------
+// ---------------- deployments ----------------
 
-export interface VercelDeployment {
+/** Where the records came from: Vercel's API (a linked Vercel project and a token) or GitHub's deployment records. */
+export type DeploymentSource = 'vercel' | 'github';
+/** Where the site is hosted, named only when the record says so plainly; otherwise null. */
+export type DeploymentHost = 'Vercel' | 'Cloudflare' | 'Netlify' | 'GitHub Pages';
+/**
+ * A deployment's state in plain terms, the same for every source. "replaced" means a newer deployment took its place;
+ * "unknown" is a state Yardmaster does not recognize and is never counted as healthy.
+ */
+export type DeploymentState = 'live' | 'failed' | 'building' | 'waiting' | 'replaced' | 'removed' | 'canceled' | 'unknown';
+
+export interface Deployment {
   id: string;
-  /** Vercel's state: READY, ERROR, BUILDING, QUEUED, CANCELED, INITIALIZING. */
-  state: string;
-  target: string | null;
+  source: DeploymentSource;
+  host: DeploymentHost | null;
+  /** The environment as recorded: "Production", "Preview", "cloudflare-production", "Production – web". */
+  environment: string | null;
+  /** The environment's name contains "prod" (any case). */
+  production: boolean;
+  state: DeploymentState;
+  /** The source's own word for the state (READY, FAILURE, ...), shown when the state is unknown. */
+  providerState: string;
   branch: string | null;
-  /** First line of the commit message, or the deployment name. */
+  /** First line of the commit message when known, otherwise a short description. */
   title: string;
   createdAt: number | null;
-  /** The deployment page on vercel.com. */
+  /** The deployment's log or page: GitHub, Vercel, Netlify or Cloudflare only. */
   url: string | null;
-  /** The deployed site, when it is a vercel.app address. */
+  /** The deployed site, only on a host's own address (vercel.app, workers.dev, pages.dev, netlify.app, github.io). */
   siteUrl: string | null;
 }
 
-export type VercelSection = Section<{
-  projectId: string;
-  latestProduction: VercelDeployment | null;
-  /** The 10 most recent deployments of any kind. */
-  deployments: VercelDeployment[];
-}>;
+export interface DeploymentData {
+  source: DeploymentSource;
+  /** The production status that decides health: the worst of `production`, or null when nothing went to production. */
+  latestProduction: Deployment | null;
+  /**
+   * The latest deployment of each production environment that deployed in the last 30 days (or the newest one when none
+   * did), worst first: failed, then unknown, then waiting or deploying, then the rest, then live.
+   */
+  production: Deployment[];
+  /** The newest deployment of any environment, shown when nothing went to production. Never raises health. */
+  latest: Deployment | null;
+  /** The 10 most recent deployments of any kind, newest first. */
+  deployments: Deployment[];
+}
+
+export type DeploymentSection = Section<DeploymentData>;
+
+// ---------------- Vercel ----------------
 
 export interface VercelProjectChoice {
   id: string;
@@ -275,7 +305,7 @@ export interface OverviewRow {
   project: PortfolioProject;
   build: Section<{ tone: BuildTone; label: string; branch: string }>;
   github: Section<{ openIssues: number; openPullRequests: number; waitingForReview: number }>;
-  deployment: Section<{ latestProduction: VercelDeployment | null }>;
+  deployment: Section<Pick<DeploymentData, 'source' | 'latestProduction' | 'latest'>>;
   /** Null when chat reading is off or has not finished its first read. */
   chats: { working: number; needsYou: number } | null;
   /** The next renewal due within 14 days. */
@@ -302,7 +332,8 @@ export interface PortfolioOverview {
 export interface ProjectDetail {
   project: PortfolioProject;
   github: GitHubSection;
-  vercel: VercelSection;
+  /** From Vercel when a linked project's read succeeds, otherwise from GitHub's deployment records. */
+  deployments: DeploymentSection;
   chats: ChatSection;
   renewals: Renewal[];
   health: ProjectHealth;

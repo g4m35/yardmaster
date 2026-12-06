@@ -4,12 +4,13 @@ import { loadConfig } from '../config.ts';
 import type { Coordinator } from '../coordinator.ts';
 import { waitingFeatureCounts } from '../features.ts';
 import type {
-  ChatSection, Connections, DiscoverResult, GitHubSection, OverviewRow, PortfolioOverview, PortfolioProject, ProjectDetail,
-  Renewal, RenewalsResult, SectionError, VercelLink, VercelProjectsSection, VercelSection,
+  ChatSection, Connections, DeploymentSection, DiscoverResult, GitHubSection, OverviewRow, PortfolioOverview, PortfolioProject,
+  ProjectDetail, Renewal, RenewalsResult, SectionError, VercelLink, VercelProjectsSection,
 } from '../portfolio-types.ts';
 import { TtlCache } from './cache.ts';
 import { ChatService, type ChatServiceOptions } from './chats.ts';
 import type { PortfolioConfig } from './config.ts';
+import { chooseDeployments } from './deployments.ts';
 import { GITHUB_OFF, githubLimitReset, githubRateLimited, readGitHub, readRecentRepos } from './github.ts';
 import { projectHealth, type HealthSignals } from './health.ts';
 import { ProjectRegistry, type ProjectPatch } from './registry.ts';
@@ -19,8 +20,8 @@ import { readVercel, readVercelProjects, vercelClient, vercelToken, type FetchLi
 
 /**
  * How long a GitHub or Vercel answer is reused for background rereads. Each linked repository costs about 3 REST calls
- * and 1 GraphQL query per read, shared with Yardmaster's own CI features, so a page left open must not spend much.
- * "Read again" (refresh) always asks afresh.
+ * and 1 GraphQL query per read (deployments come in that query), shared with Yardmaster's own CI features, so a page
+ * left open must not spend much. "Read again" (refresh) always asks afresh.
  */
 export const CACHE_MS = 5 * 60_000;
 /** A used-up GitHub limit pauses reads until GitHub's reset time, but never less than this or longer than an hour. */
@@ -29,7 +30,6 @@ const LIMIT_PAUSE_MAX_MS = 60 * 60_000;
 const PROVIDER_CONCURRENCY = 3;
 const DAY_MS = 86_400_000;
 const NO_REPO = 'Link a GitHub repository to see issues, pull requests and builds.';
-const NO_VERCEL = 'Link a Vercel project to see deployments.';
 
 /** The coordinator itself: health reads the Features view's waiting work for the projects Yardmaster manages. */
 export type PortfolioHost = Coordinator;
@@ -62,7 +62,7 @@ export class Portfolio {
   private readonly opts: PortfolioOptions;
   private readonly now: () => number;
   private readonly githubCache: TtlCache<GitHubSection>;
-  private readonly vercelCache: TtlCache<VercelSection>;
+  private readonly vercelCache: TtlCache<DeploymentSection>;
   /** Set when GitHub said its request limit is used up: every repository is answered with that until the pause ends. */
   private githubPause: { until: number; section: SectionError } | null = null;
 
@@ -174,9 +174,8 @@ export class Portfolio {
     return section;
   }
 
-  private vercelFor(projectId: string, link: VercelLink, refresh: boolean, cfg: PortfolioConfig): Promise<VercelSection> {
-    const get = this.vercelGet(cfg);
-    if (!get) return readVercel(null, link);
+  /** Read only for a linked Vercel project when a token is set; otherwise GitHub's records are the project's deployments. */
+  private vercelFor(projectId: string, link: VercelLink, get: VercelGet, refresh: boolean): Promise<DeploymentSection> {
     return this.vercelCache.get(`vc:${projectId}:${link.projectId}:${link.teamId ?? ''}`, () => readVercel(get, link, this.now()), { refresh, keep: keepReady });
   }
 
@@ -211,12 +210,13 @@ export class Portfolio {
     const cfg = this.config();
     const projects = this.registry.list();
     const github = new Map<string, GitHubSection>();
-    const vercel = new Map<string, VercelSection>();
+    const vercel = new Map<string, DeploymentSection>();
+    const get = this.vercelGet(cfg);
     const calls: (() => Promise<void>)[] = [];
     for (const p of projects) {
       const { repo, vercel: link } = p;
       if (repo) calls.push(async () => void github.set(p.id, await this.githubFor(repo, refresh)));
-      if (link) calls.push(async () => void vercel.set(p.id, await this.vercelFor(p.id, link, refresh, cfg)));
+      if (link && get) calls.push(async () => void vercel.set(p.id, await this.vercelFor(p.id, link, get, refresh)));
     }
     await mapLimit(calls, PROVIDER_CONCURRENCY, (call) => call());
     const chats = this.chats.view(cfg.chats, this.registry.matchTargets());
@@ -235,22 +235,26 @@ export class Portfolio {
     await this.registry.sync();
     const project = this.registry.require(id);
     const cfg = this.config();
-    const [github, vercel] = await Promise.all([
-      project.repo ? this.githubFor(project.repo, refresh) : Promise.resolve<GitHubSection>({ state: 'off', reason: NO_REPO }),
-      project.vercel ? this.vercelFor(project.id, project.vercel, refresh, cfg) : Promise.resolve<VercelSection>({ state: 'off', reason: NO_VERCEL }),
+    const get = this.vercelGet(cfg);
+    const link = project.vercel;
+    const [read, vercel] = await Promise.all([
+      project.repo ? this.githubFor(project.repo, refresh) : Promise.resolve(null),
+      link && get ? this.vercelFor(project.id, link, get, refresh) : Promise.resolve(null),
     ]);
+    const github: GitHubSection = read ?? { state: 'off', reason: NO_REPO };
+    const deployments = chooseDeployments(read, vercel);
     const chats = this.chats.view(cfg.chats, this.registry.matchTargets(), id);
     const renewals = this.renewalStore.list(localDate(this.now()), id).renewals;
     const own = renewals.filter((r) => r.projectId === id);
     const waiting = project.yardProjectId ? waitingFeatureCounts(this.host, this.now()) : new Map<string, number>();
-    return { project, github, vercel, chats, renewals, ...projectHealth(this.signals(project, github, vercel, chats, own, waiting)) };
+    return { project, github, deployments, chats, renewals, ...projectHealth(this.signals(project, github, deployments, chats, own, waiting)) };
   }
 
-  private row(p: PortfolioProject, gh: GitHubSection | null, vc: VercelSection | null, chats: ChatSection, renewals: readonly Renewal[],
+  private row(p: PortfolioProject, gh: GitHubSection | null, vc: DeploymentSection | null, chats: ChatSection, renewals: readonly Renewal[],
     waiting: ReadonlyMap<string, number>): OverviewRow {
     const own = renewals.filter((r) => r.projectId === p.id);
     const github: GitHubSection = gh ?? { state: 'off', reason: NO_REPO };
-    const vercel: VercelSection = vc ?? { state: 'off', reason: NO_VERCEL };
+    const deployments = chooseDeployments(gh, vc);
     const build: OverviewRow['build'] = github.state !== 'ready' ? github
       : github.build.state === 'ready' ? { state: 'ready', fetchedAt: github.build.fetchedAt, tone: github.build.tone, label: github.build.label, branch: github.build.branch }
       : github.build;
@@ -258,11 +262,11 @@ export class Portfolio {
       state: 'ready', fetchedAt: github.fetchedAt, openIssues: github.openIssueCount, openPullRequests: github.openPullRequestCount,
       waitingForReview: github.pullRequests.filter((pr) => pr.waitingForReview).length,
     };
-    const deployment: OverviewRow['deployment'] = vercel.state !== 'ready' ? vercel
-      : { state: 'ready', fetchedAt: vercel.fetchedAt, latestProduction: vercel.latestProduction };
+    const deployment: OverviewRow['deployment'] = deployments.state !== 'ready' ? deployments
+      : { state: 'ready', fetchedAt: deployments.fetchedAt, source: deployments.source, latestProduction: deployments.latestProduction, latest: deployments.latest };
     const mine = chats.state === 'ready' ? chats.chats.filter((c) => c.projectId === p.id) : null;
     const nextRenewal = own.find((r) => r.dueInDays >= 0 && r.dueInDays <= 14) ?? null;
-    const signals = this.signals(p, github, vercel, chats, own, waiting);
+    const signals = this.signals(p, github, deployments, chats, own, waiting);
     return {
       project: p, build, github: counts, deployment,
       chats: mine && { working: mine.filter((c) => c.state === 'working').length, needsYou: mine.filter((c) => c.state === 'needs_you').length },
@@ -272,7 +276,7 @@ export class Portfolio {
     };
   }
 
-  private signals(project: PortfolioProject, github: GitHubSection, vercel: VercelSection, chats: ChatSection, own: readonly Renewal[],
+  private signals(project: PortfolioProject, github: GitHubSection, deployments: DeploymentSection, chats: ChatSection, own: readonly Renewal[],
     waiting: ReadonlyMap<string, number>): HealthSignals {
     const now = this.now();
     const mine = chats.state === 'ready' ? chats.chats.filter((c) => c.projectId === project.id) : [];
@@ -281,18 +285,23 @@ export class Portfolio {
     const waits = github.state === 'ready'
       ? github.pullRequests.filter((pr) => pr.waitingForReview).map((pr) => Math.floor((now - Date.parse(pr.createdAt)) / DAY_MS)).filter(Number.isFinite)
       : [];
-    const problems = [github, vercel].filter((s): s is SectionError => s.state === 'error').map((s) => s.message);
+    const problems = [github, deployments].filter((s): s is SectionError => s.state === 'error').map((s) => s.message);
     if (github.state === 'ready' && github.build.state === 'error') problems.push(github.build.message);
+    const production = deployments.state === 'ready' ? deployments.latestProduction : null;
+    if (production?.state === 'unknown') {
+      problems.push(`Yardmaster does not recognize the state of the latest deployment${production.environment ? ` to ${production.environment}` : ''} (${production.providerState}).`);
+    }
     return {
       featuresWaiting: project.yardProjectId ? waiting.get(project.yardProjectId) ?? 0 : 0,
       buildFailing: github.state === 'ready' && github.build.state === 'ready' && github.build.tone === 'bad',
-      productionFailed: vercel.state === 'ready' && vercel.latestProduction?.state === 'ERROR',
+      productionFailed: production?.state === 'failed' ? { environment: production.source === 'github' ? production.environment : null } : null,
       chatsNeedYou: mine.filter((c) => c.state === 'needs_you').length,
       renewalSoon: soon ? { name: soon.name, days: soon.dueInDays } : null,
       renewalOverdue: overdue ? { name: overdue.name, daysAgo: -overdue.dueInDays } : null,
       longestReviewWaitDays: waits.length ? Math.max(...waits) : null,
-      connected: { github: github.state === 'ready', vercel: vercel.state === 'ready', chats: mine.length > 0, renewals: own.length > 0 },
-      problems,
+      connected: { github: github.state === 'ready', deployments: deployments.state === 'ready', chats: mine.length > 0, renewals: own.length > 0 },
+      // A deployment read from GitHub that failed with GitHub itself says the same sentence; it is said once.
+      problems: [...new Set(problems)],
     };
   }
 
@@ -305,8 +314,9 @@ export class Portfolio {
     return {
       github: github ? { connected: true, detail: 'Connected with your GitHub login.' }
         : { connected: false, detail: 'GitHub is not connected. Sign in to GitHub from Terminal with this command, then restart Yardmaster.', command: 'gh auth login', setting: 'GH_TOKEN' },
-      vercel: vercel ? { connected: true, detail: 'Connected with a Vercel token.' }
-        : { connected: false, detail: 'Vercel is not connected. Make a token at vercel.com/account/tokens, give it to Yardmaster, then restart Yardmaster.', setting: 'YARDMASTER_VERCEL_TOKEN' },
+      vercel: vercel ? { connected: true, detail: 'Connected with a Vercel token. Projects linked to Vercel read their deployments from Vercel.' }
+        : { connected: false, detail: 'Optional. Deployments come from GitHub automatically. A Vercel token only adds detail for projects linked to Vercel: '
+          + 'make one at vercel.com/account/tokens, give it to Yardmaster, then restart Yardmaster.', setting: 'YARDMASTER_VERCEL_TOKEN' },
       chats: cfg.chats.enabled
         ? { connected: true, detail: 'Chat titles and activity from Codex and T3 Code are read for your listed projects. Message text is never read, ' +
           'but Codex titles a chat you did not name with the start of its first prompt.' }

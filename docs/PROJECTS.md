@@ -51,14 +51,16 @@ unreadable instead. A broken `.vercel/project.json` only means the folder has no
 | **Issues** | Count of open issues and the 50 most recently updated, with labels. | Pull requests are not counted as issues. |
 | **Pull requests** | Open pull requests (up to 100, newest activity first) with draft flag, review decision and the combined check state of the latest commit. "Waiting for review" means not a draft and either GitHub says a review is required or a reviewer was requested. | The wait is counted from when the pull request was opened, not from when it was marked ready. |
 | **Workflow runs** | The 10 most recent runs on any branch. | |
-| **Deployments** | The latest production deployment of the linked Vercel project and the 10 most recent deployments. | Read when you open the page or refresh; Vercel webhooks are not used yet. |
-| **Stack** | Services found in the project folder (frameworks, databases, payment and email services, hosting) with the file that proved each one. | Reads up to 3 folders deep and about 600 folders, skips `node_modules`, build output, examples and fixtures, never follows links, and never runs anything. Projects added by repository only have no stack. Rescan after big changes. |
+| **Deployments** | The latest production deployment and the 10 most recent deployments, from GitHub's deployment records for any host (Vercel, Cloudflare, Netlify, GitHub Pages or a deploy workflow), or from Vercel's API for a linked Vercel project when a Vercel token is set. See [Deployments](#deployments). | Only hosts that record deployments on GitHub show up without a token: Vercel's GitHub app does, and so does a workflow job with `environment:`. The 20 newest records are read. Read when you open the page or refresh; webhooks are not used. |
+| **Stack** | Services found in the project folder (frameworks, databases, payment and email services, hosting such as Vercel from `vercel.json` or Cloudflare from `wrangler.toml`, `wrangler.json` or `wrangler.jsonc`) with the file that proved each one. | Reads up to 3 folders deep and about 600 folders, skips `node_modules`, build output, examples and fixtures, never follows links, and never runs anything. Projects added by repository only have no stack. Rescan after big changes. |
 | **Chats** | Codex and T3 Code chats matched to the project (see below). | Off until you turn it on. |
 | **Renewals** | Subscriptions and bills you enter. Monthly and yearly ones roll to their next date once the saved date passes, so they are never overdue; the saved date is kept as entered. A one-time renewal whose date has passed is overdue. A per-month total is shown for each currency (yearly ones count as a twelfth). | Amounts are not converted between currencies. |
 
 GitHub and Vercel answers are kept for five minutes, and an open page reads again every five minutes, so each linked
 repository costs at most 12 reads an hour: about 36 REST calls and 12 GraphQL queries (one more query when it has more
-than 50 open pull requests), out of GitHub's 5,000 REST calls an hour, which Yardmaster's own CI features share. **Read again** always
+than 50 open pull requests, and one more when GitHub refuses to show its deployments, as below), out of GitHub's 5,000
+REST calls an hour, which Yardmaster's own CI features share. Deployments come in the same GraphQL query as issues and
+pull requests, so they cost no extra request. **Read again** always
 asks afresh. A provider that fails shows its own error and is asked again next time; it is never shown as healthy. When
 GitHub says its request limit is used up, every project shows that with the reset time GitHub gave, and GitHub is not
 asked again until that time, even by Read again: at least five minutes, and never more than an hour. A refusal that is
@@ -70,10 +72,13 @@ Each project gets one label, decided by the first rule that applies:
 
 1. **Needs you**: for a project Yardmaster manages, work of its own waits for you (the features the Features view lists
    under Needs you, waiting for your answer or OK, or stuck: "1 feature is waiting for you."); the latest
-   default-branch build failed; the latest production deployment failed; a chat is waiting for your answer; or a
-   renewal of this project is overdue.
+   default-branch build failed; the latest production deployment failed ("The latest deployment to
+   cloudflare-production failed." from GitHub's records, which name the environment; "The latest live deployment
+   failed." from Vercel); a chat is waiting for your answer; or a renewal of this project is overdue. A deployment that
+   is still deploying or waiting for approval does not raise the label, and neither does one outside production.
 2. **At risk**: a renewal of this project is due within 3 days, or a pull request has waited more than 3 days for review.
-3. **On track**: at least one signal (GitHub, Vercel, or chats matched to the project) answered and nothing above applies.
+3. **On track**: at least one signal (GitHub, deployments, or chats matched to the project) answered and nothing above
+   applies. A production deployment in a state Yardmaster does not recognize is named in the reason, never passed over.
 4. **Unknown** (gray): nothing is connected for the project, or nothing connected could be checked. A project whose only
    signal is a renewal that is not due soon is unknown too ("Nothing due soon. Nothing else is connected."): an overdue
    or soon renewal still raises the label on its own.
@@ -88,13 +93,54 @@ Worth a look. The hub decides which is which (`PortfolioOverview.sharedRenewals`
 are what need you is not repeated as a project line or counted twice, since its features are listed already; anything
 else it needs or risks still shows (`OverviewRow.withoutFeatures`).
 
+## Deployments
+
+Deployments need no token beyond your GitHub login. GitHub keeps a record of each deployment of a repository: Vercel's
+GitHub app writes one for every production and preview deployment (environments "Production" and "Preview", or
+"Production – web" in a monorepo), and so does a GitHub Actions job that names an environment, such as a Cloudflare
+deploy with `environment: cloudflare-production`. Yardmaster reads those records with the same GitHub login and in the
+same request as issues and pull requests.
+
+**Where they come from**: a project linked to a Vercel project, with a Vercel token set, reads Vercel's API, which adds
+the deployment's own page and Vercel's view of its state. Otherwise, or when that read fails, a project with a GitHub
+repository reads GitHub's records. The project panel says which ("From GitHub's deployment records." or "From
+Vercel."). A project with neither a repository nor a working Vercel link says to link a GitHub repository. A
+repository with no records says so.
+
+**Production**: an environment is production when its name contains "prod" (any case), so "Production",
+"cloudflare-production" and "prod-eu" are, and "Preview" and "staging" are not. When a repository has several production
+environments (a monorepo), each one counts by its latest deployment, and the worst of those that deployed in the last
+30 days decides (failed, then a state Yardmaster does not recognize, then waiting for approval or deploying, then the
+rest, then live); the reason names that environment, and the panel lists each one. With a single production environment
+its latest deployment counts however old it is. When nothing went to a production environment, the latest deployment is
+shown with its environment's name, and it never raises the label.
+
+**States in words**: Live (GitHub's ACTIVE or SUCCESS, Vercel's READY), Failed (FAILURE, ERROR), Deploying
+(IN_PROGRESS, QUEUED, PENDING, and Vercel's BUILDING, QUEUED, INITIALIZING), Waiting for approval (WAITING), Replaced by a
+newer one (INACTIVE), Removed (DESTROYED, ABANDONED), Canceled (Vercel's CANCELED). Any other state is shown as
+"Unrecognized state" with GitHub's or Vercel's own word, and never as healthy.
+
+**Where it is hosted** is named only from plain evidence, in this order: Vercel when the record was made by Vercel's app
+or points at a `vercel.app` address; Cloudflare when the environment's name or an address names Cloudflare, `workers.dev`
+or `pages.dev`; Netlify likewise; GitHub Pages for the `github-pages` environment or a `github.io` address. Otherwise only
+the environment's name is shown. Links go only to GitHub, Vercel, Netlify or Cloudflare pages; "Open the site" appears
+only for a host's own address (`vercel.app`, `workers.dev`, `pages.dev`, `netlify.app`, `github.io`), never a custom
+domain.
+
+**When GitHub refuses**: a fine-grained token without read access to deployments still shows issues, pull requests and
+builds; the deployments section then says the login is not allowed to read them. The repository is asked once more
+without deployments in that case.
+
 ## Connect GitHub
 
 Yardmaster uses the GitHub login you already have, in this order: `YM_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, then the
 GitHub CLI (`gh auth login`). Sign in, then restart the hub with `ym hub restart`. The token is sent only to the
 GitHub API.
 
-## Connect Vercel
+## Connect Vercel (optional)
+
+Not needed for deployments: they come from GitHub's records without it. A token only adds Vercel's own detail for
+projects linked to a Vercel project, and the Connections list shows Vercel as optional until one is set.
 
 1. Make a token at vercel.com/account/tokens with access to the teams you want to see.
 2. Set it as `YARDMASTER_VERCEL_TOKEN` in the environment the hub starts from, or as `portfolio.vercelToken` in
@@ -152,8 +198,9 @@ next step, blocker and link are added to the matching T3 Code chat.
 Project Hub's useful parts now live here; Yardmaster is the place to use them.
 
 **Moved**: the project list (now with remove), stack detection (as a list with evidence), GitHub build health, issues,
-pull requests (now with draft, review and check states) and recent runs, Vercel deployments, Codex and T3 Code chat
-activity, and subscriptions (now "renewals").
+pull requests (now with draft, review and check states) and recent runs, deployments (now read from GitHub's records for
+any host, so no Vercel token is needed; Vercel's API remains optional), Codex and T3 Code chat activity, and
+subscriptions (now "renewals").
 
 **Dropped or deferred**: cloud mode and its Neon database and sign-in; the stack graph; demo and setup scripts; Vercel
 webhooks and the Mac chat uploader (deferred); reading the Vercel CLI login; the `gh api` fallback; matching chats by
@@ -162,20 +209,21 @@ title prefix; scanning a GitHub-only repository's files for its stack.
 **Re-entering your data**: Project Hub's data is not imported automatically.
 
 - Projects: Yardmaster-managed projects are already there. Add the rest with **Add project** by folder or repository
-  (Discover lists likely folders), then link Vercel projects from the list.
+  (Discover lists likely folders). Deployments show from each project's repository; linking a Vercel project is
+  optional.
 - Renewals: for each subscription in Project Hub's `.data/hub.json` (or your Neon database), add a renewal with the same
   name, amount, currency, next due date and period, and choose its project or leave it shared.
 - Chat reading: Project Hub's `HUB_ENABLE_CHATS` becomes `portfolio.chats.enabled`; including unassigned chats becomes
   `portfolio.chats.includeUnmatched`.
 - Tokens: `HUB_GITHUB_TOKEN` becomes `YM_GITHUB_TOKEN` (or keep using the GitHub CLI); `HUB_VERCEL_TOKEN` becomes
-  `YARDMASTER_VERCEL_TOKEN`. `HUB_PROJECT_ROOTS` becomes `portfolio.roots`.
+  `YARDMASTER_VERCEL_TOKEN`, which is now optional. `HUB_PROJECT_ROOTS` becomes `portfolio.roots`.
 
 ## Settings
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `portfolio.roots` | `[]` | Extra folders projects may be added from. |
-| `portfolio.vercelToken` | none | Vercel token; `YARDMASTER_VERCEL_TOKEN` takes precedence. |
+| `portfolio.vercelToken` | none | Optional Vercel token for projects linked to Vercel; `YARDMASTER_VERCEL_TOKEN` takes precedence. |
 | `portfolio.chats.enabled` | `false` | Read chat titles and activity from Codex and T3 Code. |
 | `portfolio.chats.includeUnmatched` | `false` | Also show chats that match no listed project. |
 

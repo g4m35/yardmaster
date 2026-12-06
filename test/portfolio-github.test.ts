@@ -85,7 +85,7 @@ function fakeFetch(routes: (call: Call) => { status: number; body: unknown } | u
 
 const github = () => createGitHub('fixture-token', { base: 'https://api.github.com', retries: 0, timeoutMs: 2000 });
 
-function repoRoutes(pages: { first: unknown[]; second?: unknown[] }, runsStatus = 200) {
+function repoRoutes(pages: { first: unknown[]; second?: unknown[]; deployments?: unknown[] }, runsStatus = 200) {
   return (call: Call) => {
     const u = new URL(call.url);
     if (u.pathname === '/graphql') {
@@ -99,6 +99,7 @@ function repoRoutes(pages: { first: unknown[]; second?: unknown[] }, runsStatus 
         issues: { totalCount: 7, nodes: [{ number: 9, title: 'Broken link', url: 'https://github.com/acme/app/issues/9', updatedAt: '2026-12-02T00:00:00Z',
           labels: { nodes: [{ name: 'bug' }, null] } }, null] },
         pullRequests: { totalCount: 3, pageInfo: { hasNextPage: Boolean(pages.second), endCursor: pages.second ? 'c1' : null }, nodes: pages.first },
+        ...(query.includes('deployments(') ? { deployments: { nodes: pages.deployments ?? [] } } : {}),
       } } } };
     }
     if (u.pathname === '/repos/acme/app/actions/workflows') return { status: 200, body: { total_count: 1, workflows: [{ id: 10, state: 'active' }] } };
@@ -138,8 +139,97 @@ test('GitHub data maps draft, review and check states, counts and both pull requ
     // The token only ever goes to the GitHub API host.
     assert.ok(fake.calls.every((c) => new URL(c.url).origin === 'https://api.github.com' && c.auth === 'Bearer fixture-token'));
     assert.equal(fake.calls.filter((c) => c.url.endsWith('/graphql')).length, 2);
+    assert.deepEqual(section.deployments.state === 'ready' && [section.deployments.source, section.deployments.latest], ['github', null]);
   } finally {
     fake.restore();
+  }
+});
+
+// ---------------- deployments from GitHub's records ----------------
+
+const deploymentNode = (id: number, environment: string, state: string, daysAgo: number, over: Record<string, unknown> = {}) => ({
+  databaseId: id, environment, latestEnvironment: environment, createdAt: new Date(Date.parse('2026-12-01T12:00:00Z') - daysAgo * 86_400_000).toISOString(),
+  state, commitOid: 'abcdef1234567', description: null, ref: { name: 'main' }, creator: { login: 'someone' }, commit: { messageHeadline: 'Deploy ' + id },
+  latestStatus: { state, environmentUrl: null, logUrl: `https://github.com/acme/app/actions/runs/${id}` }, ...over,
+});
+const DEC_1 = Date.parse('2026-12-01T12:00:00Z');
+
+test('deployments ride in the overview query: no extra request, and every kind of record maps', async () => {
+  const fake = fakeFetch(repoRoutes({ first: [pr(1)], deployments: [
+    deploymentNode(5, 'cloudflare-production', 'FAILURE', 0.1),
+    deploymentNode(4, 'cloudflare-production', 'ACTIVE', 1),
+    deploymentNode(3, 'Production', 'ACTIVE', 0.2, { ref: null, creator: { login: 'vercel' },
+      latestStatus: { state: 'SUCCESS', environmentUrl: 'https://app-abc.vercel.app', logUrl: 'https://app-abc.vercel.app' } }),
+    deploymentNode(2, 'Preview – web', 'INACTIVE', 0.3, { ref: null, creator: { login: 'vercel' }, latestStatus: null }),
+    deploymentNode(1, 'Production', 'SOMETHING_NEW', 0.4, { creator: { login: 'vercel' } }),
+    null,
+  ] }));
+  try {
+    const section = await readGitHub(github(), 'acme/app', DEC_1);
+    assert.equal(section.state, 'ready');
+    if (section.state !== 'ready') return;
+    const graphql = fake.calls.filter((c) => c.url.endsWith('/graphql'));
+    assert.equal(graphql.length, 1, 'deployments add no request');
+    assert.match(JSON.parse(graphql[0]!.body!).query as string, /deployments\(first: 20, orderBy: \{ field: CREATED_AT, direction: DESC \}\)/);
+    const d = section.deployments;
+    assert.equal(d.state, 'ready');
+    if (d.state !== 'ready') return;
+    assert.equal(d.source, 'github');
+    // Two production environments: the Cloudflare one failed most recently, so it decides over Vercel's live one.
+    assert.deepEqual(d.production.map((x) => [x.environment, x.state, x.host]), [['cloudflare-production', 'failed', 'Cloudflare'], ['Production', 'live', 'Vercel']]);
+    assert.equal(d.latestProduction?.url, 'https://github.com/acme/app/actions/runs/5');
+    assert.deepEqual(d.deployments.map((x) => x.state), ['failed', 'live', 'replaced', 'unknown', 'live']);
+    assert.equal(d.deployments.find((x) => x.id === 'gh-3')?.siteUrl, 'https://app-abc.vercel.app/');
+    assert.equal(d.deployments.find((x) => x.id === 'gh-1')?.providerState, 'SOMETHING_NEW');
+  } finally {
+    fake.restore();
+  }
+});
+
+test('a login that may not read deployments keeps issues and pull requests, and says what it could not read', async () => {
+  const fake = fakeFetch((call) => {
+    if (new URL(call.url).pathname === '/graphql' && (JSON.parse(call.body!).query as string).includes('deployments(')) {
+      return { status: 200, body: { data: { repository: null }, errors: [{ type: 'FORBIDDEN', path: ['repository', 'deployments'], message: 'Resource not accessible by personal access token' }] } };
+    }
+    return repoRoutes({ first: [pr(1)] })(call);
+  });
+  try {
+    const section = await readGitHub(github(), 'acme/app', DEC_1);
+    assert.equal(section.state, 'ready');
+    if (section.state !== 'ready') return;
+    assert.equal(section.pullRequests.length, 1);
+    assert.equal(section.openIssueCount, 7);
+    assert.deepEqual(section.deployments, { state: 'error', message: 'Your GitHub login is not allowed to read this repository\'s deployments.' });
+    const queries = fake.calls.filter((c) => c.url.endsWith('/graphql')).map((c) => JSON.parse(c.body!).query as string);
+    assert.deepEqual(queries.map((q) => q.includes('deployments(')), [true, false]);
+  } finally {
+    fake.restore();
+  }
+});
+
+test('a deployments error that left the repository in the answer is not asked again; any other error fails the whole read', async () => {
+  const partial = fakeFetch((call) => {
+    const answer = repoRoutes({ first: [pr(1)] })(call);
+    if (new URL(call.url).pathname !== '/graphql' || !answer) return answer;
+    const body = answer.body as { data: { repository: Record<string, unknown> } };
+    return { status: 200, body: { data: { repository: { ...body.data.repository, deployments: null } },
+      errors: [{ type: 'SERVICE_UNAVAILABLE', path: ['repository', 'deployments'], message: 'Try later' }] } };
+  });
+  try {
+    const section = await readGitHub(github(), 'acme/app', DEC_1);
+    assert.equal(section.state === 'ready' && section.deployments.state, 'error');
+    assert.equal(section.state === 'ready' && section.pullRequests.length, 1);
+    assert.equal(partial.calls.filter((c) => c.url.endsWith('/graphql')).length, 1);
+  } finally {
+    partial.restore();
+  }
+  const other = fakeFetch(() => ({ status: 200, body: { data: { repository: null }, errors: [
+    { type: 'FORBIDDEN', path: ['repository', 'deployments'], message: 'no' }, { type: 'FORBIDDEN', path: ['repository', 'issues'], message: 'no' }] } }));
+  try {
+    assert.equal((await readGitHub(github(), 'acme/app', DEC_1)).state, 'error');
+    assert.equal(other.calls.length, 1);
+  } finally {
+    other.restore();
   }
 });
 

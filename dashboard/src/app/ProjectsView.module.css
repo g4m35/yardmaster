@@ -60,7 +60,7 @@
   font-variant-numeric: tabular-nums;
 }
 .signal { min-width: 0; overflow-wrap: anywhere; }
-.signal button { position: relative; z-index: 1; }
+.signal button, .signal a { position: relative; z-index: 1; }
 .problem {
   padding: 0;
   border: 0;

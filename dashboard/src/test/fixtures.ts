@@ -1,7 +1,7 @@
 import { vi } from 'vitest';
 import type { Board, Registry, RegistryEntry, TaskDetail } from '@/lib/types';
 import type { Digest, FeatureList, FeaturePiece, FeatureRow, Scorecard } from '../../../src/features-types';
-import type { ChatSection, Connections, GitHubData, OverviewRow, PortfolioChat, PortfolioProject, ProjectDetail, Ready, Renewal, VercelDeployment } from '../../../src/portfolio-types';
+import type { ChatSection, Connections, Deployment, GitHubData, OverviewRow, PortfolioChat, PortfolioProject, ProjectDetail, Ready, Renewal } from '../../../src/portfolio-types';
 
 export const now = Date.now();
 export const nativeHandoff = JSON.stringify({
@@ -141,8 +141,9 @@ export function project(id: string, overrides: Partial<PortfolioProject> = {}): 
   return { id, name: 'Project ' + id.slice(-2), path: null, pathLabel: null, repo: null, vercel: null, yardProjectId: null, addedAt: now - 86_400_000, stack: null, ...overrides };
 }
 
-export function deployment(overrides: Partial<VercelDeployment> = {}): VercelDeployment {
-  return { id: 'dpl_1', state: 'READY', target: 'production', branch: 'main', title: 'Ship the pricing page', createdAt: now - 2 * 3600_000,
+export function deployment(overrides: Partial<Deployment> = {}): Deployment {
+  return { id: 'dpl_1', source: 'vercel', host: 'Vercel', environment: 'Production', production: true, state: 'live', providerState: 'READY',
+    branch: 'main', title: 'Ship the pricing page', createdAt: now - 2 * 3600_000,
     url: 'https://vercel.com/fixture/site/dpl_1', siteUrl: 'https://site-fixture.vercel.app', ...overrides };
 }
 
@@ -152,7 +153,7 @@ export function overviewRow(id: string, overrides: Partial<OverviewRow> = {}): O
     project: project(id, { repo: 'fixture/' + id.slice(-2) }),
     build: { state: 'ready', fetchedAt: now, tone: 'good', label: 'Recent builds passed', branch: 'main' },
     github: { state: 'ready', fetchedAt: now, openIssues: 3, openPullRequests: 4, waitingForReview: 1 },
-    deployment: { state: 'ready', fetchedAt: now, latestProduction: deployment() },
+    deployment: { state: 'ready', fetchedAt: now, source: 'vercel', latestProduction: deployment(), latest: deployment() },
     chats: { working: 2, needsYou: 1 },
     nextRenewal: null,
     health: 'on_track',
@@ -180,6 +181,7 @@ export function github(overrides: Partial<GitHubData> = {}): Ready<GitHubData> {
     state: 'ready', fetchedAt: now, repo: 'fixture/site', defaultBranch: 'main',
     build: { state: 'ready', fetchedAt: now, branch: 'main', coverageComplete: true, tone: 'good', label: 'Recent builds passed',
       runs: [{ id: 1, title: 'CI', state: 'success', branch: 'main', url: 'https://github.com/fixture/site/actions/runs/1', createdAt: new Date(now - 3600_000).toISOString() }] },
+    deployments: { state: 'ready', fetchedAt: now, source: 'github', latestProduction: null, production: [], latest: null, deployments: [] },
     openIssueCount: 1,
     issues: [{ number: 7, title: 'Footer link is broken', url: 'https://github.com/fixture/site/issues/7', updatedAt: new Date(now - 2 * 86_400_000).toISOString(), labels: ['bug'] }],
     openPullRequestCount: 2,
@@ -204,7 +206,8 @@ export function projectDetail(id: string, overrides: Partial<ProjectDetail> = {}
       stack: { services: [{ name: 'Next.js', role: 'Frontend', kind: 'app', evidence: ['package.json'] }, { name: 'Stripe', role: 'Payments', kind: 'service', evidence: ['package.json'] }],
         files: ['package.json'], unreadable: [], truncated: false, scannedAt: now } }),
     github: github(),
-    vercel: { state: 'ready', fetchedAt: now, projectId: 'prj_site', latestProduction: deployment(), deployments: [deployment(), deployment({ id: 'dpl_2', state: 'ERROR', target: null, branch: 'fonts', title: 'Try a new font' })] },
+    deployments: { state: 'ready', fetchedAt: now, source: 'vercel', latestProduction: deployment(), production: [deployment()], latest: deployment(),
+      deployments: [deployment(), deployment({ id: 'dpl_2', state: 'failed', providerState: 'ERROR', environment: 'Preview', production: false, branch: 'fonts', title: 'Try a new font' })] },
     chats: chatSection([chat('c1', { projectId: id, matchedBy: 'repo', goal: 'Ship pricing', nextAction: 'Wait for review', openUrl: 'codex://threads/c1' }),
       chat('c2', { app: 't3', state: 'needs_you', projectId: id, matchedBy: 'folder', openUrl: 'file:///etc/passwd' })]),
     renewals: [renewal('rn-000000000001', { name: 'Vercel Pro', projectId: id })],

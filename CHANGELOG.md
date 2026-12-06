@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.1
+
+### Projects: deployments from any host, with no extra token
+- **Deployments** now come from GitHub's deployment records, read with the GitHub login Yardmaster already uses and in the same request as issues and pull requests. Vercel's GitHub app writes these records, and so does a GitHub Actions job that names an environment, such as a Cloudflare deploy. A Vercel token is optional: a project linked to Vercel with a token still reads Vercel's API for more detail, and falls back to GitHub's records when that read fails.
+- An environment whose name contains "prod" is production. In a monorepo with several production environments, the worst latest deployment of those that deployed in the last 30 days decides, and the reason names it: "The latest deployment to cloudflare-production failed." With no production environment, the latest deployment shows with its environment's name and never raises the label.
+- States read the same whatever the host: Live, Failed, Deploying, Waiting for approval, Replaced by a newer one, Removed, Canceled. A state Yardmaster does not recognize is shown with its own word and never as healthy. The host (Vercel, Cloudflare, Netlify, GitHub Pages) is named only from plain evidence.
+- The project panel says where deployments were read ("From GitHub's deployment records." or "From Vercel.") and lists each production environment. Connections shows Vercel as optional instead of missing. A login that may not read deployments keeps issues, pull requests and builds and says what it could not read.
+- Stack detection also reads `wrangler.json` and `wrangler.jsonc` as Cloudflare hosting.
+- The Projects contract is host-neutral: `Deployment`, `DeploymentData` and `DeploymentSection` replace `VercelDeployment` and `VercelSection`; `ProjectDetail.deployments` replaces `ProjectDetail.vercel`, and `GitHubData` gains `deployments`. Method names are unchanged.
+
 ## 0.10.0
 
 ### Features: see what is being built, in plain words

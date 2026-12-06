@@ -19,6 +19,8 @@
 .count { color: var(--text-secondary); font-weight: 400; font-variant-numeric: tabular-nums; }
 .buildHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
 .links { display: inline-flex; flex-wrap: wrap; gap: var(--space-3); font-size: var(--text-sm); }
+/* A link on its own line is a control, so on phones its line is a 40px target. */
+@media (max-width: 639px) { .links > a { display: inline-flex; align-items: center; min-height: 40px; } }
 
 .list {
   margin: 0;
