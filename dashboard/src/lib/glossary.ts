@@ -17,6 +17,7 @@ export const GLOSSARY = {
   issue: 'An issue is a note on GitHub about a bug to fix or an idea to do, kept open until it is dealt with.',
   renewal: 'A renewal is a subscription or bill that charges you again on a set date.',
   repository: 'A repository is your project\'s code and its history, kept on GitHub.',
+  stack: 'The stack is the set of tools and services a project is built with, such as Next.js for the site or Stripe for payments.',
 } as const;
 
 export type GlossaryWord = keyof typeof GLOSSARY;

@@ -23,6 +23,11 @@
   overflow-wrap: anywhere;
 }
 @media (hover: hover) and (pointer: fine) { .link:hover { text-decoration-color: currentColor; } }
+/* On phones an inline link keeps its place in the sentence but answers a finger across a 40px band. */
+@media (max-width: 639px) {
+  .link { position: relative; }
+  .link::after { position: absolute; inset: -12px 0; content: ""; }
+}
 
 /* What changed since the last look: a quiet band, facts only. */
 .digest {
@@ -105,6 +110,20 @@
 .facts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
 .pieces { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); color: var(--text-secondary); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .line { color: var(--text-secondary); font-size: var(--text-sm); overflow-wrap: anywhere; }
+/* Why a flagged feature waits, clipped to two lines; the full reason is in the feature's panel. */
+.lineClamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+/* A feature's waiting pieces sit under its row, divided from it like rows in a group. */
+.needs { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--border-subtle); }
+.needs > li + li { border-top: 1px solid var(--border-subtle); }
 .rowSide { display: grid; justify-items: end; gap: 2px; color: var(--text-secondary); font-size: var(--text-sm); text-align: right; }
 .when { font-variant-numeric: tabular-nums; }
 .rowActions {

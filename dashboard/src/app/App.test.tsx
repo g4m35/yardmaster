@@ -495,11 +495,11 @@ describe('live, stale and offline', () => {
     const hub = withBoard(board());
     page();
     await screen.findByRole('heading', { level: 1, name: 'All quiet. Nothing is running' });
-    expect(screen.getByText('Polling every 10s')).toBeTruthy();
+    expect(screen.getByText('Checking every 10 seconds')).toBeTruthy();
     await act(async () => { hub.streams[0]!.push(': keepalive\n\n'); await settle(); });
     expect(screen.getByText('Live')).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(7000); await settle(); });
-    expect(screen.getByText('Polling every 10s')).toBeTruthy();
+    expect(screen.getByText('Checking every 10 seconds')).toBeTruthy();
     expect(screen.getByText(/Updated just now/)).toBeTruthy();
   });
 

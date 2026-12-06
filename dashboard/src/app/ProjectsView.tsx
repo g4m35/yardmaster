@@ -3,13 +3,15 @@ import { Accordion } from '@/components/arc/accordion/accordion';
 import { Alert } from '@/components/arc/alert/alert';
 import { Badge } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
+import { CodeBlock } from '@/components/arc/code-block/code-block';
 import { EmptyState } from '@/components/arc/empty-state/empty-state';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/arc/popover/popover';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { plural, when } from '@/lib/format';
 import { dateWords, deploymentWords, money, orderRows, portfolioOf } from '@/lib/portfolio';
 import type { Connection, Connections, OverviewRow } from '../../../src/portfolio-types';
-import { useHub, useNow, usePortfolio, useStore } from './hub';
+import { useHub, useNow, usePortfolio, useStore, useTapSize } from './hub';
+import { Details } from './Details';
 import { HealthBadge, openProject } from './ProjectParts';
 import { Renewals } from './Renewals';
 import { Term } from './Term';
@@ -29,6 +31,7 @@ export function ProjectsView({ offline, onAdd }: { offline: boolean; onAdd: () =
   const oldHub = usePortfolio((s) => s.oldHub);
   const pending = usePortfolio((s) => s.pending);
   const now = useNow(30_000);
+  const tap = useTapSize();
   const rows = useMemo(() => overview ? orderRows(overview.rows) : null, [overview]);
 
   if (oldHub) {
@@ -39,13 +42,17 @@ export function ProjectsView({ offline, onAdd }: { offline: boolean; onAdd: () =
     );
   }
   if (!board) return <Loading />;
-  const failed = error && (
+  // While the hub is not answering, the band at the top of the page says so once; a second notice here would repeat it.
+  const failed = error && !offline && (
     <Alert tone="warning" title="Your projects could not be read">
       <span className={styles.alertText}>{error}{overview ? ' Showing what was read last.' : ''}</span>
-      <Button size="sm" variant="secondary" loading={pending} disabled={pending} onClick={() => { void portfolio.readOverview(true); }}>Read again</Button>
+      <Button size={tap} variant="secondary" loading={pending} disabled={pending} onClick={() => { void portfolio.readOverview(true); }}>Read again</Button>
     </Alert>
   );
-  if (!overview || !rows) return failed || <Loading />;
+  if (!overview || !rows) {
+    if (offline) return <p className={styles.note}>Your projects show here once Yardmaster answers again.</p>;
+    return failed || <Loading />;
+  }
 
   return (
     <div className={styles.projects} aria-busy={pending}>
@@ -60,7 +67,7 @@ export function ProjectsView({ offline, onAdd }: { offline: boolean; onAdd: () =
             <h2 id="p-list-h" className={styles.heading}>Projects <span className={styles.count}>{rows.length}</span></h2>
             <span className={styles.readAt}>
               <span className={styles.note}>Read at {when(overview.generatedAt, now)}</span>
-              {!error && <Button size="sm" variant="ghost" loading={pending} disabled={pending} onClick={() => { void portfolio.readOverview(true); }}>Read again</Button>}
+              {!error && <Button size={tap} variant="ghost" loading={pending} disabled={pending} onClick={() => { void portfolio.readOverview(true); }}>Read again</Button>}
             </span>
           </div>
           <ul className={styles.list}>
@@ -162,6 +169,7 @@ const CONNECTIONS: { key: keyof Pick<Connections, 'github' | 'vercel' | 'chats'>
   { key: 'chats', name: 'Chat reading', on: 'On', off: 'Off' },
 ];
 
+/** A plain sentence first; the exact command to copy, and the setting's name behind Details, when the hub gives them. */
 function ConnectionItem({ name, connection, on, off }: { name: string; connection: Connection; on: string; off: string }) {
   return (
     <li className={styles.connection}>
@@ -170,6 +178,8 @@ function ConnectionItem({ name, connection, on, off }: { name: string; connectio
         <Badge size="sm" tone={connection.connected ? 'success' : 'neutral'}>{connection.connected ? on : off}</Badge>
       </span>
       <span className={styles.note}>{connection.detail}</span>
+      {connection.command && <CodeBlock code={connection.command} filename="Run in Terminal" language="bash" />}
+      {connection.setting && <Details><CodeBlock code={connection.setting} filename="Setting" language="text" /></Details>}
     </li>
   );
 }

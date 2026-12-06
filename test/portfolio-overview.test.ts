@@ -13,8 +13,8 @@ import type { FetchLike } from '../src/portfolio/vercel.ts';
 import { sandbox } from './helpers.ts';
 
 const calm: HealthSignals = {
-  buildFailing: false, productionFailed: false, chatsNeedYou: 0, renewalSoon: null, longestReviewWaitDays: null,
-  connected: { github: true, vercel: false, chats: false }, problems: [],
+  buildFailing: false, productionFailed: false, chatsNeedYou: 0, renewalSoon: null, renewalOverdue: null, longestReviewWaitDays: null,
+  connected: { github: true, vercel: false, chats: false, renewals: false }, problems: [],
 };
 
 test('health rules apply in order: needs you, then at risk, then on track, then unknown', () => {
@@ -32,11 +32,24 @@ test('health rules apply in order: needs you, then at risk, then on track, then 
   assert.equal(projectHealth({ ...calm, longestReviewWaitDays: 3 }).health, 'on_track');
   assert.deepEqual(projectHealth(calm), { health: 'on_track', why: 'Nothing needs you right now.' });
   assert.equal(projectHealth({ ...calm, problems: ['Vercel could not be reached.'] }).why, 'Nothing needs you in what could be checked. Vercel could not be reached.');
-  const none = { ...calm, connected: { github: false, vercel: false, chats: false } };
+  const none = { ...calm, connected: { github: false, vercel: false, chats: false, renewals: false } };
   assert.deepEqual(projectHealth(none), { health: 'unknown', why: 'Nothing is connected for this project yet.' });
   assert.deepEqual(projectHealth({ ...none, problems: ['GitHub could not be reached.'] }), { health: 'unknown', why: 'GitHub could not be reached.' });
-  // A renewal alone is not a connection.
+  // A renewal due soon is a signal, not a connection: only the project having renewals counts as connected.
   assert.equal(projectHealth({ ...none, renewalSoon: { name: 'x', days: 10 } }).health, 'unknown');
+});
+
+test('an overdue renewal needs you, and a project whose only signal is its renewals is never not connected', () => {
+  const none = { ...calm, connected: { github: false, vercel: false, chats: false, renewals: false } };
+  const renewalsOnly = { ...none, connected: { ...none.connected, renewals: true } };
+  assert.deepEqual(projectHealth({ ...renewalsOnly, renewalOverdue: { name: 'Domain', daysAgo: 4 } }), { health: 'needs_you', why: '"Domain" was due 4 days ago.' });
+  assert.equal(projectHealth({ ...renewalsOnly, renewalOverdue: { name: 'Domain', daysAgo: 1 } }).why, '"Domain" was due yesterday.');
+  // Overdue outranks due soon; due within 3 days stays at risk.
+  assert.equal(projectHealth({ ...renewalsOnly, renewalOverdue: { name: 'Old', daysAgo: 2 }, renewalSoon: { name: 'Soon', days: 1 } }).health, 'needs_you');
+  assert.deepEqual(projectHealth({ ...renewalsOnly, renewalSoon: { name: 'Soon', days: 2 } }), { health: 'at_risk', why: '"Soon" renews in 2 days.' });
+  assert.deepEqual(projectHealth(renewalsOnly), { health: 'on_track', why: 'Nothing needs you right now.' });
+  // A failing build still comes first.
+  assert.equal(projectHealth({ ...renewalsOnly, buildFailing: true, renewalOverdue: { name: 'Domain', daysAgo: 4 } }).why, 'The latest build on the main branch failed.');
 });
 
 const DAY = 86_400_000;
@@ -101,6 +114,10 @@ test('the overview reads providers at most three at a time, uses the caches, and
     portfolio.updateProject(bare.id, { repo: null });
     const soon = addMonths(localDate(now), 0);
     portfolio.saveRenewal({ name: 'Domain', amount: 12, currency: 'USD', nextDue: soon, interval: 'yearly', projectId: bare.id, notes: '' });
+    // A one-time renewal four days past its date, on a project with nothing else connected.
+    const late = portfolio.registry.addRepo('acme/late');
+    portfolio.updateProject(late.id, { repo: null });
+    portfolio.saveRenewal({ name: 'Audit', amount: 40, currency: 'USD', nextDue: localDate(now - 4 * DAY), interval: 'one-time', projectId: late.id, notes: '' });
 
     const overview = await portfolio.overview();
     assert.ok(fake.stats().maxActive <= 3 && fake.stats().maxActive >= 2, `max concurrent provider reads ${fake.stats().maxActive}`);
@@ -115,6 +132,7 @@ test('the overview reads providers at most three at a time, uses the caches, and
     const bareRow = byId.get(bare.id)!;
     assert.deepEqual([bareRow.health, bareRow.nextRenewal?.name], ['at_risk', 'Domain']);
     assert.equal(bareRow.chats, null);
+    assert.deepEqual([byId.get(late.id)?.health, byId.get(late.id)?.why], ['needs_you', '"Audit" was due 4 days ago.']);
 
     const before = fake.stats().calls;
     await portfolio.overview();
@@ -132,6 +150,9 @@ test('the overview reads providers at most three at a time, uses the caches, and
     assert.equal(connections.github.connected, true);
     assert.equal(connections.vercel.connected, true);
     assert.equal(connections.chats.connected, false);
+    // The sentence is plain; the setting it needs is its own field, for the page to keep behind Details.
+    assert.deepEqual(connections.chats, { connected: false, detail: 'Chat reading is off. Turn it on in the Yardmaster settings to see chat titles and activity.', setting: 'portfolio.chats.enabled: true' });
+    assert.doesNotMatch(connections.chats.detail, /portfolio\./);
     assert.doesNotMatch(JSON.stringify(connections), /fixture-token|fixture-vercel/);
   } finally {
     fake.restore();

@@ -72,6 +72,19 @@ export interface ProjectPatch {
   vercel?: VercelLink | null;
 }
 
+/**
+ * A managed project's folder is scanned when it is first listed, like a folder the owner adds, so its stack shows
+ * without a manual scan. A folder the hub may not read is still listed; "Scan again" can read it later.
+ */
+function firstScan(root: string, repo: string | null): StackScan | null {
+  try {
+    return scanStack(root, repo);
+  } catch (err) {
+    if (notAllowed(err) || gone(err)) return null;
+    throw err;
+  }
+}
+
 export class ProjectRegistry {
   private readonly db: Db;
   private readonly yardProjects: () => Project[];
@@ -98,10 +111,12 @@ export class ProjectRegistry {
         if (row.path !== p.root) this.db.prepare('UPDATE portfolio_projects SET path = ?, updated_at = ? WHERE yard_project_id = ?').run(p.root, Date.now(), p.id);
         continue;
       }
-      const repo = existsSync(p.root) ? await repoOfFolder(p.root) : null;
+      const present = existsSync(p.root);
+      const repo = present ? await repoOfFolder(p.root) : null;
+      const stack = present ? firstScan(p.root, repo) : null;
       const now = Date.now();
       this.db.prepare(`INSERT INTO portfolio_projects (id, name, path, repo, vercel, yard_project_id, hidden, stack, added_at, updated_at)
-        VALUES (?, ?, ?, ?, NULL, ?, 0, NULL, ?, ?) ON CONFLICT(yard_project_id) DO NOTHING`).run(newId(), p.name, p.root, repo, p.id, now, now);
+        VALUES (?, ?, ?, ?, NULL, ?, 0, ?, ?, ?) ON CONFLICT(yard_project_id) DO NOTHING`).run(newId(), p.name, p.root, repo, p.id, stack ? JSON.stringify(stack) : null, now, now);
     }
   }
 

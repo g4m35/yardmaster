@@ -59,6 +59,9 @@ test('managed projects are listed automatically with their GitHub repo; removing
     assert.equal(listed?.yardProjectId, managed.id);
     assert.equal(listed?.repo, 'Acme/Managed');
     assert.equal(listed?.path, f.box.repo);
+    // Its folder is scanned on first sight, so the page never calls it a repository-only project.
+    assert.equal(typeof listed?.stack?.scannedAt, 'number');
+    assert.ok(Array.isArray(listed?.stack?.services));
     assert.equal((await f.portfolio.projects()).length, 1, 'a second sync adds nothing');
     assert.deepEqual(f.portfolio.removeProject(listed!.id), { removed: true, hidden: true });
     assert.equal((await f.portfolio.projects()).length, 0, 'a hidden managed project stays hidden after sync');
@@ -111,7 +114,7 @@ test('folders outside the allowed roots cannot be added; configured extra roots 
   gitRepo(elsewhere);
   const blocked = fixture();
   try {
-    await assert.rejects(blocked.portfolio.addProject({ path: elsewhere }), /Choose a folder inside one of your project folders/);
+    await assert.rejects(blocked.portfolio.addProject({ path: elsewhere }), /Choose a folder inside dev, Developer, Desktop or Documents in your home folder, or inside a project Yardmaster manages\. You can allow more places in the Yardmaster settings\. Setting name: portfolio\.roots$/);
   } finally {
     blocked.coord.db.close();
   }

@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Badge, type BadgeTone } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
 import { ConfirmMorph } from '@/components/arc/confirm-morph/confirm-morph';
@@ -8,9 +8,10 @@ import { clearSent, takeDraft, useDraft } from '@/lib/drafts';
 import { clip, shortTitle } from '@/lib/format';
 import { choosePanel, type Panel } from '@/lib/panels';
 import { go, useRoute } from '@/lib/route';
-import type { AttentionKind } from '@/lib/types';
+import type { AttentionKind, TaskDetail } from '@/lib/types';
 import { useAction } from './action';
 import { useArmed } from './approve';
+import { Screenshot } from './FeatureParts';
 import { useStore } from './hub';
 import { Term } from './Term';
 import styles from './NeedRow.module.css';
@@ -24,21 +25,33 @@ export const KIND: Record<AttentionKind, { label: string; tone: BadgeTone }> = {
   other: { label: 'Needs you', tone: 'warning' },
 };
 
-export function NeedRow({ item, primary, disabled }: { item: NeedItem; primary: boolean; disabled: boolean }) {
+/**
+ * One thing waiting on the owner with its controls in place. Work and Features show the same row, so answers, notes,
+ * drafts and the two-press approval behave the same on both. On Features (`plain`) approval leads with what approving
+ * does, the agent's summary and the screenshot, says "Approve" and keeps the code one press away; `head` is off when
+ * the feature row above already names the work.
+ */
+export function NeedRow({ item, primary, disabled, plain = false, head = true, screenshot = false }: {
+  item: NeedItem; primary: boolean; disabled: boolean; plain?: boolean; head?: boolean; screenshot?: boolean;
+}) {
   const route = useRoute();
-  const open = (panel?: Panel) => { if (panel) choosePanel(item.id, panel); go({ ...route, task: item.id, entry: null }); };
+  const open = (panel?: Panel) => { if (panel) choosePanel(item.id, panel); go({ ...route, task: item.id, entry: null, feature: null }); };
   const kind = KIND[item.kind];
   const nativeQuestion = item.kind === 'question' && item.native && takesGuidance({ status: item.status });
+  const label = item.status === 'failed' ? 'Failed'
+    : item.kind === 'approval' ? (plain ? 'Ready for your OK' : <>Ready to <Term word="merge">merge</Term></>) : kind.label;
   return (
     <li className={styles.need} data-kind={item.kind}>
-      <div className={styles.head}>
-        <Badge size="sm" tone={kind.tone}>{item.status === 'failed' ? 'Failed' : item.kind === 'approval' ? <>Ready to <Term word="merge">merge</Term></> : kind.label}</Badge>
-        <button type="button" className={styles.title} data-item={item.id} onClick={() => open()}>{shortTitle(item.title)}</button>
-      </div>
+      {head ? (
+        <div className={styles.head}>
+          <Badge size="sm" tone={kind.tone}>{label}</Badge>
+          <button type="button" className={styles.title} data-item={item.id} onClick={() => open()}>{shortTitle(item.title)}</button>
+        </div>
+      ) : null}
       {item.kind === 'question' && takesGuidance(item)
         ? <Answer item={item} primary={primary} disabled={disabled} />
         : item.kind === 'approval'
-          ? <Approve item={item} primary={primary} disabled={disabled} onRead={() => open('change')} />
+          ? <Approve item={item} primary={primary} disabled={disabled} onRead={() => open('change')} plain={plain} screenshot={screenshot} />
           : !hasNeedAction(item)
             ? <Why text={item.question ?? ''} />
             : <Retry item={item} primary={primary} disabled={disabled} foldNote />}
@@ -84,25 +97,54 @@ export function Answer({ item, primary, disabled }: { item: NeedItem; primary: b
   );
 }
 
-export function Approve({ item, primary, disabled, onRead }: { item: NeedItem; primary: boolean; disabled: boolean; onRead?: () => void }) {
+export function Approve({ item, primary, disabled, onRead, plain = false, screenshot = false }: {
+  item: NeedItem; primary: boolean; disabled: boolean; onRead?: () => void; plain?: boolean; screenshot?: boolean;
+}) {
   const store = useStore();
   const [state, run] = useAction();
   const armed = useArmed(item.id);
+  const done = state.status === 'done';
   return (
     <>
-      <Why text={item.why} />
+      {plain ? (
+        <>
+          <p className={styles.why}>Approving adds this finished work to your project.</p>
+          <AgentSummary id={item.id} />
+          {screenshot && <Screenshot taskId={item.id} large alt={`Screenshot of ${shortTitle(item.title)}`} />}
+        </>
+      ) : <Why text={item.why} />}
       {state.status === 'error' && <Failed error={state.error} />}
       <div className={styles.actions} data-approve-for={item.id}>
-        <Button variant={primary ? 'primary' : 'secondary'} data-approve={item.id} aria-keyshortcuts="A" disabled={disabled || state.status === 'done'} loading={state.status === 'pending'}
+        <Button variant={primary ? 'primary' : 'secondary'} data-approve={item.id} aria-keyshortcuts="A" disabled={disabled || done} loading={state.status === 'pending'}
           onClick={() => run(() => store.act('task.control', { id: item.id, action: 'approve', by: 'dashboard', expectedCommit: item.headSha ?? undefined }))}>
-          {state.status === 'done' ? 'Approved, merging' : 'Approve and merge'}
+          {plain ? (done ? 'Approved' : 'Approve') : (done ? 'Approved, merging' : 'Approve and merge')}
         </Button>
-        {onRead && <Button variant="secondary" onClick={onRead}>Read the change</Button>}
+        {onRead && <Button variant={plain ? 'ghost' : 'secondary'} onClick={onRead}>{plain ? 'See the code changes' : 'Read the change'}</Button>}
         <CancelTask id={item.id} disabled={disabled} />
       </div>
-      <p className={styles.hint} role="status">{armed ? 'Press A again, or Enter, to approve and merge.' : ''}</p>
+      <p className={styles.hint} role="status">{armed ? (plain ? 'Press A again, or Enter, to approve.' : 'Press A again, or Enter, to approve and merge.') : ''}</p>
     </>
   );
+}
+
+/**
+ * What the agent says it did, from the task's own record. It only adds to the row, so a task without one, or a read
+ * that fails, shows nothing; the approve control does not wait for it.
+ */
+function AgentSummary({ id }: { id: string }) {
+  const store = useStore();
+  const [summary, setSummary] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    store.rpc<TaskDetail | null>('task.get', { id }).then(
+      (d) => { if (live) setSummary(d?.task?.summary?.trim() || null); },
+      // The approval does not depend on the summary; the code changes stay one press away.
+      () => { if (live) setSummary(null); },
+    );
+    return () => { live = false; };
+  }, [store, id]);
+  if (!summary) return null;
+  return <p className={styles.summary}><span className={styles.summaryLabel}>What the agent did: </span>{clip(summary, 600)}</p>;
 }
 
 /**

@@ -15,3 +15,8 @@
 }
 @media (hover: hover) and (pointer: fine) { .term:hover { text-decoration-color: currentColor; } }
 .text { color: var(--foreground); font-size: var(--text-sm); font-weight: 400; line-height: var(--leading-body); }
+/* On phones the word keeps its place in the sentence but answers a finger across a 40px band. */
+@media (max-width: 639px) {
+  .term { position: relative; }
+  .term::after { position: absolute; inset: -12px -4px; content: ""; }
+}

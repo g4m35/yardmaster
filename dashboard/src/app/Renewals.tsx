@@ -14,7 +14,7 @@ import { Textarea } from '@/components/arc/textarea/textarea';
 import { dateWords, dayOf, dueWords, INTERVAL, isoDay, money, portfolioOf, refusal, type Refusal, type RenewalDraft } from '@/lib/portfolio';
 import { RENEWAL_CURRENCIES, type Renewal, type RenewalInterval } from '../../../src/portfolio-types';
 import { mainRegion, useReturnFocus } from './focus';
-import { useNow, usePortfolio, useStore } from './hub';
+import { useNow, usePortfolio, useStore, useTapSize } from './hub';
 import { Term } from './Term';
 import styles from './Renewals.module.css';
 
@@ -26,6 +26,7 @@ export function Renewals({ offline, projects }: { offline: boolean; projects: Pr
   const result = usePortfolio((s) => s.renewals);
   const error = usePortfolio((s) => s.renewalsError);
   const now = useNow(60_000);
+  const tap = useTapSize();
   // `renewal: null` adds a new one. Each opening is a new session, so a closing dialog keeps its content while it leaves.
   const [dialog, setDialog] = useState<{ open: boolean; renewal: Renewal | null; session: number }>({ open: false, renewal: null, session: 0 });
   const edit = (renewal: Renewal | null) => setDialog((d) => ({ open: true, renewal, session: d.session + 1 }));
@@ -42,7 +43,7 @@ export function Renewals({ offline, projects }: { offline: boolean; projects: Pr
     body = error ? (
       <div className={styles.failed}>
         <p className={styles.problem}>{`Your renewals could not be read. ${error}`}</p>
-        <Button size="sm" variant="secondary" onClick={() => { void portfolioOf(store).readRenewals(); }}>Read renewals again</Button>
+        <Button size={tap} variant="secondary" onClick={() => { void portfolioOf(store).readRenewals(); }}>Read renewals again</Button>
       </div>
     ) : <Skeleton lines={2} label="Loading renewals" className={styles.skeleton} />;
   } else if (!renewals.length) {
@@ -84,7 +85,7 @@ export function Renewals({ offline, projects }: { offline: boolean; projects: Pr
     <section className={styles.section} aria-labelledby="p-renewals-h">
       <div className={styles.head}>
         {heading}
-        {renewals && renewals.length > 0 && <Button size="sm" variant="secondary" disabled={offline} onClick={() => edit(null)}>Add a renewal</Button>}
+        {renewals && renewals.length > 0 && <Button size={tap} variant="secondary" disabled={offline} onClick={() => edit(null)}>Add a renewal</Button>}
       </div>
       {body}
       {dialog.session > 0 && <RenewalDialog key={dialog.session} open={dialog.open} renewal={dialog.renewal}

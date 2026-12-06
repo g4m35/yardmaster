@@ -9,6 +9,7 @@ import { Select } from '@/components/arc/select/select';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { Stepper } from '@/components/arc/stepper/stepper';
 import { Textarea } from '@/components/arc/textarea/textarea';
+import { featureNeeds, hasNeedAction, type NeedItem } from '@/lib/derive';
 import { featureOfTask, featuresOf } from '@/lib/features';
 import { plural, usd } from '@/lib/format';
 import { go, type Route } from '@/lib/route';
@@ -17,7 +18,8 @@ import { useAction } from './action';
 import { Pips, piecesText, Screenshot, StageBadges } from './FeatureParts';
 import { openFeature, openPiece, takeNameOnOpen } from './FeaturesView';
 import { mainRegion, useReturnFocus } from './focus';
-import { useFeatures, useMedia, useStore } from './hub';
+import { PHONE, useFeatures, useMedia, useStore, useTapSize } from './hub';
+import { NeedRow } from './NeedRow';
 import { Term } from './Term';
 import styles from './FeaturePanel.module.css';
 
@@ -26,11 +28,12 @@ let carried: { id: string; text: string } | null = null;
 const takeCarried = (id: string) => { const text = carried?.id === id ? carried.text : null; if (text) carried = null; return text; };
 
 /**
- * One feature beside the page on wide screens and as a sheet on phones, like a task. Closing it puts focus back on its
- * row. Its pieces open the task panel, where the approve, answer and try again controls live.
+ * One feature beside the page on wide screens and as a sheet on phones, like a task. Closing it puts focus back on the
+ * row of the feature it shows. Pieces that wait on the owner show their controls at the top, the same rows as Needs
+ * you; every piece opens the task panel.
  */
-export function FeaturePanel({ route, offline }: { route: Route; offline: boolean }) {
-  const phone = useMedia('(max-width: 639px)');
+export function FeaturePanel({ route, offline, needs }: { route: Route; offline: boolean; needs: readonly NeedItem[] }) {
+  const phone = useMedia(PHONE);
   const list = useFeatures((s) => s.list);
   const oldHub = useFeatures((s) => s.oldHub);
   const error = useFeatures((s) => s.error);
@@ -38,10 +41,12 @@ export function FeaturePanel({ route, offline }: { route: Route; offline: boolea
   const shown = useDrawerItem(open ? route.feature : null);
   const feature = shown ? list?.features.find((f) => f.id === shown) ?? null : null;
   const close = () => go({ view: 'features', task: null, entry: null, feature: null });
-  useReturnFocus(open, () => (shown ? document.querySelector<HTMLElement>(`[data-feature="${CSS.escape(shown)}"]`) : null) ?? mainRegion());
+  const row = () => shown ? document.querySelector<HTMLElement>(`[data-feature="${CSS.escape(shown)}"]`) : null;
+  // J and K change the feature shown while the panel stays open, so the shown feature's row wins over the opener.
+  useReturnFocus(open, () => row() ?? mainRegion(), row);
 
   const body = !shown ? <Skeleton lines={4} />
-    : feature && list ? <FeatureDetail key={shown} feature={feature} list={list} offline={offline} />
+    : feature && list ? <FeatureDetail key={shown} feature={feature} list={list} offline={offline} needs={needs} />
       : oldHub ? <Alert tone="info" title="Update Yardmaster on the hub to see features">This hub does not group work into features yet.</Alert>
         : list || error ? <p className={styles.note}>This feature is not in the list any more. Finished features leave the list after {list?.finishedDays ?? 'a few'} days.</p>
           : <Skeleton lines={6} label="Loading the feature" />;
@@ -63,8 +68,15 @@ export function FeaturePanel({ route, offline }: { route: Route; offline: boolea
   );
 }
 
-function FeatureDetail({ feature: f, list, offline }: { feature: FeatureRow; list: FeatureList; offline: boolean }) {
+function FeatureDetail({ feature: f, list, offline, needs }: { feature: FeatureRow; list: FeatureList; offline: boolean; needs: readonly NeedItem[] }) {
   const counted = f.pieces.filter((p) => p.stage !== 'dropped');
+  const waiting = featureNeeds(f, needs);
+  const lead = waiting.find(hasNeedAction)?.id;
+  const shots = new Set(f.pieces.filter((p) => p.hasScreenshot).map((p) => p.taskId));
+  const [moved, setMoved] = useState(false);
+  // The move form starts fresh whenever the pieces or the places they can go change, so no choice points at a piece
+  // or a feature that left the list.
+  const moveKey = [...counted.map((p) => p.taskId), '|', ...list.features.filter((o) => o.projectId === f.projectId && o.named).map((o) => o.id)].join(' ');
   const at = FEATURE_STAGES.indexOf(f.stage);
   const current = f.stage === 'finished' ? FEATURE_STAGES.length : at;
   const stuck = f.flags.includes('stuck');
@@ -77,6 +89,14 @@ function FeatureDetail({ feature: f, list, offline }: { feature: FeatureRow; lis
         {f.cost > 0 && <span className={styles.num}>{usd(f.cost)}</span>}
       </div>
       {f.flags.length > 0 && f.why && !stuck && <p className={styles.why}>{f.why}</p>}
+      {waiting.length > 0 && (
+        <section className={styles.block} aria-labelledby="f-needs-h">
+          <h3 id="f-needs-h" className={styles.blockTitle}>Needs you</h3>
+          <ul className={styles.needs}>
+            {waiting.map((item) => <NeedRow key={item.id} item={item} primary={item.id === lead} disabled={offline} plain screenshot={shots.has(item.id)} />)}
+          </ul>
+        </section>
+      )}
       {offline && <p className={styles.note}>Reconnect to the hub to rename this feature or move its pieces.</p>}
       {f.named ? <Rename feature={f} offline={offline} /> : <NameIt feature={f} list={list} offline={offline} />}
       {f.screenshotTaskId && <Screenshot key={f.screenshotTaskId} taskId={f.screenshotTaskId} large alt={`Screenshot of ${f.name}`} />}
@@ -93,22 +113,25 @@ function FeatureDetail({ feature: f, list, offline }: { feature: FeatureRow; lis
         <ul className={styles.pieceList}>{f.pieces.map((p) => <PieceItem key={p.taskId} piece={p} />)}</ul>
         {f.piecesOmitted ? <p className={styles.note}>And {plural(f.piecesOmitted, 'earlier finished piece', 'earlier finished pieces')}.</p> : null}
       </section>
-      {counted.length > 0 && <MovePiece feature={f} list={list} offline={offline} />}
+      {counted.length > 0 && <MovePiece key={moveKey} feature={f} list={list} offline={offline} moved={moved} onMoved={setMoved} />}
     </div>
   );
 }
 
+/** A stopped piece says what happened, not only that it stopped; its own reason follows in the hub's words. */
 const WAIT_LABEL: Record<NonNullable<FeaturePiece['wait']>, { label: string; tone: 'warning' | 'danger' }> = {
   approval: { label: 'Needs your OK', tone: 'warning' },
   question: { label: 'Has a question', tone: 'warning' },
   scope: { label: 'Needs you', tone: 'warning' },
-  other: { label: 'Needs you', tone: 'warning' },
-  stuck: { label: 'Stuck', tone: 'danger' },
-  failure: { label: 'Stopped', tone: 'danger' },
+  other: { label: 'Stopped and needs a look', tone: 'danger' },
+  stuck: { label: 'Stopped making progress', tone: 'danger' },
+  failure: { label: 'Stopped after a problem', tone: 'danger' },
 };
+const STOPPED = new Set<FeaturePiece['wait']>(['failure', 'stuck', 'other']);
 
 function PieceItem({ piece: p }: { piece: FeaturePiece }) {
   const wait = p.wait ? WAIT_LABEL[p.wait] : null;
+  const reason = STOPPED.has(p.wait) && p.why ? p.why : null;
   return (
     <li>
       <button type="button" className={styles.piece} data-piece={p.taskId} onClick={() => openPiece(p.taskId)}>
@@ -119,6 +142,7 @@ function PieceItem({ piece: p }: { piece: FeaturePiece }) {
             {wait && <Badge size="sm" tone={wait.tone}>{wait.label}</Badge>}
             {p.step && <span>{p.step}</span>}
           </span>
+          {reason && <span className={styles.pieceWhy}>{reason}</span>}
         </span>
         {p.cost > 0 && <span className={styles.num}>{usd(p.cost)}</span>}
       </button>
@@ -142,6 +166,7 @@ function Rename({ feature: f, offline }: { feature: FeatureRow; offline: boolean
   const [problem, setProblem] = useState<string | null>(null);
   const [save, run, reset] = useAction();
   const [saved, setSaved] = useState(() => takeCarried(f.id));
+  const tap = useTapSize();
   const begin = () => { setName(f.name); setOutcome(f.outcome ?? ''); setProblem(null); reset(); setSaved(null); setEditing(true); };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -155,7 +180,7 @@ function Rename({ feature: f, offline }: { feature: FeatureRow; offline: boolean
       <div className={styles.block}>
         <p className={f.outcome ? styles.outcome : styles.note}>{f.outcome ?? 'No sentence yet about what you will be able to do.'}</p>
         <div className={styles.actions}>
-          <Button size="sm" variant="secondary" onClick={begin} disabled={offline}>Rename</Button>
+          <Button size={tap} variant="secondary" onClick={begin} disabled={offline}>Rename</Button>
           <span className={styles.success} role="status">{saved ?? ''}</span>
         </div>
       </div>
@@ -169,8 +194,8 @@ function Rename({ feature: f, offline }: { feature: FeatureRow; offline: boolean
         description="One sentence, for example: Switch the app to dark mode from Settings." onChange={(e) => setOutcome(e.target.value)} />
       {save.status === 'error' && <p className={styles.error} role="alert">{`The name was not saved. ${save.error}`}</p>}
       <div className={styles.actions}>
-        <Button type="submit" size="sm" loading={save.status === 'pending'} disabled={offline}>Save name</Button>
-        <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button>
+        <Button type="submit" size={tap} loading={save.status === 'pending'} disabled={offline}>Save name</Button>
+        <Button type="button" size={tap} variant="ghost" onClick={() => setEditing(false)}>Cancel</Button>
       </div>
     </form>
   );
@@ -184,6 +209,7 @@ function NameIt({ feature: f, list, offline }: { feature: FeatureRow; list: Feat
   const [outcome, setOutcome] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
   const [save, run] = useAction();
+  const tap = useTapSize();
   const taskId = f.pieces[0]?.taskId;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -201,7 +227,7 @@ function NameIt({ feature: f, list, offline }: { feature: FeatureRow; list: Feat
       <div className={styles.block}>
         <p className={styles.note}>This is one task that is not part of a named feature yet.</p>
         <div className={styles.actions}>
-          <Button size="sm" variant="secondary" disabled={offline} onClick={() => setEditing(true)}>Name this feature</Button>
+          <Button size={tap} variant="secondary" disabled={offline} onClick={() => setEditing(true)}>Name this feature</Button>
           <span className={styles.success} role="status">{save.status === 'done' ? 'Feature named' : ''}</span>
         </div>
       </div>
@@ -215,8 +241,8 @@ function NameIt({ feature: f, list, offline }: { feature: FeatureRow; list: Feat
         description="Optional. One sentence, for example: Switch the app to dark mode from Settings." onChange={(e) => setOutcome(e.target.value)} />
       {save.status === 'error' && <p className={styles.error} role="alert">{`The feature was not named. ${save.error}`}</p>}
       <div className={styles.actions}>
-        <Button type="submit" size="sm" loading={save.status === 'pending'} disabled={offline}>Save name</Button>
-        <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button>
+        <Button type="submit" size={tap} loading={save.status === 'pending'} disabled={offline}>Save name</Button>
+        <Button type="button" size={tap} variant="ghost" onClick={() => setEditing(false)}>Cancel</Button>
       </div>
     </form>
   );
@@ -224,9 +250,14 @@ function NameIt({ feature: f, list, offline }: { feature: FeatureRow; list: Feat
 
 const NEW = '__new';
 
-/** Moves one piece to another feature of the same project, or to a new one. */
-function MovePiece({ feature: f, list, offline }: { feature: FeatureRow; list: FeatureList; offline: boolean }) {
+/**
+ * Moves one piece to another feature of the same project, or to a new one. The panel keys this form on the feature's
+ * pieces and the project's features, so after a move it starts again from choices that exist; a choice that is not
+ * among the options is never kept or sent.
+ */
+function MovePiece({ feature: f, list, offline, moved, onMoved }: { feature: FeatureRow; list: FeatureList; offline: boolean; moved: boolean; onMoved: (moved: boolean) => void }) {
   const store = useStore();
+  const tap = useTapSize();
   const pieces = f.pieces.filter((p) => p.stage !== 'dropped');
   const targets = list.features.filter((o) => o.projectId === f.projectId && o.named && o.id !== f.id);
   const [pieceId, setPieceId] = useState(pieces[0]?.taskId ?? '');
@@ -241,9 +272,11 @@ function MovePiece({ feature: f, list, offline }: { feature: FeatureRow; list: F
     if (offline || !piece || move.status === 'pending') return;
     if (chosen === NEW && nameProblem(name)) { setProblem(nameProblem(name)); return; }
     const destination = chosen === NEW ? { name: trimmed(name) } : { id: chosen };
+    onMoved(false);
     const ok = await run(() => featuresOf(store).assign([piece], destination));
     if (!ok) return;
-    setName('');
+    // The panel keeps the confirmation, since this form has usually started fresh by now.
+    onMoved(true);
     const after = featuresOf(store).getState().list;
     // When the last piece leaves, this feature is gone; follow the piece to where it went.
     if (after && !after.features.some((o) => o.id === f.id)) {
@@ -251,20 +284,24 @@ function MovePiece({ feature: f, list, offline }: { feature: FeatureRow; list: F
       if (home) { carried = { id: home.id, text: 'Piece moved here' }; openFeature(home.id); }
     }
   };
+  // A select inside a form can report an empty choice while its options change; that is never the owner's choice.
+  const choosePiece = (v: string) => { if (v) { setPieceId(v); reset(); onMoved(false); } };
+  const chooseTarget = (v: string) => { if (v) { setTarget(v); setProblem(null); reset(); onMoved(false); } };
+  const done = moved && move.status !== 'pending' && move.status !== 'error';
   return (
     <section className={styles.block} aria-labelledby="f-move-h">
       <h3 id="f-move-h" className={styles.blockTitle}>Move a piece to another feature</h3>
       <form className={styles.form} onSubmit={submit} noValidate>
-        {pieces.length > 1 && <Select label="Piece" value={piece} onValueChange={(v) => { setPieceId(v); reset(); }}
+        {pieces.length > 1 && <Select label="Piece" value={piece} onValueChange={choosePiece}
           options={pieces.map((p) => ({ value: p.taskId, label: p.title }))} />}
-        <Select label="Move to" value={chosen} onValueChange={(v) => { setTarget(v); setProblem(null); reset(); }}
+        <Select label="Move to" value={chosen} onValueChange={chooseTarget}
           options={[...targets.map((o) => ({ value: o.id, label: o.name })), { value: NEW, label: 'A new feature' }]} />
         {chosen === NEW && <Input label="New feature name" value={name} maxLength={FEATURE_NAME_MAX} autoComplete="off"
-          error={problem ?? undefined} onChange={(e) => { setName(e.target.value); setProblem(null); reset(); }} />}
+          error={problem ?? undefined} onChange={(e) => { setName(e.target.value); setProblem(null); reset(); onMoved(false); }} />}
         {move.status === 'error' && <p className={styles.error} role="alert">{`The piece was not moved. ${move.error}`}</p>}
         <div className={styles.actions}>
-          <Button type="submit" size="sm" variant="secondary" loading={move.status === 'pending'} disabled={offline || !piece}>Move piece</Button>
-          <span className={styles.success} role="status">{move.status === 'done' ? 'Piece moved' : ''}</span>
+          <Button type="submit" size={tap} variant="secondary" loading={move.status === 'pending'} disabled={offline || !piece}>Move piece</Button>
+          <span className={styles.success} role="status">{done ? 'Piece moved' : ''}</span>
         </div>
       </form>
     </section>

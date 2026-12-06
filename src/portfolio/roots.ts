@@ -40,8 +40,12 @@ export function folderLabel(path: string, home = homedir()): string {
   return inside && !inside.startsWith('..') && !inside.startsWith(sep) ? `~/${inside}` : path.split(sep).filter(Boolean).at(-1) ?? 'A folder';
 }
 
-const REFUSED = 'Choose a folder inside one of your project folders (dev, Developer, Desktop or Documents in your home folder, ' +
-  'a project Yardmaster manages, or a folder listed under portfolio.roots in the Yardmaster config).';
+/**
+ * Plain words first. The page shows the text before "Setting name:" and keeps the setting itself behind a Details
+ * disclosure, so the owner reads where projects may come from without a config key in the sentence.
+ */
+export const REFUSED = 'Choose a folder inside dev, Developer, Desktop or Documents in your home folder, or inside a project Yardmaster manages. ' +
+  'You can allow more places in the Yardmaster settings. Setting name: portfolio.roots';
 
 function realRoots(roots: readonly string[]): string[] {
   const out: string[] = [];

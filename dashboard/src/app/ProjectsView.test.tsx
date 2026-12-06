@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
-  connections, defaults, deployment, fakeHub, now, overview, overviewRow, pid, portfolioAnswers, project, projectDetail, renewal, settle, type Respond,
+  board, connections, defaults, deployment, fakeHub, feature, now, overview, overviewRow, pid, portfolioAnswers, project, projectDetail, renewal, settle, type Respond,
 } from '@/test/fixtures';
 import { renderApp } from '@/test/render';
-import { dueWords, money, projectSentence, refusal, safeLink, withProjectNeeds } from '@/lib/portfolio';
+import { featureGroups, featureSentence } from '@/lib/derive';
+import { dueWords, money, projectSentence, refusal, safeLink, splitSetting } from '@/lib/portfolio';
+import type { FeatureRow } from '../../../src/features-types';
 import type { PortfolioOverview } from '../../../src/portfolio-types';
 
 let cleanupApp: (() => void) | null = null;
@@ -538,11 +540,18 @@ describe('plain words', () => {
     expect(projectSentence([docs, blog])).toBe('1 project at risk. 1 not connected');
   });
 
-  test('the home heading counts projects that need you first and drops "Nothing needs you" when one does', () => {
-    expect(withProjectNeeds('1 feature in progress. Nothing needs you', 0)).toBe('1 feature in progress. Nothing needs you');
-    expect(withProjectNeeds('1 feature in progress. Nothing needs you', 1)).toBe('1 project needs you. 1 feature in progress');
-    expect(withProjectNeeds('2 features need you. 4 in progress', 3)).toBe('3 projects need you. 2 features need you. 4 in progress');
-    expect(withProjectNeeds('No features yet', 1)).toBe('1 project needs you');
+  test('the home heading counts features that need you, then projects, and drops "Nothing needs you" when one does', () => {
+    const groups = (list: FeatureRow[]) => featureGroups(list);
+    expect(featureSentence(groups([feature('a')]), null, 0)).toBe('1 feature in progress. Nothing needs you');
+    expect(featureSentence(groups([feature('a')]), null, 1)).toBe('1 project needs you. 1 feature in progress');
+    expect(featureSentence(groups([feature('a', { flags: ['needs_you'] }), feature('b', { flags: ['stuck'] }), feature('c')]), null, 3)).toBe('2 features need you. 3 projects need you. 1 feature in progress');
+    expect(featureSentence(groups([]), null, 1)).toBe('1 project needs you');
+  });
+
+  test('a refusal that a setting can lift keeps the setting\'s name apart from the plain words', () => {
+    expect(splitSetting('Choose a folder inside dev. You can allow more places in the Yardmaster settings. Setting name: portfolio.roots'))
+      .toEqual({ text: 'Choose a folder inside dev. You can allow more places in the Yardmaster settings.', setting: 'portfolio.roots' });
+    expect(splitSetting('That folder is already listed.')).toEqual({ text: 'That folder is already listed.', setting: null });
   });
 
   test('due dates, money and refusals in words', () => {
@@ -561,6 +570,106 @@ describe('plain words', () => {
     expect(safeLink('codex://threads/x')).toBeNull();
     expect(safeLink('codex://threads/x', ['https://', 'codex://threads/'])).toBe('codex://threads/x');
     expect(safeLink(null)).toBeNull();
+  });
+});
+
+
+describe('plain words and small fixes on Projects', () => {
+  test('the subtitle says what the page is for in plain words', async () => {
+    fakeHub(portfolioAnswers({ overview: overview([site]) }));
+    page();
+    expect(await screen.findByText('See which project needs you. Yardmaster only reads from your projects and never changes them.')).toBeTruthy();
+  });
+
+  test('an overdue renewal is labeled Overdue in the project panel, not Next', async () => {
+    location.hash = `#/projects/project/${pid(1)}`;
+    fakeHub(portfolioAnswers({ overview: overview([site]), project: projectDetail(pid(1), {
+      renewals: [renewal('rn-000000000001', { name: 'Audit', projectId: pid(1), interval: 'one-time', nextDue: '2026-12-01', dueInDays: -4 }),
+        renewal('rn-000000000002', { name: 'Vercel Pro', projectId: pid(1), dueInDays: 5 })],
+      health: 'needs_you', why: '"Audit" was due 4 days ago.' }) }));
+    page();
+    const panel = within(await screen.findByRole('dialog', { name: 'Site' }));
+    const audit = within(panel.getByText('Audit').closest('li')!);
+    expect(audit.getByText('Overdue')).toBeTruthy();
+    expect(audit.getByText(/overdue by 4 days/)).toBeTruthy();
+    expect(audit.queryByText(/^Next/)).toBeNull();
+    expect(within(panel.getByText('Vercel Pro').closest('li')!).getByText(/^Next .*in 5 days$/)).toBeTruthy();
+  });
+
+  test('the stack says what it knows: nothing detected in a folder, a folder not scanned yet, or a repository only', async () => {
+    const withStack = (overrides: Parameters<typeof project>[1]) => projectDetail(pid(1), { project: project(pid(1), { name: 'Site', ...overrides }) });
+    const cases: [Parameters<typeof project>[1], string, boolean][] = [
+      [{ path: '/Users/owner/dev/site', stack: { services: [], files: [], unreadable: [], truncated: false, scannedAt: now } }, 'Nothing was detected in this folder.', true],
+      [{ path: '/Users/owner/dev/site', stack: null }, 'This folder has not been scanned yet.', true],
+      [{ path: null, repo: 'fixture/site', stack: null }, 'The stack is read from a project folder. This project was added by its GitHub repository only.', false],
+    ];
+    for (const [overrides, text, scan] of cases) {
+      location.hash = `#/projects/project/${pid(1)}`;
+      const hub = fakeHub(portfolioAnswers({ overview: overview([site]), project: withStack(overrides) }, changes));
+      const view = page();
+      const panel = within(await screen.findByRole('dialog', { name: 'Site' }));
+      const stack = within(panel.getByRole('region', { name: /^Stack/ }));
+      expect(await stack.findByText(text)).toBeTruthy();
+      expect(stack.getByRole('button', { name: 'Stack' })).toBeTruthy();
+      if (scan) {
+        await userEvent.click(stack.getByRole('button', { name: 'Scan again' }));
+        await waitFor(() => expect(hub.calls.some((c) => c.method === 'portfolio.rescan')).toBe(true));
+      } else expect(stack.queryByRole('button', { name: 'Scan again' })).toBeNull();
+      view.unmount(); cleanupApp = null;
+    }
+  });
+
+  test('Add project has Cancel, and a refused folder says where folders may come from with the setting behind Details', async () => {
+    const refused = 'Choose a folder inside dev, Developer, Desktop or Documents in your home folder, or inside a project Yardmaster manages. You can allow more places in the Yardmaster settings. Setting name: portfolio.roots';
+    fakeHub(portfolioAnswers({ overview: overview([site]) }, (m, p) => m === 'portfolio.addProject' ? { hubError: refused } : changes(m, p)));
+    page();
+    await userEvent.click(await screen.findByRole('button', { name: 'Add project' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Add project' }));
+    await userEvent.type(dialog.getByRole('textbox', { name: 'Folder path' }), '/tmp/elsewhere');
+    const buttons = dialog.getAllByRole('button').map((b) => b.textContent);
+    expect(buttons).toContain('Cancel');
+    await userEvent.click(dialog.getAllByRole('button', { name: 'Add project' }).at(-1)!);
+    const said = await dialog.findAllByText(/Choose a folder inside dev, Developer, Desktop or Documents.*You can allow more places in the Yardmaster settings\.$/);
+    expect(said.length).toBeGreaterThan(0);
+    expect(said.every((node) => !/portfolio\.roots/.test(node.textContent ?? ''))).toBe(true);
+    const details = dialog.getByRole('button', { name: 'Details' });
+    expect(details.getAttribute('aria-expanded')).toBe('false');
+    const setting = screen.getByRole('dialog', { name: 'Add project' }).querySelector('[aria-label="Setting source code"]')!;
+    expect(setting.textContent).toMatch(/portfolio\.roots/);
+    expect(setting.closest('[data-state="closed"]')).not.toBeNull();
+    await userEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add project' })).toBeNull());
+  });
+
+  test('a connection leads with a plain sentence, its command is copyable, and the setting name waits behind Details', async () => {
+    fakeHub(portfolioAnswers({ overview: overview([blog]), connections: connections({
+      github: { connected: false, detail: 'GitHub is not connected. Sign in to GitHub from Terminal with this command, then restart Yardmaster.', command: 'gh auth login', setting: 'GH_TOKEN' },
+      vercel: { connected: false, detail: 'Vercel is not connected.', setting: 'YARDMASTER_VERCEL_TOKEN' },
+      chats: { connected: false, detail: 'Chat reading is off. Turn it on in the Yardmaster settings to see chat titles and activity.', setting: 'portfolio.chats.enabled: true' },
+    }) }));
+    page();
+    await screen.findByRole('button', { name: 'Connections: nothing is connected yet' });
+    const region = within(screen.getByRole('region', { name: 'Connections' }));
+    const github = within(region.getByText(/^GitHub is not connected/).closest('li')!);
+    expect(github.getByRole('region', { name: 'Run in Terminal source code' }).textContent).toMatch(/gh auth login/);
+    expect(github.getByRole('button', { name: /copy/i })).toBeTruthy();
+    expect(github.getByText('GH_TOKEN').closest('[data-state="closed"]')).not.toBeNull();
+    const chats = within(region.getByText(/^Chat reading is off/).closest('li')!);
+    expect(chats.getByText(/^Chat reading is off\. Turn it on in the Yardmaster settings/).textContent).not.toMatch(/portfolio\./);
+  });
+
+  test('offline, Projects shows one plain band and no second notice', async () => {
+    const hub = fakeHub(portfolioAnswers({ overview: overview([site]) }, (m, p) => m === 'board.status' ? board() : changes(m, p)));
+    page();
+    await screen.findByRole('button', { name: /^Site/ });
+    await act(async () => { hub.streams[0]!.push(': keepalive\n\n'); await settle(); });
+    hub.respond(() => new Error('down'));
+    hub.setStream(503);
+    await act(async () => { hub.streams[0]!.fail(); await settle(); });
+    expect(await screen.findByText('Yardmaster on this computer is not answering')).toBeTruthy();
+    expect(screen.queryByText('Your projects could not be read')).toBeNull();
+    expect(screen.queryByText('The hub stopped answering')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Add project' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 

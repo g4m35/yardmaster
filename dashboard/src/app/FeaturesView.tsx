@@ -5,16 +5,17 @@ import { Button } from '@/components/arc/button/button';
 import { CopyButton } from '@/components/arc/copy-button/copy-button';
 import { EmptyState } from '@/components/arc/empty-state/empty-state';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
-import { featureGroups, reviewOf } from '@/lib/derive';
+import { featureGroups, featureNeeds, stopReason, type NeedItem } from '@/lib/derive';
 import { digestSummary, featuresOf } from '@/lib/features';
 import { agoWords, dayName, duration, usd } from '@/lib/format';
-import { activeChats, CHAT_APP, CHAT_LINK_SCHEMES, CHAT_STATE, orderRows, portfolioOf } from '@/lib/portfolio';
+import { activeChats, CHAT_APP, CHAT_LINK_SCHEMES, CHAT_STATE, dueWords, money, orderRows, portfolioOf, sharedRenewalsDue } from '@/lib/portfolio';
 import { go, routeHash } from '@/lib/route';
-import type { FeaturePiece, FeatureRow, Scorecard } from '../../../src/features-types';
-import type { OverviewRow, PortfolioChat } from '../../../src/portfolio-types';
+import type { FeatureRow, Scorecard } from '../../../src/features-types';
+import type { OverviewRow, PortfolioChat, Renewal } from '../../../src/portfolio-types';
 import { Pips, piecesText, Screenshot, StageBadges } from './FeatureParts';
 import { mainRegion } from './focus';
-import { useFeatures, useHub, useNow, usePortfolio, useStore } from './hub';
+import { useFeatures, useHub, useNow, usePortfolio, useStore, useTapSize } from './hub';
+import { NeedRow } from './NeedRow';
 import { ExternalLink } from './ProjectParts';
 import { Term } from './Term';
 import styles from './FeaturesView.module.css';
@@ -28,9 +29,10 @@ export const openPiece = (taskId: string) => go({ view: 'features', task: taskId
 
 /**
  * The home: what the owner will be able to do, grouped by what it needs from them. A feature is the outcome; its pieces
- * are tasks. Reading order: what changed since the last look, a few plain numbers, then the features themselves.
+ * are tasks. Reading order: what needs the owner, with its controls in place; what changed since the last look; the
+ * work in progress and its chats; what is worth a look; what is planned and finished; and last, a few plain numbers.
  */
-export function FeaturesView({ offline }: { offline: boolean }) {
+export function FeaturesView({ offline, needs, primaryNeed }: { offline: boolean; needs: readonly NeedItem[]; primaryNeed: string | undefined }) {
   const store = useStore();
   const features = featuresOf(store);
   useEffect(() => features.retain(), [features]);
@@ -42,9 +44,10 @@ export function FeaturesView({ offline }: { offline: boolean }) {
   const pending = useFeatures((s) => s.pending);
   const oldHub = useFeatures((s) => s.oldHub);
   const now = useNow(30_000);
+  const tap = useTapSize();
   const groups = useMemo(() => list ? featureGroups(list.features) : null, [list]);
   const [marked, setMarked] = useState(false);
-  const { needs, worth, chats, names } = useHomeProjects();
+  const home = useHomeProjects();
 
   if (!board) return <Loading />;
   if (!board.projects.length) {
@@ -61,40 +64,42 @@ export function FeaturesView({ offline }: { offline: boolean }) {
       </Alert>
     );
   }
-  const failed = error && (
+  // While the hub is not answering, the band at the top of the page says so once; a second notice here would repeat it.
+  const failed = error && !offline && (
     <Alert tone="warning" title="Your features could not be read">
       <span className={styles.alertText}>{error}{list ? ' Showing what was read last.' : ''}</span>
-      <Button size="sm" variant="secondary" loading={pending} disabled={pending} onClick={() => { void features.read({ scorecard: true }); }}>Read again</Button>
+      <Button size={tap} variant="secondary" loading={pending} disabled={pending} onClick={() => { void features.read({ scorecard: true }); }}>Read again</Button>
     </Alert>
   );
-  if (!list || !groups) return failed || <Loading />;
+  if (!list || !groups) {
+    if (offline) return <p className={styles.note}>Your features show here once Yardmaster answers again.</p>;
+    return failed || <Loading />;
+  }
 
-  const review = reviewOf(groups);
   const summary = digest ? digestSummary(digest, now) : null;
   return (
     <div className={styles.features} aria-busy={pending}>
       {failed}
-      {summary && <SinceLastLooked lead={summary.lead} lines={summary.lines} onRead={() => { features.markRead(); setMarked(true); mainRegion()?.focus(); }} />}
+      <Group id="f-needs" title="Needs you" items={groups.needs} now={now} offline={offline} projects={home.needs} needs={needs} primaryNeed={primaryNeed} />
+      {summary && <SinceLastLooked lead={summary.lead} lines={summary.lines} tap={tap} onRead={() => { features.markRead(); setMarked(true); mainRegion()?.focus(); }} />}
       <p className="sr-only" role="status">{marked && !summary ? 'Marked as read' : ''}</p>
-      <ScorecardView card={scorecard} now={now} />
       {!list.features.length ? (
         <>
-          <Group id="f-needs" title="Needs you" items={[]} now={now} offline={offline} projects={needs} />
-          <WorthALook rows={worth} />
           <EmptyState title="Add work to see it here as a feature"
             description="Each feature is something you will be able to do. Its pieces are the tasks a coding agent works on." />
-          <AgentChats chats={chats} names={names} now={now} />
+          <AgentChats chats={home.chats} names={home.names} now={now} />
+          <WorthALook rows={home.worth} renewals={home.renewals} />
         </>
       ) : (
         <>
-          <Group id="f-needs" title="Needs you" items={groups.needs} now={now} review={review?.piece ?? null} reviewFor={review?.feature.id ?? null} offline={offline} projects={needs} />
           <Group id="f-progress" title="In progress" items={groups.progress} now={now} offline={offline} />
-          <AgentChats chats={chats} names={names} now={now} />
-          <WorthALook rows={worth} />
+          <AgentChats chats={home.chats} names={home.names} now={now} />
+          <WorthALook rows={home.worth} renewals={home.renewals} />
           <Group id="f-planned" title="Planned" items={groups.planned} now={now} offline={offline} />
           <Group id="f-finished" title="Finished recently" items={groups.finished} now={now} offline={offline} />
         </>
       )}
+      <ScorecardView card={scorecard} now={now} />
     </div>
   );
 }
@@ -121,7 +126,7 @@ function Section({ id, title, count, children }: { id: string; title: ReactNode;
 
 // ---------- since you last looked ----------
 
-function SinceLastLooked({ lead, lines, onRead }: { lead: string; lines: { featureId: string; name: string; text: string }[]; onRead: () => void }) {
+function SinceLastLooked({ lead, lines, tap, onRead }: { lead: string; lines: { featureId: string; name: string; text: string }[]; tap: 'sm' | 'md'; onRead: () => void }) {
   return (
     <section className={styles.digest} aria-label="Since you last looked">
       <p className={styles.digestLead}>{lead}</p>
@@ -134,7 +139,7 @@ function SinceLastLooked({ lead, lines, onRead }: { lead: string; lines: { featu
           ))}
         </ul>
       )}
-      <div><Button size="sm" variant="secondary" onClick={onRead}>Mark as read</Button></div>
+      <div><Button size={tap} variant="secondary" onClick={onRead}>Mark as read</Button></div>
     </section>
   );
 }
@@ -172,7 +177,7 @@ function ScorecardView({ card, now }: { card: Scorecard | null; now: number }) {
           <Tile label="Typical time to finish" value={card.startToFinish.median === null ? null : duration(card.startToFinish.median)}
             context={card.startToFinish.low !== null && card.startToFinish.high !== null && duration(card.startToFinish.low) !== duration(card.startToFinish.high)
               ? `Most take ${duration(card.startToFinish.low)} to ${duration(card.startToFinish.high)}` : undefined} />
-          <Tile label="Waiting on you" value={<span className={styles.num}>{card.waitingOnYou.count}</span>}
+          <Tile label="Features waiting on you" value={<span className={styles.num}>{card.waitingOnYou.count}</span>}
             context={!card.waitingOnYou.count ? 'Nothing is waiting' : card.waitingOnYou.oldestSince ? `Oldest for ${duration(now - card.waitingOnYou.oldestSince)}` : undefined} />
           <FirstTryTile card={card} />
           <Tile label="Cost per finished feature"
@@ -211,15 +216,17 @@ function FirstTryTile({ card }: { card: Scorecard }) {
 
 // ---------- the list ----------
 
-function Group({ id, title, items, now, offline, review = null, reviewFor = null, projects = [] }: {
-  id: string; title: string; items: FeatureRow[]; now: number; offline: boolean; review?: FeaturePiece | null; reviewFor?: string | null; projects?: OverviewRow[];
+function Group({ id, title, items, now, offline, projects = [], needs, primaryNeed }: {
+  id: string; title: string; items: FeatureRow[]; now: number; offline: boolean; projects?: OverviewRow[];
+  /** Set on Needs you only: the board's need rows, so each feature's waiting pieces get their controls in place. */
+  needs?: readonly NeedItem[]; primaryNeed?: string | undefined;
 }) {
   if (!items.length && !projects.length) return null;
   return (
     <Section id={id} title={title} count={items.length + projects.length}>
       {items.length > 0 && (
         <ul className={styles.group}>
-          {items.map((f) => <FeatureItem key={f.id} feature={f} now={now} offline={offline} review={f.id === reviewFor ? review : null} />)}
+          {items.map((f) => <FeatureItem key={f.id} feature={f} now={now} offline={offline} needs={needs ? featureNeeds(f, needs) : []} primaryNeed={primaryNeed} />)}
         </ul>
       )}
       {projects.length > 0 && <ProjectLines rows={projects} label="Projects that need you" />}
@@ -239,12 +246,25 @@ function ProjectLines({ rows, label }: { rows: OverviewRow[]; label: string }) {
   );
 }
 
-/** At-risk projects: nothing to do yet, so short lines after the work in progress and its chats, not under Needs you. */
-function WorthALook({ rows }: { rows: OverviewRow[] }) {
-  if (!rows.length) return null;
+/**
+ * At-risk projects and shared renewals due soon or overdue: nothing to do yet, so short lines after the work in
+ * progress and its chats, not under Needs you.
+ */
+function WorthALook({ rows, renewals }: { rows: OverviewRow[]; renewals: Renewal[] }) {
+  if (!rows.length && !renewals.length) return null;
   return (
-    <Section id="f-worth" title="Worth a look" count={rows.length}>
-      <ProjectLines rows={rows} label="Projects worth a look" />
+    <Section id="f-worth" title="Worth a look" count={rows.length + renewals.length}>
+      {rows.length > 0 && <ProjectLines rows={rows} label="Projects worth a look" />}
+      {renewals.length > 0 && (
+        <ul className={styles.projectLines} aria-label="Shared renewals due soon">
+          {renewals.map((r) => (
+            <li key={r.id}>
+              <a className={styles.link} href={routeHash({ view: 'projects', task: null, entry: null })}>{r.name}</a>
+              {`: ${money(r.amount, r.currency)}, ${r.dueInDays < 0 ? dueWords(r.dueInDays) : `due ${dueWords(r.dueInDays)}`}. Shared by every project.`}
+            </li>
+          ))}
+        </ul>
+      )}
     </Section>
   );
 }
@@ -252,29 +272,31 @@ function WorthALook({ rows }: { rows: OverviewRow[] }) {
 // ---------- projects and chats from the Projects view ----------
 
 /**
- * The home screen's two reads from Projects: projects that need the owner or are worth a look, and chats that are
- * working or waiting. They are separate requests from the features list, so they never hold it up, and a failure shows
- * nothing here.
+ * The home screen's reads from Projects: projects that need the owner or are worth a look, shared renewals due soon,
+ * and chats that are working or waiting. They are separate requests from the features list, so they never hold it up,
+ * and a failure shows nothing here.
  */
-function useHomeProjects(): { needs: OverviewRow[]; worth: OverviewRow[]; chats: PortfolioChat[]; names: Map<string, string> } {
+function useHomeProjects(): { needs: OverviewRow[]; worth: OverviewRow[]; renewals: Renewal[]; chats: PortfolioChat[]; names: Map<string, string> } {
   const store = useStore();
   const portfolio = portfolioOf(store);
   useEffect(() => portfolio.retain('home'), [portfolio]);
   const overview = usePortfolio((s) => s.overview);
   const failed = usePortfolio((s) => !!s.overviewError || s.oldHub);
   const section = usePortfolio((s) => s.chats);
+  const renewalList = usePortfolio((s) => s.renewals);
   const rows = useMemo(() => overview && !failed ? orderRows(overview.rows) : [], [overview, failed]);
   const needs = useMemo(() => rows.filter((r) => r.health === 'needs_you'), [rows]);
   const worth = useMemo(() => rows.filter((r) => r.health === 'at_risk'), [rows]);
+  const renewals = useMemo(() => renewalList ? sharedRenewalsDue(renewalList.renewals) : [], [renewalList]);
   const chats = useMemo(() => section?.state === 'ready' ? activeChats(section.chats) : [], [section]);
   const names = useMemo(() => new Map(overview?.rows.map((r) => [r.project.id, r.project.name]) ?? []), [overview]);
-  return { needs, worth, chats, names };
+  return { needs, worth, renewals, chats, names };
 }
 
 function AgentChats({ chats, names, now }: { chats: PortfolioChat[]; names: Map<string, string>; now: number }) {
   if (!chats.length) return null;
   return (
-    <Section id="f-chats" title="In agent chats" count={chats.length}>
+    <Section id="f-chats" title={<>In <Term word="agent">agent</Term> chats</>} count={chats.length}>
       <ul className={styles.group}>
         {chats.map((chat) => {
           const state = CHAT_STATE[chat.state];
@@ -303,8 +325,16 @@ function AgentChats({ chats, names, now }: { chats: PortfolioChat[]; names: Map<
 /** What is happening now, in the pieces' own words. */
 const currentStep = (f: FeatureRow) => f.pieces.find((p) => p.step && p.stage !== 'finished' && p.stage !== 'dropped')?.step ?? null;
 
+/**
+ * The row's second line. A flagged feature says why; a stuck one adds the stopped piece's own reason, so the owner
+ * reads what went wrong without opening it. Otherwise the outcome, or what is happening now.
+ */
 export function featureLine(f: FeatureRow): string | null {
-  return (f.flags.length > 0 && f.why) || f.outcome || currentStep(f);
+  if (f.flags.length > 0 && f.why) {
+    const reason = stopReason(f);
+    return reason && !f.why.includes(reason) ? `${f.why} ${reason}` : f.why;
+  }
+  return f.outcome || currentStep(f);
 }
 
 export function featureTime(f: FeatureRow, now: number): string {
@@ -314,8 +344,14 @@ export function featureTime(f: FeatureRow, now: number): string {
   return (f.stage === 'planned' ? 'Added ' : 'Started ') + dayName(f.startedAt, now);
 }
 
-function FeatureItem({ feature: f, now, offline, review }: { feature: FeatureRow; now: number; offline: boolean; review: FeaturePiece | null }) {
+/**
+ * One feature. Under Needs you, its waiting pieces follow with their own controls (answer, try again, approve), the
+ * same rows Work shows: one piece shows its controls directly, several each get a sub-row naming the piece.
+ */
+function FeatureItem({ feature: f, now, offline, needs, primaryNeed }: { feature: FeatureRow; now: number; offline: boolean; needs: NeedItem[]; primaryNeed?: string | undefined }) {
   const line = featureLine(f);
+  const tap = useTapSize();
+  const shots = new Set(f.pieces.filter((p) => p.hasScreenshot).map((p) => p.taskId));
   return (
     <li className={styles.row}>
       <button type="button" className={styles.rowButton} data-feature={f.id} data-pieces={f.pieces.map((p) => p.taskId).join(' ')} onClick={() => openFeature(f.id)}>
@@ -325,7 +361,7 @@ function FeatureItem({ feature: f, now, offline, review }: { feature: FeatureRow
             <StageBadges stage={f.stage} flags={f.flags} />
             <span className={styles.pieces}><Pips done={f.piecesDone} total={f.piecesTotal} /><span>{piecesText(f)}</span></span>
           </span>
-          {line && <span className={styles.line}>{line}</span>}
+          {line && <span className={f.flags.length ? styles.lineClamped : styles.line}>{line}</span>}
         </span>
         <span className={styles.rowSide}>
           <span className={styles.when}>{featureTime(f, now)}</span>
@@ -333,13 +369,16 @@ function FeatureItem({ feature: f, now, offline, review }: { feature: FeatureRow
         </span>
         {f.screenshotTaskId && <Screenshot key={f.screenshotTaskId} taskId={f.screenshotTaskId} />}
       </button>
-      {(review || !f.named) && (
+      {needs.length > 0 && (
+        <ul className={styles.needs} aria-label={`What ${f.name} needs from you`}>
+          {needs.map((item) => <NeedRow key={item.id} item={item} primary={item.id === primaryNeed} disabled={offline} plain head={needs.length > 1} screenshot={shots.has(item.id)} />)}
+        </ul>
+      )}
+      {!f.named && (
         <div className={styles.rowActions}>
-          {review && <Button size="sm" onClick={() => openPiece(review.taskId)}>Review</Button>}
-          {!f.named && <Button size="sm" variant="ghost" disabled={offline} onClick={() => { nameOnOpen = f.id; openFeature(f.id); }}>Name this feature</Button>}
+          <Button size={tap} variant="ghost" disabled={offline} onClick={() => { nameOnOpen = f.id; openFeature(f.id); }}>Name this feature</Button>
         </div>
       )}
     </li>
   );
 }
-

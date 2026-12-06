@@ -47,3 +47,11 @@ export function useMedia(query: string): boolean {
   };
   return useSyncExternalStore(subscribe, () => matchMedia(query).matches);
 }
+
+/** Phone widths, where panels become sheets and controls grow to a finger's size. */
+export const PHONE = '(max-width: 639px)';
+
+/** Small buttons keep their compact size on wider screens and take Arc's 40px size on phones, so a finger can hit them. */
+export function useTapSize(): 'sm' | 'md' {
+  return useMedia(PHONE) ? 'md' : 'sm';
+}

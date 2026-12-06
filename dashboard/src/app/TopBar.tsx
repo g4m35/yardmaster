@@ -9,7 +9,7 @@ import { roughAgo, when } from '@/lib/format';
 import { linkOf, POLL_MS, type Link } from '@/lib/store';
 import { applyTheme, chooseTheme, followSystem, type Theme } from '@/lib/theme';
 import { useAction } from './action';
-import { useHub, useNow, useStore } from './hub';
+import { useHub, useNow, useStore, useTapSize } from './hub';
 import styles from './TopBar.module.css';
 
 const ALL = 'all';
@@ -43,7 +43,8 @@ export function TopBar({ showWork, paused, onHelp }: { showWork: boolean; paused
   );
 }
 
-const LINK_TEXT: Record<Link, string> = { connecting: 'Connecting', live: 'Live', stale: `Polling every ${POLL_MS / 1000}s`, offline: 'Offline' };
+/** "Polling" is a programmer's word; the owner reads that the page looks again on its own. */
+const LINK_TEXT: Record<Link, string> = { connecting: 'Connecting', live: 'Live', stale: `Checking every ${POLL_MS / 1000} seconds`, offline: 'Offline' };
 
 /** Live only while bytes arrive. Otherwise the age of what is shown, counting up. */
 function LiveStatus() {
@@ -65,21 +66,22 @@ function PauseControl({ name, projectId }: { name: string; projectId: string | n
   const offline = useHub((s) => linkOf(s) === 'offline');
   const [open, setOpen] = useState(false);
   const [state, run] = useAction();
+  const tap = useTapSize();
   const pause = (stopRunning: boolean) => run(async () => {
     await store.act('fleet.pause', { projectId, stopRunning, by: 'dashboard' });
     setOpen(false);
   });
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild><Button size="sm" variant="secondary" disabled={offline}>Pause</Button></PopoverTrigger>
+      <PopoverTrigger asChild><Button size={tap} variant="secondary" disabled={offline}>Pause</Button></PopoverTrigger>
       <PopoverContent className={styles.pause} align="end" aria-label={`Pause ${name}`}>
         <p className={styles.pauseTitle}>Pause new work on {name}?</p>
         <p className={styles.pauseText}>Nothing new starts until you resume. Coding agents can finish what they are doing, or stop now and keep their work for later.</p>
         {state.status === 'error' && <p className={styles.pauseError} role="alert">{state.error}</p>}
         <div className={styles.pauseActions}>
-          <Button size="sm" loading={state.status === 'pending'} onClick={() => pause(false)}>Pause, let them finish</Button>
-          <Button size="sm" variant="secondary" onClick={() => pause(true)}>Pause and stop coding</Button>
-          <PopoverClose asChild><Button size="sm" variant="ghost">Keep going</Button></PopoverClose>
+          <Button size={tap} loading={state.status === 'pending'} onClick={() => pause(false)}>Pause, let them finish</Button>
+          <Button size={tap} variant="secondary" onClick={() => pause(true)}>Pause and stop coding</Button>
+          <PopoverClose asChild><Button size={tap} variant="ghost">Keep going</Button></PopoverClose>
         </div>
       </PopoverContent>
     </Popover>

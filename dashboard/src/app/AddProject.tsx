@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Alert } from '@/components/arc/alert/alert';
 import { Button } from '@/components/arc/button/button';
+import { CodeBlock } from '@/components/arc/code-block/code-block';
 import { Dialog, DialogContent } from '@/components/arc/dialog/dialog';
 import { Input } from '@/components/arc/input/input';
 import { RadioGroup } from '@/components/arc/radio-group/radio-group';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
-import { portfolioOf, refusal } from '@/lib/portfolio';
+import { portfolioOf, refusal, splitSetting } from '@/lib/portfolio';
 import type { DiscoverResult, PortfolioProject } from '../../../src/portfolio-types';
+import { Details } from './Details';
 import { mainRegion, useReturnFocus } from './focus';
 import { usePortfolio, useStore } from './hub';
 import { openProject } from './ProjectParts';
@@ -62,7 +64,8 @@ export function AddProject({ open, onOpenChange, offline }: { open: boolean; onO
     }
   }
 
-  const refused = result.kind === 'refused' ? result.text : undefined;
+  const refusedFully = result.kind === 'refused' ? splitSetting(result.text) : null;
+  const refused = refusedFully?.text;
   return (
     <Dialog open={open} onOpenChange={change}>
       <DialogContent className={styles.dialog} title="Add project"
@@ -89,6 +92,7 @@ export function AddProject({ open, onOpenChange, offline }: { open: boolean; onO
                 <Input label="Folder path" value={path} autoComplete="off" spellCheck={false} placeholder="~/dev/my-app"
                   description="Folders inside ~/dev, ~/Developer, ~/Desktop, ~/Documents or a folder you allowed."
                   error={refused} onChange={(e) => { setPath(e.target.value); setResult({ kind: 'idle' }); }} />
+                {refusedFully?.setting && <Details><CodeBlock code={refusedFully.setting} filename="Setting" language="text" /></Details>}
               </>
             ) : (
               <>
@@ -107,6 +111,7 @@ export function AddProject({ open, onOpenChange, offline }: { open: boolean; onO
             {offline && <p className={styles.note}>Reconnect to the hub to add a project.</p>}
             <div className={styles.actions}>
               <Button type="submit" loading={result.kind === 'pending'} disabled={offline}>Add project</Button>
+              <Button type="button" variant="secondary" onClick={() => change(false)}>Cancel</Button>
             </div>
           </form>
         )}

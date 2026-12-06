@@ -19,6 +19,10 @@ code, kbd, pre { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospac
 @media (max-width: 639px), (pointer: coarse) {
   :root { --control-height-md: 2.75rem; }
 }
+/* Arc's drawer, sheet and dialog close buttons have no size option; on phones they take the same touch size. */
+@media (max-width: 639px) {
+  [role="dialog"] button[aria-label^="Close"] { min-width: var(--control-height-md); min-height: var(--control-height-md); }
+}
 
 .sr-only {
   position: absolute;

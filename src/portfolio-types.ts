@@ -295,8 +295,12 @@ export interface ProjectDetail {
 
 export interface Connection {
   connected: boolean;
-  /** One plain sentence: what is connected, or how to connect. Never a token. */
+  /** One plain sentence: what is connected, or what to do to connect. Never a token. */
   detail: string;
+  /** The exact command to run in Terminal to connect, shown with a copy button. Absent from older hubs. */
+  command?: string;
+  /** The setting or environment variable behind the sentence, kept out of the sentence itself. Absent from older hubs. */
+  setting?: string;
 }
 
 export interface Connections {

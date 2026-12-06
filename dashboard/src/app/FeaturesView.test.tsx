@@ -1,14 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { board, chat, chatSection, defaults, detail, digest, feature, featureAnswers, featureList, fakeHub, now, overview, overviewRow, pid, piece, portfolioAnswers, project, registry, scorecard, settle, type Respond } from '@/test/fixtures';
+import { board, chat, chatSection, defaults, detail, digest, feature, featureAnswers, featureList, fakeHub, now, overview, overviewRow, pid, piece, portfolioAnswers, project, registry, renewal, scorecard, settle, type Respond } from '@/test/fixtures';
 import { renderApp } from '@/test/render';
-import type { FeatureList } from '../../../src/features-types';
+import { setMedia } from '@/test/setup';
+import type { FeatureList, FeatureRow } from '../../../src/features-types';
 
 let cleanupApp: (() => void) | null = null;
 const page = () => { const r = renderApp(); cleanupApp = r.unmount; return r; };
 beforeEach(() => { location.hash = ''; });
-afterEach(() => { cleanupApp?.(); cleanupApp = null; vi.unstubAllGlobals(); });
+afterEach(() => { cleanupApp?.(); cleanupApp = null; vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const route = (hash: string) => act(() => { location.hash = hash; window.dispatchEvent(new HashChangeEvent('hashchange')); });
 const primaries = () => [...document.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.className.split(/\s+/).some((c) => /(^|_)primary(_|$)/.test(c))).map((b) => b.textContent);
@@ -30,6 +31,8 @@ const big = feature('export', { name: 'Export reports', stage: 'checking', piece
 const planned = feature('task:t-lone', { name: 'Fix the footer link', named: false, stage: 'planned', pieces: [piece('t-lone', { stage: 'planned' })] });
 const finished = feature('receipts', { name: 'Email receipts', stage: 'finished', finishedAt: now - 2 * 3600_000, pieces: [piece('t-r', { stage: 'finished' })] });
 const all = featureList([needs, stuck, building, big, planned, finished]);
+const approvalNeed = { id: 't-wait', title: 'Approve the toggle', status: 'ready' as const, kind: 'approval' as const, why: 'Checks and review passed. Waiting for your approval to merge.' };
+const failureNeed = { id: 't-login', title: 'Fix the login form', status: 'failed' as const, kind: 'failure' as const, why: 'Gave up after 3 attempts. The checks failed the same way twice.' };
 
 describe('the features home', () => {
   test('an empty address opens Features first, and the one heading speaks in features', async () => {
@@ -82,16 +85,61 @@ describe('the features home', () => {
     expect(within(exportRow).queryByTestId('pips')).toBeNull();
   });
 
-  test('the first feature that needs you offers Review, the one primary action, which opens the waiting piece', async () => {
-    fakeHub(featureAnswers({ list: all }, (m, p) => m === 'task.get' ? detail(p.id as string, { status: 'ready', attention: 'Waiting.' }, { label: 'Ready' }) : rest(m, p)));
+  test('a waiting piece\'s controls sit under its feature, in plain words, and the first one is the page\'s one primary action', async () => {
+    const hub = fakeHub(featureAnswers({ list: all }, (m, p) => m === 'board.status' ? board({ attention: [approvalNeed, failureNeed] })
+      : m === 'task.get' ? detail(p.id as string, { status: 'ready', summary: 'Added a dark mode switch to Settings.' }) : rest(m, p)));
     page();
-    const review = await screen.findByRole('button', { name: 'Review' });
-    expect(screen.getAllByRole('button', { name: 'Review' })).toHaveLength(1);
-    expect(review.closest('li')!.querySelector('[data-feature]')!.getAttribute('data-feature')).toBe('dark');
-    expect(primaries()).toEqual(['Review']);
-    await userEvent.click(review);
+    const dark = (await screen.findByRole('button', { name: /Dark mode/ })).closest('li')!;
+    const approve = await within(dark).findByRole('button', { name: 'Approve' });
+    expect(approve.getAttribute('data-approve')).toBe('t-wait');
+    expect(within(dark).getByText('Approving adds this finished work to your project.')).toBeTruthy();
+    expect(await within(dark).findByText('Added a dark mode switch to Settings.')).toBeTruthy();
+    expect(within(dark).queryByText(/merge/i)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Review' })).toBeNull();
+    expect(primaries()).toEqual(['Approve']);
+    // Stopped work offers what Work offers, in place.
+    const login = screen.getByRole('button', { name: /Sign in with email/ }).closest('li')!;
+    expect(within(login).getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(within(login).getByRole('button', { name: 'Add a note' })).toBeTruthy();
+    expect(within(login).getByRole('button', { name: 'Cancel task' })).toBeTruthy();
+    await userEvent.click(within(dark).getByRole('button', { name: 'See the code changes' }));
     expect(location.hash).toBe('#/features/task/t-wait');
-    expect(await screen.findByRole('dialog', { name: 'Exact t-wait' })).toBeTruthy();
+    expect(hub.controls()).toEqual([]);
+  });
+
+  test('approving in place keeps the two-press keyboard rule, and a held key never approves', async () => {
+    const hub = fakeHub(featureAnswers({ list: all }, (m, p) => m === 'board.status' ? board({ attention: [approvalNeed, failureNeed] }) : rest(m, p)));
+    page();
+    const approve = await screen.findByRole('button', { name: 'Approve' });
+    approve.focus();
+    fireEvent.keyDown(approve, { key: 'a' });
+    expect(await screen.findByText('Press A again, or Enter, to approve.')).toBeTruthy();
+    fireEvent.keyDown(approve, { key: 'a', repeat: true });
+    expect(hub.controls()).toEqual([]);
+    fireEvent.keyDown(approve, { key: 'a' });
+    await waitFor(() => expect(hub.controls()).toEqual([['t-wait', 'approve']]));
+    expect(await screen.findByRole('button', { name: 'Approved' })).toBeTruthy();
+  });
+
+  test('a question is answered from its feature\'s row, and a retry note is the same draft in the feature\'s panel', async () => {
+    const asking = feature('ask', { name: 'Pick a palette', flags: ['needs_you'], why: 'The agent working on "Palette" has a question for you.',
+      pieces: [piece('t-ask', { wait: 'question', why: 'Which blue?', waitingSince: now - 600_000 })] });
+    const hub = fakeHub(featureAnswers({ list: featureList([asking, stuck]) }, (m, p) => m === 'board.status'
+      ? board({ attention: [{ id: 't-ask', title: 'Palette', status: 'needs_human', kind: 'question', question: 'Which blue?', why: '' }, failureNeed] }) : rest(m, p)));
+    page();
+    const row = (await screen.findByRole('button', { name: /Pick a palette/ })).closest('li')!;
+    expect(within(row).getByText('Which blue?')).toBeTruthy();
+    await userEvent.type(within(row).getByRole('textbox', { name: 'Your answer' }), 'The darker one');
+    expect(primaries()).toEqual(['Answer and restart']);
+    await userEvent.click(within(row).getByRole('button', { name: 'Answer and restart' }));
+    await waitFor(() => expect(hub.controls()).toEqual([['t-ask', 'redirect', 'The darker one']]));
+    const login = screen.getByRole('button', { name: /Sign in with email/ }).closest('li')!;
+    await userEvent.click(within(login).getByRole('button', { name: 'Add a note' }));
+    await userEvent.type(within(login).getByRole('textbox', { name: 'Retry note (optional)' }), 'Use the staging keys');
+    await userEvent.click(within(login).getByRole('button', { name: /Sign in with email/ }));
+    const panel = await screen.findByRole('dialog', { name: 'Sign in with email' });
+    expect((within(panel).getByRole('textbox', { name: 'Retry note (optional)' }) as HTMLTextAreaElement).value).toBe('Use the staging keys');
+    expect(within(panel).getByText('Stopped after a problem')).toBeTruthy();
   });
 
   test('with nothing waiting, Add work stays the primary action', async () => {
@@ -289,7 +337,7 @@ describe('the scorecard', () => {
     expect(finishedTile.getByRole('img').children).toHaveLength(4);
     expect(within(tile('Typical time to finish')).getByText('2 days')).toBeTruthy();
     expect(within(tile('Typical time to finish')).getByText('Most take 5 hours to 4 days')).toBeTruthy();
-    expect(within(tile('Waiting on you')).getByText('Oldest for 6 hours')).toBeTruthy();
+    expect(within(tile('Features waiting on you')).getByText('Oldest for 6 hours')).toBeTruthy();
     expect(within(tile('Worked first try')).getByText('3 of 5')).toBeTruthy();
     expect(tile('Worked first try').textContent).not.toMatch(/%/);
     const cost = within(tile('Cost per finished feature'));
@@ -307,7 +355,7 @@ describe('the scorecard', () => {
     for (const label of ['Finished in the last 7 days', 'Typical time to finish', 'Worked first try', 'Cost per finished feature']) {
       expect(within(tile(label)).getByText('Not enough finished work yet'), label).toBeTruthy();
     }
-    expect(within(tile('Waiting on you')).getByText('Nothing is waiting')).toBeTruthy();
+    expect(within(tile('Features waiting on you')).getByText('Nothing is waiting')).toBeTruthy();
   });
 });
 
@@ -536,7 +584,7 @@ describe('projects and chats on the home screen', () => {
     const headings = [...document.querySelectorAll('section h2')].map((h) => h.textContent?.replace(/\s*\d+$/, ''));
     expect(headings.indexOf('Worth a look')).toBeGreaterThan(headings.indexOf('In progress'));
     // One heading, counting the project with the features.
-    expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual(['1 project needs you. 2 features need you. 2 in progress. 1 planned. 1 finished recently']);
+    expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual(['2 features need you. 1 project needs you. 2 features in progress. 1 planned. 1 finished recently']);
   });
 
   test('the heading never says nothing needs you while a project does', async () => {
@@ -596,5 +644,240 @@ describe('projects and chats on the home screen', () => {
     fakeHub(portfolioAnswers({ overview: new Promise(() => {}), chats: new Promise(() => {}) }, featureAnswers({ list: all }, rest)));
     page();
     expect(await screen.findByRole('button', { name: /Dark mode/ })).toBeTruthy();
+  });
+});
+
+describe('what needs you comes first, counted once', () => {
+  const broken = overviewRow(pid(1), { project: project(pid(1), { name: 'Shop' }), health: 'needs_you', why: 'The latest build on the main branch failed.' });
+  const soon = overviewRow(pid(2), { project: project(pid(2), { name: 'Docs' }), health: 'at_risk', why: '"Vercel Pro" renews tomorrow.' });
+  const shared = (id: string, name: string, dueInDays: number) => renewal(id, { name, dueInDays, projectId: null });
+
+  test('the home reads in order: Needs you, Since you last looked, In progress, chats, Worth a look, Planned, Finished recently, then the numbers', async () => {
+    localStorage.setItem('ym-last-looked', String(now - 3600_000));
+    fakeHub(portfolioAnswers({ overview: overview([broken, soon]), chats: chatSection([chat('c1', { title: 'Fix the build' })]) },
+      featureAnswers({ list: all, digest: digest({ finished: [{ featureId: 'receipts', name: 'Email receipts', projectName: 'Fixture', at: now }] }) }, rest)));
+    page();
+    await screen.findByRole('region', { name: /In agent chats/ });
+    const order = [...document.querySelectorAll('main section')].map((s) => s.getAttribute('aria-label') ?? s.querySelector('h2')?.textContent?.replace(/\s*\d+$/, ''));
+    expect(order).toEqual(['Needs you', 'Since you last looked', 'In progress', 'In agent chats', 'Worth a look', 'Planned', 'Finished recently', 'How work is going']);
+  });
+
+  test('one number: the heading, the Needs you count and the tab title agree, and at-risk projects are not in it', async () => {
+    const tasks = Array.from({ length: 5 }, (_, i) => ({ id: 't-other' + i, title: 'Other ' + i, status: 'needs_human' as const, kind: 'failure' as const, why: 'Stopped.' }));
+    fakeHub(portfolioAnswers({ overview: overview([broken, soon]) }, featureAnswers({ list: all }, (m, p) => m === 'board.status' ? board({ attention: tasks }) : rest(m, p))));
+    page();
+    expect(await screen.findByRole('heading', { level: 1, name: '2 features need you. 1 project needs you. 2 features in progress. 1 planned. 1 finished recently' })).toBeTruthy();
+    await waitFor(() => expect(within(region(/Needs you/)).getByRole('heading', { level: 2 }).textContent).toBe('Needs you 3'));
+    expect(document.title).toBe('(3) Yardmaster');
+    route('#/work');
+    await waitFor(() => expect(document.title).toBe('(5) Yardmaster'));
+  });
+
+  test('with nothing needing the owner there is no empty Needs you group', async () => {
+    fakeHub(portfolioAnswers({ overview: overview([soon]) }, featureAnswers({ list: featureList([building]) }, rest)));
+    page();
+    await screen.findByRole('region', { name: /Worth a look/ });
+    expect(screen.queryByRole('region', { name: /Needs you/ })).toBeNull();
+    expect(document.title).toBe('Yardmaster');
+  });
+
+  test('shared renewals that are overdue or due within 3 days are their own lines under Worth a look', async () => {
+    fakeHub(portfolioAnswers({ overview: overview([]), renewals: { renewals: [shared('r1', 'Domain', -4), shared('r2', 'Fonts', 2), shared('r3', 'Later', 9), renewal('r4', { name: 'Own', dueInDays: 1, projectId: pid(1) })], monthlyTotals: [] } },
+      featureAnswers({ list: featureList([building]) }, rest)));
+    page();
+    const lines = await screen.findByRole('list', { name: 'Shared renewals due soon' });
+    expect([...lines.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
+      'Domain: $20, overdue by 4 days. Shared by every project.', 'Fonts: $20, due in 2 days. Shared by every project.']);
+    expect(within(region(/Worth a look/)).getByRole('heading', { level: 2 }).textContent).toBe('Worth a look 2');
+  });
+
+  test('a stuck feature\'s row gives the stopped piece\'s own reason, clipped, and its panel gives it in full', async () => {
+    const reason = 'The checks failed the same way twice: the login form test cannot find the submit button.';
+    const failing = feature('fail', { name: 'Password reset', flags: ['stuck'], why: '"Reset form" stopped after a problem it could not fix.', waitingSince: now - 3600_000,
+      pieces: [piece('t-reset', { title: 'Reset form', wait: 'failure', why: reason, waitingSince: now - 3600_000 })] });
+    fakeHub(featureAnswers({ list: featureList([failing]) }, rest));
+    page();
+    const row = await screen.findByRole('button', { name: /Password reset/ });
+    const line = within(row).getByText(`"Reset form" stopped after a problem it could not fix. ${reason}`);
+    expect(line.className).toMatch(/lineClamped/);
+    await userEvent.click(row);
+    const panel = await screen.findByRole('dialog', { name: 'Password reset' });
+    const pieceRow = within(panel).getAllByRole('button').find((b) => b.getAttribute('data-piece') === 't-reset')!;
+    expect(within(pieceRow).getByText(reason)).toBeTruthy();
+    expect(within(pieceRow).getByText('Stopped after a problem')).toBeTruthy();
+    expect(within(pieceRow).queryByText('Stopped')).toBeNull();
+  });
+});
+
+describe('offline on the home', () => {
+  test('every action that changes work is off, and one plain band says why with the detail folded away', async () => {
+    const hub = fakeHub(featureAnswers({ list: all }, (m, p) => m === 'board.status' ? board({ attention: [approvalNeed, failureNeed] }) : rest(m, p)));
+    page();
+    await screen.findByRole('button', { name: 'Approve' });
+    await act(async () => { hub.streams[0]!.push(': keepalive\n\n'); await settle(); });
+    hub.respond(() => new Error('down'));
+    hub.setStream(503);
+    await act(async () => { hub.streams[0]!.fail(); await settle(); });
+    expect(await screen.findByText('Yardmaster on this computer is not answering')).toBeTruthy();
+    expect(screen.getByText(/Showing what was last read/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Details' }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('Your features could not be read')).toBeNull();
+    // The hub's own words stay folded inside Details until asked for.
+    const technical = screen.getByText(/ym doctor/);
+    expect(technical.closest('[data-state="closed"]')).not.toBeNull();
+    for (const name of ['New AI task', 'Approve', 'Try again']) expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled, name).toBe(true);
+    await userEvent.click(screen.getByRole('button', { name: 'Details' }));
+    await waitFor(() => expect(screen.getByText(/ym doctor/).closest('[data-state="closed"]')).toBeNull());
+  });
+});
+
+describe('moving a piece', () => {
+  const pieces = (ids: string[]) => ids.map((id) => piece(id, { title: 'Piece ' + id }));
+  const alpha = (ids: string[]) => feature('alpha', { name: 'Alpha', pieces: pieces(ids) });
+  const beta = (ids: string[]) => feature('beta', { name: 'Beta', pieces: pieces(ids) });
+  const gamma = (ids: string[]) => feature('gamma', { name: 'Gamma', pieces: pieces(ids) });
+  /** A hub that answers the list as it stands after each move, and remembers what React reported as an error. */
+  function moving(before: FeatureRow[], after: FeatureRow[]) {
+    let list = featureList(before);
+    const errors: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { errors.push(args.map(String).join(' ')); });
+    const hub = hubWith(() => list, (m, p) => { if (m === 'features.assign') { list = featureList(after); return {}; } return rest(m, p); });
+    return { hub, errors };
+  }
+  const choose = async (panel: HTMLElement, label: string, option: string) => {
+    await userEvent.click(within(panel).getByRole('combobox', { name: label }));
+    await userEvent.click(await screen.findByRole('option', { name: option }));
+  };
+  const pieceIds = (panel: HTMLElement) => within(panel).getAllByRole('button').flatMap((b) => b.getAttribute('data-piece') ?? []);
+
+  test('to an existing feature and back: the panel shows the new pieces, the form starts fresh, and nothing throws', async () => {
+    const { hub, errors } = moving([alpha(['t1', 't2']), beta(['t3'])], [alpha(['t2']), beta(['t3', 't1'])]);
+    location.hash = '#/features/feature/alpha';
+    page();
+    let panel = await screen.findByRole('dialog', { name: 'Alpha' });
+    await choose(panel, 'Piece', 'Piece t1');
+    await choose(panel, 'Move to', 'Beta');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Move piece' }));
+    expect(await within(panel).findByText('Piece moved')).toBeTruthy();
+    await waitFor(() => expect(pieceIds(panel)).toEqual(['t2']));
+    expect(hub.calls.find((c) => c.method === 'features.assign')!.params).toEqual({ taskIds: ['t1'], feature: { id: 'beta' } });
+    // One piece left: no piece to choose, and the destination is a feature that exists.
+    expect(within(panel).queryByRole('combobox', { name: 'Piece' })).toBeNull();
+    expect(within(panel).getByRole('combobox', { name: 'Move to' }).textContent).toMatch(/Beta/);
+    // Back the other way, from Beta's panel, its last-but-one piece.
+    hub.respond((m, p) => m === 'features.list' ? featureList([alpha(['t2', 't1']), beta(['t3'])]) : m === 'features.assign' ? {} : featureAnswers({}, rest)(m, p));
+    route('#/features/feature/beta');
+    panel = await screen.findByRole('dialog', { name: 'Beta' });
+    await choose(panel, 'Piece', 'Piece t1');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Move piece' }));
+    await waitFor(() => expect(pieceIds(panel)).toEqual(['t3']));
+    expect(errors.filter((e) => /error|Error/.test(e))).toEqual([]);
+    expect(screen.queryByText('This page hit a problem')).toBeNull();
+  });
+
+  test('the last piece to an existing feature: the panel follows it there and says so', async () => {
+    const { errors } = moving([alpha(['t1']), beta(['t3'])], [beta(['t3', 't1'])]);
+    location.hash = '#/features/feature/alpha';
+    page();
+    const panel = await screen.findByRole('dialog', { name: 'Alpha' });
+    await choose(panel, 'Move to', 'Beta');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Move piece' }));
+    await waitFor(() => expect(location.hash).toBe('#/features/feature/beta'));
+    const beta2 = await screen.findByRole('dialog', { name: 'Beta' });
+    expect(await within(beta2).findByText('Piece moved here')).toBeTruthy();
+    expect(pieceIds(beta2)).toEqual(['t3', 't1']);
+    expect(errors).toEqual([]);
+  });
+
+  test('to a new feature, and the last piece to a new feature', async () => {
+    const first = moving([alpha(['t1', 't2']), beta(['t3'])], [alpha(['t2']), beta(['t3']), gamma(['t1'])]);
+    location.hash = '#/features/feature/alpha';
+    const view = page();
+    let panel = await screen.findByRole('dialog', { name: 'Alpha' });
+    await choose(panel, 'Move to', 'A new feature');
+    await userEvent.type(await within(panel).findByRole('textbox', { name: 'New feature name' }), 'Gamma');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Move piece' }));
+    await waitFor(() => expect(pieceIds(panel)).toEqual(['t2']));
+    expect(within(panel).getByText('Piece moved')).toBeTruthy();
+    // The form started again: the new name is gone and the new feature is one of the choices.
+    expect(within(panel).queryByRole('textbox', { name: 'New feature name' })).toBeNull();
+    await userEvent.click(within(panel).getByRole('combobox', { name: 'Move to' }));
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Beta', 'Gamma', 'A new feature']);
+    await userEvent.keyboard('{Escape}');
+    expect(first.errors).toEqual([]);
+    view.unmount(); cleanupApp = null;
+    vi.restoreAllMocks();
+
+    const last = moving([alpha(['t1']), beta(['t3'])], [beta(['t3']), gamma(['t1'])]);
+    location.hash = '#/features/feature/alpha';
+    page();
+    panel = await screen.findByRole('dialog', { name: 'Alpha' });
+    await choose(panel, 'Move to', 'A new feature');
+    await userEvent.type(await within(panel).findByRole('textbox', { name: 'New feature name' }), 'Gamma');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Move piece' }));
+    await waitFor(() => expect(location.hash).toBe('#/features/feature/gamma'));
+    expect(pieceIds(await screen.findByRole('dialog', { name: 'Gamma' }))).toEqual(['t1']);
+    expect(last.errors).toEqual([]);
+  });
+});
+
+describe('a drawing error', () => {
+  test('shows a calm message with Reload under the top bar instead of a blank page', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const broken = { ...building, pieces: null } as unknown as FeatureRow;
+    fakeHub(featureAnswers({ list: featureList([broken]) }, rest));
+    page();
+    expect(await screen.findByText('This page hit a problem')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy();
+    expect(screen.getByText('Yardmaster')).toBeTruthy();
+  });
+});
+
+describe('keyboard and small screens', () => {
+  test('after J moves an open panel to another feature, Escape returns to that feature\'s row', async () => {
+    fakeHub(featureAnswers({ list: all }, rest));
+    page();
+    await userEvent.click(await screen.findByRole('button', { name: /Dark mode/ }));
+    await screen.findByRole('dialog', { name: 'Dark mode' });
+    fireEvent.keyDown(document.body, { key: 'j' });
+    await screen.findByRole('dialog', { name: 'Sign in with email' });
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.activeElement?.getAttribute('data-feature')).toBe('login');
+  });
+
+  test('help lists Enter and Escape', async () => {
+    fakeHub(featureAnswers({ list: all }, rest));
+    page();
+    await screen.findByRole('button', { name: /Dark mode/ });
+    fireEvent.keyDown(document.body, { key: '?' });
+    const help = await screen.findByRole('dialog', { name: 'Keyboard shortcuts' });
+    expect(within(help).getByText('Open the focused row')).toBeTruthy();
+    expect(within(help).getByText('Close the open panel or dialog, back to its row')).toBeTruthy();
+  });
+
+  test('on a phone the small actions take the 40px size, and the CSS gives tabs, words and close buttons the same', async () => {
+    setMedia('(max-width: 639px)', true);
+    localStorage.setItem('ym-last-looked', String(now - 3600_000));
+    fakeHub(featureAnswers({ list: all, digest: digest({ finished: [{ featureId: 'receipts', name: 'Email receipts', projectName: 'Fixture', at: now }] }) }, rest));
+    page();
+    const size = (b: HTMLElement) => b.className.split(/\s+/).find((c) => /(^|_)(sm|md)(_|$)/.test(c)) ?? '';
+    expect(size(await screen.findByRole('button', { name: 'Mark as read' }))).toMatch(/md/);
+    expect(size(screen.getByRole('button', { name: 'Pause' }))).toMatch(/md/);
+    expect(size(screen.getByRole('button', { name: 'Name this feature' }))).toMatch(/md/);
+    // Vitest stands in for CSS imports, so the style sheets are read as files to check the phone rules exist.
+    const fs = await import(/* @vite-ignore */ 'node:fs' as string) as { readFileSync: (path: URL, encoding: 'utf8') => string };
+    const css = (file: string) => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
+    expect(css('./App.module.css')).toMatch(/\.tabs \.sectionTab \{[^}]*min-height: var\(--control-height-md\)/);
+    expect(css('./Term.module.css')).toMatch(/@media \(max-width: 639px\)[\s\S]*\.term::after \{[^}]*inset: -12px/);
+    expect(css('./FeaturesView.module.css')).toMatch(/\.link::after \{[^}]*inset: -12px/);
+    expect(css('../styles/app.css')).toMatch(/\[role="dialog"\] button\[aria-label\^="Close"\] \{[^}]*min-height: var\(--control-height-md\)/);
+  });
+
+  test('In agent chats explains "agent" in place', async () => {
+    fakeHub(portfolioAnswers({ overview: overview([]), chats: chatSection([chat('c1', { title: 'Fix the build' })]) }, featureAnswers({ list: all }, rest)));
+    page();
+    const group = await screen.findByRole('region', { name: /In agent chats/ });
+    expect(within(group).getByRole('button', { name: 'agent' })).toBeTruthy();
   });
 });

@@ -75,7 +75,7 @@
 .popoverText { max-width: 20rem; color: var(--foreground); font-size: var(--text-sm); line-height: var(--leading-body); overflow-wrap: anywhere; }
 
 .connections { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-4); }
-.connection { display: grid; gap: var(--space-1); min-width: 0; }
+.connection { display: grid; gap: var(--space-2); min-width: 0; }
 .connectionHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 
 @media (max-width: 559px) {

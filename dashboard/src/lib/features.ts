@@ -280,7 +280,8 @@ export function digestSummary(digest: Digest, now: number): DigestSummary | null
   add(finished.length, 'finished', 'finished');
   add(needsYou.length, 'needs you', 'need you');
   add(stuck.length, 'got stuck', 'got stuck');
-  add(started.length, 'started', 'started');
+  // The hub lists a feature here when its first piece was created after the mark, so it was added, not started.
+  add(started.length, 'added', 'added');
   const lead = `Since ${dayAndClock(digest.since, now)}: ${parts.join(', ')}.`;
   // Most urgent first, one line per feature.
   const projects = new Set([...finished, ...needsYou, ...stuck, ...started].map((i) => i.projectName));
@@ -297,7 +298,7 @@ export function digestSummary(digest: Digest, now: number): DigestSummary | null
   take(needsYou, (i) => i.why ? `needs you: ${i.why}` : 'needs you');
   take(stuck, (i) => i.why ? `got stuck: ${i.why}` : 'got stuck');
   take(finished, () => 'finished');
-  take(started, () => 'started');
+  take(started, () => 'added');
   return { lead, lines };
 }
 

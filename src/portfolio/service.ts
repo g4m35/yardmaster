@@ -255,6 +255,7 @@ export class Portfolio {
     const now = this.now();
     const mine = chats.state === 'ready' ? chats.chats.filter((c) => c.projectId === projectId) : [];
     const soon = own.find((r) => r.dueInDays >= 0 && r.dueInDays <= 3);
+    const overdue = own.filter((r) => r.dueInDays < 0).sort((a, b) => a.dueInDays - b.dueInDays)[0];
     const waits = github.state === 'ready'
       ? github.pullRequests.filter((pr) => pr.waitingForReview).map((pr) => Math.floor((now - Date.parse(pr.createdAt)) / DAY_MS)).filter(Number.isFinite)
       : [];
@@ -265,8 +266,9 @@ export class Portfolio {
       productionFailed: vercel.state === 'ready' && vercel.latestProduction?.state === 'ERROR',
       chatsNeedYou: mine.filter((c) => c.state === 'needs_you').length,
       renewalSoon: soon ? { name: soon.name, days: soon.dueInDays } : null,
+      renewalOverdue: overdue ? { name: overdue.name, daysAgo: -overdue.dueInDays } : null,
       longestReviewWaitDays: waits.length ? Math.max(...waits) : null,
-      connected: { github: github.state === 'ready', vercel: vercel.state === 'ready', chats: mine.length > 0 },
+      connected: { github: github.state === 'ready', vercel: vercel.state === 'ready', chats: mine.length > 0, renewals: own.length > 0 },
       problems,
     };
   }
@@ -278,19 +280,17 @@ export class Portfolio {
     const github = (await this.github()) !== null;
     const vercel = vercelToken(cfg.vercelToken, this.opts.env) !== null;
     return {
-      github: { connected: github, detail: github ? 'Connected with your GitHub login.' : GITHUB_OFF },
-      vercel: { connected: vercel, detail: vercel ? 'Connected with a Vercel token.' : 'Vercel is not connected. Make a token at vercel.com/account/tokens, set it as YARDMASTER_VERCEL_TOKEN, then restart Yardmaster.' },
-      chats: {
-        connected: cfg.chats.enabled,
-        detail: cfg.chats.enabled ? 'Chat titles and activity from Codex and T3 Code are read for your listed projects. Message text is never read, ' +
-          'but Codex titles a chat you did not name with the start of its first prompt.'
-          : 'Chat reading is off. Set portfolio.chats.enabled to true in the Yardmaster config to see chat titles and activity.',
-      },
-      unmatchedChats: {
-        connected: cfg.chats.enabled && cfg.chats.includeUnmatched,
-        detail: cfg.chats.enabled && cfg.chats.includeUnmatched ? 'Chats that match no listed project are shown too.'
-          : 'Only chats that match a listed project are shown. Set portfolio.chats.includeUnmatched to true to see the rest.',
-      },
+      github: github ? { connected: true, detail: 'Connected with your GitHub login.' }
+        : { connected: false, detail: 'GitHub is not connected. Sign in to GitHub from Terminal with this command, then restart Yardmaster.', command: 'gh auth login', setting: 'GH_TOKEN' },
+      vercel: vercel ? { connected: true, detail: 'Connected with a Vercel token.' }
+        : { connected: false, detail: 'Vercel is not connected. Make a token at vercel.com/account/tokens, give it to Yardmaster, then restart Yardmaster.', setting: 'YARDMASTER_VERCEL_TOKEN' },
+      chats: cfg.chats.enabled
+        ? { connected: true, detail: 'Chat titles and activity from Codex and T3 Code are read for your listed projects. Message text is never read, ' +
+          'but Codex titles a chat you did not name with the start of its first prompt.' }
+        : { connected: false, detail: 'Chat reading is off. Turn it on in the Yardmaster settings to see chat titles and activity.', setting: 'portfolio.chats.enabled: true' },
+      unmatchedChats: cfg.chats.enabled && cfg.chats.includeUnmatched
+        ? { connected: true, detail: 'Chats that match no listed project are shown too.' }
+        : { connected: false, detail: 'Only chats that match a listed project are shown. You can show the rest in the Yardmaster settings.', setting: 'portfolio.chats.includeUnmatched: true' },
     };
   }
 }

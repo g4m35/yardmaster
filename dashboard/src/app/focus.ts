@@ -9,14 +9,19 @@ const focused = () => document.activeElement instanceof HTMLElement && document.
  * it moves focus inside. When the opener is gone (the row was answered and left the list), `fallback` names where
  * focus goes instead.
  */
-export function useReturnFocus(open: boolean, fallback: () => HTMLElement | null) {
+export function useReturnFocus(open: boolean, fallback: () => HTMLElement | null, prefer?: () => HTMLElement | null) {
   const opener = useRef<HTMLElement | null | undefined>(undefined);
   if (open && opener.current === undefined) opener.current = focused();
   const fallbackRef = useRef(fallback);
   fallbackRef.current = fallback;
+  const preferRef = useRef(prefer);
+  preferRef.current = prefer;
   useEffect(() => {
     if (open || opener.current === undefined) return;
-    const target = opener.current?.isConnected ? opener.current : fallbackRef.current();
+    // A panel whose content can change while it stays open (J and K) names the row for what it shows last; when that
+    // row is on the page it wins over the control that first opened the panel.
+    const preferred = preferRef.current?.() ?? null;
+    const target = preferred ?? (opener.current?.isConnected ? opener.current : fallbackRef.current());
     opener.current = undefined;
     // The closing overlay no longer traps focus, so focus can leave it while it animates out.
     target?.focus();

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { board, digest, feature, now, piece } from '@/test/fixtures';
-import { featureGroups, featureSentence, pauseView, queueReason, reviewOf, statusSentence, warningGroups, workLists } from './derive';
+import { featureGroups, featureNeeds, featureSentence, firstFeatureNeed, needsParts, pauseView, queueReason, reviewOf, statusSentence, stopReason, warningGroups, workLists } from './derive';
 import { parsePatch } from './diff';
 import { digestSummary } from './features';
 import { agoWords, ago, duration, elapsed, feedText, phaseOf, roughAgo, shortTitle, tidyActivity, tidyPaths } from './format';
@@ -179,6 +179,28 @@ describe('features in plain words', () => {
     expect(featureSentence(groups([feature('g', { stage: 'planned' })]), pauseView(board({ paused: { paused: true, scope: 'all', by: 'you', since: 1 } }), null))).toBe('1 feature planned while paused. Nothing needs you');
     expect(featureSentence(groups([]), null)).toBe('No features yet');
   });
+  test('one needs-you number: features first, then projects, and a count after a project names features again', () => {
+    const g = groups([feature('a', { flags: ['needs_you'] }), feature('b', { flags: ['stuck'] }), feature('c'), feature('d', { stage: 'planned' })]);
+    expect(featureSentence(g, null, 1)).toBe('2 features need you. 1 project needs you. 1 feature in progress. 1 planned');
+    expect(featureSentence(groups([feature('c')]), null, 2)).toBe('2 projects need you. 1 feature in progress');
+    expect(featureSentence(groups([]), null, 1)).toBe('1 project needs you');
+    expect(needsParts(3, 1)).toEqual(['3 features need you.', '1 project needs you.']);
+    expect(needsParts(0, 0)).toEqual([]);
+  });
+  test('a feature\'s waiting pieces become the board\'s need rows, longest waiting first; the first with an action leads the page', () => {
+    const asked = { id: 't-ask', title: 'Ask', status: 'needs_human' as const, kind: 'question' as const, why: '', question: 'Which color?' };
+    const ready = { id: 't-ok', title: 'Ok', status: 'ready' as const, kind: 'approval' as const, why: 'Waiting.' };
+    const needs = workLists(board({ attention: [asked, ready] })).needs;
+    const f = feature('a', { flags: ['needs_you'], pieces: [piece('t-ok', { wait: 'approval', waitingSince: now - 10 }), piece('t-ask', { wait: 'question', waitingSince: now - 900 }), piece('t-gone', { wait: 'failure', waitingSince: now - 5000 })] });
+    expect(featureNeeds(f, needs).map((n) => n.id)).toEqual(['t-ask', 't-ok']);
+    expect(firstFeatureNeed(featureGroups([feature('quiet'), f]), needs)).toBe('t-ask');
+    expect(firstFeatureNeed(featureGroups([feature('quiet')]), needs)).toBeUndefined();
+  });
+  test('a stuck feature gives its stopped piece\'s reason', () => {
+    const f = feature('s', { flags: ['stuck'], pieces: [piece('t1', { wait: 'failure', why: 'The checks failed the same way twice.', waitingSince: now - 100 }), piece('t2')] });
+    expect(stopReason(f)).toBe('The checks failed the same way twice.');
+    expect(stopReason(feature('n', { flags: ['needs_you'], pieces: [piece('t3', { wait: 'question', why: 'Which?' })] }))).toBeNull();
+  });
   test('Review starts at the piece that has waited longest in the first feature that needs the owner', () => {
     const late = piece('t-late', { wait: 'approval', waitingSince: now - 1000 });
     const early = piece('t-early', { wait: 'question', waitingSince: now - 9000 });
@@ -199,9 +221,9 @@ describe('features in plain words', () => {
     const item = (featureId: string, why?: string) => ({ featureId, name: 'Name ' + featureId, projectName: 'Fixture', at: now, why });
     expect(digestSummary(digest(), now)).toBeNull();
     const summary = digestSummary(digest({ since: now - 60_000, finished: [item('a'), item('b')], needsYou: [item('c', 'It asked which color.')], stuck: [item('d')], started: [item('a'), item('e'), item('f'), item('g')] }), now)!;
-    expect(summary.lead).toMatch(/^Since .+: 2 features finished, 1 needs you, 1 got stuck, 4 started\.$/);
-    expect(summary.lines.map((l) => [l.featureId, l.text])).toEqual([['c', 'needs you: It asked which color.'], ['d', 'got stuck'], ['a', 'finished'], ['b', 'finished'], ['e', 'started']]);
+    expect(summary.lead).toMatch(/^Since .+: 2 features finished, 1 needs you, 1 got stuck, 4 added\.$/);
+    expect(summary.lines.map((l) => [l.featureId, l.text])).toEqual([['c', 'needs you: It asked which color.'], ['d', 'got stuck'], ['a', 'finished'], ['b', 'finished'], ['e', 'added']]);
     expect(digestSummary(digest({ stuck: [item('d'), item('e')] }), now)!.lead).toMatch(/: 2 features got stuck\.$/);
-    expect(digestSummary(digest({ needsYou: [item('d')], started: [item('e'), item('f')] }), now)!.lead).toMatch(/: 1 feature needs you, 2 started\.$/);
+    expect(digestSummary(digest({ needsYou: [item('d')], started: [item('e'), item('f')] }), now)!.lead).toMatch(/: 1 feature needs you, 2 added\.$/);
   });
 });

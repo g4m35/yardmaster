@@ -16,7 +16,7 @@ import { go, type Route } from '@/lib/route';
 import type { ChatSection, GitHubSection, PortfolioChat, PortfolioProject, ProjectDetail, VercelDeployment, VercelProjectChoice, VercelSection } from '../../../src/portfolio-types';
 import { useAction } from './action';
 import { mainRegion, useReturnFocus } from './focus';
-import { useMedia, useNow, usePortfolio, useStore } from './hub';
+import { PHONE, useMedia, useNow, usePortfolio, useStore, useTapSize } from './hub';
 import { ExternalLink, HealthBadge, NotReady } from './ProjectParts';
 import { Term } from './Term';
 import styles from './ProjectPanel.module.css';
@@ -28,14 +28,17 @@ const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 /** One project beside the page on wide screens and as a sheet on phones. Closing it puts focus back on its row. */
 export function ProjectPanel({ route, offline }: { route: Route; offline: boolean }) {
   const store = useStore();
-  const phone = useMedia('(max-width: 639px)');
+  const phone = useMedia(PHONE);
+  const tap = useTapSize();
   const detail = usePortfolio((s) => s.detail);
   const oldHub = usePortfolio((s) => s.oldHub);
   const overview = usePortfolio((s) => s.overview);
   const open = route.view === 'projects' && !!route.project;
   const shown = useDrawerItem(open ? route.project : null);
   useEffect(() => { portfolioOf(store).openProject(open ? route.project ?? null : null); }, [store, open, route.project]);
-  useReturnFocus(open, () => (shown ? document.querySelector<HTMLElement>(`[data-project="${CSS.escape(shown)}"]`) : null) ?? mainRegion());
+  const row = () => shown ? document.querySelector<HTMLElement>(`[data-project="${CSS.escape(shown)}"]`) : null;
+  // J and K change the project shown while the panel stays open, so the shown project's row wins over the opener.
+  useReturnFocus(open, () => row() ?? mainRegion(), row);
 
   const mine = detail && detail.id === shown ? detail : null;
   const listed = overview?.rows.find((r) => r.project.id === shown)?.project.name;
@@ -47,7 +50,7 @@ export function ProjectPanel({ route, offline }: { route: Route; offline: boolea
           : mine?.error ? (
             <div className={styles.detail}>
               <p className={styles.problem}>{`This project could not be read. ${mine.error}`}</p>
-              <div><Button size="sm" variant="secondary" loading={mine.pending} onClick={() => { void portfolioOf(store).readDetail(shown, true); }}>Read again</Button></div>
+              <div><Button size={tap} variant="secondary" loading={mine.pending} onClick={() => { void portfolioOf(store).readDetail(shown, true); }}>Read again</Button></div>
             </div>
           )
             : <Skeleton lines={6} label="Loading the project" />;
@@ -110,14 +113,19 @@ function ProjectBody({ detail, error, pending, offline }: { detail: ProjectDetai
       <IssuesBlock github={github} now={now} />
       <DeploymentsBlock vercel={vercel} now={now} />
       <ChatsBlock chats={chats} now={now} />
-      <StackBlock project={project} />
+      <StackBlock project={project} offline={offline} />
       <Block id="pp-renewals-h" title={<Term word="renewal">Renewals</Term>} count={own.length}>
         {!own.length ? <p className={styles.note}>No renewals for this project. Add one under Renewals on the Projects page.</p> : (
           <ul className={styles.list}>
             {own.map((r) => (
               <li key={r.id} className={styles.item}>
                 <span className={styles.itemHead}><span className={styles.itemTitle}>{r.name}</span><span className={styles.num}>{money(r.amount, r.currency)}</span></span>
-                <span className={styles.meta}><span>{INTERVAL[r.interval]}</span><span>{`Next ${dateWords(r.nextDue, now)}, ${dueWords(r.dueInDays)}`}</span></span>
+                <span className={styles.meta}>
+                  <span>{INTERVAL[r.interval]}</span>
+                  {r.dueInDays < 0
+                    ? <><Badge size="sm" tone="danger">Overdue</Badge><span>{`Was due ${dateWords(r.nextDue, now)}, ${dueWords(r.dueInDays)}`}</span></>
+                    : <span>{`Next ${dateWords(r.nextDue, now)}, ${dueWords(r.dueInDays)}`}</span>}
+                </span>
               </li>
             ))}
           </ul>
@@ -302,14 +310,19 @@ function ChatsBlock({ chats, now }: { chats: ChatSection; now: number }) {
 
 // ---------- stack ----------
 
-function StackBlock({ project }: { project: PortfolioProject }) {
+/**
+ * What the project is built with, read from its folder. A project added by its GitHub repository has no folder to
+ * read; a folder not scanned yet, or with nothing recognized, says so and offers to scan again.
+ */
+function StackBlock({ project, offline }: { project: PortfolioProject; offline: boolean }) {
   const stack = project.stack;
+  const services = stack?.services ?? [];
   return (
-    <Block id="pp-stack-h" title="Stack" count={stack?.services.length}>
-      {!stack ? <p className={styles.note}>The stack is read from a project folder. This project was added by its GitHub repository only.</p>
-        : !stack.services.length ? <p className={styles.note}>No services were recognized in this folder.</p> : (
+    <Block id="pp-stack-h" title={<Term word="stack">Stack</Term>} count={stack?.services.length}>
+      {!project.path ? <p className={styles.note}>The stack is read from a project folder. This project was added by its GitHub repository only.</p>
+        : !services.length ? <p className={styles.note}>{stack ? 'Nothing was detected in this folder.' : 'This folder has not been scanned yet.'}</p> : (
           <ul className={styles.list}>
-            {stack.services.map((s) => (
+            {services.map((s) => (
               <li key={`${s.name}:${s.role}`} className={styles.item}>
                 <span className={styles.itemHead}><span className={styles.itemTitle}>{s.name}</span><span className={styles.note}>{s.role}</span></span>
                 {s.evidence.length > 0 && <span className={styles.meta}>{`Found in ${s.evidence.join(', ')}`}</span>}
@@ -319,6 +332,7 @@ function StackBlock({ project }: { project: PortfolioProject }) {
         )}
       {stack?.truncated && <p className={styles.note}>The folder is large, so deeper parts were not looked at.</p>}
       {stack && stack.unreadable.length > 0 && <p className={styles.note}>{`Could not read ${plural(stack.unreadable.length, 'file or folder', 'files or folders')}: ${stack.unreadable.slice(0, 5).join(', ')}${stack.unreadable.length > 5 ? ', and more' : ''}.`}</p>}
+      {project.path && <Rescan project={project} offline={offline} />}
     </Block>
   );
 }
@@ -335,7 +349,6 @@ function Manage({ project, offline }: { project: PortfolioProject; offline: bool
       <Rename project={project} offline={offline} />
       <RepoField project={project} offline={offline} />
       <VercelField project={project} offline={offline} />
-      {project.path && <Rescan project={project} offline={offline} />}
       <div className={styles.actions}>
         <ConfirmMorph label="Remove project" prompt={`Remove ${project.name}?`} confirmLabel="Remove" cancelLabel="Keep it"
           pendingLabel="Removing" doneLabel="Removed" disabled={offline}
@@ -352,6 +365,7 @@ function Manage({ project, offline }: { project: PortfolioProject; offline: bool
 
 function Rename({ project, offline }: { project: PortfolioProject; offline: boolean }) {
   const portfolio = portfolioOf(useStore());
+  const tap = useTapSize();
   const [name, setName] = useState(project.name);
   const [save, run, reset] = useAction();
   const submit = async (event: FormEvent) => {
@@ -364,7 +378,7 @@ function Rename({ project, offline }: { project: PortfolioProject; offline: bool
       <Input label="Project name" value={name} maxLength={100} autoComplete="off"
         error={save.status === 'error' ? refusal(save.error).text : undefined} onChange={(e) => { setName(e.target.value); reset(); }} />
       <div className={styles.actions}>
-        <Button type="submit" size="sm" variant="secondary" loading={save.status === 'pending'} disabled={offline || name.trim() === project.name}>Save name</Button>
+        <Button type="submit" size={tap} variant="secondary" loading={save.status === 'pending'} disabled={offline || name.trim() === project.name}>Save name</Button>
         <span className={styles.success} role="status">{save.status === 'done' ? 'Name saved' : ''}</span>
       </div>
     </form>
@@ -373,6 +387,7 @@ function Rename({ project, offline }: { project: PortfolioProject; offline: bool
 
 function RepoField({ project, offline }: { project: PortfolioProject; offline: boolean }) {
   const portfolio = portfolioOf(useStore());
+  const tap = useTapSize();
   const [repo, setRepo] = useState(project.repo ?? '');
   const [save, run, reset] = useAction();
   const [done, setDone] = useState('');
@@ -393,8 +408,8 @@ function RepoField({ project, offline }: { project: PortfolioProject; offline: b
       <Input label="GitHub repository" description="As owner/name, or paste its github.com address." value={repo} maxLength={300} autoComplete="off"
         placeholder="owner/name" error={save.status === 'error' ? refusal(save.error).text : undefined} onChange={(e) => { setRepo(e.target.value); reset(); setDone(''); }} />
       <div className={styles.actions}>
-        <Button type="submit" size="sm" variant="secondary" loading={save.status === 'pending'} disabled={offline || repo.trim() === (project.repo ?? '')}>Save repository</Button>
-        {project.repo && <Button type="button" size="sm" variant="ghost" disabled={offline || save.status === 'pending'} onClick={() => { void clear(); }}>Clear repository link</Button>}
+        <Button type="submit" size={tap} variant="secondary" loading={save.status === 'pending'} disabled={offline || repo.trim() === (project.repo ?? '')}>Save repository</Button>
+        {project.repo && <Button type="button" size={tap} variant="ghost" disabled={offline || save.status === 'pending'} onClick={() => { void clear(); }}>Clear repository link</Button>}
         <span className={styles.success} role="status">{save.status === 'done' ? done : ''}</span>
       </div>
     </form>
@@ -405,6 +420,7 @@ const NO_VERCEL = '__none';
 
 function VercelField({ project, offline }: { project: PortfolioProject; offline: boolean }) {
   const portfolio = portfolioOf(useStore());
+  const tap = useTapSize();
   const [choices, setChoices] = useState<{ state: 'loading' } | { state: 'ready'; projects: VercelProjectChoice[] } | { state: 'off' | 'error'; text: string }>({ state: 'loading' });
   const [chosen, setChosen] = useState(project.vercel?.projectId ?? NO_VERCEL);
   const [save, run, reset] = useAction();
@@ -442,7 +458,7 @@ function VercelField({ project, offline }: { project: PortfolioProject; offline:
             {choices.state !== 'ready' && <p className={styles.note}>{choices.text}</p>}
             {save.status === 'error' && <p className={styles.problem} role="alert">{`The link was not saved. ${refusal(save.error).text}`}</p>}
             <div className={styles.actions}>
-              <Button size="sm" variant="secondary" loading={save.status === 'pending'} disabled={offline || value === current} onClick={() => { void link(); }}>
+              <Button size={tap} variant="secondary" loading={save.status === 'pending'} disabled={offline || value === current} onClick={() => { void link(); }}>
                 {value === NO_VERCEL ? 'Unlink Vercel project' : 'Link Vercel project'}
               </Button>
               <span className={styles.success} role="status">{save.status === 'done' ? done : ''}</span>
@@ -455,15 +471,16 @@ function VercelField({ project, offline }: { project: PortfolioProject; offline:
 
 function Rescan({ project, offline }: { project: PortfolioProject; offline: boolean }) {
   const portfolio = portfolioOf(useStore());
+  const tap = useTapSize();
   const [scan, run] = useAction();
   return (
     <div className={styles.form}>
       <div className={styles.actions}>
-        <Button size="sm" variant="secondary" loading={scan.status === 'pending'} disabled={offline} onClick={() => { void run(() => portfolio.rescan(project.id)); }}>Scan the folder again</Button>
+        <Button size={tap} variant="secondary" loading={scan.status === 'pending'} disabled={offline} onClick={() => { void run(() => portfolio.rescan(project.id)); }}>Scan again</Button>
         <span className={styles.success} role="status">{scan.status === 'done' ? 'Folder scanned' : ''}</span>
       </div>
       {scan.status === 'error' && <p className={styles.problem} role="alert">{`The folder was not scanned. ${scan.error}`}</p>}
-      <p className={styles.note}>Finds the stack again after big changes to the project.</p>
+      <p className={styles.note}>Reads the folder again after big changes to the project.</p>
     </div>
   );
 }

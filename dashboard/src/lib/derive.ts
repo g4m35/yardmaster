@@ -134,18 +134,60 @@ export function reviewOf(groups: FeatureGroups): { feature: FeatureRow; piece: F
   return null;
 }
 
-/** The one sentence at the top of the Features view, in the same shape as statusSentence: "1 feature needs you. 3 in progress". */
-export function featureSentence(groups: FeatureGroups, paused: PauseView | null): string {
+/**
+ * The pieces of a feature that wait on the owner, as the board's own need rows, longest waiting first. A piece the
+ * board does not list (another project in view, or a read still on its way) has no controls here; its row still opens.
+ */
+export function featureNeeds(f: FeatureRow, needs: readonly NeedItem[]): NeedItem[] {
+  const byId = new Map(needs.map((n) => [n.id, n]));
+  return f.pieces.filter((p) => p.wait !== null)
+    .sort((a, b) => (a.waitingSince ?? Infinity) - (b.waitingSince ?? Infinity))
+    .flatMap((p) => byId.get(p.taskId) ?? []);
+}
+
+/** The Features view's one primary action: the first control in Needs you, in the order the page shows them. */
+export function firstFeatureNeed(groups: FeatureGroups, needs: readonly NeedItem[]): string | undefined {
+  for (const f of groups.needs) {
+    const item = featureNeeds(f, needs).find(hasNeedAction);
+    if (item) return item.id;
+  }
+  return undefined;
+}
+
+/** The reason a stuck feature's stopped piece gave, in the hub's words, or null. */
+export function stopReason(f: FeatureRow): string | null {
+  if (!f.flags.includes('stuck')) return null;
+  const stopped = f.pieces.filter((p) => (p.wait === 'failure' || p.wait === 'stuck' || p.wait === 'other') && p.why)
+    .sort((a, b) => (a.waitingSince ?? Infinity) - (b.waitingSince ?? Infinity));
+  return stopped[0]?.why ?? null;
+}
+
+/**
+ * The opening of the Features heading: features that need the owner, then projects that do. Together they are the one
+ * needs-you number the page uses for the Needs you heading and the tab title. "3 features need you. 1 project needs you".
+ */
+export function needsParts(features: number, projects: number): string[] {
   const parts: string[] = [];
-  // Only the first part names the thing counted; the rest read on from it.
-  const count = (n: number) => parts.length ? String(n) : plural(n, 'feature', 'features');
+  if (features) parts.push(`${plural(features, 'feature needs', 'features need')} you.`);
+  if (projects) parts.push(`${plural(projects, 'project needs', 'projects need')} you.`);
+  return parts;
+}
+
+/**
+ * The one sentence at the top of the Features view, in the same shape as statusSentence:
+ * "1 feature needs you. 1 project needs you. 3 features in progress". `projects` counts projects that need the owner.
+ */
+export function featureSentence(groups: FeatureGroups, paused: PauseView | null, projects = 0): string {
   const needs = groups.needs.length;
-  if (needs) parts.push(`${plural(needs, 'feature needs', 'features need')} you.`);
+  const parts = needsParts(needs, projects);
+  // A count names what it counts when the clause before it named something else, or nothing.
+  let named = needs > 0 && !projects;
+  const count = (n: number) => { const words = named ? String(n) : plural(n, 'feature', 'features'); named = true; return words; };
   if (groups.progress.length) parts.push(`${count(groups.progress.length)} in progress.`);
   if (groups.planned.length) parts.push(`${count(groups.planned.length)} planned${paused ? ' while paused' : ''}.`);
   if (groups.finished.length) parts.push(`${count(groups.finished.length)} finished recently.`);
   if (!parts.length) return paused ? 'Paused. Nothing in progress' : 'No features yet';
-  if (!needs) parts.push('Nothing needs you.');
+  if (!needs && !projects) parts.push('Nothing needs you.');
   return parts.join(' ').replace(/\.$/, '');
 }
 
