@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { crc32, deflateSync } from 'node:zlib';
 import { openDb, SCHEMA_VERSION } from '../src/db.ts';
 import { Coordinator } from '../src/coordinator.ts';
@@ -276,8 +278,7 @@ test('features.list computes stages, flags and pieces from stored task state', a
     assert.deepEqual(rowNamed(rows, 'Renters can import').flags, ['stuck']);
     assert.equal(rowNamed(rows, 'Renters can import').pieces[0]!.wait, 'stuck');
     const twice = rowNamed(rows, 'Renters can filter');
-    assert.deepEqual(twice.flags, ['stuck']);
-    assert.match(twice.why!, /sent back 2 times/);
+    assert.deepEqual(twice.flags, [], 'queued again after being sent back is rework in progress, not stuck');
     assert.equal(twice.stage, 'building', 'a queued piece that was sent back is being built, not planned');
 
     const won = rowNamed(rows, 'Renters can search');
@@ -345,6 +346,25 @@ test('a finished feature has no flags, even when a piece was sent back twice bef
   } finally { f.close(); }
 });
 
+test('sent back twice is stuck only while the piece waits; after Try again it is being built', async () => {
+  const f = await fixture();
+  try {
+    const now = Date.now();
+    const piece = f.one('Fix the filter', { feature: 'Renters can filter' });
+    f.coord.updateTask(piece.id, { status: 'ready', attempts: 2, attention: 'Waiting for your approval to merge', ready_at: now });
+    f.set(piece.id, { review_rounds: 1 });
+    const waiting = rowNamed((await f.api['features.list']({})).features, 'Renters can filter');
+    assert.deepEqual(waiting.flags, ['needs_you', 'stuck'], 'waiting for the owner after being sent back twice');
+    // The owner sends it back again: queued, then running. That is rework in progress, not stuck.
+    for (const status of ['queued', 'running'] as const) {
+      f.coord.updateTask(piece.id, { status, attempts: 3, attention: null });
+      const row = rowNamed((await f.api['features.list']({})).features, 'Renters can filter');
+      assert.deepEqual(row.flags, [], status);
+      assert.equal(row.stage, 'building', status);
+    }
+  } finally { f.close(); }
+});
+
 test('a race whose winner failed after its rivals were canceled still stands for its piece', async () => {
   const f = await fixture();
   try {
@@ -382,7 +402,7 @@ test('the waiting-on-you tile counts the same features as the Needs you heading,
     f.coord.updateTask(running.id, { status: 'running', attempts: 1 });
 
     const needs = (await f.api['features.list']({ project: f.project.id })).features.filter((r) => r.flags.includes('needs_you') || r.flags.includes('stuck'));
-    assert.deepEqual(needs.map((r) => r.name).sort(), ['Owners approve copy', 'Renters can export', 'Renters can filter']);
+    assert.deepEqual(needs.map((r) => r.name).sort(), ['Owners approve copy', 'Renters can export']);
     const card = await f.api['features.scorecard']({ project: f.project.id });
     assert.deepEqual(card.waitingOnYou, { count: needs.length, oldestSince: now - 7200_000 });
   } finally { f.close(); }
@@ -690,6 +710,21 @@ function evidence(projectId: string, taskId: string, file: string, machineId = H
     startedAt: at, completedAt: at, summary: 'Launched and captured the first screen.',
   };
 }
+
+test('a pipe put where a screenshot was is refused at once, never waited on', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ym-shot-fifo-'));
+  try {
+    const fifo = join(dir, 'shot.png');
+    assert.equal(spawnSync('mkfifo', [fifo]).status, 0);
+    // A child process with a time limit, so an open that waits for a writer fails the test instead of hanging it.
+    const script = `import { openScreenshot } from ${JSON.stringify(new URL('../src/features.ts', import.meta.url).href)};
+      process.stdout.write(JSON.stringify(openScreenshot(process.argv[1], false)));`;
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script, fifo], { encoding: 'utf8', timeout: 15_000 });
+    assert.equal(run.signal, null, `the open returned on its own: ${run.stderr}`);
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(JSON.parse(run.stdout), { state: 'unavailable', reason: 'missing' });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test('features.screenshot serves only real image files inside the hub evidence folder', async () => {
   const f = await fixture();

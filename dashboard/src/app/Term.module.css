@@ -15,8 +15,10 @@
 }
 @media (hover: hover) and (pointer: fine) { .term:hover { text-decoration-color: currentColor; } }
 .text { color: var(--foreground); font-size: var(--text-sm); font-weight: 400; line-height: var(--leading-body); }
-/* On phones the word keeps its place in the sentence but answers a finger across a 40px band. */
+/*
+ * On phones the word keeps its place in the sentence but its own box spans a 40px band, so a finger lands on it: padding
+ * grows the box, and the matching negative margin keeps the line where it was.
+ */
 @media (max-width: 639px) {
-  .term { position: relative; }
-  .term::after { position: absolute; inset: -12px -4px; content: ""; }
+  .term { padding-block: 10px; margin-block: -10px; }
 }

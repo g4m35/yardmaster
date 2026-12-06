@@ -5,6 +5,7 @@ import '@/styles/fonts.css';
 import '@/styles/app.css';
 import { App } from '@/app/App';
 import { HubContext } from '@/app/hub';
+import { trackInputModality } from '@/lib/modality';
 import { HubStore } from '@/lib/store';
 import { applyTheme, initialTheme } from '@/lib/theme';
 
@@ -15,6 +16,7 @@ if (fromHash) {
   history.replaceState(null, '', location.pathname + location.search);
 }
 applyTheme(initialTheme(location.search));
+trackInputModality();
 
 const store = new HubStore(localStorage.getItem('ym-token'), localStorage);
 store.start();

@@ -138,7 +138,7 @@ export const featureAnswers = (answers: { list?: unknown; scorecard?: unknown; d
 export const pid = (n: number) => 'pp-' + String(n).padStart(12, '0');
 
 export function project(id: string, overrides: Partial<PortfolioProject> = {}): PortfolioProject {
-  return { id, name: 'Project ' + id.slice(-2), path: null, repo: null, vercel: null, yardProjectId: null, addedAt: now - 86_400_000, stack: null, ...overrides };
+  return { id, name: 'Project ' + id.slice(-2), path: null, pathLabel: null, repo: null, vercel: null, yardProjectId: null, addedAt: now - 86_400_000, stack: null, ...overrides };
 }
 
 export function deployment(overrides: Partial<VercelDeployment> = {}): VercelDeployment {
@@ -161,7 +161,7 @@ export function overviewRow(id: string, overrides: Partial<OverviewRow> = {}): O
   };
 }
 
-export const overview = (rows: OverviewRow[]) => ({ rows, generatedAt: now });
+export const overview = (rows: OverviewRow[], sharedRenewals: { overdue: Renewal[]; soon: Renewal[] } = { overdue: [], soon: [] }) => ({ rows, sharedRenewals, generatedAt: now });
 
 export function renewal(id: string, overrides: Partial<Renewal> = {}): Renewal {
   return { id, name: 'Renewal ' + id, amount: 20, currency: 'USD', nextDue: '2030-12-12', lastDue: null, interval: 'monthly', projectId: null,
@@ -200,7 +200,7 @@ export function github(overrides: Partial<GitHubData> = {}): Ready<GitHubData> {
 
 export function projectDetail(id: string, overrides: Partial<ProjectDetail> = {}): ProjectDetail {
   return {
-    project: project(id, { name: 'Site', repo: 'fixture/site', path: '/Users/owner/dev/site', vercel: { projectId: 'prj_site', teamId: null, name: 'site' },
+    project: project(id, { name: 'Site', repo: 'fixture/site', path: '/Users/owner/dev/site', pathLabel: '~/dev/site', vercel: { projectId: 'prj_site', teamId: null, name: 'site' },
       stack: { services: [{ name: 'Next.js', role: 'Frontend', kind: 'app', evidence: ['package.json'] }, { name: 'Stripe', role: 'Payments', kind: 'service', evidence: ['package.json'] }],
         files: ['package.json'], unreadable: [], truncated: false, scannedAt: now } }),
     github: github(),

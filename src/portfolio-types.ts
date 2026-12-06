@@ -47,19 +47,27 @@ export interface StackScan {
 export interface PortfolioProject {
   id: string;
   name: string;
+  /** The real folder, for the hub's own use. The page shows `pathLabel` instead. */
   path: string | null;
+  /** The folder as the page shows it: "~/dev/site" inside the home folder, otherwise only the folder's name. */
+  pathLabel: string | null;
   /** "owner/name" on GitHub. */
   repo: string | null;
   vercel: VercelLink | null;
   /** Set when the project is one Yardmaster manages; such projects are listed automatically. */
   yardProjectId: string | null;
   addedAt: number;
-  /** Null until a local folder is scanned (projects added by GitHub repository only have none). */
+  /**
+   * Null until a local folder is scanned (projects added by GitHub repository only have none). A project Yardmaster
+   * manages is scanned in the background shortly after it is first listed.
+   */
   stack: StackScan | null;
 }
 
 export interface DiscoveredFolder {
   path: string;
+  /** The folder as the page shows it, like PortfolioProject.pathLabel. */
+  label: string;
   name: string;
   modifiedAt: number;
 }
@@ -274,10 +282,20 @@ export interface OverviewRow {
   nextRenewal: Renewal | null;
   health: ProjectHealth;
   why: string;
+  /**
+   * The health without Yardmaster's own features waiting on the owner, which the Features view lists itself. Set only
+   * when such features decided `health`, so the home neither repeats them as a project line nor counts them twice.
+   */
+  withoutFeatures?: { health: ProjectHealth; why: string };
 }
 
 export interface PortfolioOverview {
   rows: OverviewRow[];
+  /**
+   * Renewals shared by every project that are overdue (they need the owner, like an overdue renewal of a project) or
+   * due within 3 days (worth a look), each soonest first. The hub decides; the page does not read due dates itself.
+   */
+  sharedRenewals: { overdue: Renewal[]; soon: Renewal[] };
   generatedAt: number;
 }
 

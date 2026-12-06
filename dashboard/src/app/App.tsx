@@ -6,8 +6,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/arc/tabs/
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { featureGroups, featureSentence, firstFeatureNeed, hasNeedAction, needsParts, pauseView, statusSentence, workLists, type NeedItem } from '@/lib/derive';
 import { plural, when } from '@/lib/format';
-import { go, useRoute, type View } from '@/lib/route';
-import { projectSentence } from '@/lib/portfolio';
+import { featuresOf } from '@/lib/features';
+import { go, routeHash, useRoute, type View } from '@/lib/route';
+import { homeNeedCounts, projectSentence } from '@/lib/portfolio';
 import { linkOf } from '@/lib/store';
 import { ActivityView } from './ActivityView';
 import { AddProject } from './AddProject';
@@ -47,6 +48,7 @@ function Shell() {
   const overview = route.view === 't3';
   const onFeatures = route.view === 'features';
   const featureList = useFeatures((s) => s.list);
+  const retried = useFeatures((s) => s.retried);
   const featureError = useFeatures((s) => s.error);
   const oldHub = useFeatures((s) => s.oldHub);
   const onProjects = route.view === 'projects';
@@ -59,12 +61,14 @@ function Shell() {
 
   const lists = useMemo(() => board ? workLists(board) : null, [board]);
   const paused = useMemo(() => board ? pauseView(board, store.actionProject) : null, [board, store, choice]);
-  const groups = useMemo(() => featureList ? featureGroups(featureList.features) : null, [featureList]);
+  const groups = useMemo(() => featureList ? featureGroups(featureList.features, retried) : null, [featureList, retried]);
   // On Features the sentence speaks in features. Until they are read it waits, unless the hub cannot give them.
   const speaksFeatures = onFeatures && !!board?.projects.length && !oldHub;
-  // The home also lists projects that need the owner (FeaturesView), so its sentence counts them too.
-  const projectNeeds = speaksFeatures && projectOverview && !projectError && !projectsOld ? projectOverview.rows.filter((r) => r.health === 'needs_you').length : 0;
-  const featureLine = speaksFeatures && groups ? featureSentence(groups, paused, projectNeeds) : null;
+  // The home also lists projects and shared renewals that need the owner (FeaturesView), so its sentence counts them too.
+  const homeCounts = useMemo(() => homeNeedCounts(projectOverview && !projectError && !projectsOld ? projectOverview : null), [projectOverview, projectError, projectsOld]);
+  const projectNeeds = speaksFeatures ? homeCounts.projects : 0;
+  const renewalNeeds = speaksFeatures ? homeCounts.renewals : 0;
+  const featureLine = speaksFeatures && groups ? featureSentence(groups, paused, projectNeeds, renewalNeeds) : null;
   const waitingForFeatures = speaksFeatures && !groups && !featureError;
   // On Projects the sentence speaks in projects, the same way; an old hub or a failed first read falls back to tasks.
   const projectLine = onProjects && !projectsOld && projectOverview ? projectSentence(projectOverview.rows) : null;
@@ -74,9 +78,16 @@ function Shell() {
   const primaryNeed = lists?.needs.find(hasNeedAction)?.id;
   // On Features the first control under Needs you is the page's one primary action.
   const featurePrimary = speaksFeatures && groups && lists ? firstFeatureNeed(groups, lists.needs) : undefined;
-  // The one needs-you number on Features: features that need the owner or are stuck, and projects that need the owner.
-  const homeNeeds = speaksFeatures && groups ? groups.needs.length + projectNeeds : null;
-  const titleCount = homeNeeds ?? needs;
+  // The one needs-you number on Features: features that need the owner or are stuck, projects that need the owner, and
+  // shared renewals that are overdue.
+  const homeNeeds = speaksFeatures && groups ? groups.needs.length + projectNeeds + renewalNeeds : null;
+  // Features and Projects title the tab with that same number, once the features and the projects have both answered,
+  // so it never flashes a task count first. Work and the rest keep the task count.
+  const homeView = onFeatures || onProjects;
+  const countsFeatures = homeView && !!board?.projects.length && !oldHub;
+  useEffect(() => countsFeatures ? featuresOf(store).retain() : undefined, [store, countsFeatures]);
+  const portfolioAnswered = !!projectOverview || !!projectError || projectsOld;
+  const titleCount = !countsFeatures ? needs : groups && portfolioAnswered ? groups.needs.length + homeCounts.projects + homeCounts.renewals : null;
   const canAdd = !overview && !onProjects && !!board?.projects.length;
   const canAddProject = onProjects && !!board && !projectsOld;
 
@@ -95,8 +106,9 @@ function Shell() {
         document.getElementById('main')?.focus();
       }}>{overview ? 'Skip to overview' : 'Skip to work'}</a>
       <TopBar showWork={!overview} paused={!!paused} onHelp={() => setHelp(true)} />
-      {/* A drawing error shows a calm message here instead of a blank page; the top bar stays. */}
-      <ErrorBoundary className={styles.page}>
+      {/* A drawing error shows a calm message here instead of a blank page; the top bar stays. Moving to another view
+          tries drawing again. */}
+      <ErrorBoundary className={styles.page} resetKey={routeHash(route)} onReset={() => { setAdding(false); setAddingProject(false); setHelp(false); }}>
         <div className={styles.page}>
           {!overview && <StateBand paused={paused} plain={onFeatures || onProjects} />}
           <main id="main" className={styles.main} tabIndex={-1} aria-busy={!overview && !board}>
@@ -124,7 +136,7 @@ function Shell() {
                 <Plus size={18} aria-hidden="true" />Add project
               </Button>}
             </div>
-            {!overview && <p className="sr-only" role="status">{homeNeeds !== null ? (homeNeeds ? needsParts(groups?.needs.length ?? 0, projectNeeds).join(' ').replace(/\.$/, '') : 'Nothing needs you')
+            {!overview && <p className="sr-only" role="status">{homeNeeds !== null ? (homeNeeds ? needsParts(groups?.needs.length ?? 0, projectNeeds, renewalNeeds).join(' ').replace(/\.$/, '') : 'Nothing needs you')
               : lists ? (needs ? `${plural(needs, 'task needs', 'tasks need')} you` : 'Nothing needs you') : ''}</p>}
             <Tabs value={route.view} onValueChange={setView} className={styles.tabs}>
               <TabsList aria-label="Sections">
@@ -147,10 +159,10 @@ function Shell() {
         <TaskPanel route={route} lists={lists} />
         <FeaturePanel route={route} offline={offline} needs={lists?.needs ?? NO_NEEDS} />
         <ProjectPanel route={route} offline={offline} />
+        <AddProject open={addingProject} onOpenChange={setAddingProject} offline={offline} />
+        <AddWork open={adding} onOpenChange={setAdding} />
+        <Help open={help} onOpenChange={setHelp} />
       </ErrorBoundary>
-      <AddProject open={addingProject} onOpenChange={setAddingProject} offline={offline} />
-      <AddWork open={adding} onOpenChange={setAdding} />
-      <Help open={help} onOpenChange={setHelp} />
     </>
   );
 }

@@ -2,8 +2,9 @@ import * as z from 'zod/v4';
 import type { VercelDeployment, VercelLink, VercelProjectChoice, VercelProjectsSection, VercelSection } from '../portfolio-types.ts';
 
 export const VERCEL_ORIGIN = 'https://api.vercel.com';
-export const VERCEL_OFF = 'Vercel is not connected. Make a token at vercel.com/account/tokens, set it as YARDMASTER_VERCEL_TOKEN ' +
-  '(or portfolio.vercelToken in the Yardmaster config), then restart Yardmaster.';
+/** The page shows the text before "Setting name:" and keeps the setting behind Details (see roots.ts REFUSED). */
+export const VERCEL_OFF = 'Vercel is not connected. Make a token at vercel.com/account/tokens, give it to Yardmaster, then restart Yardmaster. ' +
+  'Setting name: YARDMASTER_VERCEL_TOKEN';
 const TIMEOUT_MS = 20_000;
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
@@ -25,7 +26,7 @@ export class VercelError extends Error {
 export function vercelMessage(err: unknown): string {
   if (err instanceof z.ZodError) return 'Vercel sent an answer Yardmaster did not expect. Update Yardmaster, then try again.';
   if (err instanceof VercelError) {
-    if (err.status === 401) return 'Vercel did not accept the token. Make a new one at vercel.com/account/tokens and set YARDMASTER_VERCEL_TOKEN.';
+    if (err.status === 401) return 'Vercel did not accept the token. Make a new one at vercel.com/account/tokens and give it to Yardmaster.';
     if (err.status === 403) return 'The Vercel token is not allowed to see this project or team.';
     if (err.status === 404) return 'Vercel could not find this project. Link the project again.';
     if (err.status === 429) return 'Vercel is limiting requests right now. Try again in a few minutes.';

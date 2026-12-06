@@ -1,6 +1,8 @@
 import type { ProjectHealth } from '../portfolio-types.ts';
 
 export interface HealthSignals {
+  /** Features of this project, when Yardmaster manages it, that wait for the owner or are stuck: the Features view's needs-you set. */
+  featuresWaiting: number;
   /** The latest default-branch build failed. */
   buildFailing: boolean;
   /** The latest production deployment failed. */
@@ -26,12 +28,15 @@ function renewsIn(days: number): string {
 
 /**
  * One label per project, decided by the first rule that applies:
- * a failing build, a failed live deployment, a chat waiting for an answer or an overdue renewal needs you; a renewal
- * within 3 days or a pull request waiting more than 3 days for review is at risk; anything connected with nothing
- * wrong is on track; with nothing connected the state is unknown. A renewal is a signal the owner gave, so a project
- * with renewals is never unknown.
+ * Yardmaster's own work waiting for the owner, a failing build, a failed live deployment, a chat waiting for an
+ * answer or an overdue renewal needs you; a renewal within 3 days or a pull request waiting more than 3 days for review
+ * is at risk; anything connected with nothing wrong is on track. A project whose only signal is its renewals, none due
+ * soon, says so and stays unknown, like a project with nothing connected: nothing tells how the project itself is doing.
  */
 export function projectHealth(s: HealthSignals): { health: ProjectHealth; why: string } {
+  if (s.featuresWaiting > 0) {
+    return { health: 'needs_you', why: plural(s.featuresWaiting, '1 feature is waiting for you.', '{n} features are waiting for you.') };
+  }
   if (s.buildFailing) return { health: 'needs_you', why: 'The latest build on the main branch failed.' };
   if (s.productionFailed) return { health: 'needs_you', why: 'The latest live deployment failed.' };
   if (s.chatsNeedYou > 0) return { health: 'needs_you', why: plural(s.chatsNeedYou, 'A chat is waiting for your answer.', '{n} chats are waiting for your answer.') };
@@ -45,8 +50,9 @@ export function projectHealth(s: HealthSignals): { health: ProjectHealth; why: s
   if (s.longestReviewWaitDays !== null && s.longestReviewWaitDays > 3) {
     return { health: 'at_risk', why: `A pull request has waited ${s.longestReviewWaitDays} days for a review.` };
   }
-  if (s.connected.github || s.connected.vercel || s.connected.chats || s.connected.renewals) {
+  if (s.connected.github || s.connected.vercel || s.connected.chats) {
     return { health: 'on_track', why: s.problems.length ? `Nothing needs you in what could be checked. ${s.problems.join(' ')}` : 'Nothing needs you right now.' };
   }
+  if (s.connected.renewals) return { health: 'unknown', why: ['Nothing due soon.', ...(s.problems.length ? s.problems : ['Nothing else is connected.'])].join(' ') };
   return { health: 'unknown', why: s.problems.length ? s.problems.join(' ') : 'Nothing is connected for this project yet.' };
 }

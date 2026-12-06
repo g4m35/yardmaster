@@ -8,7 +8,7 @@ import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { featureGroups, featureNeeds, stopReason, type NeedItem } from '@/lib/derive';
 import { digestSummary, featuresOf } from '@/lib/features';
 import { agoWords, dayName, duration, usd } from '@/lib/format';
-import { activeChats, CHAT_APP, CHAT_LINK_SCHEMES, CHAT_STATE, dueWords, money, orderRows, portfolioOf, sharedRenewalsDue } from '@/lib/portfolio';
+import { activeChats, CHAT_APP, CHAT_LINK_SCHEMES, CHAT_STATE, dueWords, homeHealth, money, orderRows, portfolioOf, sharedRenewals } from '@/lib/portfolio';
 import { go, routeHash } from '@/lib/route';
 import type { FeatureRow, Scorecard } from '../../../src/features-types';
 import type { OverviewRow, PortfolioChat, Renewal } from '../../../src/portfolio-types';
@@ -43,9 +43,10 @@ export function FeaturesView({ offline, needs, primaryNeed }: { offline: boolean
   const error = useFeatures((s) => s.error);
   const pending = useFeatures((s) => s.pending);
   const oldHub = useFeatures((s) => s.oldHub);
+  const retried = useFeatures((s) => s.retried);
   const now = useNow(30_000);
   const tap = useTapSize();
-  const groups = useMemo(() => list ? featureGroups(list.features) : null, [list]);
+  const groups = useMemo(() => list ? featureGroups(list.features, retried) : null, [list, retried]);
   const [marked, setMarked] = useState(false);
   const home = useHomeProjects();
 
@@ -80,7 +81,7 @@ export function FeaturesView({ offline, needs, primaryNeed }: { offline: boolean
   return (
     <div className={styles.features} aria-busy={pending}>
       {failed}
-      <Group id="f-needs" title="Needs you" items={groups.needs} now={now} offline={offline} projects={home.needs} needs={needs} primaryNeed={primaryNeed} />
+      <Group id="f-needs" title="Needs you" items={groups.needs} now={now} offline={offline} projects={home.needs} renewals={home.overdue} needs={needs} primaryNeed={primaryNeed} />
       {summary && <SinceLastLooked lead={summary.lead} lines={summary.lines} tap={tap} onRead={() => { features.markRead(); setMarked(true); mainRegion()?.focus(); }} />}
       <p className="sr-only" role="status">{marked && !summary ? 'Marked as read' : ''}</p>
       {!list.features.length ? (
@@ -88,13 +89,13 @@ export function FeaturesView({ offline, needs, primaryNeed }: { offline: boolean
           <EmptyState title="Add work to see it here as a feature"
             description="Each feature is something you will be able to do. Its pieces are the tasks a coding agent works on." />
           <AgentChats chats={home.chats} names={home.names} now={now} />
-          <WorthALook rows={home.worth} renewals={home.renewals} />
+          <WorthALook rows={home.worth} renewals={home.soon} />
         </>
       ) : (
         <>
           <Group id="f-progress" title="In progress" items={groups.progress} now={now} offline={offline} />
           <AgentChats chats={home.chats} names={home.names} now={now} />
-          <WorthALook rows={home.worth} renewals={home.renewals} />
+          <WorthALook rows={home.worth} renewals={home.soon} />
           <Group id="f-planned" title="Planned" items={groups.planned} now={now} offline={offline} />
           <Group id="f-finished" title="Finished recently" items={groups.finished} now={now} offline={offline} />
         </>
@@ -216,30 +217,47 @@ function FirstTryTile({ card }: { card: Scorecard }) {
 
 // ---------- the list ----------
 
-function Group({ id, title, items, now, offline, projects = [], needs, primaryNeed }: {
+function Group({ id, title, items, now, offline, projects = [], renewals = [], needs, primaryNeed }: {
   id: string; title: string; items: FeatureRow[]; now: number; offline: boolean; projects?: OverviewRow[];
+  /** Set on Needs you only: shared renewals that are overdue, each its own line. */
+  renewals?: Renewal[];
   /** Set on Needs you only: the board's need rows, so each feature's waiting pieces get their controls in place. */
   needs?: readonly NeedItem[]; primaryNeed?: string | undefined;
 }) {
-  if (!items.length && !projects.length) return null;
+  if (!items.length && !projects.length && !renewals.length) return null;
   return (
-    <Section id={id} title={title} count={items.length + projects.length}>
+    <Section id={id} title={title} count={items.length + projects.length + renewals.length}>
       {items.length > 0 && (
         <ul className={styles.group}>
           {items.map((f) => <FeatureItem key={f.id} feature={f} now={now} offline={offline} needs={needs ? featureNeeds(f, needs) : []} primaryNeed={primaryNeed} />)}
         </ul>
       )}
       {projects.length > 0 && <ProjectLines rows={projects} label="Projects that need you" />}
+      {renewals.length > 0 && <RenewalLines renewals={renewals} label="Shared renewals that are overdue" />}
     </Section>
   );
 }
 
+/** A managed project's line says only what it needs apart from its own features, which are listed above it. */
 function ProjectLines({ rows, label }: { rows: OverviewRow[]; label: string }) {
   return (
     <ul className={styles.projectLines} aria-label={label}>
       {rows.map((row) => (
         <li key={row.project.id}>
-          <a className={styles.link} href={routeHash({ view: 'projects', project: row.project.id, task: null, entry: null })}>{row.project.name}</a>: {row.why}
+          <a className={styles.link} href={routeHash({ view: 'projects', project: row.project.id, task: null, entry: null })}>{row.project.name}</a>: {homeHealth(row).why}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function RenewalLines({ renewals, label }: { renewals: Renewal[]; label: string }) {
+  return (
+    <ul className={styles.projectLines} aria-label={label}>
+      {renewals.map((r) => (
+        <li key={r.id}>
+          <a className={styles.link} href={routeHash({ view: 'projects', task: null, entry: null })}>{r.name}</a>
+          {`: ${money(r.amount, r.currency)}, ${r.dueInDays < 0 ? dueWords(r.dueInDays) : `due ${dueWords(r.dueInDays)}`}. Shared by every project.`}
         </li>
       ))}
     </ul>
@@ -247,24 +265,15 @@ function ProjectLines({ rows, label }: { rows: OverviewRow[]; label: string }) {
 }
 
 /**
- * At-risk projects and shared renewals due soon or overdue: nothing to do yet, so short lines after the work in
- * progress and its chats, not under Needs you.
+ * At-risk projects and shared renewals due within 3 days: nothing to do yet, so short lines after the work in progress
+ * and its chats, not under Needs you. An overdue renewal needs the owner, so it sits under Needs you instead.
  */
 function WorthALook({ rows, renewals }: { rows: OverviewRow[]; renewals: Renewal[] }) {
   if (!rows.length && !renewals.length) return null;
   return (
     <Section id="f-worth" title="Worth a look" count={rows.length + renewals.length}>
       {rows.length > 0 && <ProjectLines rows={rows} label="Projects worth a look" />}
-      {renewals.length > 0 && (
-        <ul className={styles.projectLines} aria-label="Shared renewals due soon">
-          {renewals.map((r) => (
-            <li key={r.id}>
-              <a className={styles.link} href={routeHash({ view: 'projects', task: null, entry: null })}>{r.name}</a>
-              {`: ${money(r.amount, r.currency)}, ${r.dueInDays < 0 ? dueWords(r.dueInDays) : `due ${dueWords(r.dueInDays)}`}. Shared by every project.`}
-            </li>
-          ))}
-        </ul>
-      )}
+      {renewals.length > 0 && <RenewalLines renewals={renewals} label="Shared renewals due soon" />}
     </Section>
   );
 }
@@ -272,25 +281,26 @@ function WorthALook({ rows, renewals }: { rows: OverviewRow[]; renewals: Renewal
 // ---------- projects and chats from the Projects view ----------
 
 /**
- * The home screen's reads from Projects: projects that need the owner or are worth a look, shared renewals due soon,
- * and chats that are working or waiting. They are separate requests from the features list, so they never hold it up,
- * and a failure shows nothing here.
+ * The home screen's reads from Projects: projects that need the owner or are worth a look, shared renewals that are
+ * overdue or due soon, and chats that are working or waiting. They are separate requests from the features list, so
+ * they never hold it up, and a failure shows nothing here. A managed project counts for what it needs apart from its
+ * own features, which are listed already.
  */
-function useHomeProjects(): { needs: OverviewRow[]; worth: OverviewRow[]; renewals: Renewal[]; chats: PortfolioChat[]; names: Map<string, string> } {
+function useHomeProjects(): { needs: OverviewRow[]; worth: OverviewRow[]; overdue: Renewal[]; soon: Renewal[]; chats: PortfolioChat[]; names: Map<string, string> } {
   const store = useStore();
   const portfolio = portfolioOf(store);
   useEffect(() => portfolio.retain('home'), [portfolio]);
   const overview = usePortfolio((s) => s.overview);
   const failed = usePortfolio((s) => !!s.overviewError || s.oldHub);
   const section = usePortfolio((s) => s.chats);
-  const renewalList = usePortfolio((s) => s.renewals);
-  const rows = useMemo(() => overview && !failed ? orderRows(overview.rows) : [], [overview, failed]);
-  const needs = useMemo(() => rows.filter((r) => r.health === 'needs_you'), [rows]);
-  const worth = useMemo(() => rows.filter((r) => r.health === 'at_risk'), [rows]);
-  const renewals = useMemo(() => renewalList ? sharedRenewalsDue(renewalList.renewals) : [], [renewalList]);
+  const shown = overview && !failed ? overview : null;
+  const rows = useMemo(() => shown ? orderRows(shown.rows) : [], [shown]);
+  const needs = useMemo(() => rows.filter((r) => homeHealth(r).health === 'needs_you'), [rows]);
+  const worth = useMemo(() => rows.filter((r) => homeHealth(r).health === 'at_risk'), [rows]);
+  const { overdue, soon } = useMemo(() => sharedRenewals(shown), [shown]);
   const chats = useMemo(() => section?.state === 'ready' ? activeChats(section.chats) : [], [section]);
   const names = useMemo(() => new Map(overview?.rows.map((r) => [r.project.id, r.project.name]) ?? []), [overview]);
-  return { needs, worth, renewals, chats, names };
+  return { needs, worth, overdue, soon, chats, names };
 }
 
 function AgentChats({ chats, names, now }: { chats: PortfolioChat[]; names: Map<string, string>; now: number }) {

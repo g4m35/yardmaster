@@ -23,6 +23,11 @@ export interface FeaturesState {
   pending: boolean;
   /** When the owner last looked. Null on a first visit, which shows no digest. */
   since: number | null;
+  /**
+   * Pieces the owner sent back with Try again since the list was last read. They are queued again, so their feature
+   * leaves Needs you at once; the next list read that started after the retry says where it really is.
+   */
+  retried: readonly string[];
 }
 
 export const LAST_LOOKED = 'ym-last-looked';
@@ -51,7 +56,7 @@ const isScorecard = (v: unknown): v is Scorecard => isObject(v) && Array.isArray
 const isDigest = (v: unknown): v is Digest => isObject(v) && ['finished', 'needsYou', 'stuck', 'started'].every((k) => Array.isArray(v[k]));
 
 const empty = (scope: string | null, since: number | null): FeaturesState =>
-  ({ scope, list: null, scorecard: null, digest: null, error: null, oldHub: false, pending: false, since });
+  ({ scope, list: null, scorecard: null, digest: null, error: null, oldHub: false, pending: false, since, retried: [] });
 
 /** Nothing on screen still waits to be read: no digest, or one with nothing in it. */
 const digestRead = (d: Digest | null) => !d || (!d.finished.length && !d.needsYou.length && !d.stuck.length && !d.started.length);
@@ -71,6 +76,8 @@ export class FeatureStore {
   private trailing: Promise<void> | null = null;
   private scorecardAt = 0;
   private scorecardDue = false;
+  /** When each retried piece was sent back, so only a list read started later replaces the page's view of it. */
+  private readonly retriedAt = new Map<string, number>();
 
   constructor(private readonly hub: HubStore) { this.state = empty(hub.scope, null); }
 
@@ -110,6 +117,7 @@ export class FeatureStore {
     if (this.hub.scope !== this.state.scope) {
       ++this.generation;
       this.scorecardAt = 0;
+      this.retriedAt.clear();
       if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
       this.set(empty(this.hub.scope, this.state.since));
       this.seenBoard = board;
@@ -205,12 +213,13 @@ export class FeatureStore {
   private async readOnce(): Promise<void> {
     const attempt = this.generation;
     const scope = this.hub.scope;
-    if (scope !== this.state.scope) { this.scorecardAt = 0; this.set(empty(scope, this.state.since)); }
+    if (scope !== this.state.scope) { this.scorecardAt = 0; this.retriedAt.clear(); this.set(empty(scope, this.state.since)); }
     const since = this.state.since;
     const project = scope ? { project: scope } : {};
     const now = Date.now();
     const wantScorecard = this.scorecardDue || now - this.scorecardAt >= SCORECARD_MS;
-    if (wantScorecard) { this.scorecardDue = false; this.scorecardAt = now; }
+    // Only an answer marks the scorecard as read, so a failed read is tried again with the next read of the list.
+    if (wantScorecard) this.scorecardDue = false;
     this.set({ pending: true });
     const [list, scorecard, digest] = await Promise.allSettled([
       this.hub.rpc<unknown>('features.list', project),
@@ -226,14 +235,28 @@ export class FeatureStore {
     }
     const patch: Partial<FeaturesState> = { pending: false, oldHub: false };
     const errors = [...failures];
-    if (list.status === 'fulfilled') { if (isList(list.value)) patch.list = list.value; else errors.push(UNREADABLE); }
-    if (wantScorecard && scorecard.status === 'fulfilled') { if (isScorecard(scorecard.value)) patch.scorecard = scorecard.value; else errors.push(UNREADABLE); }
+    if (list.status === 'fulfilled') {
+      if (isList(list.value)) {
+        patch.list = list.value;
+        for (const [id, at] of this.retriedAt) if (at <= now) this.retriedAt.delete(id);
+        patch.retried = [...this.retriedAt.keys()];
+      } else errors.push(UNREADABLE);
+    }
+    if (wantScorecard && scorecard.status === 'fulfilled') {
+      if (isScorecard(scorecard.value)) { patch.scorecard = scorecard.value; this.scorecardAt = now; } else errors.push(UNREADABLE);
+    }
     // A digest asked for an older mark is not what the owner is reading now.
     if (digest.status === 'fulfilled' && since !== null && since === this.state.since) {
       if (isDigest(digest.value)) patch.digest = digest.value; else errors.push(UNREADABLE);
     }
     patch.error = errors[0] ?? null;
     this.set(patch);
+  }
+
+  /** The owner's Try again was accepted for this piece: its feature leaves Needs you without waiting for the list. */
+  retried(taskId: string) {
+    this.retriedAt.set(taskId, Date.now());
+    this.set({ retried: [...this.retriedAt.keys()] });
   }
 
   /** Owner changes go through the hub, then the list is read again so the page shows their effect. */

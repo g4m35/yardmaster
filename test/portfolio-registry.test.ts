@@ -22,7 +22,22 @@ function fixture(cfg: Partial<PortfolioConfig> = {}) {
     home, github: async () => null, env: {},
     config: () => ({ roots: [], chats: { enabled: false, includeUnmatched: false }, ...cfg }),
   });
-  return { box, coord, portfolio, home, dev };
+  const close = () => { portfolio.stop(); coord.db.close(); };
+  return { box, coord, portfolio, home, dev, close };
+}
+
+/** Lets the background first scans run: each takes one turn of the event loop. */
+async function turns(n: number) {
+  for (let i = 0; i < n; i++) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/** A git repository with one commit of its own, so Yardmaster can manage it as a separate project. */
+function committedRepo(dir: string, text: string) {
+  gitRepo(dir);
+  writeFileSync(join(dir, 'README.md'), text);
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { next: '1' } }));
+  sh(dir, 'git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'add', '-A']);
+  sh(dir, 'git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '-m', text]);
 }
 
 function gitRepo(dir: string, remote?: string) {
@@ -59,9 +74,12 @@ test('managed projects are listed automatically with their GitHub repo; removing
     assert.equal(listed?.yardProjectId, managed.id);
     assert.equal(listed?.repo, 'Acme/Managed');
     assert.equal(listed?.path, f.box.repo);
-    // Its folder is scanned on first sight, so the page never calls it a repository-only project.
-    assert.equal(typeof listed?.stack?.scannedAt, 'number');
-    assert.ok(Array.isArray(listed?.stack?.services));
+    // Its folder is scanned soon after it is first listed, off the request, so the page never calls it repository-only.
+    assert.equal(listed?.stack, null, 'the listing answers before the scan');
+    await turns(2);
+    const [scanned] = await f.portfolio.projects();
+    assert.equal(typeof scanned?.stack?.scannedAt, 'number');
+    assert.ok(Array.isArray(scanned?.stack?.services));
     assert.equal((await f.portfolio.projects()).length, 1, 'a second sync adds nothing');
     assert.deepEqual(f.portfolio.removeProject(listed!.id), { removed: true, hidden: true });
     assert.equal((await f.portfolio.projects()).length, 0, 'a hidden managed project stays hidden after sync');
@@ -71,7 +89,7 @@ test('managed projects are listed automatically with their GitHub repo; removing
     const events = f.coord.eventsSince(0).filter((e) => e.kind === 'portfolio.changed');
     assert.ok(events.length >= 2 && events.every((e) => !e.message.includes(f.box.root)));
   } finally {
-    f.coord.db.close();
+    f.close();
   }
 });
 
@@ -85,11 +103,13 @@ test('watch-only projects can be added by folder or repository, edited and remov
     writeFileSync(join(folder, '.vercel', 'project.json'), JSON.stringify({ projectId: 'prj_abc', orgId: 'team_xyz', projectName: 'site' }));
     const added = await f.portfolio.addProject({ path: '~/dev/site-copilot'.replace('~', f.home) });
     assert.deepEqual([added.name, added.repo, added.vercel], ['Site Copilot', 'acme/site-copilot', { projectId: 'prj_abc', teamId: 'team_xyz', name: 'site' }]);
+    // The page shows the folder from the home folder, never the absolute path.
+    assert.equal(added.pathLabel, '~/dev/site-copilot');
     assert.deepEqual(added.stack?.services.map((s) => s.name), ['Next.js', 'PostgreSQL', 'GitHub', 'Vercel']);
     await assert.rejects(f.portfolio.addProject({ path: folder }), /already listed/);
 
     const remote = await f.portfolio.addProject({ repo: 'https://github.com/acme/api' });
-    assert.deepEqual([remote.name, remote.path, remote.repo, remote.stack], ['api', null, 'acme/api', null]);
+    assert.deepEqual([remote.name, remote.path, remote.pathLabel, remote.repo, remote.stack], ['api', null, null, 'acme/api', null]);
     await assert.rejects(f.portfolio.addProject({ repo: 'ACME/API' }), /already listed/);
     await assert.rejects(f.portfolio.addProject({ repo: 'not a repo' }), /owner\/name/);
     await assert.rejects(f.portfolio.rescan(remote.id), /no local folder/);
@@ -105,7 +125,7 @@ test('watch-only projects can be added by folder or repository, edited and remov
     assert.throws(() => f.portfolio.updateProject(remote.id, { name: 'gone' }), /no longer in your list/);
     assert.deepEqual((await f.portfolio.projects()).map((p) => p.id), [added.id]);
   } finally {
-    f.coord.db.close();
+    f.close();
   }
 });
 
@@ -116,13 +136,13 @@ test('folders outside the allowed roots cannot be added; configured extra roots 
   try {
     await assert.rejects(blocked.portfolio.addProject({ path: elsewhere }), /Choose a folder inside dev, Developer, Desktop or Documents in your home folder, or inside a project Yardmaster manages\. You can allow more places in the Yardmaster settings\. Setting name: portfolio\.roots$/);
   } finally {
-    blocked.coord.db.close();
+    blocked.close();
   }
   const extra = fixture({ roots: [join(elsewhere, '..')] });
   try {
     assert.equal((await extra.portfolio.addProject({ path: elsewhere })).path, elsewhere);
   } finally {
-    extra.coord.db.close();
+    extra.close();
   }
 });
 
@@ -137,11 +157,12 @@ test('discovery lists project-like child folders of allowed roots that are not l
     writeFileSync(join(f.dev, '.hidden', 'package.json'), '{}');
     const found = await f.portfolio.discover();
     assert.deepEqual(found.folders.map((d) => d.name).sort(), ['newer', 'older']);
+    assert.deepEqual(found.folders.map((d) => d.label).sort(), ['~/dev/newer', '~/dev/older']);
     assert.equal(found.repos.state, 'off');
     await f.portfolio.addProject({ path: join(f.dev, 'older') });
     assert.deepEqual((await f.portfolio.discover()).folders.map((d) => d.name), ['newer']);
   } finally {
-    f.coord.db.close();
+    f.close();
   }
 });
 
@@ -235,7 +256,7 @@ test('a broken .vercel/project.json does not stop a folder being added; it just 
     assert.equal(added.vercel, null);
     assert.deepEqual(added.stack?.unreadable, ['.vercel/project.json']);
   } finally {
-    f.coord.db.close();
+    f.close();
   }
 });
 
@@ -260,7 +281,7 @@ test('a project folder Yardmaster may not read is skipped by Discover and named 
   } finally {
     chmodSync(locked, 0o755);
     chmodSync(lockedProject, 0o755);
-    f.coord.db.close();
+    f.close();
   }
 });
 
@@ -279,6 +300,55 @@ test('over the RPC, a filesystem failure becomes a plain sentence without a path
     assert.match(String(rescanned), /^Yardmaster is not allowed to read that folder\./);
   } finally {
     chmodSync(lockedProject, 0o755);
-    f.coord.db.close();
+    f.close();
+  }
+});
+
+test('first scans run after the listing, one project per turn, and stop() drops the ones still waiting', async () => {
+  const f = fixture();
+  try {
+    for (const name of ['one', 'two', 'three']) {
+      const dir = join(f.dev, name);
+      committedRepo(dir, `# ${name}\n`);
+      await f.coord.registerProject(dir);
+    }
+    const before = f.coord.eventsSince(0).filter((e) => e.kind === 'portfolio.changed').length;
+    const listed = await f.portfolio.projects();
+    assert.equal(listed.length, 3);
+    assert.ok(listed.every((p) => p.stack === null), 'the first listing does not wait for any scan');
+    await turns(1);
+    assert.equal((await f.portfolio.projects()).filter((p) => p.stack).length, 1, 'one project per turn of the event loop');
+    assert.equal(f.coord.eventsSince(0).filter((e) => e.kind === 'portfolio.changed').length, before + 1, 'a stored scan tells open pages');
+    f.portfolio.stop();
+    await turns(5);
+    assert.equal(f.portfolio.registry.list().filter((p) => p.stack).length, 1, 'stopping drops the scans still waiting');
+  } finally {
+    f.close();
+  }
+});
+
+test('a managed folder Yardmaster may not list is still listed beside a healthy one, and Scan again says why', { skip: runningAsRoot && 'root reads every folder' }, async () => {
+  const f = fixture();
+  const lockedDir = join(f.dev, 'locked-managed');
+  try {
+    const healthyDir = join(f.dev, 'healthy-managed');
+    committedRepo(healthyDir, '# healthy\n');
+    committedRepo(lockedDir, '# locked\n');
+    await f.coord.registerProject(healthyDir);
+    await f.coord.registerProject(lockedDir);
+    // Listable as an entry, but its contents cannot be read: a mode-0711 folder, a root-owned clone, a privacy denial.
+    chmodSync(lockedDir, 0o311);
+    const overview = await f.portfolio.overview();
+    assert.deepEqual(overview.rows.map((r) => r.project.name).sort(), ['healthy-managed', 'locked-managed']);
+    await turns(3);
+    const byName = new Map(f.portfolio.registry.list().map((p) => [p.name, p]));
+    assert.ok(byName.get('healthy-managed')?.stack, 'the readable project is scanned');
+    assert.equal(byName.get('locked-managed')?.stack, null, 'the unreadable one is listed with no stack');
+    assert.equal((await f.portfolio.projects()).length, 2, 'every later read still lists both');
+    await assert.rejects(f.portfolio.rescan(byName.get('locked-managed')!.id), (err: Error) =>
+      err.message.startsWith('Yardmaster is not allowed to read that folder.') && !err.message.includes(f.box.root));
+  } finally {
+    chmodSync(lockedDir, 0o755);
+    f.close();
   }
 });

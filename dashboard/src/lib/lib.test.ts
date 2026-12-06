@@ -6,6 +6,7 @@ import { digestSummary } from './features';
 import { agoWords, ago, duration, elapsed, feedText, phaseOf, roughAgo, shortTitle, tidyActivity, tidyPaths } from './format';
 import { parseRoute, routeHash } from './route';
 import { listed, outsideFiles } from './scope';
+import { trackInputModality } from './modality';
 
 describe('plain words for a row', () => {
   test('a row on a slow clock says just now under a minute; exact ages keep their seconds', () => {
@@ -225,5 +226,23 @@ describe('features in plain words', () => {
     expect(summary.lines.map((l) => [l.featureId, l.text])).toEqual([['c', 'needs you: It asked which color.'], ['d', 'got stuck'], ['a', 'finished'], ['b', 'finished'], ['e', 'added']]);
     expect(digestSummary(digest({ stuck: [item('d'), item('e')] }), now)!.lead).toMatch(/: 2 features got stuck\.$/);
     expect(digestSummary(digest({ needsYou: [item('d')], started: [item('e'), item('f')] }), now)!.lead).toMatch(/: 1 feature needs you, 2 added\.$/);
+  });
+});
+
+describe('pointer focus on tabs', () => {
+  test('a press marks pointer input and a key marks keyboard input, and the style sheet keeps tabs ringless only after a press', async () => {
+    const stop = trackInputModality(document);
+    try {
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      expect(document.documentElement.dataset.input).toBe('pointer');
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      expect(document.documentElement.dataset.input).toBe('keyboard');
+    } finally { stop(); }
+    expect(document.documentElement.dataset.input).toBeUndefined();
+    const fs = await import(/* @vite-ignore */ 'node:fs' as string) as { readFileSync: (path: URL, encoding: 'utf8') => string };
+    // Read through a variable: Vite rewrites a literal new URL(path, import.meta.url) into a served address.
+    const read = (file: string) => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
+    expect(read('../styles/app.css')).toMatch(/:root\[data-input="pointer"\] \[role="tab"\]:focus-visible \{ outline: none !important; \}/);
+    expect(read('../main.tsx')).toMatch(/trackInputModality\(\);/);
   });
 });

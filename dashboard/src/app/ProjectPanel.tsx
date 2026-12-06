@@ -17,7 +17,7 @@ import type { ChatSection, GitHubSection, PortfolioChat, PortfolioProject, Proje
 import { useAction } from './action';
 import { mainRegion, useReturnFocus } from './focus';
 import { PHONE, useMedia, useNow, usePortfolio, useStore, useTapSize } from './hub';
-import { ExternalLink, HealthBadge, NotReady } from './ProjectParts';
+import { ExternalLink, HealthBadge, NotReady, OffReason } from './ProjectParts';
 import { Term } from './Term';
 import styles from './ProjectPanel.module.css';
 
@@ -47,6 +47,7 @@ export function ProjectPanel({ route, offline }: { route: Route; offline: boolea
     : oldHub ? <Alert tone="info" title="Update Yardmaster on the hub to see projects">This hub cannot list projects yet.</Alert>
       : mine?.removed ? <Removed name={title} hidden={mine.removed === 'hidden'} />
         : mine?.data ? <ProjectBody key={shown} detail={mine.data} error={mine.error} pending={mine.pending} offline={offline} />
+          : mine?.error && offline ? <p className={styles.note}>This project shows here once Yardmaster answers again.</p>
           : mine?.error ? (
             <div className={styles.detail}>
               <p className={styles.problem}>{`This project could not be read. ${mine.error}`}</p>
@@ -104,9 +105,10 @@ function ProjectBody({ detail, error, pending, offline }: { detail: ProjectDetai
         <p className={styles.why}>{detail.why}</p>
         <p className={styles.facts}>
           {project.repo && REPO.test(project.repo) && <span><Term word="repository">Repository</Term>{' '}<ExternalLink url={`https://github.com/${project.repo}`}>{project.repo}</ExternalLink></span>}
-          {project.path && <span className={styles.path}>Folder {project.path}</span>}
+          {project.pathLabel && <span className={styles.path}>Folder {project.pathLabel}</span>}
         </p>
-        {error && <p className={styles.problem}>{`This project could not be read again. ${error} Showing what was read last.`}</p>}
+        {/* While the hub is not answering, the band at the top of the page says so once. */}
+        {error && !offline && <p className={styles.problem}>{`This project could not be read again. ${error} Showing what was read last.`}</p>}
       </div>
       <BuildBlock github={github} now={now} />
       <PullRequestsBlock github={github} now={now} />
@@ -350,7 +352,7 @@ function Manage({ project, offline }: { project: PortfolioProject; offline: bool
       <RepoField project={project} offline={offline} />
       <VercelField project={project} offline={offline} />
       <div className={styles.actions}>
-        <ConfirmMorph label="Remove project" prompt={`Remove ${project.name}?`} confirmLabel="Remove" cancelLabel="Keep it"
+        <ConfirmMorph className={styles.remove} label="Remove project" prompt={`Remove ${project.name}?`} confirmLabel="Remove" cancelLabel="Keep it"
           pendingLabel="Removing" doneLabel="Removed" disabled={offline}
           onConfirm={async () => {
             setRemoveError(null);
@@ -451,11 +453,11 @@ function VercelField({ project, offline }: { project: PortfolioProject; offline:
   return (
     <div className={styles.form}>
       {choices.state === 'loading' ? <Skeleton lines={1} label="Loading your Vercel projects" />
-        : choices.state !== 'ready' && !linked.length ? <p className={styles.note}>{choices.text}</p> : (
+        : choices.state !== 'ready' && !linked.length ? <OffReason text={choices.text} /> : (
           <>
             <Select label="Vercel project" value={value} onValueChange={(v) => { setChosen(v); reset(); setDone(''); }}
               options={[{ value: NO_VERCEL, label: 'Not linked' }, ...all.map((o) => ({ value: o.id, label: o.repo ? `${o.name} (${o.repo})` : o.name }))]} />
-            {choices.state !== 'ready' && <p className={styles.note}>{choices.text}</p>}
+            {choices.state !== 'ready' && <OffReason text={choices.text} />}
             {save.status === 'error' && <p className={styles.problem} role="alert">{`The link was not saved. ${refusal(save.error).text}`}</p>}
             <div className={styles.actions}>
               <Button size={tap} variant="secondary" loading={save.status === 'pending'} disabled={offline || value === current} onClick={() => { void link(); }}>

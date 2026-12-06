@@ -6,7 +6,7 @@ import {
 } from '@/test/fixtures';
 import { renderApp } from '@/test/render';
 import { featureGroups, featureSentence } from '@/lib/derive';
-import { dueWords, money, projectSentence, refusal, safeLink, splitSetting } from '@/lib/portfolio';
+import { dueWords, money, portfolioOf, projectSentence, refusal, safeLink, splitSetting } from '@/lib/portfolio';
 import type { FeatureRow } from '../../../src/features-types';
 import type { PortfolioOverview } from '../../../src/portfolio-types';
 
@@ -204,6 +204,9 @@ describe('a project in view', () => {
     const p = within(panel);
     expect(await p.findByText('A pull request has waited 4 days for a review.')).toBeTruthy();
     expect(p.getByText('At risk')).toBeTruthy();
+    // The folder from the home folder, never the absolute path with the owner's name in it.
+    expect(p.getByText('Folder ~/dev/site')).toBeTruthy();
+    expect(panel.textContent).not.toContain('/Users/');
     expect(p.getByRole('link', { name: 'fixture/site' }).getAttribute('href')).toBe('https://github.com/fixture/site');
     // Build: the hub's reason, and recent runs with results in words.
     expect(p.getByText('Build passing')).toBeTruthy();
@@ -257,7 +260,7 @@ describe('a project in view', () => {
     fakeHub(portfolioAnswers({ overview: overview([site]), project: projectDetail(pid(1), {
       github: { state: 'off', reason: 'Connect GitHub to see this.' },
       vercel: { state: 'error', message: 'Vercel did not answer in time.' },
-      chats: { state: 'off', reason: 'Chat reading is off. Set portfolio.chats.enabled to true in the Yardmaster config to see chat titles and activity.' },
+      chats: { state: 'off', reason: 'Chat reading is off. Turn it on in the Yardmaster settings to see chat titles and activity. Setting name: portfolio.chats.enabled' },
     }) }));
     page();
     const panel = within(await screen.findByRole('dialog', { name: 'Site' }));
@@ -266,7 +269,11 @@ describe('a project in view', () => {
     expect(section('Pull requests').getByText('Connect GitHub to see this.')).toBeTruthy();
     expect(section('Issues').getByText('Connect GitHub to see this.')).toBeTruthy();
     expect(section('Deployments').getByText('Could not read Vercel. Vercel did not answer in time.')).toBeTruthy();
-    expect(section('Chats').getByText(/^Chat reading is off\./)).toBeTruthy();
+    // The plain sentence leads; the setting's name waits behind Details, as under Connections.
+    expect(section('Chats').getByText('Chat reading is off. Turn it on in the Yardmaster settings to see chat titles and activity.')).toBeTruthy();
+    const chats = panel.getByRole('region', { name: /^Chats/ });
+    expect(within(chats).getByRole('button', { name: 'Details' }).getAttribute('aria-expanded')).toBe('false');
+    expect(chats.textContent).toContain('portfolio.chats.enabled');
   });
 
   test('a row opens the panel, and closing it returns focus to the row', async () => {
@@ -357,20 +364,24 @@ describe('adding a project', () => {
   test('by folder: a suggestion fills the path, and the hub\'s refusal stays in the dialog', async () => {
     let refuse = true;
     const hub = fakeHub(portfolioAnswers({ overview: overview([site]),
-      discover: { folders: [{ path: '/Users/owner/dev/shop', name: 'shop', modifiedAt: now }, { path: '/Users/owner/Desktop/notes', name: 'notes', modifiedAt: now }], repos: { state: 'off', reason: 'GitHub is not connected.' } } },
+      discover: { folders: [{ path: '/Users/owner/dev/shop', label: '~/dev/shop', name: 'shop', modifiedAt: now }, { path: '/Users/owner/Desktop/notes', label: '~/Desktop/notes', name: 'notes', modifiedAt: now }],
+        repos: { state: 'off', reason: 'GitHub is not connected. Run "gh auth login" in Terminal, then restart Yardmaster. Setting name: GH_TOKEN' } } },
     (m, p) => m === 'portfolio.addProject' ? (refuse ? { hubError: 'That folder is outside the places projects can be added from.' } : project(pid(9), { name: 'Shop', path: '/Users/owner/dev/shop' })) : defaults(m, p)));
     page();
     await userEvent.click(await screen.findByRole('button', { name: 'Add project' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Add project' }));
     expect(dialog.getByRole('radio', { name: /A folder on this computer/ })).toBeTruthy();
     await userEvent.click(await dialog.findByRole('button', { name: /shop/ }));
-    expect((dialog.getByRole('textbox', { name: 'Folder path' }) as HTMLInputElement).value).toBe('/Users/owner/dev/shop');
+    // Suggestions and the field show the folder from the home folder; the hub reads "~" as the home folder.
+    expect((dialog.getByRole('textbox', { name: 'Folder path' }) as HTMLInputElement).value).toBe('~/dev/shop');
+    expect(dialog.getByText('~/Desktop/notes')).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'Add project' }).textContent).not.toContain('/Users/');
     await userEvent.click(dialog.getByRole('button', { name: 'Add project' }));
     expect(await dialog.findByText('That folder is outside the places projects can be added from.')).toBeTruthy();
     refuse = false;
     await userEvent.click(dialog.getByRole('button', { name: 'Add project' }));
     expect(await dialog.findByText('Shop added')).toBeTruthy();
-    expect(hub.calls.filter((c) => c.method === 'portfolio.addProject').map((c) => c.params)).toEqual([{ path: '/Users/owner/dev/shop' }, { path: '/Users/owner/dev/shop' }]);
+    expect(hub.calls.filter((c) => c.method === 'portfolio.addProject').map((c) => c.params)).toEqual([{ path: '~/dev/shop' }, { path: '~/dev/shop' }]);
     await userEvent.click(dialog.getByRole('button', { name: 'Open project' }));
     expect(location.hash).toBe(`#/projects/project/${pid(9)}`);
   });
@@ -670,6 +681,26 @@ describe('plain words and small fixes on Projects', () => {
     expect(screen.queryByText('Your projects could not be read')).toBeNull();
     expect(screen.queryByText('The hub stopped answering')).toBeNull();
     expect((screen.getByRole('button', { name: 'Add project' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  test('offline, a section whose read fails says nothing more; the band at the top already says it', async () => {
+    const hub = fakeHub(portfolioAnswers({ overview: overview([site]), renewals: { renewals: [renewal('rn-000000000001', { name: 'Domain' })], monthlyTotals: [] } },
+      (m, p) => m === 'board.status' ? board() : changes(m, p)));
+    location.hash = `#/projects/project/${pid(1)}`;
+    const { store } = page();
+    await screen.findByRole('dialog', { name: 'Site' });
+    expect(await screen.findByText('Domain')).toBeTruthy();
+    await act(async () => { hub.streams[0]!.push(': keepalive\n\n'); await settle(); });
+    hub.respond(() => ({ httpStatus: 502 }));
+    hub.setStream(503);
+    await act(async () => { hub.streams[0]!.fail(); await settle(); });
+    expect(await screen.findByText('Yardmaster on this computer is not answering')).toBeTruthy();
+    await act(async () => { await portfolioOf(store).readAll(); });
+    expect(portfolioOf(store).getState().renewalsError).not.toBeNull();
+    // Only the band names the failure; no section repeats it.
+    expect(document.body.textContent).not.toMatch(/could not be read|Could not read/);
+    const said = [...document.querySelectorAll('p, span')].filter((n) => /HTTP 502/.test(n.textContent ?? '') && !n.querySelector('p, span'));
+    expect(said).toHaveLength(1);
   });
 });
 

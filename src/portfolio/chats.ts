@@ -15,7 +15,8 @@ import type { ChatRequest } from './chat-child.ts';
 import { isInside } from './roots.ts';
 import type { PortfolioConfig } from './config.ts';
 
-export const CHATS_OFF = 'Chat reading is off. To see chat titles and activity, set portfolio.chats.enabled to true in the Yardmaster config, then reload.';
+/** The page shows the text before "Setting name:" and keeps the setting behind Details (see roots.ts REFUSED). */
+export const CHATS_OFF = 'Chat reading is off. Turn it on in the Yardmaster settings to see chat titles and activity. Setting name: portfolio.chats.enabled';
 export const READER_TIMEOUT_MS = 20_000;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const LABEL: Record<ChatApp, string> = { codex: 'Codex', t3: 'T3 Code' };

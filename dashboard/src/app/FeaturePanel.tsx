@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Alert } from '@/components/arc/alert/alert';
 import { Badge } from '@/components/arc/badge/badge';
 import { BottomSheet } from '@/components/arc/bottom-sheet/bottom-sheet';
@@ -98,7 +98,8 @@ function FeatureDetail({ feature: f, list, offline, needs }: { feature: FeatureR
         </section>
       )}
       {offline && <p className={styles.note}>Reconnect to the hub to rename this feature or move its pieces.</p>}
-      {f.named ? <Rename feature={f} offline={offline} /> : <NameIt feature={f} list={list} offline={offline} />}
+      {/* Only the latest confirmation shows: a move clears the one beside Rename, and a rename clears the move's. */}
+      {f.named ? <Rename feature={f} offline={offline} moved={moved} onSaved={() => setMoved(false)} /> : <NameIt feature={f} list={list} offline={offline} />}
       {f.screenshotTaskId && <Screenshot key={f.screenshotTaskId} taskId={f.screenshotTaskId} large alt={`Screenshot of ${f.name}`} />}
       <section className={styles.block} aria-labelledby="f-stages-h">
         <h3 id="f-stages-h" className={styles.blockTitle}>Stages</h3>
@@ -158,7 +159,7 @@ export function nameProblem(raw: string): string | null {
 }
 
 /** The name and the outcome, edited together and saved in place. */
-function Rename({ feature: f, offline }: { feature: FeatureRow; offline: boolean }) {
+function Rename({ feature: f, offline, moved, onSaved }: { feature: FeatureRow; offline: boolean; moved: boolean; onSaved: () => void }) {
   const store = useStore();
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(f.name);
@@ -167,13 +168,14 @@ function Rename({ feature: f, offline }: { feature: FeatureRow; offline: boolean
   const [save, run, reset] = useAction();
   const [saved, setSaved] = useState(() => takeCarried(f.id));
   const tap = useTapSize();
+  useEffect(() => { if (moved) setSaved(null); }, [moved]);
   const begin = () => { setName(f.name); setOutcome(f.outcome ?? ''); setProblem(null); reset(); setSaved(null); setEditing(true); };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (offline || save.status === 'pending') return;
     if (nameProblem(name)) { setProblem(nameProblem(name)); return; }
     const ok = await run(() => featuresOf(store).rename(f.id, trimmed(name), trimmed(outcome)));
-    if (ok) { setEditing(false); setSaved('Name saved'); }
+    if (ok) { setEditing(false); setSaved('Name saved'); onSaved(); }
   };
   if (!editing) {
     return (

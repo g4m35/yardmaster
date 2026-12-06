@@ -2,6 +2,7 @@ import { createGitHub, mapLimit, type GitHub } from '../ci/github.ts';
 import { findToken } from '../ci/token.ts';
 import { loadConfig } from '../config.ts';
 import type { Coordinator } from '../coordinator.ts';
+import { waitingFeatureCounts } from '../features.ts';
 import type {
   ChatSection, Connections, DiscoverResult, GitHubSection, OverviewRow, PortfolioOverview, PortfolioProject, ProjectDetail,
   Renewal, RenewalsResult, SectionError, VercelLink, VercelProjectsSection, VercelSection,
@@ -9,7 +10,7 @@ import type {
 import { TtlCache } from './cache.ts';
 import { ChatService, type ChatServiceOptions } from './chats.ts';
 import type { PortfolioConfig } from './config.ts';
-import { GITHUB_OFF, githubRateLimited, readGitHub, readRecentRepos } from './github.ts';
+import { GITHUB_OFF, githubLimitReset, githubRateLimited, readGitHub, readRecentRepos } from './github.ts';
 import { projectHealth, type HealthSignals } from './health.ts';
 import { ProjectRegistry, type ProjectPatch } from './registry.ts';
 import { localDate, RenewalStore, type RenewalInputParsed } from './renewals.ts';
@@ -22,12 +23,16 @@ import { readVercel, readVercelProjects, vercelClient, vercelToken, type FetchLi
  * "Read again" (refresh) always asks afresh.
  */
 export const CACHE_MS = 5 * 60_000;
+/** A used-up GitHub limit pauses reads until GitHub's reset time, but never less than this or longer than an hour. */
+const LIMIT_PAUSE_MIN_MS = CACHE_MS;
+const LIMIT_PAUSE_MAX_MS = 60 * 60_000;
 const PROVIDER_CONCURRENCY = 3;
 const DAY_MS = 86_400_000;
 const NO_REPO = 'Link a GitHub repository to see issues, pull requests and builds.';
 const NO_VERCEL = 'Link a Vercel project to see deployments.';
 
-export type PortfolioHost = Pick<Coordinator, 'db' | 'listProjects' | 'event'>;
+/** The coordinator itself: health reads the Features view's waiting work for the projects Yardmaster manages. */
+export type PortfolioHost = Coordinator;
 
 export interface PortfolioOptions {
   config?: () => PortfolioConfig;
@@ -65,7 +70,7 @@ export class Portfolio {
     this.host = host;
     this.opts = opts;
     this.now = opts.now ?? Date.now;
-    this.registry = new ProjectRegistry(host.db, () => host.listProjects());
+    this.registry = new ProjectRegistry(host.db, () => host.listProjects(), { home: opts.home, onScanned: () => this.changed('project') });
     this.renewalStore = new RenewalStore(host.db);
     this.chats = new ChatService({ now: this.now, ...opts.chats });
     this.githubCache = new TtlCache(CACHE_MS, this.now);
@@ -73,6 +78,7 @@ export class Portfolio {
   }
 
   stop(): void {
+    this.registry.stop();
     this.chats.stop();
   }
 
@@ -159,7 +165,12 @@ export class Portfolio {
     // Asking again while the limit is used up only fails again and delays the reset, so even "Read again" waits.
     if (this.githubPause && this.now() < this.githubPause.until) return this.githubPause.section;
     const section = await this.githubCache.get(githubKey(repo), () => readGitHub(client, repo, this.now()), { refresh, keep: keepReady });
-    if (section.state === 'error' && githubRateLimited(section)) this.githubPause = { until: this.now() + CACHE_MS, section };
+    if (section.state === 'error' && githubRateLimited(section)) {
+      const now = this.now();
+      const reset = githubLimitReset(section);
+      const wait = reset === null ? LIMIT_PAUSE_MIN_MS : Math.min(LIMIT_PAUSE_MAX_MS, Math.max(LIMIT_PAUSE_MIN_MS, reset - now));
+      this.githubPause = { until: now + wait, section };
+    }
     return section;
   }
 
@@ -210,8 +221,12 @@ export class Portfolio {
     await mapLimit(calls, PROVIDER_CONCURRENCY, (call) => call());
     const chats = this.chats.view(cfg.chats, this.registry.matchTargets());
     const renewals = this.renewalStore.list(localDate(this.now())).renewals;
-    const rows = projects.map((p) => this.row(p, github.get(p.id) ?? null, vercel.get(p.id) ?? null, chats, renewals));
-    return { rows, generatedAt: this.now() };
+    const waiting = waitingFeatureCounts(this.host, this.now());
+    const rows = projects.map((p) => this.row(p, github.get(p.id) ?? null, vercel.get(p.id) ?? null, chats, renewals, waiting));
+    // One rule for every renewal: overdue needs the owner. A shared one raises no project's health, so the overview names it.
+    const shared = renewals.filter((r) => r.projectId === null).sort((a, b) => a.dueInDays - b.dueInDays);
+    const sharedRenewals = { overdue: shared.filter((r) => r.dueInDays < 0), soon: shared.filter((r) => r.dueInDays >= 0 && r.dueInDays <= 3) };
+    return { rows, sharedRenewals, generatedAt: this.now() };
   }
 
   async project(id: string, refresh = false): Promise<ProjectDetail> {
@@ -225,10 +240,12 @@ export class Portfolio {
     const chats = this.chats.view(cfg.chats, this.registry.matchTargets(), id);
     const renewals = this.renewalStore.list(localDate(this.now()), id).renewals;
     const own = renewals.filter((r) => r.projectId === id);
-    return { project, github, vercel, chats, renewals, ...projectHealth(this.signals(github, vercel, chats, own, id)) };
+    const waiting = project.yardProjectId ? waitingFeatureCounts(this.host, this.now()) : new Map<string, number>();
+    return { project, github, vercel, chats, renewals, ...projectHealth(this.signals(project, github, vercel, chats, own, waiting)) };
   }
 
-  private row(p: PortfolioProject, gh: GitHubSection | null, vc: VercelSection | null, chats: ChatSection, renewals: readonly Renewal[]): OverviewRow {
+  private row(p: PortfolioProject, gh: GitHubSection | null, vc: VercelSection | null, chats: ChatSection, renewals: readonly Renewal[],
+    waiting: ReadonlyMap<string, number>): OverviewRow {
     const own = renewals.filter((r) => r.projectId === p.id);
     const github: GitHubSection = gh ?? { state: 'off', reason: NO_REPO };
     const vercel: VercelSection = vc ?? { state: 'off', reason: NO_VERCEL };
@@ -243,17 +260,20 @@ export class Portfolio {
       : { state: 'ready', fetchedAt: vercel.fetchedAt, latestProduction: vercel.latestProduction };
     const mine = chats.state === 'ready' ? chats.chats.filter((c) => c.projectId === p.id) : null;
     const nextRenewal = own.find((r) => r.dueInDays >= 0 && r.dueInDays <= 14) ?? null;
+    const signals = this.signals(p, github, vercel, chats, own, waiting);
     return {
       project: p, build, github: counts, deployment,
       chats: mine && { working: mine.filter((c) => c.state === 'working').length, needsYou: mine.filter((c) => c.state === 'needs_you').length },
       nextRenewal,
-      ...projectHealth(this.signals(github, vercel, chats, own, p.id)),
+      ...projectHealth(signals),
+      ...(signals.featuresWaiting > 0 ? { withoutFeatures: projectHealth({ ...signals, featuresWaiting: 0 }) } : {}),
     };
   }
 
-  private signals(github: GitHubSection, vercel: VercelSection, chats: ChatSection, own: readonly Renewal[], projectId: string): HealthSignals {
+  private signals(project: PortfolioProject, github: GitHubSection, vercel: VercelSection, chats: ChatSection, own: readonly Renewal[],
+    waiting: ReadonlyMap<string, number>): HealthSignals {
     const now = this.now();
-    const mine = chats.state === 'ready' ? chats.chats.filter((c) => c.projectId === projectId) : [];
+    const mine = chats.state === 'ready' ? chats.chats.filter((c) => c.projectId === project.id) : [];
     const soon = own.find((r) => r.dueInDays >= 0 && r.dueInDays <= 3);
     const overdue = own.filter((r) => r.dueInDays < 0).sort((a, b) => a.dueInDays - b.dueInDays)[0];
     const waits = github.state === 'ready'
@@ -262,6 +282,7 @@ export class Portfolio {
     const problems = [github, vercel].filter((s): s is SectionError => s.state === 'error').map((s) => s.message);
     if (github.state === 'ready' && github.build.state === 'error') problems.push(github.build.message);
     return {
+      featuresWaiting: project.yardProjectId ? waiting.get(project.yardProjectId) ?? 0 : 0,
       buildFailing: github.state === 'ready' && github.build.state === 'ready' && github.build.tone === 'bad',
       productionFailed: vercel.state === 'ready' && vercel.latestProduction?.state === 'ERROR',
       chatsNeedYou: mine.filter((c) => c.state === 'needs_you').length,

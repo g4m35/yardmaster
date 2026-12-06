@@ -8,7 +8,7 @@ import { git } from '../git.ts';
 import type { DiscoveredFolder, PortfolioProject, StackScan, VercelLink } from '../portfolio-types.ts';
 import type { Project } from '../types.ts';
 import { repoName } from './github.ts';
-import { folderProblem, gone, notAllowed, safeProjectPath } from './roots.ts';
+import { folderLabel, folderProblem, gone, notAllowed, safeProjectPath } from './roots.ts';
 import { scanStack, vercelLinkIn } from './stack.ts';
 
 interface Row {
@@ -46,9 +46,10 @@ const StoredStack = z.object({
   files: z.array(z.string()), unreadable: z.array(z.string()), truncated: z.boolean(), scannedAt: z.number(),
 });
 
-function toProject(row: Row): PortfolioProject {
+function toProject(row: Row, home: string | undefined): PortfolioProject {
   return {
-    id: row.id, name: row.name, path: row.path, repo: row.repo, vercel: parseJson<VercelLink>(row.vercel, VercelLinkSchema),
+    id: row.id, name: row.name, path: row.path, pathLabel: row.path === null ? null : folderLabel(row.path, home), repo: row.repo,
+    vercel: parseJson<VercelLink>(row.vercel, VercelLinkSchema),
     yardProjectId: row.yard_project_id, addedAt: row.added_at, stack: parseJson<StackScan>(row.stack, StoredStack),
   };
 }
@@ -72,27 +73,36 @@ export interface ProjectPatch {
   vercel?: VercelLink | null;
 }
 
-/**
- * A managed project's folder is scanned when it is first listed, like a folder the owner adds, so its stack shows
- * without a manual scan. A folder the hub may not read is still listed; "Scan again" can read it later.
- */
-function firstScan(root: string, repo: string | null): StackScan | null {
-  try {
-    return scanStack(root, repo);
-  } catch (err) {
-    if (notAllowed(err) || gone(err)) return null;
-    throw err;
-  }
+export interface RegistryOptions {
+  /** The home folder that folder labels are relative to. */
+  home?: string;
+  /** Called after a background scan stored a project's stack, so open pages read again. */
+  onScanned?: () => void;
 }
 
 export class ProjectRegistry {
   private readonly db: Db;
   private readonly yardProjects: () => Project[];
+  private readonly opts: RegistryOptions;
   private syncing: Promise<void> | null = null;
+  /** Managed projects waiting for their first scan, and those already tried while this hub runs. */
+  private readonly toScan: string[] = [];
+  private readonly tried = new Set<string>();
+  private scanTimer: NodeJS.Immediate | null = null;
+  private stopped = false;
 
-  constructor(db: Db, yardProjects: () => Project[]) {
+  constructor(db: Db, yardProjects: () => Project[], opts: RegistryOptions = {}) {
     this.db = db;
     this.yardProjects = yardProjects;
+    this.opts = opts;
+  }
+
+  /** Pending first scans are dropped; the next hub lists their projects again and scans them then. */
+  stop(): void {
+    this.stopped = true;
+    if (this.scanTimer) clearImmediate(this.scanTimer);
+    this.scanTimer = null;
+    this.toScan.length = 0;
   }
 
   /** Every project Yardmaster manages is listed; the first sight reads its GitHub remote once. */
@@ -111,22 +121,66 @@ export class ProjectRegistry {
         if (row.path !== p.root) this.db.prepare('UPDATE portfolio_projects SET path = ?, updated_at = ? WHERE yard_project_id = ?').run(p.root, Date.now(), p.id);
         continue;
       }
-      const present = existsSync(p.root);
-      const repo = present ? await repoOfFolder(p.root) : null;
-      const stack = present ? firstScan(p.root, repo) : null;
+      const repo = existsSync(p.root) ? await repoOfFolder(p.root) : null;
       const now = Date.now();
       this.db.prepare(`INSERT INTO portfolio_projects (id, name, path, repo, vercel, yard_project_id, hidden, stack, added_at, updated_at)
-        VALUES (?, ?, ?, ?, NULL, ?, 0, ?, ?, ?) ON CONFLICT(yard_project_id) DO NOTHING`).run(newId(), p.name, p.root, repo, p.id, stack ? JSON.stringify(stack) : null, now, now);
+        VALUES (?, ?, ?, ?, NULL, ?, 0, NULL, ?, ?) ON CONFLICT(yard_project_id) DO NOTHING`).run(newId(), p.name, p.root, repo, p.id, now, now);
     }
+    this.queueFirstScans();
+  }
+
+  /**
+   * A managed project's folder is scanned once it is listed, like a folder the owner adds, so its stack shows without a
+   * manual scan. Scans run off the request path, one project per turn of the event loop, so a first overview with many
+   * projects answers at once and the hub stays responsive. Until then the page says the folder is not scanned yet.
+   */
+  private queueFirstScans(): void {
+    if (this.stopped) return;
+    const rows = this.db.prepare(`SELECT id FROM portfolio_projects
+      WHERE yard_project_id IS NOT NULL AND hidden = 0 AND stack IS NULL AND path IS NOT NULL ORDER BY added_at`).all() as { id: string }[];
+    for (const { id } of rows) {
+      if (this.tried.has(id)) continue;
+      this.tried.add(id);
+      this.toScan.push(id);
+    }
+    this.nextScan();
+  }
+
+  private nextScan(): void {
+    if (this.stopped || this.scanTimer || !this.toScan.length) return;
+    this.scanTimer = setImmediate(() => {
+      this.scanTimer = null;
+      const id = this.toScan.shift();
+      if (id !== undefined && !this.stopped && this.db.isOpen && this.firstScan(id)) this.opts.onScanned?.();
+      this.nextScan();
+    });
+  }
+
+  /**
+   * Best effort: a folder that is gone, that the hub may not read, or that fails in any other way leaves the project
+   * listed with no stack, and "Scan again" says why. Returns whether a stack was stored.
+   */
+  private firstScan(id: string): boolean {
+    const row = this.db.prepare('SELECT path, repo FROM portfolio_projects WHERE id = ? AND stack IS NULL').get(id) as { path: string | null; repo: string | null } | undefined;
+    if (!row?.path || !existsSync(row.path)) return false;
+    let stack: StackScan;
+    try {
+      stack = scanStack(row.path, row.repo);
+    } catch {
+      return false;
+    }
+    return Number(this.db.prepare('UPDATE portfolio_projects SET stack = ?, updated_at = ? WHERE id = ? AND stack IS NULL')
+      .run(JSON.stringify(stack), Date.now(), id).changes) > 0;
   }
 
   list(): PortfolioProject[] {
-    return (this.db.prepare('SELECT * FROM portfolio_projects WHERE hidden = 0 ORDER BY name COLLATE NOCASE, added_at').all() as unknown as Row[]).map(toProject);
+    return (this.db.prepare('SELECT * FROM portfolio_projects WHERE hidden = 0 ORDER BY name COLLATE NOCASE, added_at').all() as unknown as Row[])
+      .map((row) => toProject(row, this.opts.home));
   }
 
   get(id: string): PortfolioProject | null {
     const row = this.db.prepare('SELECT * FROM portfolio_projects WHERE id = ? AND hidden = 0').get(id) as Row | undefined;
-    return row ? toProject(row) : null;
+    return row ? toProject(row, this.opts.home) : null;
   }
 
   require(id: string): PortfolioProject {
@@ -235,7 +289,7 @@ export class ProjectRegistry {
         const path = join(root, e.name);
         if (listed.has(path) || found.has(path) || !FOLDER_SIGNS.some((n) => existsSync(join(path, n)))) continue;
         const modifiedAt = modifiedAtOf(path);
-        if (modifiedAt !== null) found.set(path, { path, name: e.name, modifiedAt });
+        if (modifiedAt !== null) found.set(path, { path, label: folderLabel(path, this.opts.home), name: e.name, modifiedAt });
       }
     }
     return { folders: [...found.values()].sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, limit), unreadable };

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Badge, type BadgeTone } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
 import { ConfirmMorph } from '@/components/arc/confirm-morph/confirm-morph';
@@ -6,12 +6,15 @@ import { Textarea } from '@/components/arc/textarea/textarea';
 import { hasNeedAction, NATIVE_GUIDANCE, takesGuidance, type NeedItem } from '@/lib/derive';
 import { clearSent, takeDraft, useDraft } from '@/lib/drafts';
 import { clip, shortTitle } from '@/lib/format';
+import { featuresOf } from '@/lib/features';
 import { choosePanel, type Panel } from '@/lib/panels';
 import { go, useRoute } from '@/lib/route';
-import type { AttentionKind, TaskDetail } from '@/lib/types';
+import { summariesOf } from '@/lib/summaries';
+import type { AttentionKind } from '@/lib/types';
 import { useAction } from './action';
 import { useArmed } from './approve';
 import { Screenshot } from './FeatureParts';
+import { focusAfterRemoval } from './focus';
 import { useStore } from './hub';
 import { Term } from './Term';
 import styles from './NeedRow.module.css';
@@ -40,8 +43,14 @@ export function NeedRow({ item, primary, disabled, plain = false, head = true, s
   const nativeQuestion = item.kind === 'question' && item.native && takesGuidance({ status: item.status });
   const label = item.status === 'failed' ? 'Failed'
     : item.kind === 'approval' ? (plain ? 'Ready for your OK' : <>Ready to <Term word="merge">merge</Term></>) : kind.label;
+  const rowRef = useRef<HTMLLIElement>(null);
+  // Runs before the row leaves the page, while focus is still inside it.
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    return () => { if (row?.contains(document.activeElement)) focusAfterRemoval(row); };
+  }, []);
   return (
-    <li className={styles.need} data-kind={item.kind}>
+    <li ref={rowRef} className={styles.need} data-kind={item.kind}>
       {head ? (
         <div className={styles.head}>
           <Badge size="sm" tone={kind.tone}>{label}</Badge>
@@ -109,7 +118,7 @@ export function Approve({ item, primary, disabled, onRead, plain = false, screen
       {plain ? (
         <>
           <p className={styles.why}>Approving adds this finished work to your project.</p>
-          <AgentSummary id={item.id} />
+          <AgentSummary id={item.id} head={item.headSha ?? null} />
           {screenshot && <Screenshot taskId={item.id} large alt={`Screenshot of ${shortTitle(item.title)}`} />}
         </>
       ) : <Why text={item.why} />}
@@ -128,21 +137,20 @@ export function Approve({ item, primary, disabled, onRead, plain = false, screen
 }
 
 /**
- * What the agent says it did, from the task's own record. It only adds to the row, so a task without one, or a read
- * that fails, shows nothing; the approve control does not wait for it.
+ * What the agent says it did, from the task's own record, read once per task and commit for every row that shows it.
+ * It only adds to the row, so a task without one, or a read that fails, shows nothing; the approve control does not
+ * wait for it.
  */
-function AgentSummary({ id }: { id: string }) {
+function AgentSummary({ id, head }: { id: string; head: string | null }) {
   const store = useStore();
-  const [summary, setSummary] = useState<string | null>(null);
+  const reads = summariesOf(store);
+  const [summary, setSummary] = useState<string | null>(() => reads.cached(id, head) ?? null);
   useEffect(() => {
     let live = true;
-    store.rpc<TaskDetail | null>('task.get', { id }).then(
-      (d) => { if (live) setSummary(d?.task?.summary?.trim() || null); },
-      // The approval does not depend on the summary; the code changes stay one press away.
-      () => { if (live) setSummary(null); },
-    );
-    return () => { live = false; };
-  }, [store, id]);
+    const read = reads.want(id, head);
+    read.promise.then((text) => { if (live) setSummary(text); });
+    return () => { live = false; read.release(); };
+  }, [reads, id, head]);
   if (!summary) return null;
   return <p className={styles.summary}><span className={styles.summaryLabel}>What the agent did: </span>{clip(summary, 600)}</p>;
 }
@@ -174,6 +182,8 @@ export function Retry({ item, primary, disabled, foldNote = false, onReview }: {
     return run(async () => {
       await store.act('task.control', { id: item.id, action: 'retry', by: 'dashboard', ...(note ? { note } : {}) });
       if (notes) clearSent(sent);
+      // Queued again is rework in progress: its feature leaves Needs you now, not at the next read of the list.
+      featuresOf(store).retried(item.id);
     });
   };
   return (

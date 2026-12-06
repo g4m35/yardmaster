@@ -76,7 +76,7 @@ export function ProjectsView({ offline, onAdd }: { offline: boolean; onAdd: () =
         </section>
       )}
       <Renewals offline={offline} projects={rows.map((r) => ({ id: r.project.id, name: r.project.name }))} />
-      <ConnectionsSection />
+      <ConnectionsSection offline={offline} />
     </div>
   );
 }
@@ -184,11 +184,15 @@ function ConnectionItem({ name, connection, on, off }: { name: string; connectio
   );
 }
 
-/** Folded unless nothing is connected, when it opens by itself: then it is the next step. */
-function ConnectionsSection() {
+/**
+ * Folded unless nothing is connected, when it opens by itself: then it is the next step. While the hub is not answering
+ * the band at the top of the page says so, so a failed read here says nothing more.
+ */
+function ConnectionsSection({ offline }: { offline: boolean }) {
   const connections = usePortfolio((s) => s.connections);
   const error = usePortfolio((s) => s.connectionsError);
   if (!connections) {
+    if (offline && error) return null;
     return (
       <section className={styles.section} aria-label="Connections">
         {error ? <p className={styles.note}>{`Connections could not be read. ${error}`}</p> : <Skeleton lines={1} label="Loading connections" />}

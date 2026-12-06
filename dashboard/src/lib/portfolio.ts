@@ -5,7 +5,7 @@ import type {
   VercelDeployment, VercelLink, VercelProjectsSection,
 } from '../../../src/portfolio-types';
 import { agoWords, plural } from './format';
-import type { HubStore } from './store';
+import { linkOf, type HubStore } from './store';
 
 /**
  * The Projects view's reads. Projects are not scoped to the project chosen for work, so only one generation rule
@@ -78,6 +78,7 @@ export class PortfolioStore {
   private waitingForBoard = false;
   private readAt = 0;
   private openId: string | null = null;
+  private offline = false;
 
   constructor(private readonly hub: HubStore) {}
 
@@ -107,6 +108,7 @@ export class PortfolioStore {
 
   private attach() {
     this.seenChange = this.latestChange();
+    this.offline = linkOf(this.hub.getState()) === 'offline';
     this.unsubscribe = this.hub.subscribe(this.onHub);
     document.addEventListener('visibilitychange', this.onVisibility);
     this.startInterval();
@@ -142,6 +144,10 @@ export class PortfolioStore {
     }
     const latest = this.latestChange();
     if (latest > this.seenChange) { this.seenChange = latest; this.schedule(); }
+    // Errors from while the hub did not answer are stale once it answers again; a read then says whether one remains.
+    const offline = linkOf(this.hub.getState()) === 'offline';
+    if (this.offline && !offline) this.schedule();
+    this.offline = offline;
   };
 
   private onVisibility = () => {
@@ -158,9 +164,9 @@ export class PortfolioStore {
 
   private async readFor(kind: 'page' | 'home', refresh = false) {
     this.readAt = Date.now();
-    // The home also lists shared renewals that are overdue or due soon, so both surfaces read renewals.
-    const reads: Promise<void>[] = [this.readOverview(refresh), this.readRenewals()];
-    if (kind === 'page') reads.push(this.readConnections());
+    // The overview names the shared renewals the home lists, so only the Projects page reads the renewals themselves.
+    const reads: Promise<void>[] = [this.readOverview(refresh)];
+    if (kind === 'page') reads.push(this.readRenewals(), this.readConnections());
     else reads.push(this.readChats());
     await Promise.all(reads);
   }
@@ -169,8 +175,8 @@ export class PortfolioStore {
   readAll = async (refresh = false): Promise<void> => {
     this.readAt = Date.now();
     const reads: Promise<void>[] = [];
-    if (this.users.page + this.users.home > 0) reads.push(this.readOverview(refresh), this.readRenewals());
-    if (this.users.page > 0) reads.push(this.readConnections());
+    if (this.users.page + this.users.home > 0) reads.push(this.readOverview(refresh));
+    if (this.users.page > 0) reads.push(this.readRenewals(), this.readConnections());
     if (this.users.home > 0) reads.push(this.readChats());
     if (this.openId) reads.push(this.readDetail(this.openId, refresh));
     await Promise.all(reads);
@@ -325,11 +331,22 @@ export function projectSentence(rows: readonly OverviewRow[]): string {
 }
 
 /**
- * Shared renewals (no project) that are overdue or due within 3 days: the home lists each under Worth a look, since a
- * renewal shared by every project raises no project's health.
+ * A project's health as the home uses it. Yardmaster's own features waiting on the owner are listed by the Features
+ * view itself, so a managed project counts and shows here only for what else it needs: the hub sends that apart.
  */
-export function sharedRenewalsDue(renewals: readonly Renewal[]): Renewal[] {
-  return renewals.filter((r) => r.projectId === null && r.dueInDays <= 3).sort((a, b) => a.dueInDays - b.dueInDays);
+export function homeHealth(row: OverviewRow): { health: ProjectHealth; why: string } {
+  return row.withoutFeatures ?? { health: row.health, why: row.why };
+}
+
+/** Shared renewals as the hub sorted them: overdue ones need the owner, ones due within 3 days are worth a look. */
+export function sharedRenewals(overview: PortfolioOverview | null): { overdue: Renewal[]; soon: Renewal[] } {
+  return overview?.sharedRenewals ?? { overdue: [], soon: [] };
+}
+
+/** The projects and shared renewals the home lists under Needs you, counted once each beside the features. */
+export function homeNeedCounts(overview: PortfolioOverview | null): { projects: number; renewals: number } {
+  if (!overview) return { projects: 0, renewals: 0 };
+  return { projects: overview.rows.filter((r) => homeHealth(r).health === 'needs_you').length, renewals: sharedRenewals(overview).overdue.length };
 }
 
 /** A Vercel deployment's state in plain words. */

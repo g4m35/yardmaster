@@ -37,3 +37,5 @@
 
 .form { display: grid; gap: var(--space-3); min-width: 0; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+/* Arc's confirm control has no size option; on phones it takes the touch height of the buttons around it. */
+@media (max-width: 639px) { .remove { --control-height-sm: var(--control-height-md); } }

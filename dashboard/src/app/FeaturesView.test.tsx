@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { board, chat, chatSection, defaults, detail, digest, feature, featureAnswers, featureList, fakeHub, now, overview, overviewRow, pid, piece, portfolioAnswers, project, registry, renewal, scorecard, settle, type Respond } from '@/test/fixtures';
 import { renderApp } from '@/test/render';
+import { featuresOf } from '@/lib/features';
 import { setMedia } from '@/test/setup';
 import type { FeatureList, FeatureRow } from '../../../src/features-types';
 
@@ -346,6 +347,23 @@ describe('the scorecard', () => {
     expect(cost.getByText('$0.80 spent on work that was thrown away (16%)')).toBeTruthy();
   });
 
+  test('a scorecard read that failed is tried again with the next list read, not a minute later', async () => {
+    let fail = true;
+    const hub = fakeHub((m, p) => m === 'features.scorecard' ? (fail ? { hubError: 'The hub was busy.' } : scorecard()) : featureAnswers({ list: all }, rest)(m, p));
+    const { store } = page();
+    await waitFor(() => expect(featuresOf(store).getState().error).toBe('The hub was busy.'));
+    const cards = () => hub.calls.filter((c) => c.method === 'features.scorecard').length;
+    await act(async () => { await settle(); });
+    const failedReads = cards();
+    fail = false;
+    await act(async () => { await featuresOf(store).read(); });
+    expect(cards()).toBe(failedReads + 1);
+    expect(await within(tile('Worked first try')).findByText('3 of 5')).toBeTruthy();
+    // Once it answered, it waits its minute again.
+    await act(async () => { await featuresOf(store).read(); });
+    expect(cards()).toBe(failedReads + 1);
+  });
+
   test('a tile without numbers yet says so calmly', async () => {
     fakeHub(featureAnswers({ list: all, scorecard: scorecard({
       weeks: [], startToFinish: { median: null, low: null, high: null, sample: 0 }, waitingOnYou: { count: 0, oldestSince: null },
@@ -681,14 +699,56 @@ describe('what needs you comes first, counted once', () => {
     expect(document.title).toBe('Yardmaster');
   });
 
-  test('shared renewals that are overdue or due within 3 days are their own lines under Worth a look', async () => {
-    fakeHub(portfolioAnswers({ overview: overview([]), renewals: { renewals: [shared('r1', 'Domain', -4), shared('r2', 'Fonts', 2), shared('r3', 'Later', 9), renewal('r4', { name: 'Own', dueInDays: 1, projectId: pid(1) })], monthlyTotals: [] } },
+  test('an overdue shared renewal needs the owner like a project\'s, and one due within 3 days is worth a look', async () => {
+    // The hub decides which is which; the page does not read the due dates itself.
+    fakeHub(portfolioAnswers({ overview: overview([], { overdue: [shared('r1', 'Domain', -4)], soon: [shared('r2', 'Fonts', 2)] }) },
       featureAnswers({ list: featureList([building]) }, rest)));
     page();
-    const lines = await screen.findByRole('list', { name: 'Shared renewals due soon' });
-    expect([...lines.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
-      'Domain: $20, overdue by 4 days. Shared by every project.', 'Fonts: $20, due in 2 days. Shared by every project.']);
-    expect(within(region(/Worth a look/)).getByRole('heading', { level: 2 }).textContent).toBe('Worth a look 2');
+    const overdue = await screen.findByRole('list', { name: 'Shared renewals that are overdue' });
+    expect([...overdue.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Domain: $20, overdue by 4 days. Shared by every project.']);
+    expect(within(region(/Needs you/)).getByRole('heading', { level: 2 }).textContent).toBe('Needs you 1');
+    const soonLines = screen.getByRole('list', { name: 'Shared renewals due soon' });
+    expect([...soonLines.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Fonts: $20, due in 2 days. Shared by every project.']);
+    expect(within(region(/Worth a look/)).getByRole('heading', { level: 2 }).textContent).toBe('Worth a look 1');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('1 renewal is overdue. 1 feature in progress');
+    await waitFor(() => expect(document.title).toBe('(1) Yardmaster'));
+  });
+
+  test('a managed project whose own features wait is not repeated or counted twice; its other news still shows', async () => {
+    const waitingOnly = overviewRow(pid(3), { project: project(pid(3), { name: 'Shop', yardProjectId: 'p-shop' }), health: 'needs_you', why: '1 feature is waiting for you.',
+      withoutFeatures: { health: 'on_track', why: 'Nothing needs you right now.' } });
+    const alsoRisky = overviewRow(pid(4), { project: project(pid(4), { name: 'Docs', yardProjectId: 'p-docs' }), health: 'needs_you', why: '1 feature is waiting for you.',
+      withoutFeatures: { health: 'at_risk', why: '"Domain" renews tomorrow.' } });
+    fakeHub(portfolioAnswers({ overview: overview([waitingOnly, alsoRisky]) }, featureAnswers({ list: featureList([needs, building]) }, rest)));
+    page();
+    expect(await screen.findByRole('heading', { level: 1, name: '1 feature needs you. 1 in progress' })).toBeTruthy();
+    expect(within(region(/Needs you/)).getByRole('heading', { level: 2 }).textContent).toBe('Needs you 1');
+    expect(screen.queryByRole('list', { name: 'Projects that need you' })).toBeNull();
+    const worth = await screen.findByRole('list', { name: 'Projects worth a look' });
+    expect(worth.textContent).toBe('Docs: "Domain" renews tomorrow.');
+    await waitFor(() => expect(document.title).toBe('(1) Yardmaster'));
+  });
+
+  test('Projects titles the tab with the same one number, and no number shows until features and projects have answered', async () => {
+    let answerOverview = () => {};
+    const overviewAnswered = new Promise<void>((resolve) => { answerOverview = resolve; });
+    const tasks = Array.from({ length: 5 }, (_, i) => ({ id: 't-other' + i, title: 'Other ' + i, status: 'needs_human' as const, kind: 'failure' as const, why: 'Stopped.' }));
+    fakeHub(async (m, p) => {
+      if (m === 'portfolio.overview') { await overviewAnswered; return overview([broken, soon]); }
+      return portfolioAnswers({}, featureAnswers({ list: all }, (mm, pp) => mm === 'board.status' ? board({ attention: tasks }) : rest(mm, pp)))(m, p);
+    });
+    location.hash = '#/projects';
+    page();
+    await screen.findByRole('tab', { name: 'Projects', selected: true });
+    await waitFor(() => expect(screen.getAllByRole('tab').length).toBe(6));
+    await settle();
+    // The board's five tasks are known, but the one number waits for the projects: never a task count first.
+    expect(document.title).toBe('Yardmaster');
+    answerOverview();
+    await waitFor(() => expect(document.title).toBe('(3) Yardmaster'));
+    route('#/features');
+    await screen.findByRole('heading', { level: 1, name: /^2 features need you\. 1 project needs you/ });
+    expect(document.title).toBe('(3) Yardmaster');
   });
 
   test('a stuck feature\'s row gives the stopped piece\'s own reason, clipped, and its panel gives it in full', async () => {
@@ -789,6 +849,26 @@ describe('moving a piece', () => {
     expect(errors).toEqual([]);
   });
 
+  test('after following a piece, a later move replaces "Piece moved here", so only the latest confirmation shows', async () => {
+    const steps = [[alpha(['t1']), beta(['t3'])], [beta(['t3', 't1'])], [beta(['t3']), gamma(['t1'])]];
+    let at = 0;
+    hubWith(() => featureList(steps[at]!), (m, p) => { if (m === 'features.assign') { at++; return {}; } return rest(m, p); });
+    location.hash = '#/features/feature/alpha';
+    page();
+    const panel = await screen.findByRole('dialog', { name: 'Alpha' });
+    await choose(panel, 'Move to', 'Beta');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Move piece' }));
+    const beta2 = await screen.findByRole('dialog', { name: 'Beta' });
+    expect(await within(beta2).findByText('Piece moved here')).toBeTruthy();
+    await choose(beta2, 'Piece', 'Piece t1');
+    await choose(beta2, 'Move to', 'A new feature');
+    await userEvent.type(await within(beta2).findByRole('textbox', { name: 'New feature name' }), 'Gamma');
+    await userEvent.click(within(beta2).getByRole('button', { name: 'Move piece' }));
+    await waitFor(() => expect(pieceIds(beta2)).toEqual(['t3']));
+    expect(within(beta2).getByText('Piece moved')).toBeTruthy();
+    expect(within(beta2).queryByText('Piece moved here')).toBeNull();
+  });
+
   test('to a new feature, and the last piece to a new feature', async () => {
     const first = moving([alpha(['t1', 't2']), beta(['t3'])], [alpha(['t2']), beta(['t3']), gamma(['t1'])]);
     location.hash = '#/features/feature/alpha';
@@ -831,6 +911,111 @@ describe('a drawing error', () => {
     expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy();
     expect(screen.getByText('Yardmaster')).toBeTruthy();
   });
+
+  test('another address draws the page again, and Reload lands on plain Features rather than the address that failed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const broken = { ...building, pieces: null } as unknown as FeatureRow;
+    fakeHub(featureAnswers({ list: featureList([broken]) }, rest));
+    location.hash = '#/features/feature/search';
+    page();
+    expect(await screen.findByText('This page hit a problem')).toBeTruthy();
+    route('#/hub');
+    await waitFor(() => expect(screen.queryByText('This page hit a problem')).toBeNull());
+    expect(screen.getByRole('tab', { name: 'Hub', selected: true })).toBeTruthy();
+    route('#/features/feature/search');
+    await userEvent.click(await screen.findByRole('button', { name: 'Reload' }));
+    expect(location.hash).toBe('#/features');
+  });
+
+  test('a dialog that fails to draw shows the same calm message, with the top bar still there', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    fakeHub(portfolioAnswers({ overview: overview([]), discover: { folders: null, repos: { state: 'off', reason: 'GitHub is not connected.' } } }, featureAnswers({ list: all }, rest)));
+    location.hash = '#/projects';
+    page();
+    await userEvent.click(await screen.findByRole('button', { name: 'Add project' }));
+    expect(await screen.findByText('This page hit a problem')).toBeTruthy();
+    expect(screen.getByText('Yardmaster')).toBeTruthy();
+  });
+});
+
+describe('acting from Needs you', () => {
+  test('after approving with the keyboard, focus moves to the next row instead of the top of the page', async () => {
+    let approved = false;
+    fakeHub(featureAnswers({ list: all }, (m, p) => {
+      if (m === 'task.control') { approved = true; return {}; }
+      return m === 'board.status' ? board({ attention: approved ? [failureNeed] : [approvalNeed, failureNeed] }) : rest(m, p);
+    }));
+    page();
+    const approve = await screen.findByRole('button', { name: 'Approve' });
+    approve.focus();
+    fireEvent.keyDown(approve, { key: 'a' });
+    fireEvent.keyDown(approve, { key: 'a' });
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Approve/ })).toBeNull());
+    await waitFor(() => expect(document.activeElement?.getAttribute('data-feature')).toBe('login'));
+  });
+
+  test('when the last row leaves, focus goes to its group heading', async () => {
+    let approved = false;
+    fakeHub(featureAnswers({ list: featureList([needs]) }, (m, p) => {
+      if (m === 'task.control') { approved = true; return {}; }
+      return m === 'board.status' ? board({ attention: approved ? [] : [approvalNeed] }) : rest(m, p);
+    }));
+    page();
+    const approve = await screen.findByRole('button', { name: 'Approve' });
+    approve.focus();
+    fireEvent.keyDown(approve, { key: 'a' });
+    fireEvent.keyDown(approve, { key: 'a' });
+    await waitFor(() => expect(document.activeElement?.textContent).toMatch(/^Needs you/));
+    expect(document.activeElement?.tagName).toBe('H2');
+  });
+
+  test('after Try again succeeds the feature leaves Needs you at once, before the list is read again', async () => {
+    const hub = fakeHub(featureAnswers({ list: featureList([stuck, building]) }, (m, p) => m === 'board.status' ? board({ attention: [failureNeed] }) : rest(m, p)));
+    page();
+    const login = (await screen.findByRole('button', { name: /Sign in with email/ })).closest('li')!;
+    const reads = () => hub.calls.filter((c) => c.method === 'features.list').length;
+    const before = reads();
+    await userEvent.click(within(login).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.queryByRole('region', { name: /Needs you/ })).toBeNull());
+    expect(reads()).toBe(before);
+    expect(within(region(/In progress/)).getByRole('button', { name: /Sign in with email/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('2 features in progress. Nothing needs you');
+  });
+
+  test('what the agent did is read once per task, at most four at a time, and shared with the panel and later visits', async () => {
+    const ids = Array.from({ length: 6 }, (_, i) => `t-ok${i}`);
+    const rows = ids.map((id, i) => feature('f' + i, { name: 'Feature ' + i, stage: 'ready', flags: ['needs_you'], why: 'Ready.', waitingSince: now - 1000 * (i + 1),
+      pieces: [piece(id, { stage: 'ready', wait: 'approval', waitingSince: now - 1000 * (i + 1) })] }));
+    const attention = ids.map((id) => ({ id, title: 'Piece ' + id, status: 'ready' as const, kind: 'approval' as const, why: 'Waiting for your approval to merge.', headSha: 'abc' }));
+    let out = 0;
+    let most = 0;
+    const releases: (() => void)[] = [];
+    const hub = fakeHub(featureAnswers({ list: featureList(rows) }, async (m, p) => {
+      if (m === 'board.status') return board({ attention });
+      if (m !== 'task.get') return rest(m, p);
+      out++;
+      most = Math.max(most, out);
+      await new Promise<void>((resolve) => releases.push(resolve));
+      out--;
+      return detail(p.id as string, { status: 'ready', summary: 'Did ' + String(p.id) });
+    }));
+    page();
+    await screen.findByRole('button', { name: /Feature 5/ });
+    await waitFor(() => expect(releases.length).toBe(4));
+    await settle();
+    expect(most).toBe(4);
+    while (releases.length) { await act(async () => { releases.shift()!(); await settle(); }); }
+    await waitFor(() => expect(hub.calls.filter((c) => c.method === 'task.get').length).toBe(6));
+    expect(await screen.findByText('Did t-ok5')).toBeTruthy();
+    const gets = () => hub.calls.filter((c) => c.method === 'task.get').length;
+    await userEvent.click(screen.getByRole('button', { name: /Feature 0/ }));
+    const panel = await screen.findByRole('dialog', { name: 'Feature 0' });
+    expect(await within(panel).findByText('Did t-ok0')).toBeTruthy();
+    route('#/work');
+    route('#/features');
+    expect(await screen.findByText('Did t-ok3')).toBeTruthy();
+    expect(gets()).toBe(6);
+  });
 });
 
 describe('keyboard and small screens', () => {
@@ -869,9 +1054,25 @@ describe('keyboard and small screens', () => {
     const fs = await import(/* @vite-ignore */ 'node:fs' as string) as { readFileSync: (path: URL, encoding: 'utf8') => string };
     const css = (file: string) => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
     expect(css('./App.module.css')).toMatch(/\.tabs \.sectionTab \{[^}]*min-height: var\(--control-height-md\)/);
-    expect(css('./Term.module.css')).toMatch(/@media \(max-width: 639px\)[\s\S]*\.term::after \{[^}]*inset: -12px/);
-    expect(css('./FeaturesView.module.css')).toMatch(/\.link::after \{[^}]*inset: -12px/);
-    expect(css('../styles/app.css')).toMatch(/\[role="dialog"\] button\[aria-label\^="Close"\] \{[^}]*min-height: var\(--control-height-md\)/);
+    // Inline words and links grow their own box to a 40px band (a pseudo-element hit area does not change the box a
+    // browser measures), and the matching negative margin keeps the line where it was.
+    const band = /@media \(max-width: 639px\) \{\s*\.(term|link) \{ padding-block: 10px; margin-block: -10px; \}/;
+    expect(css('./Term.module.css')).toMatch(band);
+    expect(css('./FeaturesView.module.css')).toMatch(band);
+    // Arc controls without a size option: close buttons, the code block's copy button, tab arrows, the sheet's handle,
+    // the skip link, the confirm controls and the theme switch.
+    const app = css('../styles/app.css');
+    expect(app).toMatch(/\[role="dialog"\] button\[aria-label\^="Close"\] \{[^}]*min-height: var\(--control-height-md\)/);
+    expect(app).toMatch(/section\[aria-label\$="source code"\] \{ --control-height-sm: var\(--control-height-md\); \}/);
+    expect(app).toMatch(/button\[aria-label\^="Scroll tabs"\] \{ width: var\(--control-height-md\); \}/);
+    expect(app).toMatch(/\[role="dialog"\] \[data-grabber\] \{ height: var\(--control-height-md\);/);
+    expect(app).toMatch(/\.skip \{[^}]*min-height: var\(--control-height-md\)/);
+    for (const [file, cls] of [['./NeedRow.module.css', 'cancel'], ['./ProjectPanel.module.css', 'remove']] as const) {
+      expect(css(file)).toMatch(new RegExp(`@media \\(max-width: 639px\\) \\{ \\.${cls} \\{ --control-height-sm: var\\(--control-height-md\\); \\} \\}`));
+    }
+    expect(css('./TopBar.module.css')).toMatch(/@media \(max-width: 639px\) \{\s*\.theme > button \{ width: var\(--control-height-md\);[^}]*height: var\(--control-height-md\)/);
+    // Every one of these sits inside a phone-only rule, so wide screens keep their sizes.
+    expect(app.split('@media (max-width: 639px) {')[0]).not.toMatch(/data-grabber|Scroll tabs|source code/);
   });
 
   test('In agent chats explains "agent" in place', async () => {

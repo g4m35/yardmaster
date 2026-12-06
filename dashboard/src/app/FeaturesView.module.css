@@ -23,10 +23,12 @@
   overflow-wrap: anywhere;
 }
 @media (hover: hover) and (pointer: fine) { .link:hover { text-decoration-color: currentColor; } }
-/* On phones an inline link keeps its place in the sentence but answers a finger across a 40px band. */
+/*
+ * On phones an inline link keeps its place in the sentence but its own box spans a 40px band, so a finger lands on it:
+ * padding grows the box, and the matching negative margin keeps the line where it was.
+ */
 @media (max-width: 639px) {
-  .link { position: relative; }
-  .link::after { position: absolute; inset: -12px 0; content: ""; }
+  .link { padding-block: 10px; margin-block: -10px; }
 }
 
 /* What changed since the last look: a quiet band, facts only. */

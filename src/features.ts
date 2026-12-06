@@ -223,10 +223,11 @@ type Opened = { state: 'ready'; info: ImageInfo; bytes: Buffer; wide: boolean } 
  * The evidence file read through one descriptor, so what is checked is what is read. A link put in its place after
  * the path was resolved is refused rather than followed.
  */
-function openScreenshot(path: string, canShrink: boolean): Opened {
+export function openScreenshot(path: string, canShrink: boolean): Opened {
   let fd: number;
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    // A pipe put in its place would otherwise hold the hub's only thread until something writes to it.
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (err) {
     if (UNREADABLE.has((err as NodeJS.ErrnoException).code ?? '')) return { state: 'unavailable', reason: 'missing' };
     throw err;
@@ -436,7 +437,9 @@ function flagsOf(unit: Unit, counted: Piece[], finished: boolean, ctx: Context) 
   const open = finished ? [] : counted.filter(p => p.stage !== 'finished' && p.stage !== 'dropped');
   const needsYou = open.filter(p => p.needsApproval || (p.task.status === 'needs_human' && p.wait !== null && NEEDS_YOU_KINDS.has(p.wait)));
   const stopped = open.filter(p => p.task.status === 'failed' || (p.task.status === 'needs_human' && p.wait !== null && STOP_KINDS.has(p.wait)));
-  const sentBackTwice = open.filter(p => sentBack(p.task) >= 2);
+  // Sent back twice is stuck only while the piece is stopped or waits on the owner; queued or running again, it is
+  // rework in progress, so the owner's "Try again" takes it out of Needs you.
+  const sentBackTwice = open.filter(p => sentBack(p.task) >= 2 && p.wait !== null);
   const slowTask = finished ? undefined : unit.tasks.find(t => OPEN_STATUSES.includes(t.status) && ctx.slow.has(t.id));
   const paused = !finished && ctx.paused(unit.projectId);
   const on: Record<FeatureFlag, boolean> = { needs_you: needsYou.length > 0, stuck: stopped.length + sentBackTwice.length > 0, slow: !!slowTask, paused };
@@ -646,6 +649,22 @@ function quantile(sorted: number[], q: number): number {
   return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (pos - lo);
 }
 
+/**
+ * The same features the page lists under "Needs you": anything unfinished that waits on the owner or is stuck, failed
+ * work included, read from the same window as the list.
+ */
+function waitingSummaries(coord: Coordinator, project: string | null | undefined, now: number): Summary[] {
+  return coord.pass(() => summarizeAll(coord, listedTasks(coord, project, now - LIST_DAYS * DAY)))
+    .filter(s => s.row.stage !== 'finished' && (s.row.flags.includes('needs_you') || s.row.flags.includes('stuck')));
+}
+
+/** How many features of each Yardmaster project wait on the owner, read once for every project together. */
+export function waitingFeatureCounts(coord: Coordinator, now = Date.now()): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const s of waitingSummaries(coord, null, now)) counts.set(s.row.projectId, (counts.get(s.row.projectId) ?? 0) + 1);
+  return counts;
+}
+
 export function featureScorecard(coord: Coordinator, p: { project?: string | null }): Scorecard {
   const now = Date.now();
   const since = now - 28 * DAY;
@@ -658,10 +677,7 @@ export function featureScorecard(coord: Coordinator, p: { project?: string | nul
     return { start, end, finished: finished.filter(s => s.finishedAt >= start && (i === 3 ? s.finishedAt <= end : s.finishedAt < end)).length };
   });
   const durations = finished.map(s => s.finishedAt - s.row.startedAt).sort((a, b) => a - b);
-  // The same features the page lists under "Needs you": anything unfinished that waits on the owner or is stuck,
-  // failed work included, read from the same window as the list.
-  const waiting = coord.pass(() => summarizeAll(coord, listedTasks(coord, p.project, now - LIST_DAYS * DAY)))
-    .filter(s => s.row.stage !== 'finished' && (s.row.flags.includes('needs_you') || s.row.flags.includes('stuck')));
+  const waiting = waitingSummaries(coord, p.project, now);
   const waitStarts = waiting.flatMap(s => s.row.waitingSince === null ? [] : [s.row.waitingSince]);
   const firstTries = finished.filter(s => s.firstTry).length;
   // Spend and thrown-away work use the report's own definitions, over the same 28 days.

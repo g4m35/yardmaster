@@ -108,10 +108,19 @@ export interface FeatureGroups { needs: FeatureRow[]; progress: FeatureRow[]; pl
 
 export const needsOwner = (f: Pick<FeatureRow, 'flags'>) => f.flags.includes('needs_you') || f.flags.includes('stuck');
 
-export function featureGroups(features: readonly FeatureRow[]): FeatureGroups {
+/**
+ * `retried` holds pieces the owner just sent back with Try again: a feature whose every waiting piece is among them is
+ * being built again, so it leaves Needs you before the next list read says so.
+ */
+export function featureGroups(features: readonly FeatureRow[], retried: readonly string[] = []): FeatureGroups {
   const groups: FeatureGroups = { needs: [], progress: [], planned: [], finished: [] };
+  const sentBack = new Set(retried);
+  const handled = (f: FeatureRow) => {
+    const waiting = f.pieces.filter((p) => p.wait !== null);
+    return waiting.length > 0 && waiting.every((p) => sentBack.has(p.taskId));
+  };
   for (const f of features) {
-    if (needsOwner(f)) groups.needs.push(f);
+    if (needsOwner(f) && !(sentBack.size && handled(f))) groups.needs.push(f);
     else if (f.stage === 'finished') groups.finished.push(f);
     else if (f.stage === 'planned') groups.planned.push(f);
     else groups.progress.push(f);
@@ -163,13 +172,15 @@ export function stopReason(f: FeatureRow): string | null {
 }
 
 /**
- * The opening of the Features heading: features that need the owner, then projects that do. Together they are the one
- * needs-you number the page uses for the Needs you heading and the tab title. "3 features need you. 1 project needs you".
+ * The opening of the Features heading: features that need the owner, then projects that do, then shared renewals that
+ * are overdue. Together they are the one needs-you number the page uses for the Needs you heading and the tab title.
+ * "3 features need you. 1 project needs you. 1 renewal is overdue".
  */
-export function needsParts(features: number, projects: number): string[] {
+export function needsParts(features: number, projects: number, renewals = 0): string[] {
   const parts: string[] = [];
   if (features) parts.push(`${plural(features, 'feature needs', 'features need')} you.`);
   if (projects) parts.push(`${plural(projects, 'project needs', 'projects need')} you.`);
+  if (renewals) parts.push(`${plural(renewals, 'renewal is', 'renewals are')} overdue.`);
   return parts;
 }
 
@@ -177,17 +188,17 @@ export function needsParts(features: number, projects: number): string[] {
  * The one sentence at the top of the Features view, in the same shape as statusSentence:
  * "1 feature needs you. 1 project needs you. 3 features in progress". `projects` counts projects that need the owner.
  */
-export function featureSentence(groups: FeatureGroups, paused: PauseView | null, projects = 0): string {
+export function featureSentence(groups: FeatureGroups, paused: PauseView | null, projects = 0, renewals = 0): string {
   const needs = groups.needs.length;
-  const parts = needsParts(needs, projects);
+  const parts = needsParts(needs, projects, renewals);
   // A count names what it counts when the clause before it named something else, or nothing.
-  let named = needs > 0 && !projects;
+  let named = needs > 0 && !projects && !renewals;
   const count = (n: number) => { const words = named ? String(n) : plural(n, 'feature', 'features'); named = true; return words; };
   if (groups.progress.length) parts.push(`${count(groups.progress.length)} in progress.`);
   if (groups.planned.length) parts.push(`${count(groups.planned.length)} planned${paused ? ' while paused' : ''}.`);
   if (groups.finished.length) parts.push(`${count(groups.finished.length)} finished recently.`);
   if (!parts.length) return paused ? 'Paused. Nothing in progress' : 'No features yet';
-  if (!needs && !projects) parts.push('Nothing needs you.');
+  if (!needs && !projects && !renewals) parts.push('Nothing needs you.');
   return parts.join(' ').replace(/\.$/, '');
 }
 

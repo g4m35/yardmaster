@@ -39,10 +39,12 @@ export function Renewals({ offline, projects }: { offline: boolean; projects: Pr
     </h2>
   );
   let body: ReactNode;
+  // While the hub is not answering, the band at the top of the page says so once; a read error here would repeat it.
+  const failed = offline ? null : error;
   if (!renewals) {
-    body = error ? (
+    body = offline && error ? <p className={styles.note}>Your renewals show here once Yardmaster answers again.</p> : failed ? (
       <div className={styles.failed}>
-        <p className={styles.problem}>{`Your renewals could not be read. ${error}`}</p>
+        <p className={styles.problem}>{`Your renewals could not be read. ${failed}`}</p>
         <Button size={tap} variant="secondary" onClick={() => { void portfolioOf(store).readRenewals(); }}>Read renewals again</Button>
       </div>
     ) : <Skeleton lines={2} label="Loading renewals" className={styles.skeleton} />;
@@ -52,7 +54,7 @@ export function Renewals({ offline, projects }: { offline: boolean; projects: Pr
   } else {
     body = (
       <>
-        {error && <p className={styles.problem}>{`Renewals could not be read again. ${error} Showing what was read last.`}</p>}
+        {failed && <p className={styles.problem}>{`Renewals could not be read again. ${failed} Showing what was read last.`}</p>}
         <ul className={styles.list}>
           {renewals.map((r) => (
             <li key={r.id}>

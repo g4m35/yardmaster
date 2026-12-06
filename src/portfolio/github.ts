@@ -5,7 +5,8 @@ import type {
   ReviewDecision, Section, SectionError, WorkflowRunSummary,
 } from '../portfolio-types.ts';
 
-export const GITHUB_OFF = 'GitHub is not connected. Run "gh auth login" in Terminal (or set GH_TOKEN), then restart Yardmaster.';
+/** The page shows the text before "Setting name:" and keeps the setting behind Details (see roots.ts REFUSED). */
+export const GITHUB_OFF = 'GitHub is not connected. Run "gh auth login" in Terminal, then restart Yardmaster. Setting name: GH_TOKEN';
 const PR_PAGE = 50;
 const PR_PAGES = 2;
 
@@ -203,6 +204,10 @@ export function githubRateLimited(section: SectionError): boolean {
   return section.message.startsWith(LIMITED);
 }
 
+/** The reset time GitHub sent with a rate-limit answer, kept beside the section so the page never sees it twice. */
+const resets = new WeakMap<SectionError, number>();
+export const githubLimitReset = (section: SectionError): number | null => resets.get(section) ?? null;
+
 /** A plain sentence for the page. GitHub's own wording is kept only for the rate limit's reset time. */
 export function githubMessage(err: unknown): string {
   if (err instanceof z.ZodError) return 'GitHub sent an answer Yardmaster did not expect. Update Yardmaster, then try again.';
@@ -221,7 +226,9 @@ export function githubMessage(err: unknown): string {
 }
 
 function failed(err: unknown): SectionError {
-  return { state: 'error', message: githubMessage(err) };
+  const section: SectionError = { state: 'error', message: githubMessage(err) };
+  if (err instanceof GitHubError && err.resetAt !== null && githubRateLimited(section)) resets.set(section, err.resetAt);
+  return section;
 }
 
 // ---------------- reads ----------------

@@ -10,8 +10,12 @@ worker machines are refused. Tokens stay on the hub and are never sent to the pa
 ## Which projects are listed
 
 - **Every project Yardmaster manages** appears automatically, with its GitHub repository read from the folder's `origin`
-  remote. Removing one only hides it from Projects; add its folder again to bring it back with its links and renewals.
-  Its renewals keep it as their project meanwhile, listed as "A hidden project", and editing one keeps that.
+  remote. Its folder is scanned for its stack in the background after it is first listed, one project at a time and
+  never while a request waits, so the first overview answers at once; until then its stack reads "not scanned yet". A
+  folder that cannot be scanned (gone, not readable, anything else) leaves the project listed with no stack, and
+  **Scan again** says why. Removing one only hides it from Projects; add its folder again to bring it back with its
+  links and renewals. Its renewals keep it as their project meanwhile, listed as "A hidden project", and editing one
+  keeps that.
 - **Watch-only projects** can be added by local folder or by GitHub repository (`owner/name` or a github.com address).
   You can rename them, change the linked repository or Vercel project, and remove them. Renewals of a removed project
   stay, marked as shared.
@@ -19,6 +23,9 @@ worker machines are refused. Tokens stay on the hub and are never sent to the pa
   `pyproject.toml`, `Cargo.toml` or `go.mod`), and, when GitHub is connected, your 50 most recently pushed repositories.
   A project folder Yardmaster is not allowed to read (macOS asks before an app reads Desktop or Documents) is skipped
   and named, as `~/Documents`, so the others are still suggested.
+- **Folders on the page** are shown from your home folder, as `~/dev/site` (a folder outside it shows only its name).
+  The hub keeps the real path for its own use; the page never shows it. Choosing a suggested folder fills in the same
+  short form, which the hub reads as your home folder.
 
 ### Allowed folders
 
@@ -47,29 +54,39 @@ unreadable instead. A broken `.vercel/project.json` only means the folder has no
 | **Deployments** | The latest production deployment of the linked Vercel project and the 10 most recent deployments. | Read when you open the page or refresh; Vercel webhooks are not used yet. |
 | **Stack** | Services found in the project folder (frameworks, databases, payment and email services, hosting) with the file that proved each one. | Reads up to 3 folders deep and about 600 folders, skips `node_modules`, build output, examples and fixtures, never follows links, and never runs anything. Projects added by repository only have no stack. Rescan after big changes. |
 | **Chats** | Codex and T3 Code chats matched to the project (see below). | Off until you turn it on. |
-| **Renewals** | Subscriptions and bills you enter. Monthly and yearly ones whose date has passed show their next date; the saved date is kept as entered. A per-month total is shown for each currency (yearly ones count as a twelfth). | Amounts are not converted between currencies. |
+| **Renewals** | Subscriptions and bills you enter. Monthly and yearly ones roll to their next date once the saved date passes, so they are never overdue; the saved date is kept as entered. A one-time renewal whose date has passed is overdue. A per-month total is shown for each currency (yearly ones count as a twelfth). | Amounts are not converted between currencies. |
 
 GitHub and Vercel answers are kept for five minutes, and an open page reads again every five minutes, so each linked
 repository costs at most 12 reads an hour: about 36 REST calls and 12 GraphQL queries (one more query when it has more
 than 50 open pull requests), out of GitHub's 5,000 REST calls an hour, which Yardmaster's own CI features share. **Read again** always
 asks afresh. A provider that fails shows its own error and is asked again next time; it is never shown as healthy. When
 GitHub says its request limit is used up, every project shows that with the reset time GitHub gave, and GitHub is not
-asked again for five minutes, even by Read again.
+asked again until that time, even by Read again: at least five minutes, and never more than an hour. A refusal that is
+not the request limit (a login without access, for example) pauses nothing.
 
 ### Health
 
 Each project gets one label, decided by the first rule that applies:
 
-1. **Needs you**: the latest default-branch build failed, the latest production deployment failed, or a chat is waiting
-   for your answer.
+1. **Needs you**: for a project Yardmaster manages, work of its own waits for you (the features the Features view lists
+   under Needs you, waiting for your answer or OK, or stuck: "1 feature is waiting for you."); the latest
+   default-branch build failed; the latest production deployment failed; a chat is waiting for your answer; or a
+   renewal of this project is overdue.
 2. **At risk**: a renewal of this project is due within 3 days, or a pull request has waited more than 3 days for review.
 3. **On track**: at least one signal (GitHub, Vercel, or chats matched to the project) answered and nothing above applies.
-4. **Unknown** (gray): nothing is connected for the project, or nothing connected could be checked.
+4. **Unknown** (gray): nothing is connected for the project, or nothing connected could be checked. A project whose only
+   signal is a renewal that is not due soon is unknown too ("Nothing due soon. Nothing else is connected."): an overdue
+   or soon renewal still raises the label on its own.
 
 The label always comes with a one-sentence reason. Chats that are still being read count as no signal, not as a problem.
 
 On the home screen, projects that need you are listed under **Needs you** and counted in the heading ("1 project needs
-you. 2 features in progress"); at-risk projects get short lines under **Worth a look**, after the work in progress.
+you. 2 features in progress"); at-risk projects get short lines under **Worth a look**, after the work in progress. One
+rule covers every renewal: overdue needs you. A shared renewal (one not tied to a project) that is overdue is its own
+line under **Needs you** and counts in the same number ("1 renewal is overdue"); one due within 3 days is a line under
+Worth a look. The hub decides which is which (`PortfolioOverview.sharedRenewals`). A managed project whose own features
+are what need you is not repeated as a project line or counted twice, since its features are listed already; anything
+else it needs or risks still shows (`OverviewRow.withoutFeatures`).
 
 ## Connect GitHub
 
@@ -185,6 +202,7 @@ All owner-only. Results are typed in `src/portfolio-types.ts`.
 | `portfolio.project` | `{ id, refresh? }` | `ProjectDetail` |
 | `portfolio.connections` | `{}` | `Connections` |
 
-A change to a project or renewal adds a `portfolio.changed` event, so open pages refresh. The event says only
+A change to a project or renewal, or a background stack scan that finished, adds a `portfolio.changed` event, so open
+pages refresh. The event says only
 "Projects changed." and which list changed (`{ kind: "project" | "renewal" }`), never a name or path, and paired workers
 never receive `portfolio.*` events through `events.since` (the event stream is owner-only already).

@@ -7,14 +7,19 @@ import { Input } from '@/components/arc/input/input';
 import { RadioGroup } from '@/components/arc/radio-group/radio-group';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { portfolioOf, refusal, splitSetting } from '@/lib/portfolio';
-import type { DiscoverResult, PortfolioProject } from '../../../src/portfolio-types';
+import type { DiscoveredFolder, DiscoverResult, PortfolioProject } from '../../../src/portfolio-types';
 import { Details } from './Details';
 import { mainRegion, useReturnFocus } from './focus';
 import { usePortfolio, useStore } from './hub';
-import { openProject } from './ProjectParts';
+import { OffReason, openProject } from './ProjectParts';
 import styles from './AddProject.module.css';
 
 type Way = 'folder' | 'repo';
+/**
+ * What a chosen suggestion puts in the folder field: the short "~/dev/site" form the hub reads as the home folder, so
+ * the page never shows the absolute path. A folder outside the home folder has no short form and keeps its path.
+ */
+const folderValue = (f: DiscoveredFolder) => f.label?.startsWith('~/') ? f.label : f.path;
 const WAYS: { value: Way; label: string; description: string }[] = [
   { value: 'folder', label: 'A folder on this computer', description: 'Reads its stack, and its GitHub repository when it has one' },
   { value: 'repo', label: 'A GitHub repository', description: 'Watches its build, issues and pull requests' },
@@ -84,7 +89,7 @@ export function AddProject({ open, onOpenChange, offline }: { open: boolean; onO
             {way === 'folder' ? (
               <>
                 <Suggestions label="Folders that look like projects" found={found}
-                  items={found.state === 'ready' ? found.result.folders.filter((f) => !listedPaths.has(f.path)).map((f) => ({ key: f.path, name: f.name, detail: f.path })) : []}
+                  items={found.state === 'ready' ? found.result.folders.filter((f) => !listedPaths.has(f.path)).map((f) => ({ key: folderValue(f), name: f.name, detail: f.label ?? f.name })) : []}
                   empty="No new project folders were found in your usual places." chosen={path} onChoose={(v) => { setPath(v); setResult({ kind: 'idle' }); }} />
                 {found.state === 'ready' && found.result.unreadableRoots?.length ? (
                   <p className={styles.note}>{`Yardmaster may not look in ${found.result.unreadableRoots.join(' or ')}. On a Mac, allow it in System Settings, Privacy and Security, Files and Folders.`}</p>
@@ -97,7 +102,8 @@ export function AddProject({ open, onOpenChange, offline }: { open: boolean; onO
             ) : (
               <>
                 {found.state === 'ready' && found.result.repos.state !== 'ready'
-                  ? <p className={styles.note}>{found.result.repos.state === 'off' ? found.result.repos.reason : `Your repositories could not be listed. ${found.result.repos.message}`}</p>
+                  ? found.result.repos.state === 'off' ? <OffReason text={found.result.repos.reason} />
+                    : <p className={styles.note}>{`Your repositories could not be listed. ${found.result.repos.message}`}</p>
                   : <Suggestions label="Your recent repositories" found={found}
                     items={found.state === 'ready' && found.result.repos.state === 'ready'
                       ? found.result.repos.repos.filter((r) => !listedRepos.has(r.repo.toLowerCase())).map((r) => ({ key: r.repo, name: r.repo, detail: r.private ? 'Private' : 'Public' })) : []}

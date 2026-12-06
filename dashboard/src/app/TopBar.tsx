@@ -91,5 +91,5 @@ function PauseControl({ name, projectId }: { name: string; projectId: string | n
 function ThemeControl() {
   const [theme, setTheme] = useState<Theme>(() => (document.documentElement.dataset.theme as Theme) || 'light');
   useEffect(() => followSystem((next) => { applyTheme(next); setTheme(next); }), []);
-  return <ThemeSwitch theme={theme} iconOnly onThemeChange={(next) => { chooseTheme(next); setTheme(next); }} />;
+  return <span className={styles.theme}><ThemeSwitch theme={theme} iconOnly onThemeChange={(next) => { chooseTheme(next); setTheme(next); }} /></span>;
 }
