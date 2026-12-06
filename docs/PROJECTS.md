@@ -166,9 +166,15 @@ nothing.
 repository's environments in the same query. GitHub lists every environment that is set up, whether or not anything was
 ever deployed to it. When a production environment has no record among the 20 newest, Yardmaster asks once more for the
 newest records of those environments. A production environment that query finds no records of (one set up but never
-deployed to) is left out of it for an hour, so it does not cost a query on every read; a new deployment to it shows up
-among the newest records anyway, and **Read again** asks afresh. If that extra query fails, the newest records are
-still shown, with a note that older production deployments could not be read.
+deployed to) is left out of it for an hour, so it does not cost a query on every read; it is asked for again as soon
+as a record of it shows up among the newest, and **Read again** asks afresh. That extra query returns 20 records for
+all the environments it asks about together, so in a monorepo one busy production environment can fill it; when an
+environment known to exist still has no deployment after it, a note says older production deployments could not be
+read and the latest one may be missing. The same note shows if the extra query fails; the newest records are still
+shown either way.
+
+A refusal of one field inside a record (who created it, say) leaves the record read. Only a record GitHub could not
+give at all counts as one that could not be read.
 
 **More than 100 environments**: GitHub lists environments by name, 100 at a time, and Yardmaster reads the first 100. A
 repository with an environment per pull request can push "production" past them, so when the list is cut off the

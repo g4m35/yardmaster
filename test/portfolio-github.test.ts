@@ -675,3 +675,102 @@ test('an error about deployments that is not a refusal is not remembered, and th
     refused.restore();
   }
 });
+
+test('a full follow-up page that leaves a known production environment out says older ones may be missing', async () => {
+  const busy = Array.from({ length: 20 }, (_, i) => deploymentNode(50 - i, 'Production – web', 'ACTIVE', 2 + i));
+  const fake = fakeFetch(repoRoutes({ first: [pr(1)], deployments: previews(20, 100), environments: ['Production – web', 'Production – docs'],
+    older: () => ({ status: 200, body: { data: { repository: { deployments: { nodes: busy } } } } }) }));
+  try {
+    const section = await readGitHub(github(), 'acme/app', DEC_1);
+    const d = section.state === 'ready' ? section.deployments : null;
+    assert.equal(d?.state, 'ready');
+    if (d?.state !== 'ready') return;
+    // "Production – docs" may have failed further back than the page reaches, so the page must not read as the whole story.
+    assert.equal(d.note, OLDER_PRODUCTION_UNREAD);
+    assert.equal(d.latestProduction?.environment, 'Production – web');
+  } finally {
+    fake.restore();
+  }
+  // A page of nothing but Vercel's "Skipped" records found no real deployment for its environment either.
+  const skipped = Array.from({ length: 20 }, (_, i) => deploymentNode(50 - i, 'Production – docs', 'INACTIVE', 1 + i,
+    { creator: { login: 'vercel' }, latestStatus: { state: 'INACTIVE', description: 'Skipped – Not affected', environmentUrl: null, logUrl: null } }));
+  const quiet = fakeFetch(repoRoutes({ first: [pr(1)], deployments: previews(20, 100), environments: ['Production – docs'],
+    older: () => ({ status: 200, body: { data: { repository: { deployments: { nodes: skipped } } } } }) }));
+  try {
+    const section = await readGitHub(github(), 'acme/app', DEC_1);
+    const d = section.state === 'ready' ? section.deployments : null;
+    assert.equal(d?.state === 'ready' ? d.note : 'not ready', OLDER_PRODUCTION_UNREAD);
+  } finally {
+    quiet.restore();
+  }
+  // Guessed names (the environments list was cut off) that a full page does not hold are only guesses: no such note.
+  const guessed = fakeFetch(repoRoutes({ first: [pr(1)], deployments: previews(20, 100), environments: prNames(100), moreEnvironments: true,
+    older: () => ({ status: 200, body: { data: { repository: { deployments: { nodes:
+      Array.from({ length: 20 }, (_, i) => deploymentNode(50 - i, 'production', 'ACTIVE', 2 + i)) } } } } }) }));
+  try {
+    const section = await readGitHub(github(), 'acme/app', DEC_1);
+    const d = section.state === 'ready' ? section.deployments : null;
+    assert.equal(d?.state === 'ready' ? d.note : 'not ready', null);
+  } finally {
+    guessed.restore();
+  }
+});
+
+test('an environment remembered as never deployed to is forgotten once a record of it shows up', async () => {
+  const pages: Pages = { first: [pr(1)], deployments: previews(5, 10), environments: ['Preview – web', 'Production'],
+    older: () => ({ status: 200, body: { data: { repository: { deployments: { nodes: [] } } } } }) };
+  const fake = fakeFetch((call) => repoRoutes(pages)(call));
+  try {
+    const memory = new DeploymentMemory();
+    const read = (at: number) => countQueries(fake.calls, () => readGitHub(github(), 'acme/app', at, { memory }));
+    assert.equal(await read(DEC_1), 2, 'the follow-up finds nothing and that is remembered');
+    assert.equal(await read(DEC_1 + 60_000), 1);
+    // Production deploys for the first time and fails; it is among the newest records, so no follow-up is needed.
+    pages.deployments = [deploymentNode(30, 'Production', 'FAILURE', 0), ...previews(5, 10)];
+    assert.equal(await read(DEC_1 + 120_000), 1);
+    // Previews push that record out of the newest 20. The failure must still be found, well within the hour.
+    pages.deployments = previews(20, 100);
+    pages.older = () => ({ status: 200, body: { data: { repository: { deployments: { nodes: [deploymentNode(30, 'Production', 'FAILURE', 0)] } } } } });
+    let section: Awaited<ReturnType<typeof readGitHub>> | null = null;
+    assert.equal(await countQueries(fake.calls, async () => { section = await readGitHub(github(), 'acme/app', DEC_1 + 180_000, { memory }); }), 2);
+    const got = section as Awaited<ReturnType<typeof readGitHub>> | null;
+    const d = got?.state === 'ready' ? got.deployments : null;
+    assert.deepEqual(d?.state === 'ready' ? [d.latestProduction?.id, d.latestProduction?.state] : null, ['gh-30', 'failed']);
+  } finally {
+    fake.restore();
+  }
+});
+
+test('"Read again" forgets by the name as typed, even when GitHub answers with another name for the repository', async () => {
+  // The mock answers as acme/app whatever was asked, the way GitHub follows a renamed repository.
+  const fake = fakeFetch(repoRoutes({ first: [pr(1)], deployments: previews(5, 10), environments: ['Preview – web', 'Production'] }));
+  try {
+    const memory = new DeploymentMemory();
+    const read = (at: number, fresh = false) => countQueries(fake.calls, () => readGitHub(github(), 'Old-Name/App', at, { memory, fresh }));
+    assert.equal(await read(DEC_1), 2);
+    assert.equal(await read(DEC_1 + 60_000), 1);
+    assert.equal(await read(DEC_1 + 120_000, true), 2);
+  } finally {
+    fake.restore();
+  }
+});
+
+test('a refusal of one field inside a record leaves every record read, so nothing is said to be missing', async () => {
+  const fake = fakeFetch((call) => {
+    const answer = repoRoutes({ first: [pr(1)], deployments: [deploymentNode(3, 'Production', 'ACTIVE', 0.1, { creator: null }), deploymentNode(2, 'Preview', 'ACTIVE', 0.2)],
+      environments: ['Production', 'Preview'] })(call);
+    if (new URL(call.url).pathname !== '/graphql' || !answer) return answer;
+    return { status: 200, body: { ...(answer.body as object),
+      errors: [{ type: 'FORBIDDEN', path: ['repository', 'deployments', 'nodes', 0, 'creator'], message: 'Resource not accessible by integration' }] } };
+  });
+  try {
+    const section = await readGitHub(github(), 'acme/app', DEC_1);
+    const d = section.state === 'ready' ? section.deployments : null;
+    assert.equal(d?.state, 'ready');
+    if (d?.state !== 'ready') return;
+    assert.deepEqual(d.deployments.map((x) => x.id), ['gh-3', 'gh-2']);
+    assert.equal(d.note, null);
+  } finally {
+    fake.restore();
+  }
+});

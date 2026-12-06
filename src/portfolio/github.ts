@@ -225,6 +225,12 @@ function extraOf(e: GraphErr): Extra | null {
   return root === 'repository' && (field === 'deployments' || field === 'environments') ? field : null;
 }
 
+/**
+ * An error about the records themselves (the list, or one whole record). An error about a field inside a record that
+ * may be empty, its creator say, leaves that record read, so it is not counted.
+ */
+const aboutRecords = (e: GraphErr): boolean => extraOf(e) === 'deployments' && (e.path?.length ?? 0) <= 4;
+
 /** A name until a time, per repository; an entry whose time has passed counts as absent. */
 class Expiring {
   private readonly byRepo = new Map<string, Map<string, number>>();
@@ -496,7 +502,7 @@ async function readOlderProduction(github: GitHub, owner: string, name: string, 
   const answer = OlderProductionAnswer.parse(await ask(github, OLDER_PRODUCTION_QUERY, { owner, name, environments }));
   const list = answer.data?.repository?.deployments;
   if (!list || answer.errors?.some((e) => extraOf(e) === null)) throw new GraphQLProblem(answer.errors ?? []);
-  return records(list, repo, DEPLOYMENT_PAGE, Boolean(answer.errors?.length));
+  return records(list, repo, DEPLOYMENT_PAGE, Boolean(answer.errors?.some(aboutRecords)));
 }
 
 interface FollowUp { deployments: Deployment[]; notes: string[] }
@@ -506,15 +512,18 @@ interface FollowUp { deployments: Deployment[]; notes: string[] }
  * for an hour, but only from a page that was whole and not full: a full page may have left an environment's older
  * records out, and a record that could not be read may have been one of them.
  */
-async function followUp(github: GitHub, owner: string, name: string, repo: string, missing: string[], memory: DeploymentMemory | undefined,
-  now: number): Promise<FollowUp> {
+async function followUp(github: GitHub, owner: string, name: string, repo: string, wanted: { missing: string[]; known: string[] },
+  memory: { store: DeploymentMemory | undefined; key: string }, now: number): Promise<FollowUp> {
   try {
-    const older = await readOlderProduction(github, owner, name, missing, repo);
-    const found = new Set(older.names.map(environmentKey));
-    const asked = [...new Set(missing.map(environmentKey))];
+    const older = await readOlderProduction(github, owner, name, wanted.missing, repo);
+    // Real deployments only: a page of Vercel's "Skipped" records finds nothing for its environment.
+    const found = older.deployed;
+    const asked = [...new Set(wanted.missing.map(environmentKey))];
     const unused = older.read < DEPLOYMENT_PAGE && !older.troubled ? asked.filter((env) => !found.has(env)) : [];
-    memory?.recordFollowUp(repo, unused, asked.filter((env) => found.has(env)), now);
-    return { deployments: older.deployments, notes: older.troubled ? [SOME_RECORDS_UNREAD] : [] };
+    memory.store?.recordFollowUp(memory.key, unused, asked.filter((env) => found.has(env)), now);
+    // A full page can hold one busy environment's records only, leaving a quieter one's latest deployment out of reach.
+    const outOfReach = older.read >= DEPLOYMENT_PAGE && wanted.known.some((env) => !found.has(environmentKey(env)));
+    return { deployments: older.deployments, notes: [...(older.troubled ? [SOME_RECORDS_UNREAD] : []), ...(outOfReach ? [OLDER_PRODUCTION_UNREAD] : [])] };
   } catch {
     // The newest records still stand; the page says the older ones are missing rather than that there are none.
     return { deployments: [], notes: [OLDER_PRODUCTION_UNREAD] };
@@ -527,16 +536,20 @@ async function followUp(github: GitHub, owner: string, name: string, repo: strin
  * give in full are said in a note when others remain, and as the section's error when none does.
  */
 async function readDeployments(github: GitHub, owner: string, name: string, read: OverviewRead, repo: string, now: number,
-  memory: DeploymentMemory | undefined): Promise<DeploymentSection> {
+  memory: { store: DeploymentMemory | undefined; key: string }): Promise<DeploymentSection> {
   const list = read.asked.includes('deployments') ? read.repository.deployments : null;
   if (!list) return { state: 'error', message: deploymentsProblem(read) };
-  const newest = records(list, repo, 0, read.errors.some((e) => extraOf(e) === 'deployments'));
+  const newest = records(list, repo, 0, read.errors.some(aboutRecords));
   if (newest.troubled && newest.read === 0) return { state: 'error', message: RECORDS_UNREAD };
   const listed = productionListed(read.asked.includes('environments') ? read.repository.environments : null);
-  const unused = memory?.unusedEnvironments(repo, now) ?? new Set<string>();
+  // An environment remembered as never deployed to has deployed once a record of it shows up, so it is forgotten here:
+  // otherwise a failure there would stay hidden once newer records push it out of the newest ones.
+  memory.store?.recordFollowUp(memory.key, [], [...newest.deployed], now);
+  const unused = memory.store?.unusedEnvironments(memory.key, now) ?? new Set<string>();
   const missing = (listed ? productionCandidates(listed, newest.names) : [])
     .filter((env) => !newest.deployed.has(environmentKey(env)) && !unused.has(environmentKey(env)));
-  const older: FollowUp = missing.length ? await followUp(github, owner, name, repo, missing, memory, now) : { deployments: [], notes: [] };
+  const known = missing.filter((env) => listed?.production.includes(env));
+  const older: FollowUp = missing.length ? await followUp(github, owner, name, repo, { missing, known }, memory, now) : { deployments: [], notes: [] };
   const all = mergeDeployments(newest.deployments, older.deployments);
   const summary = summarizeDeployments('github', all, now, { productionEnvironments: listed?.complete ? listed.production : null });
   const cutOff = listed && !listed.complete && !summary.latestProduction ? ENVIRONMENTS_CUT_OFF : null;
@@ -580,7 +593,8 @@ export async function readGitHub(github: GitHub | null, repo: string, now = Date
     const [build, recentRuns, deployments] = await Promise.all([
       branch ? readBuild(github, slug, branch, now) : Promise.resolve<Section<BuildHealth>>({ state: 'off', reason: 'This repository has no commits yet, so there is no build to check.' }),
       readRecentRuns(github, slug, now),
-      readDeployments(github, owner, name, read, slug, now, memory),
+      // Links use the name GitHub gives; the memory uses the name as typed, the one "Read again" forgets by.
+      readDeployments(github, owner, name, read, slug, now, { store: memory, key: repo }),
     ]);
     const issues: GitHubIssue[] = repository.issues.nodes.filter((n) => n !== null).map((n) => ({
       number: n.number, title: n.title, url: n.url, updatedAt: n.updatedAt,
