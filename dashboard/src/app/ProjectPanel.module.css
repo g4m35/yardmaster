@@ -1,9 +1,13 @@
 /* The same panel size and padding as a task or a feature, so moving between them does not jump. */
 .drawer.drawer { --drawer-size: min(40rem, calc(100% - var(--space-4))); }
 .body { min-width: 0; padding-bottom: var(--space-8); }
-.detail { display: grid; gap: var(--space-8); min-width: 0; }
+/*
+ * Every grid here has one track that may shrink below its content (minmax(0, 1fr)), so a long unbroken line such as a
+ * setting's name in a code block scrolls inside its own box instead of widening the sheet past a phone's screen.
+ */
+.detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-8); min-width: 0; }
 .detail > * { min-width: 0; }
-.status { display: grid; gap: var(--space-2); }
+.status { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
 .statusHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .why { overflow-wrap: anywhere; }
 .facts { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); color: var(--text-secondary); font-size: var(--text-sm); }
@@ -14,13 +18,23 @@
 .success:empty { display: none; }
 .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-.block { display: grid; gap: var(--space-3); min-width: 0; }
+.block { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); min-width: 0; }
 .blockTitle { font-size: var(--text-base); font-weight: 500; }
+.deployments { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); min-width: 0; }
+.subBlock { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; }
+.subTitle { color: var(--foreground); font-size: var(--text-sm); font-weight: 500; }
 .count { color: var(--text-secondary); font-weight: 400; font-variant-numeric: tabular-nums; }
 .buildHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
 .links { display: inline-flex; flex-wrap: wrap; gap: var(--space-3); font-size: var(--text-sm); }
 /* A link on its own line is a control, so on phones its line is a 40px target. */
 @media (max-width: 639px) { .links > a { display: inline-flex; align-items: center; min-height: 40px; } }
+/*
+ * On phones a deployment's title link is a 40px target too, grown in flow (the line gets taller), so it never reaches
+ * over the lines above and below. Desktop keeps its density.
+ */
+@media (max-width: 639px) {
+  .deployments .itemHead > a, .deployments .buildHead > a { display: inline-flex; align-items: center; min-width: 0; min-height: 40px; padding-block: var(--space-1); }
+}
 
 .list {
   margin: 0;
@@ -31,13 +45,13 @@
   overflow: hidden;
 }
 .list > li + li { border-top: 1px solid var(--border-subtle); }
-.item { display: grid; gap: var(--space-1); min-width: 0; padding: var(--space-3) var(--space-4); }
+.item { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); min-width: 0; padding: var(--space-3) var(--space-4); }
 .itemHead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-1) var(--space-3); min-width: 0; }
 .itemTitle { overflow-wrap: anywhere; }
 .meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); color: var(--text-secondary); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .line { color: var(--text-secondary); font-size: var(--text-sm); overflow-wrap: anywhere; }
 
-.form { display: grid; gap: var(--space-3); min-width: 0; }
+.form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); min-width: 0; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
 /* Arc's confirm control has no size option; on phones it takes the touch height of the buttons around it. */
 @media (max-width: 639px) { .remove { --control-height-sm: var(--control-height-md); } }

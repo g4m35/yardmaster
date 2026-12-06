@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  chooseDeployments, githubState, hostOf, isProduction, logLink, mapGitHubDeployment, mergeDeployments, NO_DEPLOYMENT_SOURCE, settle, siteLink,
-  summarizeDeployments, VERCEL_FELL_BACK, vercelState, type GitHubDeploymentInput,
+  chooseDeployments, ENVIRONMENTS_CUT_OFF, githubState, hostOf, isProduction, logLink, mapGitHubDeployment, mergeDeployments, NO_DEPLOYMENT_SOURCE,
+  noteReasons, OLDER_PRODUCTION_UNREAD, productionCounterpart, settle, siteLink, skippedByVercel, SOME_RECORDS_UNREAD, summarizeDeployments,
+  VERCEL_FELL_BACK, vercelState, type GitHubDeploymentInput,
 } from '../src/portfolio/deployments.ts';
 import type { Deployment, DeploymentSection, GitHubSection } from '../src/portfolio-types.ts';
 
@@ -22,13 +23,21 @@ test('an environment is production when "prod" or "production" is a whole word a
   const yes = ['Production', 'production', 'prod', 'PROD', 'Production – web', 'cloudflare-production', 'prod-eu', 'prod2', 'github-pages',
     // The project's own name never decides: only the part that names the kind of environment does.
     'Production – devtools', 'Production – test-app', 'Production – staging-tools', 'web (Production)', 'preview-tools (Production)',
-    'devtools-production', 'testimonials-prod', 'Production (Vercel)'];
+    'devtools-production', 'testimonials-prod', 'Production (Vercel)', 'Production – review-app', 'demo-site (Production)',
+    // " / " separates the project's name from the kind, which comes last.
+    'dev-portal / production', 'int-tools / prod'];
   for (const name of yes) assert.equal(isProduction(name), true, name);
   // A longer word holding "prod" is not production, and neither is a name with a non-production word in it.
   const no = ['Preview – productivity', 'Preview – products-api', 'prod-site (Preview)', 'preprod', 'pre-prod', 'non-prod', 'nonprod',
     'staging-prod', 'Preview', 'staging', 'stage', 'Preview – web', 'dev-prod', 'development', 'prod-test', 'qa-prod', 'sandbox prod',
     'canary-production', 'products', 'reproduction', 'github-pages-preview', 'web (Preview)', 'production-site (Preview)',
-    'Preview – production-site', 'test – web', 'pre_prod', 'non prod', 'pre-production', 'testing-prod'];
+    'Preview – production-site', 'test – web', 'pre_prod', 'non prod', 'pre-production', 'testing-prod',
+    'web / preview', 'prod-site / staging',
+    // More whole-word markers of a non-production environment.
+    'uat', 'prod-uat', 'e2e-production', 'ci-prod', 'pr-42-prod', 'pr123-production', 'review-prod', 'demo-production', 'beta-prod',
+    'alpha-production', 'nightly-prod', 'integration-prod', 'prod-int', 'local-prod',
+    // A plain name cannot tell a project called "dev-tools" from a dev environment, so it is not production.
+    'dev-tools-production'];
   for (const name of no) assert.equal(isProduction(name), false, name);
   assert.equal(isProduction(null), false);
 });
@@ -44,9 +53,40 @@ test('a deployment Vercel canceled is canceled, not replaced, while a real Verce
   const canceled = map({ state: 'INACTIVE', creator: { login: 'vercel' },
     latestStatus: { state: 'INACTIVE', description: 'Canceled from the Vercel Dashboard', environmentUrl: null, logUrl: null } });
   assert.deepEqual([canceled.state, canceled.providerState], ['canceled', 'INACTIVE']);
+  // "Cancel" counts wherever a word starts with it, in either spelling, and only on an INACTIVE record.
+  const inactive = (description: string) => map({ state: 'INACTIVE', latestStatus: { state: 'INACTIVE', description, environmentUrl: null, logUrl: null } }).state;
+  assert.equal(inactive('Deployment has been canceled'), 'canceled');
+  assert.equal(inactive('Cancelled by a newer push'), 'canceled');
+  assert.equal(inactive('Build was CANCELED'), 'canceled');
+  assert.equal(inactive('Uncanceled'), 'replaced');
+  assert.equal(map({ state: 'FAILURE', latestStatus: { state: 'FAILURE', description: 'Deployment canceled', environmentUrl: null, logUrl: null } }).state, 'failed');
   assert.equal(map({ state: 'INACTIVE', latestStatus: { state: 'INACTIVE', description: 'Deployment has completed', environmentUrl: null, logUrl: null } }).state, 'replaced');
   assert.equal(map({ state: 'INACTIVE', latestStatus: null }).state, 'replaced');
   assert.equal(map({ state: 'FAILURE', creator: { login: 'vercel' }, latestStatus: { state: 'FAILURE', description: 'Deployment has failed', environmentUrl: null, logUrl: null } }).state, 'failed');
+});
+
+test('Vercel\'s "Skipped" records are told apart: INACTIVE with a description starting "Skipped"', () => {
+  const status = (state: string, description: string | null) => node({ state, latestStatus: { state, description, environmentUrl: null, logUrl: null } });
+  assert.equal(skippedByVercel(status('INACTIVE', 'Skipped – Not affected')), true);
+  assert.equal(skippedByVercel(status('INACTIVE', '  skipped')), true);
+  assert.equal(skippedByVercel(node({ state: null, latestStatus: { state: 'INACTIVE', description: 'Skipped – Not affected' } })), true);
+  assert.equal(skippedByVercel(status('ACTIVE', 'Skipped – Not affected')), false);
+  assert.equal(skippedByVercel(status('INACTIVE', 'Deployment was skipped')), false);
+  assert.equal(skippedByVercel(status('INACTIVE', null)), false);
+});
+
+test('production is decided on the full environment name; only the name shown is shortened', () => {
+  const long = map({ environment: 'a'.repeat(100) + ' (Production)' });
+  assert.equal(long.environment?.length, 100);
+  assert.equal(long.production, true);
+});
+
+test('a non-production monorepo environment names its production pair', () => {
+  assert.equal(productionCounterpart('Preview – web'), 'Production – web');
+  assert.equal(productionCounterpart('staging – docs site'), 'Production – docs site');
+  assert.equal(productionCounterpart('web (Preview)'), 'web (Production)');
+  assert.equal(productionCounterpart('Production – web'), null);
+  assert.equal(productionCounterpart('staging'), null);
 });
 
 test('a row from Vercel\'s GitHub app is hosted on Vercel, with its site and log on vercel.app', () => {
@@ -158,6 +198,33 @@ test('with no production environment deployed in the last 30 days the newest one
   assert.equal(none.latest?.id, 's');
   const empty = summarizeDeployments('github', [], NOW);
   assert.deepEqual([empty.latestProduction, empty.latest, empty.deployments], [null, null, []]);
+});
+
+test('live ranks above replaced, removed, canceled and never finished, which say nothing bad about the site', () => {
+  for (const state of ['replaced', 'removed', 'canceled'] as const) {
+    const data = summarizeDeployments('github', [
+      dep({ id: 'docs', environment: 'Production – docs', state, createdAt: NOW - 3600_000 }),
+      dep({ id: 'web', environment: 'Production – web', state: 'live', createdAt: NOW - 2 * 3600_000 }),
+    ], NOW);
+    assert.deepEqual(data.production.map((d) => d.id), ['web', 'docs'], state);
+    assert.equal(data.latestProduction?.id, 'web', state);
+  }
+  // Failed, unknown, waiting and deploying still come before live.
+  for (const state of ['failed', 'unknown', 'waiting', 'building'] as const) {
+    const data = summarizeDeployments('github', [dep({ id: 'docs', environment: 'Production – docs', state }), dep({ id: 'web', environment: 'Production – web' })], NOW);
+    assert.equal(data.latestProduction?.id, 'docs', state);
+  }
+});
+
+test('the reason gets one fixed sentence per note, never Vercel\'s words or a setting name', () => {
+  const vercel = `${VERCEL_FELL_BACK} Vercel did not accept the token. Make a new one at vercel.com/account/tokens and give it to Yardmaster. `
+    + 'Setting name: YARDMASTER_VERCEL_TOKEN (or portfolio.vercelToken)';
+  assert.deepEqual(noteReasons(vercel), [VERCEL_FELL_BACK]);
+  assert.deepEqual(noteReasons(`${SOME_RECORDS_UNREAD} ${ENVIRONMENTS_CUT_OFF} ${vercel}`), [VERCEL_FELL_BACK, ENVIRONMENTS_CUT_OFF, SOME_RECORDS_UNREAD]);
+  assert.deepEqual(noteReasons(OLDER_PRODUCTION_UNREAD), [OLDER_PRODUCTION_UNREAD]);
+  assert.deepEqual(noteReasons('Something new went wrong. Setting name: X'), ['Some deployment details could not be read.']);
+  assert.deepEqual(noteReasons(null), []);
+  for (const sentence of [VERCEL_FELL_BACK, OLDER_PRODUCTION_UNREAD, ENVIRONMENTS_CUT_OFF, SOME_RECORDS_UNREAD]) assert.doesNotMatch(sentence, /Setting|[A-Z]{2,}_/);
 });
 
 test('an unknown production state ranks above deploying, so it is never hidden behind a live one', () => {

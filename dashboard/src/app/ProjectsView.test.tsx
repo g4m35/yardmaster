@@ -531,7 +531,7 @@ describe('connections', () => {
   test('open by itself when nothing is connected, with the hub\'s how-to and what chat reading reads', async () => {
     fakeHub(portfolioAnswers({ overview: overview([blog]), connections: connections({
       github: { connected: false, detail: 'GitHub is not connected. Run "gh auth login" in Terminal (or set GH_TOKEN), then restart Yardmaster.' },
-      vercel: { connected: false, detail: 'Optional. Deployments come from GitHub automatically.' },
+      vercel: { connected: false, detail: 'Adds build detail for projects hosted on Vercel. Deployments already come from GitHub.' },
       chats: { connected: false, detail: 'Chat reading is off. Set portfolio.chats.enabled to true in the Yardmaster config to see chat titles and activity.' },
     }) }));
     page();
@@ -543,6 +543,7 @@ describe('connections', () => {
     // A missing Vercel token is not a gap: deployments come from GitHub without it.
     expect(region.getAllByText('Not connected')).toHaveLength(1);
     expect(within(region.getByText('Vercel').closest('li')!).getByText('Optional')).toBeTruthy();
+    expect(within(region.getByText('Vercel').closest('li')!).queryAllByText(/Optional/)).toHaveLength(1);
     expect(region.getByText('Off')).toBeTruthy();
   });
 });
@@ -613,6 +614,19 @@ describe('deployments from any host', () => {
     // The status at the top and the history: twice, not three times.
     expect(deploys.getAllByRole('link', { name: 'Fix the header' })).toHaveLength(2);
     expect(within(deploys.getByRole('list', { name: 'Recent deployments' })).getByRole('link', { name: 'Fix the header' })).toBeTruthy();
+    // Each list has a visible heading one level below the region's, and is named by it.
+    const regionLevel = Number(deploys.getAllByRole('heading')[0]!.tagName.slice(1));
+    for (const name of ['Other production environments', 'Recent deployments']) {
+      const heading = deploys.getByRole('heading', { name });
+      expect(heading.tagName).toBe(`H${regionLevel + 1}`);
+      expect(deploys.getByRole('list', { name }).getAttribute('aria-labelledby')).toBe(heading.id);
+      expect(deploys.getByRole('list', { name }).getAttribute('aria-label')).toBeNull();
+    }
+    // The history stays whole; the deployment shown at the top is marked there, and only that one.
+    const recent = within(deploys.getByRole('list', { name: 'Recent deployments' }));
+    expect(recent.getAllByRole('listitem')).toHaveLength(3);
+    expect(recent.getAllByText('Shown above')).toHaveLength(1);
+    expect(within(recent.getByText('Shown above').closest('li')!).getByRole('link', { name: 'Fix the header' })).toBeTruthy();
   });
 
   test('one production environment is not listed again under its status', async () => {
@@ -652,6 +666,56 @@ describe('deployments from any host', () => {
     expect(deploys.getByText('No production deployment was found in GitHub\'s recent records. This is the latest deployment.')).toBeTruthy();
     expect(deploys.queryByText(/No production environment/)).toBeNull();
     expect(deploys.getByText('Older production deployments could not be read from GitHub, so the latest one may be missing.')).toBeTruthy();
+  });
+
+  test('when GitHub has more environments than Yardmaster reads, the panel says production could not be confirmed, never that there is none', async () => {
+    location.hash = `#/projects/project/${pid(5)}`;
+    const preview = deployment({ id: 'gh-10', source: 'github', environment: 'pr-7', production: false, title: 'Try the new menu', createdAt: now - 3600_000 });
+    const row = overviewRow(pid(5), { project: project(pid(5), { name: 'Worker', repo: 'fixture/worker' }), deployment: { state: 'ready', fetchedAt: now, source: 'github', latestProduction: null, latest: preview } });
+    const cutOff = 'This repository has more environments than Yardmaster reads, so production could not be confirmed.';
+    fakeHub(portfolioAnswers({ overview: overview([row]), project: workerDetail(fromGitHub({ latest: preview, deployments: [preview], productionEnvironments: null, note: cutOff }),
+      { health: 'on_track', why: `Nothing needs you in what could be checked. ${cutOff}` }) }));
+    page();
+    const deploys = await panelSection();
+    expect(deploys.getByText(cutOff)).toBeTruthy();
+    expect(deploys.queryByText(/No production environment/)).toBeNull();
+    expect(deploys.getByText('No production deployment was found in GitHub\'s recent records. This is the latest deployment.')).toBeTruthy();
+  });
+
+  test('on a phone the project panel never scrolls sideways: every grid track may shrink, so a long setting scrolls in its own box', async () => {
+    const fs = await import(/* @vite-ignore */ 'node:fs' as string) as { readFileSync: (path: URL, encoding: 'utf8') => string };
+    const read = (file: string) => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
+    const grids = (css: string) => [...css.matchAll(/^\.([\w]+) \{([^}]*display: grid[^}]*)\}/gm)];
+    for (const [file, names] of [
+      ['./ProjectPanel.module.css', ['detail', 'status', 'block', 'deployments', 'subBlock', 'item', 'form']],
+      ['./ProjectsView.module.css', ['section', 'connections', 'connection']],
+    ] as const) {
+      const css = read(file);
+      const found = grids(css);
+      for (const name of names) {
+        const rule = found.find((m) => m[1] === name);
+        expect(rule, `${file} .${name}`).toBeTruthy();
+        expect(rule![2], `${file} .${name}`).toMatch(/grid-template-columns: minmax\(0, 1fr\);/);
+      }
+    }
+  });
+
+  test('on a phone a deployment link in the panel is a 40px target grown in flow, and desktop keeps its density', async () => {
+    const fs = await import(/* @vite-ignore */ 'node:fs' as string) as { readFileSync: (path: URL, encoding: 'utf8') => string };
+    const read = (file: string) => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
+    const css = read('./ProjectPanel.module.css');
+    expect(css).toMatch(/@media \(max-width: 639px\) \{\s*\.deployments \.itemHead > a, \.deployments \.buildHead > a \{ display: inline-flex; align-items: center; min-width: 0; min-height: 40px; padding-block: var\(--space-1\); \}\s*\}/);
+    // Only inside the phone rule, never as negative margins or an overlay.
+    expect(css.match(/min-height: 40px/g)).toHaveLength(2);
+    expect(css).not.toMatch(/margin(-block|-top|-bottom)?: -|::before|::after|position: absolute/);
+    location.hash = `#/projects/project/${pid(5)}`;
+    fakeHub(portfolioAnswers({ overview: overview([worker]),
+      project: workerDetail(fromGitHub({ latestProduction: failedCloudflare, production: [failedCloudflare], latest: failedCloudflare, deployments: [failedCloudflare] })) }));
+    page();
+    const deploys = await panelSection();
+    // The link the rule reaches: inside the deployments wrapper, directly in the status line.
+    const link = deploys.getByRole('link', { name: 'Fix the header' });
+    expect(link.parentElement!.parentElement!.parentElement!.className).toMatch(/deployments/);
   });
 
   test('a failed Vercel read is said beside GitHub\'s records, with the setting to fix kept behind Details', async () => {
@@ -708,13 +772,15 @@ describe('deployments from any host', () => {
     expect(words({ state: 'waiting' })).toBe('Waiting for approval');
     expect(words({ state: 'replaced' })).toBe('Replaced by a newer one');
     expect(words({ state: 'removed' })).toBe('Removed');
-    expect(words({ state: 'unknown', providerState: 'MYSTERY' })).toBe('Unrecognized state (mystery)');
+    // The provider's own word exactly as received, as the project's reason shows it.
+    expect(words({ state: 'unknown', providerState: 'MYSTERY' })).toBe('Unrecognized state (MYSTERY)');
+    expect(words({ state: 'unknown', providerState: 'Something_New' })).toBe('Unrecognized state (Something_New)');
     expect(words({ state: 'unfinished', providerState: 'PENDING' })).toBe('Never finished');
     expect(words({ state: 'live', production: false })).toBe('Ready');
     expect(words({ state: 'failed', production: false })).toBe('Failed');
     expect(deploymentWords(deployment({ state: 'unknown' })).tone).toBe('neutral');
     // A newer hub could send a state this page has never heard of.
-    expect(deploymentWords({ state: 'paused' as 'live', providerState: 'PAUSED', production: true })).toEqual({ text: 'Unrecognized state (paused)', tone: 'neutral' });
+    expect(deploymentWords({ state: 'paused' as 'live', providerState: 'PAUSED', production: true })).toEqual({ text: 'Unrecognized state (PAUSED)', tone: 'neutral' });
     expect(deploymentSentence(deployment({ host: null, environment: 'prod-eu', createdAt: null }), now)).toBe('Live on prod-eu');
     expect(deploymentSentence(deployment({ host: null, environment: 'staging-prod', production: false, createdAt: null }), now)).toBe('Ready on staging-prod');
   });

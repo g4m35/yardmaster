@@ -10,8 +10,8 @@ import type {
 import { TtlCache } from './cache.ts';
 import { ChatService, type ChatServiceOptions } from './chats.ts';
 import type { PortfolioConfig } from './config.ts';
-import { chooseDeployments } from './deployments.ts';
-import { DeploymentRefusals, GITHUB_OFF, githubLimitReset, githubRateLimited, readGitHub, readRecentRepos } from './github.ts';
+import { chooseDeployments, noteReasons } from './deployments.ts';
+import { DeploymentMemory, GITHUB_OFF, githubLimitReset, githubRateLimited, readGitHub, readRecentRepos } from './github.ts';
 import { projectHealth, type HealthSignals } from './health.ts';
 import { ProjectRegistry, type ProjectPatch } from './registry.ts';
 import { localDate, RenewalStore, type RenewalInputParsed } from './renewals.ts';
@@ -20,9 +20,9 @@ import { readVercel, readVercelProjects, vercelClient, vercelToken, type FetchLi
 
 /**
  * How long a GitHub or Vercel answer is reused for background rereads. Each linked repository costs about 3 REST calls
- * and 1 GraphQL query per read (deployments come in that query; see docs/PROJECTS.md for the rare second query),
+ * and 1 GraphQL query per read (deployments come in that query; see docs/PROJECTS.md for when a read costs more),
  * shared with Yardmaster's own CI features, so a page left open must not spend much. "Read again" (refresh) always asks
- * afresh, including for deployments GitHub refused within the last hour.
+ * afresh, forgetting what the deployment memory kept for the last hour.
  */
 export const CACHE_MS = 5 * 60_000;
 /** A used-up GitHub limit pauses reads until GitHub's reset time, but never less than this or longer than an hour. */
@@ -31,6 +31,9 @@ const LIMIT_PAUSE_MAX_MS = 60 * 60_000;
 const PROVIDER_CONCURRENCY = 3;
 const DAY_MS = 86_400_000;
 const NO_REPO = 'Link a GitHub repository to see issues, pull requests and builds.';
+
+/** A refusal's setting name belongs behind Details in the panel, never in the project's one-line reason. */
+const withoutSetting = (message: string) => message.replace(/\s*Setting name: [\s\S]*$/, '');
 
 /** The coordinator itself: health reads the Features view's waiting work for the projects Yardmaster manages. */
 export type PortfolioHost = Coordinator;
@@ -64,7 +67,7 @@ export class Portfolio {
   private readonly now: () => number;
   private readonly githubCache: TtlCache<GitHubSection>;
   private readonly vercelCache: TtlCache<DeploymentSection>;
-  private readonly refusals = new DeploymentRefusals();
+  private readonly deploymentMemory = new DeploymentMemory();
   /** Set when GitHub said its request limit is used up: every repository is answered with that until the pause ends. */
   private githubPause: { until: number; section: SectionError } | null = null;
 
@@ -130,7 +133,7 @@ export class Portfolio {
     for (const repo of [before.repo, project.repo]) {
       if (!repo) continue;
       this.githubCache.delete(githubKey(repo));
-      this.refusals.forget(repo);
+      this.deploymentMemory.forget(repo);
     }
     this.vercelCache.forget(`vc:${id}:`);
     this.changed('project');
@@ -170,7 +173,7 @@ export class Portfolio {
     if (!client) return { state: 'off', reason: GITHUB_OFF };
     // Asking again while the limit is used up only fails again and delays the reset, so even "Read again" waits.
     if (this.githubPause && this.now() < this.githubPause.until) return this.githubPause.section;
-    const read = () => readGitHub(client, repo, this.now(), { refusals: this.refusals, fresh: refresh });
+    const read = () => readGitHub(client, repo, this.now(), { memory: this.deploymentMemory, fresh: refresh });
     const section = await this.githubCache.get(githubKey(repo), read, { refresh, keep: keepReady });
     if (section.state === 'error' && githubRateLimited(section)) {
       const now = this.now();
@@ -292,10 +295,11 @@ export class Portfolio {
     const waits = github.state === 'ready'
       ? github.pullRequests.filter((pr) => pr.waitingForReview).map((pr) => Math.floor((now - Date.parse(pr.createdAt)) / DAY_MS)).filter(Number.isFinite)
       : [];
-    const problems = [github, deployments].filter((s): s is SectionError => s.state === 'error').map((s) => s.message);
+    const problems = [github, deployments].filter((s): s is SectionError => s.state === 'error').map((s) => withoutSetting(s.message));
     if (github.state === 'ready' && github.build.state === 'error') problems.push(github.build.message);
-    // Deployments that answered in part (Vercel failed, or older production records could not be read) say so too.
-    if (deployments.state === 'ready' && deployments.note) problems.push(deployments.note);
+    // Deployments that answered in part (Vercel failed, or some records could not be read) say so in one fixed sentence
+    // each; Vercel's own words and the setting to fix stay in the panel's note.
+    if (deployments.state === 'ready') problems.push(...noteReasons(deployments.note));
     // An "unfinished" deployment (left deploying or waiting for over a day) raises nothing: it never reported back, so it
     // says nothing about the live site. An "unknown" one is a state Yardmaster does not recognize, never taken as healthy.
     const production = deployments.state === 'ready' ? deployments.latestProduction : null;
@@ -324,8 +328,8 @@ export class Portfolio {
       github: github ? { connected: true, detail: 'Connected with your GitHub login.' }
         : { connected: false, detail: 'GitHub is not connected. Sign in to GitHub from Terminal with this command, then restart Yardmaster.', command: 'gh auth login', setting: 'GH_TOKEN' },
       vercel: vercel ? { connected: true, detail: 'Connected with a Vercel token. Projects linked to Vercel read their deployments from Vercel.' }
-        : { connected: false, detail: 'Optional. Deployments come from GitHub automatically. A Vercel token only adds detail for projects linked to Vercel: '
-          + 'make one at vercel.com/account/tokens, give it to Yardmaster, then restart Yardmaster.', setting: 'YARDMASTER_VERCEL_TOKEN' },
+        : { connected: false, detail: 'Adds build detail for projects hosted on Vercel. Deployments already come from GitHub. To add it, make a token '
+          + 'at vercel.com/account/tokens, give it to Yardmaster, then restart Yardmaster.', setting: 'YARDMASTER_VERCEL_TOKEN' },
       chats: cfg.chats.enabled
         ? { connected: true, detail: 'Chat titles and activity from Codex and T3 Code are read for your listed projects. Message text is never read, ' +
           'but Codex titles a chat you did not name with the start of its first prompt.' }

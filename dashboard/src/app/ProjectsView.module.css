@@ -1,6 +1,6 @@
 .projects { display: grid; gap: var(--space-10); }
 .projects > * { min-width: 0; }
-.section { display: grid; gap: var(--space-3); min-width: 0; }
+.section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); min-width: 0; }
 .listHead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2) var(--space-4); }
 .heading { display: flex; align-items: baseline; gap: var(--space-2); font-size: var(--text-lg); font-weight: 500; }
 .count { color: var(--text-secondary); font-size: var(--text-base); font-weight: 400; font-variant-numeric: tabular-nums; }
@@ -83,8 +83,9 @@
 @media (hover: hover) and (pointer: fine) { .problem:hover { color: var(--foreground); } }
 .popoverText { max-width: 20rem; color: var(--foreground); font-size: var(--text-sm); line-height: var(--leading-body); overflow-wrap: anywhere; }
 
-.connections { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-4); }
-.connection { display: grid; gap: var(--space-2); min-width: 0; }
+/* One track that may shrink below its content, so a setting's name in a code block scrolls in its own box on a phone. */
+.connections { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+.connection { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; }
 .connectionHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 
 @media (max-width: 559px) {

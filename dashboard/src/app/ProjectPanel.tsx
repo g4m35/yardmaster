@@ -238,37 +238,49 @@ function IssuesBlock({ github, now }: { github: GitHubSection; now: number }) {
 
 // ---------- deployments ----------
 
-function DeploymentMeta({ d, now }: { d: Deployment; now: number }) {
+function DeploymentMeta({ d, now, shownAbove = false }: { d: Deployment; now: number; shownAbove?: boolean }) {
   const where = deploymentWhere(d);
   return (
     <span className={styles.meta}>
       {where && <span>{where}</span>}
       {d.branch && <span>{d.branch}</span>}
       {d.createdAt !== null && <span>{agoWords(d.createdAt, now)}</span>}
+      {shownAbove && <span>Shown above</span>}
     </span>
   );
 }
 
-function DeploymentLine({ d, now }: { d: Deployment; now: number }) {
+function DeploymentLine({ d, now, shownAbove }: { d: Deployment; now: number; shownAbove?: boolean }) {
   const words = deploymentWords(d);
   return (
     <li className={styles.item}>
       <span className={styles.itemHead}><ExternalLink url={d.url}>{d.title}</ExternalLink><Badge size="sm" tone={words.tone}>{words.text}</Badge></span>
-      <DeploymentMeta d={d} now={now} />
+      <DeploymentMeta d={d} now={now} shownAbove={shownAbove} />
     </li>
+  );
+}
+
+/** A list under its own visible heading, one level below the region's, which also names the list. */
+function DeploymentList({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+  return (
+    <div className={styles.subBlock}>
+      <h4 id={id} className={styles.subTitle}>{title}</h4>
+      <ul className={styles.list} aria-labelledby={id}>{children}</ul>
+    </div>
   );
 }
 
 /**
  * The deployment that decides health once, at the top (or the latest one when nothing went to production). Other
- * production environments are listed only when there are several, and Recent deployments is the history.
+ * production environments are listed only when there are several, and Recent deployments is the whole history, the
+ * one at the top marked rather than left out.
  */
 function DeploymentsReady({ data, now }: { data: DeploymentData; now: number }) {
   const shown = data.latestProduction ?? data.latest;
   const words = shown ? deploymentWords(shown) : null;
   const otherProduction = data.production.length > 1 ? data.production.filter((d) => d.id !== shown?.id) : [];
   return (
-    <>
+    <div className={styles.deployments}>
       {!shown || !words ? (
         <p className={styles.note}>{data.source === 'github' ? 'No deployments are recorded on GitHub for this project.' : 'No deployments are recorded on Vercel for this project.'}</p>
       ) : (
@@ -283,18 +295,18 @@ function DeploymentsReady({ data, now }: { data: DeploymentData; now: number }) 
         </div>
       )}
       {otherProduction.length > 0 && (
-        <ul className={styles.list} aria-label="Other production environments">
+        <DeploymentList id="pp-deploys-other-h" title="Other production environments">
           {otherProduction.map((d) => <DeploymentLine key={d.id} d={d} now={now} />)}
-        </ul>
+        </DeploymentList>
       )}
       {data.deployments.some((d) => d.id !== shown?.id) && (
-        <ul className={styles.list} aria-label="Recent deployments">
-          {data.deployments.map((d) => <DeploymentLine key={d.id} d={d} now={now} />)}
-        </ul>
+        <DeploymentList id="pp-deploys-recent-h" title="Recent deployments">
+          {data.deployments.map((d) => <DeploymentLine key={d.id} d={d} now={now} shownAbove={d.id === shown?.id} />)}
+        </DeploymentList>
       )}
       {data.note && <OffReason text={data.note} />}
       <p className={styles.note}>{DEPLOYMENT_SOURCE[data.source]}</p>
-    </>
+    </div>
   );
 }
 

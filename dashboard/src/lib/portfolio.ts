@@ -368,11 +368,12 @@ export const DEPLOYMENT_STATE: Record<DeploymentState, { label: string; tone: Ba
 
 /**
  * A deployment's state in plain words, the same whichever source recorded it. A state the page does not know is never
- * shown as healthy, and only a production deployment is called live: a working preview is "Ready".
+ * shown as healthy, and only a production deployment is called live: a working preview is "Ready". A state the page does
+ * not know shows the provider's own word exactly as received, as the project's reason does.
  */
 export function deploymentWords(d: Pick<Deployment, 'state' | 'providerState' | 'production'>): { text: string; tone: BadgeTone } {
   const known = Object.hasOwn(DEPLOYMENT_STATE, d.state) ? DEPLOYMENT_STATE[d.state] : null;
-  if (!known || d.state === 'unknown') return { text: `Unrecognized state (${d.providerState.toLowerCase()})`, tone: 'neutral' };
+  if (!known || d.state === 'unknown') return { text: `Unrecognized state (${d.providerState})`, tone: 'neutral' };
   if (d.state === 'live' && !d.production) return { text: 'Ready', tone: known.tone };
   return { text: known.label, tone: known.tone };
 }
@@ -392,8 +393,9 @@ export function deploymentSentence(d: Deployment, now: number): string {
 export const DEPLOYMENT_SOURCE: Record<Deployment['source'], string> = { github: 'From GitHub\'s deployment records.', vercel: 'From Vercel.' };
 
 /**
- * Why the deployment shown is not a production one. "No production environment" only when GitHub's list of the
- * repository's environments has none; otherwise production exists and its records were not among those read.
+ * Why the deployment shown is not a production one. "No production environment" only when GitHub's whole list of the
+ * repository's environments has none; when that list was not read or was cut off (null), production may exist, and the
+ * section's note says why it could not be confirmed.
  */
 export function noProductionWords(data: Pick<DeploymentData, 'source' | 'productionEnvironments'>): string {
   if (data.productionEnvironments?.length === 0) return 'No production environment is recorded, so this is the latest deployment.';

@@ -287,7 +287,9 @@ test('with no Vercel token, deployments come from GitHub\'s records whatever the
     assert.equal(detail.why, 'The latest deployment to cloudflare-production failed.');
     const connections = await portfolio.connections();
     assert.equal(connections.vercel.connected, false);
-    assert.match(connections.vercel.detail, /^Optional\. Deployments come from GitHub automatically\./);
+    // The badge says Optional; the sentence starts with what a token adds, so "Optional" is not said twice.
+    assert.match(connections.vercel.detail, /^Adds build detail for projects hosted on Vercel\. Deployments already come from GitHub\./);
+    assert.doesNotMatch(connections.vercel.detail, /optional/i);
   } finally {
     for (const key of Object.keys(DEPLOYMENTS)) delete DEPLOYMENTS[key];
     fake.restore();
@@ -302,10 +304,10 @@ test('a linked Vercel project with a token reads Vercel; when Vercel fails, GitH
   const now = Date.now();
   DEPLOYMENTS['site'] = [record(50, 'Production', 'ACTIVE', now - 3_600_000, { creator: { login: 'vercel' } })];
   const fake = githubFetch(now);
-  let vercelUp = true;
-  const vercelFetch: FetchLike = async () => vercelUp
+  let vercelStatus = 200;
+  const vercelFetch: FetchLike = async () => vercelStatus === 200
     ? new Response(JSON.stringify({ deployments: [{ uid: 'dpl_1', state: 'ERROR', target: 'production', createdAt: now }] }))
-    : new Response('{}', { status: 503 });
+    : new Response('{}', { status: vercelStatus });
   const portfolio = new Portfolio(coord, {
     github: async () => createGitHub('fixture-token', { base: 'https://api.github.com', retries: 0, timeoutMs: 5000 }),
     vercelFetch, env: { YARDMASTER_VERCEL_TOKEN: 'fixture-vercel' }, home: box.root,
@@ -323,19 +325,29 @@ test('a linked Vercel project with a token reads Vercel; when Vercel fails, GitH
     assert.equal(first.deployments.state === 'ready' && first.deployments.source, 'vercel');
     assert.deepEqual([first.health, first.why], ['needs_you', 'The latest live deployment failed.']);
 
-    vercelUp = false;
+    vercelStatus = 503;
     const fellBack = await portfolio.project(site.id, true);
     assert.equal(fellBack.deployments.state === 'ready' && fellBack.deployments.source, 'github');
-    // GitHub's records answer, and the owner is told Vercel failed: in the deployments section and in the reason.
-    const note = 'Vercel could not be read, so deployments come from GitHub\'s records. Vercel had a problem (error 503). Try again in a minute.';
+    // GitHub's records answer, and the owner is told Vercel failed: Vercel's own words in the deployments section's note,
+    // one fixed sentence in the reason.
+    const fellBackSentence = 'Vercel could not be read, so deployments come from GitHub\'s records.';
+    const note = `${fellBackSentence} Vercel had a problem (error 503). Try again in a minute.`;
     assert.equal(fellBack.deployments.state === 'ready' && fellBack.deployments.note, note);
-    assert.deepEqual([fellBack.health, fellBack.why], ['on_track', `Nothing needs you in what could be checked. ${note}`]);
+    assert.deepEqual([fellBack.health, fellBack.why], ['on_track', `Nothing needs you in what could be checked. ${fellBackSentence}`]);
     const fellBackRow = (await portfolio.overview()).rows.find((r) => r.project.id === site.id)!;
-    assert.equal(fellBackRow.why, `Nothing needs you in what could be checked. ${note}`);
+    assert.equal(fellBackRow.why, `Nothing needs you in what could be checked. ${fellBackSentence}`);
     // With no repository there is nothing to fall back to, so Vercel's problem is said.
     const hosted = await portfolio.project(hostedOnly.id, true);
     assert.equal(hosted.deployments.state, 'error');
     assert.match(hosted.why, /Vercel had a problem \(error 503\)/);
+    // A refused token names the setting to fix: the panel keeps it, the reason never carries it.
+    vercelStatus = 401;
+    const refusedToken = await portfolio.project(site.id, true);
+    assert.match(refusedToken.deployments.state === 'ready' ? refusedToken.deployments.note ?? '' : '', /Setting name: YARDMASTER_VERCEL_TOKEN/);
+    assert.equal(refusedToken.why, `Nothing needs you in what could be checked. ${fellBackSentence}`);
+    const hostedRefused = await portfolio.project(hostedOnly.id, true);
+    assert.match(hostedRefused.why, /Vercel did not accept the token\./);
+    assert.doesNotMatch(hostedRefused.why, /Setting name|YARDMASTER_VERCEL_TOKEN|portfolio\.vercelToken/);
     // Nothing linked at all: one plain sentence, with no token asked for.
     const nothing = await portfolio.project(bare.id);
     assert.deepEqual(nothing.deployments, { state: 'off', reason: 'Link a GitHub repository to see deployments.' });

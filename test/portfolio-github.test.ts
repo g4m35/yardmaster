@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGitHub } from '../src/ci/github.ts';
 import {
-  DeploymentRefusals, OLDER_PRODUCTION_UNREAD, readGitHub, readRecentRepos, REFUSAL_MS, repoName, summarizeWorkflowRuns, type WorkflowRunInput,
+  DeploymentMemory, readGitHub, readRecentRepos, REFUSAL_MS, repoName, summarizeWorkflowRuns, type WorkflowRunInput,
 } from '../src/portfolio/github.ts';
+import { ENVIRONMENTS_CUT_OFF, OLDER_PRODUCTION_UNREAD, SOME_RECORDS_UNREAD } from '../src/portfolio/deployments.ts';
 import { TtlCache } from '../src/portfolio/cache.ts';
 
 // ---------------- summarizeWorkflowRuns (ported from Project Hub's test/project-state.test.mjs) ----------------
@@ -92,6 +93,8 @@ interface Pages {
   second?: unknown[];
   deployments?: unknown[];
   environments?: string[];
+  /** GitHub has more environments than the page it sent. */
+  moreEnvironments?: boolean;
   /** The answer to the follow-up for older production records, given the environments it asked for. */
   older?: (environments: string[]) => { status: number; body: unknown };
 }
@@ -114,7 +117,8 @@ function repoRoutes(pages: Pages, runsStatus = 200) {
           labels: { nodes: [{ name: 'bug' }, null] } }, null] },
         pullRequests: { totalCount: 3, pageInfo: { hasNextPage: Boolean(pages.second), endCursor: pages.second ? 'c1' : null }, nodes: pages.first },
         ...(query.includes('deployments(') ? { deployments: { nodes: pages.deployments ?? [] } } : {}),
-        ...(query.includes('environments(') ? { environments: { nodes: (pages.environments ?? []).map((name) => ({ name })) } } : {}),
+        ...(query.includes('environments(') ? { environments: { pageInfo: { hasNextPage: Boolean(pages.moreEnvironments) },
+          nodes: (pages.environments ?? []).map((name) => ({ name })) } } : {}),
       } } } };
     }
     if (u.pathname === '/repos/acme/app/actions/workflows') return { status: 200, body: { total_count: 1, workflows: [{ id: 10, state: 'active' }] } };
@@ -269,7 +273,7 @@ test('a production environment too quiet to be among the newest 20 records is re
     if (section.state !== 'ready') return;
     const bodies = graphqlBodies(fake.calls);
     assert.equal(bodies.length, 2, 'one overview query and one follow-up');
-    assert.match(bodies[0]!.query, /environments\(first: 100\) \{ nodes \{ name \} \}/);
+    assert.match(bodies[0]!.query, /environments\(first: 100\) \{ pageInfo \{ hasNextPage \} nodes \{ name \} \}/);
     assert.match(bodies[1]!.query, /deployments\(first: 20, environments: \$environments, orderBy: \{ field: CREATED_AT, direction: DESC \}\)/);
     // Only production environments with no record among the newest are asked for; "staging-prod" is not production.
     assert.deepEqual(asked, ['Production – web', 'Production – docs']);
@@ -335,16 +339,18 @@ test('an error inside one record keeps every other record; a record that does no
       errors: [{ type: 'FORBIDDEN', path: ['repository', 'deployments', 'nodes', 0, 'creator'], message: 'Resource not accessible by integration' }] } };
   });
   try {
-    const refusals = new DeploymentRefusals();
-    const section = await readGitHub(github(), 'acme/app', DEC_1, { refusals });
+    const memory = new DeploymentMemory();
+    const section = await readGitHub(github(), 'acme/app', DEC_1, { memory });
     assert.equal(section.state, 'ready');
     const d = section.state === 'ready' ? section.deployments : null;
     assert.equal(d?.state, 'ready');
     if (d?.state !== 'ready') return;
     assert.deepEqual(d.deployments.map((x) => x.id), ['gh-3', 'gh-2']);
     assert.deepEqual([d.latestProduction?.id, d.latestProduction?.state], ['gh-3', 'live']);
+    // The records that remain are shown, and the section says some could not be read.
+    assert.equal(d.note, SOME_RECORDS_UNREAD);
     // A refusal inside one record is not a refusal of deployments, so the next read asks for them again.
-    assert.deepEqual(refusals.extras('acme/app', DEC_1), ['deployments', 'environments']);
+    assert.deepEqual(memory.extras('acme/app', DEC_1), ['deployments', 'environments']);
   } finally {
     fake.restore();
   }
@@ -359,10 +365,10 @@ test('refused deployments are remembered for an hour, so each read is one query;
   });
   const refused = { state: 'error', message: 'Your GitHub login is not allowed to read this repository\'s deployments.' };
   try {
-    const refusals = new DeploymentRefusals();
+    const memory = new DeploymentMemory();
     const read = async (at: number, fresh = false) => {
       const before = graphqlBodies(fake.calls).length;
-      const section = await readGitHub(github(), 'acme/app', at, { refusals, fresh });
+      const section = await readGitHub(github(), 'acme/app', at, { memory, fresh });
       assert.equal(section.state, 'ready');
       assert.deepEqual(section.state === 'ready' && section.deployments, refused);
       assert.equal(section.state === 'ready' && section.pullRequests.length, 1);
@@ -388,13 +394,13 @@ test('a login refused environments alone keeps its deployments, and is asked wit
     return repoRoutes({ first: [pr(1)], deployments: [deploymentNode(1, 'Production', 'FAILURE', 0.1)] })(call);
   });
   try {
-    const refusals = new DeploymentRefusals();
-    const section = await readGitHub(github(), 'acme/app', DEC_1, { refusals });
+    const memory = new DeploymentMemory();
+    const section = await readGitHub(github(), 'acme/app', DEC_1, { memory });
     const d = section.state === 'ready' ? section.deployments : null;
     assert.equal(d?.state === 'ready' && d.latestProduction?.state, 'failed');
     assert.equal(d?.state === 'ready' && d.productionEnvironments, null);
     assert.deepEqual(graphqlBodies(fake.calls).map((b) => [b.query.includes('deployments('), b.query.includes('environments(')]), [[true, true], [true, false]]);
-    assert.deepEqual(refusals.extras('acme/app', DEC_1 + 60_000), ['deployments']);
+    assert.deepEqual(memory.extras('acme/app', DEC_1 + 60_000), ['deployments']);
   } finally {
     fake.restore();
   }
@@ -449,4 +455,223 @@ test('the cache keeps one request in flight per key and never keeps a failure', 
   now = 61_000;
   assert.equal((await cache.get('k', load('error'), { keep })).state, 'error');
   assert.equal((await cache.get('k', load('ready'), { keep })).n, 4);
+});
+
+// ---------------- deployments: second review ----------------
+
+const forbidden = (part: string) => ({ status: 200, body: { data: { repository: null },
+  errors: [{ type: 'FORBIDDEN', path: ['repository', part], message: 'Resource not accessible by personal access token' }] } });
+const prNames = (count: number) => Array.from({ length: count }, (_, i) => `pr-${i + 1}`);
+const countQueries = async (calls: Call[], read: () => Promise<unknown>) => {
+  const before = graphqlBodies(calls).length;
+  await read();
+  return graphqlBodies(calls).length - before;
+};
+
+test('with more environments than one page holds, production is looked for by common names and monorepo pairs', async () => {
+  let asked: string[] = [];
+  const fake = fakeFetch(repoRoutes({ first: [pr(1)], deployments: previews(20, 100), environments: [...prNames(99), 'prod-eu'], moreEnvironments: true,
+    older: (environments) => {
+      asked = environments;
+      return { status: 200, body: { data: { repository: { deployments: { nodes: [deploymentNode(7, 'Production', 'ACTIVE', 3, { creator: { login: 'vercel' } })] } } } } };
+    } }));
+  try {
+    const section = await readGitHub(github(), 'acme/app', DEC_1);
+    const d = section.state === 'ready' ? section.deployments : null;
+    assert.equal(d?.state, 'ready');
+    if (d?.state !== 'ready') return;
+    assert.equal(graphqlBodies(fake.calls).length, 2, 'still one follow-up at most');
+    assert.deepEqual(asked, ['prod-eu', 'production', 'Production', 'prod', 'Prod', 'PRODUCTION', 'github-pages', 'Production – web']);
+    // The set of production environments is unknown, so it is not claimed.
+    assert.equal(d.productionEnvironments, null);
+    assert.deepEqual([d.latestProduction?.environment, d.latestProduction?.state], ['Production', 'live']);
+    assert.equal(d.note, null);
+  } finally {
+    fake.restore();
+  }
+});
+
+test('with more environments than one page holds and no production found, the note says production could not be confirmed', async () => {
+  const fake = fakeFetch(repoRoutes({ first: [pr(1)], deployments: previews(3, 10), environments: prNames(100), moreEnvironments: true }));
+  try {
+    const memory = new DeploymentMemory();
+    let section = await readGitHub(github(), 'acme/app', DEC_1, { memory });
+    const check = () => {
+      const d = section.state === 'ready' ? section.deployments : null;
+      assert.equal(d?.state, 'ready');
+      if (d?.state !== 'ready') return;
+      assert.equal(d.productionEnvironments, null);
+      assert.equal(d.latestProduction, null);
+      assert.equal(d.note, ENVIRONMENTS_CUT_OFF);
+    };
+    check();
+    assert.equal(graphqlBodies(fake.calls).length, 2);
+    // The guessed names found nothing, so for an hour they are not asked again; the note stays.
+    assert.equal(await countQueries(fake.calls, async () => { section = await readGitHub(github(), 'acme/app', DEC_1 + 60_000, { memory }); }), 1);
+    check();
+    assert.equal(await countQueries(fake.calls, async () => { section = await readGitHub(github(), 'acme/app', DEC_1 + 120_000, { memory, fresh: true }); }), 2,
+      'Read again asks afresh');
+    check();
+  } finally {
+    fake.restore();
+  }
+});
+
+test('a production environment set up but never deployed to costs the follow-up once an hour, not on every read', async () => {
+  const fake = fakeFetch(repoRoutes({ first: [pr(1)], deployments: previews(5, 10), environments: ['Preview – web', 'Production'] }));
+  try {
+    const memory = new DeploymentMemory();
+    const read = (at: number, fresh = false) => countQueries(fake.calls, () => readGitHub(github(), 'acme/app', at, { memory, fresh }));
+    assert.equal(await read(DEC_1), 2);
+    assert.equal(await read(DEC_1 + 60_000), 1);
+    assert.equal(await read(DEC_1 + 120_000, true), 2, 'Read again asks afresh');
+    assert.equal(await read(DEC_1 + 120_000 + REFUSAL_MS - 1), 1);
+    assert.equal(await read(DEC_1 + 120_000 + REFUSAL_MS), 2, 'after an hour it is asked again');
+  } finally {
+    fake.restore();
+  }
+  // A full page of older records may have left an environment out, so nothing is remembered from it.
+  const asked: string[][] = [];
+  const full = fakeFetch(repoRoutes({ first: [pr(1)], deployments: previews(20, 100), environments: ['Production – web', 'Production – docs'],
+    older: (environments) => {
+      asked.push(environments);
+      const nodes = Array.from({ length: 20 }, (_, i) => deploymentNode(50 - i, 'Production – web', 'ACTIVE', 2 + i));
+      return { status: 200, body: { data: { repository: { deployments: { nodes } } } } };
+    } }));
+  try {
+    const memory = new DeploymentMemory();
+    await readGitHub(github(), 'acme/app', DEC_1, { memory });
+    await readGitHub(github(), 'acme/app', DEC_1 + 60_000, { memory });
+    assert.deepEqual(asked, [['Production – web', 'Production – docs'], ['Production – web', 'Production – docs']]);
+  } finally {
+    full.restore();
+  }
+});
+
+test('Vercel\'s "Skipped" records are not deployments: each environment counts by its last real one', async () => {
+  const skipped = (id: number, environment: string, daysAgo: number) => deploymentNode(id, environment, 'INACTIVE', daysAgo,
+    { creator: { login: 'vercel' }, latestStatus: { state: 'INACTIVE', description: 'Skipped – Not affected', environmentUrl: null, logUrl: null } });
+  let asked: string[] = [];
+  const fake = fakeFetch(repoRoutes({ first: [pr(1)], deployments: [
+    skipped(5, 'Production – docs', 0.01),
+    deploymentNode(4, 'Production – web', 'ACTIVE', 0.02, { creator: { login: 'vercel' } }),
+    skipped(2, 'Production – api', 0.03),
+    deploymentNode(3, 'Production – docs', 'ACTIVE', 1, { creator: { login: 'vercel' } }),
+  ], environments: ['Production – web', 'Production – docs', 'Production – api'],
+  older: (environments) => {
+    asked = environments;
+    return { status: 200, body: { data: { repository: { deployments: { nodes: [skipped(1, 'Production – api', 2)] } } } } };
+  } }));
+  try {
+    const section = await readGitHub(github(), 'acme/app', DEC_1);
+    const d = section.state === 'ready' ? section.deployments : null;
+    assert.equal(d?.state, 'ready');
+    if (d?.state !== 'ready') return;
+    // "Production – api" has only skipped records among the newest, so its last real one is looked for; it has none.
+    assert.deepEqual(asked, ['Production – api']);
+    assert.deepEqual(d.production.map((x) => [x.id, x.state]), [['gh-4', 'live'], ['gh-3', 'live']]);
+    assert.equal(d.latestProduction?.state, 'live');
+    assert.deepEqual(d.deployments.map((x) => x.id), ['gh-4', 'gh-3']);
+  } finally {
+    fake.restore();
+  }
+});
+
+test('when no deployment record could be read, the section says so instead of saying there are none', async () => {
+  const withErrors = (nodes: unknown[], errors: unknown[]) => fakeFetch((call) => {
+    const answer = repoRoutes({ first: [pr(1)], deployments: nodes })(call);
+    if (new URL(call.url).pathname !== '/graphql' || !answer) return answer;
+    return { status: 200, body: { ...(answer.body as object), ...(errors.length ? { errors } : {}) } };
+  });
+  const cases: [unknown[], unknown[]][] = [
+    [[{ databaseId: 1, environment: 'Production', state: 'ACTIVE' }, null], []],
+    [[], [{ type: 'SERVICE_UNAVAILABLE', path: ['repository', 'deployments', 'nodes', 0], message: 'Try later' }]],
+  ];
+  for (const [nodes, errors] of cases) {
+    const fake = withErrors(nodes, errors);
+    try {
+      const section = await readGitHub(github(), 'acme/app', DEC_1);
+      assert.equal(section.state === 'ready' && section.pullRequests.length, 1);
+      assert.deepEqual(section.state === 'ready' && section.deployments, { state: 'error', message: 'GitHub\'s deployment records could not be read.' });
+    } finally {
+      fake.restore();
+    }
+  }
+  // No records and no error: a repository that never deployed, said as such.
+  const empty = withErrors([], []);
+  try {
+    const section = await readGitHub(github(), 'acme/app', DEC_1);
+    const d = section.state === 'ready' ? section.deployments : null;
+    assert.deepEqual(d?.state === 'ready' && [d.latest, d.note], [null, null]);
+  } finally {
+    empty.restore();
+  }
+});
+
+test('a long environment name is compared in full, so a production environment among the newest records costs no follow-up', async () => {
+  const long = 'Production – ' + 'a-very-long-project-name-'.repeat(6);
+  const fake = fakeFetch(repoRoutes({ first: [pr(1)], deployments: [deploymentNode(1, long, 'ACTIVE', 0.1)], environments: [long, 'Preview'] }));
+  try {
+    const section = await readGitHub(github(), 'acme/app', DEC_1);
+    assert.ok(long.length > 100);
+    assert.equal(graphqlBodies(fake.calls).length, 1);
+    const d = section.state === 'ready' ? section.deployments : null;
+    assert.equal(d?.state === 'ready' && d.latestProduction?.environment, long.slice(0, 100));
+  } finally {
+    fake.restore();
+  }
+});
+
+test('a deployments refusal after a remembered environments refusal is remembered too, so later reads cost one query', async () => {
+  let refuseDeployments = false;
+  const fake = fakeFetch((call) => {
+    if (new URL(call.url).pathname === '/graphql') {
+      const query = JSON.parse(call.body!).query as string;
+      if (query.includes('environments(')) return forbidden('environments');
+      if (refuseDeployments && query.includes('deployments(')) return forbidden('deployments');
+    }
+    return repoRoutes({ first: [pr(1)] })(call);
+  });
+  try {
+    const memory = new DeploymentMemory();
+    const read = (at: number) => countQueries(fake.calls, () => readGitHub(github(), 'acme/app', at, { memory }));
+    assert.equal(await read(DEC_1), 2);
+    refuseDeployments = true;
+    assert.equal(await read(DEC_1 + 60_000), 2);
+    assert.equal(await read(DEC_1 + 120_000), 1, 'both refusals are remembered');
+    assert.deepEqual(memory.extras('acme/app', DEC_1 + 120_000), []);
+  } finally {
+    fake.restore();
+  }
+});
+
+test('an error about deployments that is not a refusal is not remembered, and the memory ignores the repository\'s case', async () => {
+  const unavailable = fakeFetch((call) => {
+    if (new URL(call.url).pathname === '/graphql' && (JSON.parse(call.body!).query as string).includes('deployments(')) {
+      return { status: 200, body: { data: { repository: null }, errors: [{ type: 'SERVICE_UNAVAILABLE', path: ['repository', 'deployments'], message: 'Try later' }] } };
+    }
+    return repoRoutes({ first: [pr(1)] })(call);
+  });
+  try {
+    const memory = new DeploymentMemory();
+    const read = (at: number) => countQueries(unavailable.calls, () => readGitHub(github(), 'acme/app', at, { memory }));
+    assert.equal(await read(DEC_1), 2);
+    assert.deepEqual(memory.extras('acme/app', DEC_1), ['deployments', 'environments']);
+    assert.equal(await read(DEC_1 + 60_000), 2, 'deployments are asked for again');
+  } finally {
+    unavailable.restore();
+  }
+  const refused = fakeFetch((call) => new URL(call.url).pathname === '/graphql' && (JSON.parse(call.body!).query as string).includes('deployments(')
+    ? forbidden('deployments') : repoRoutes({ first: [pr(1)] })(call));
+  try {
+    const memory = new DeploymentMemory();
+    assert.equal(await countQueries(refused.calls, () => readGitHub(github(), 'Acme/App', DEC_1, { memory })), 2);
+    assert.equal(await countQueries(refused.calls, () => readGitHub(github(), 'acme/app', DEC_1 + 60_000, { memory })), 1);
+    memory.recordFollowUp('ACME/app', ['production'], [], DEC_1);
+    assert.deepEqual([...memory.unusedEnvironments('acme/APP', DEC_1)], ['production']);
+    memory.forget('acme/APP');
+    assert.deepEqual([memory.extras('acme/app', DEC_1), memory.unusedEnvironments('acme/app', DEC_1).size], [['deployments', 'environments'], 0]);
+  } finally {
+    refused.restore();
+  }
 });

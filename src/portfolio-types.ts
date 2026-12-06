@@ -176,7 +176,8 @@ export interface Deployment {
   environment: string | null;
   /**
    * The environment's name has "prod" or "production" as a whole word and no non-production word (preview, staging,
-   * dev, test and the like), or it is GitHub Pages' "github-pages".
+   * dev, test and the like), or it is GitHub Pages' "github-pages". Decided on the full name; `environment` may be
+   * shortened for display.
    */
   production: boolean;
   state: DeploymentState;
@@ -198,7 +199,8 @@ export interface DeploymentData {
   latestProduction: Deployment | null;
   /**
    * The latest deployment of each production environment that deployed in the last 30 days (or the newest one when none
-   * did), worst first: failed, then unknown, then waiting or deploying, then the rest, then live.
+   * did), worst first: failed, then unknown, then waiting or deploying, then live, then canceled, removed, replaced and
+   * unfinished, which say nothing bad about the site. Vercel's "Skipped" records are not deployments and never count.
    */
   production: Deployment[];
   /** The newest deployment of any environment, shown when nothing went to production. Never raises health. */
@@ -206,11 +208,15 @@ export interface DeploymentData {
   /** The 10 most recent deployments of any kind, newest first. */
   deployments: Deployment[];
   /**
-   * The production environments the repository lists on GitHub, whether or not a deployment of each was found; null when
-   * that list was not read (Vercel, or GitHub did not answer it). Empty means the repository has no production environment.
+   * The production environments the repository lists on GitHub, whether or not a deployment of each was found. Null when
+   * the set is unknown: the list was not read (Vercel, or GitHub did not answer it), or it was cut off because the
+   * repository has more environments than Yardmaster reads. Empty means the repository has no production environment.
    */
   productionEnvironments: string[] | null;
-  /** A plain sentence about what could not be read, shown beside the deployments (such as Vercel failing), or null. */
+  /**
+   * Plain sentences about what could not be read, shown beside the deployments (such as Vercel failing), or null. A
+   * setting's name may end it, which the page keeps behind Details; the project's reason carries only the fixed sentences.
+   */
   note: string | null;
 }
 

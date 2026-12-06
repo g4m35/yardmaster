@@ -12,6 +12,10 @@ const DAY_MS = 86_400_000;
 export const RECENT_PRODUCTION_MS = 30 * DAY_MS;
 export const NO_DEPLOYMENT_SOURCE = 'Link a GitHub repository to see deployments.';
 export const VERCEL_FELL_BACK = 'Vercel could not be read, so deployments come from GitHub\'s records.';
+export const OLDER_PRODUCTION_UNREAD = 'Older production deployments could not be read from GitHub, so the latest one may be missing.';
+export const ENVIRONMENTS_CUT_OFF = 'This repository has more environments than Yardmaster reads, so production could not be confirmed.';
+export const SOME_RECORDS_UNREAD = 'Some deployment records could not be read.';
+const SOME_DETAIL_UNREAD = 'Some deployment details could not be read.';
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 const short = (value: unknown, max = 300): string => (typeof value === 'string' ? value.trim().slice(0, max) : '');
@@ -20,29 +24,50 @@ const short = (value: unknown, max = 300): string => (typeof value === 'string' 
 const PRODUCTION_WORD = /(?:^|[^a-z])(?:prod|production)(?:$|[^a-z])/i;
 // These mark a non-production environment even when "prod" is in the name too. They are whole words, so a project
 // called "devtools" or "testimonials" is not taken for a dev or test environment.
-const NOT_PRODUCTION = /(?:^|[^a-z])(?:preview|staging|stage|pre[-_ ]?prod(?:uction)?|non[-_ ]?prod(?:uction)?|dev|development|test|testing|qa|sandbox|canary)(?:$|[^a-z])/i;
+const NOT_PRODUCTION = new RegExp('(?:^|[^a-z])(?:preview|staging|stage|pre[-_ ]?prod(?:uction)?|non[-_ ]?prod(?:uction)?|dev|development|test|testing|qa'
+  + '|sandbox|canary|uat|e2e|ci|pr|review|demo|beta|alpha|nightly|integration|int|local)(?:$|[^a-z])', 'i');
 
 /**
  * The part of the name that says what kind of environment it is. Vercel names a monorepo's environments
- * "Production – web" and Cloudflare Pages "web (Preview)"; the rest is the project's name, which must not decide.
+ * "Production – web", Cloudflare Pages "web (Preview)", and some workflows "web / production"; the rest is the
+ * project's name, which must not decide.
  */
 function environmentKind(environment: string): string {
   const pages = /\((production|preview)\)\s*$/i.exec(environment);
   if (pages?.[1]) return pages[1];
   const vercel = /^([^–]+?)\s+–\s+\S/.exec(environment);
-  return vercel?.[1] ?? environment;
+  if (vercel?.[1]) return vercel[1];
+  const parts = environment.split(' / ');
+  return parts.length > 1 ? parts.at(-1)?.trim() ?? environment : environment;
 }
 
 /**
- * "Production", "cloudflare-production", "prod-eu", "Production – web" and "Production – devtools" are production;
- * "Preview – productivity", "prod-site (Preview)", "staging-prod", "preprod" and "non-prod" are not. GitHub Pages has
- * one environment, "github-pages", and it is the live site.
+ * "Production", "cloudflare-production", "prod-eu", "Production – web", "Production – devtools" and
+ * "dev-portal / production" are production; "Preview – productivity", "prod-site (Preview)", "web / preview",
+ * "staging-prod", "uat-prod", "preprod" and "non-prod" are not. A plain name whose project part holds a marker word
+ * ("dev-tools-production") cannot be told from "dev-production", so it is not production. GitHub Pages has one
+ * environment, "github-pages", and it is the live site.
  */
 export function isProduction(environment: string | null): boolean {
   if (environment === null) return false;
   if (environment.trim().toLowerCase() === 'github-pages') return true;
   const kind = environmentKind(environment);
   return PRODUCTION_WORD.test(kind) && !NOT_PRODUCTION.test(kind);
+}
+
+/** Environment names compared the same way wherever they come from: GitHub treats them without regard to case. */
+export const environmentKey = (environment: string) => environment.trim().toLowerCase();
+
+/**
+ * The production environment a non-production one in a monorepo pairs with: "Preview – web" gives "Production – web"
+ * and "web (Preview)" gives "web (Production)". Null when the name has no such form.
+ */
+export function productionCounterpart(environment: string): string | null {
+  if (isProduction(environment)) return null;
+  const pages = /^(.*\S)\s*\(preview\)\s*$/i.exec(environment);
+  if (pages?.[1]) return `${pages[1]} (Production)`;
+  const vercel = /^[^–]+?\s+–\s+(\S.*)$/.exec(environment);
+  return vercel?.[1] ? `Production – ${vercel[1].trim()}` : null;
 }
 
 /** GitHub's deployment and deployment status states. Anything new stays unknown rather than being guessed healthy. */
@@ -137,12 +162,23 @@ export interface GitHubDeploymentInput {
   latestStatus?: { state?: string | null; description?: string | null; environmentUrl?: string | null; logUrl?: string | null } | null;
 }
 
+const inactive = (node: GitHubDeploymentInput) => (node.state ?? node.latestStatus?.state ?? '').trim().toUpperCase() === 'INACTIVE';
+
 /** Vercel's GitHub app marks a deployment canceled in Vercel as INACTIVE, saying so only in the status description. */
-const canceledInactive = (providerState: string, description: string | null | undefined) =>
-  providerState.toUpperCase() === 'INACTIVE' && /^cancel/i.test((description ?? '').trim());
+const canceledInactive = (node: GitHubDeploymentInput) => inactive(node) && /\bcancel/i.test(node.latestStatus?.description ?? '');
+
+/**
+ * Vercel's GitHub app records a monorepo project that a push did not affect as INACTIVE, "Skipped – Not affected". Nothing
+ * was deployed, so such a record is not a deployment: the environment counts by its last real one.
+ */
+export const skippedByVercel = (node: GitHubDeploymentInput) => inactive(node) && /^skipped/i.test((node.latestStatus?.description ?? '').trim());
+
+/** The environment's full name, for comparing and deciding production; the record keeps a shortened one for display. */
+export const fullEnvironment = (node: GitHubDeploymentInput): string | null => (node.environment ?? node.latestEnvironment)?.trim() || null;
 
 export function mapGitHubDeployment(node: GitHubDeploymentInput, repo: string, index: number): Deployment {
-  const environment = short(node.environment ?? node.latestEnvironment, 100) || null;
+  const full = fullEnvironment(node);
+  const environment = full ? full.slice(0, 100) : null;
   const providerState = short(node.state ?? node.latestStatus?.state, 30) || 'UNKNOWN';
   const log = node.latestStatus?.logUrl;
   const site = node.latestStatus?.environmentUrl;
@@ -153,8 +189,8 @@ export function mapGitHubDeployment(node: GitHubDeploymentInput, repo: string, i
     source: 'github',
     host: hostOf(node.creator?.login ?? null, environment, [site, log]),
     environment,
-    production: isProduction(environment),
-    state: canceledInactive(providerState, node.latestStatus?.description) ? 'canceled' : githubState(providerState),
+    production: isProduction(full),
+    state: canceledInactive(node) ? 'canceled' : githubState(providerState),
     providerState,
     branch: short(node.ref?.name, 120) || null,
     title: short(node.commit?.messageHeadline) || short(node.description) || commit || 'Deployment',
@@ -177,12 +213,14 @@ export function settle(d: Deployment, now: number): Deployment {
   return open && d.createdAt !== null && now - d.createdAt > UNFINISHED_MS ? { ...d, state: 'unfinished' } : d;
 }
 
-const SEVERITY: Record<DeploymentState, number> = { failed: 7, unknown: 6, waiting: 5, building: 4, canceled: 3, removed: 2, replaced: 1, live: 0, unfinished: -1 };
+// Live ranks above replaced, removed, canceled and unfinished: those say nothing bad about the site, so they never hide
+// another production environment that is live.
+const SEVERITY: Record<DeploymentState, number> = { failed: 7, unknown: 6, waiting: 5, building: 4, live: 3, canceled: 2, removed: 1, replaced: 0, unfinished: -1 };
 const newestFirst = (a: Deployment, b: Deployment) => (b.createdAt ?? 0) - (a.createdAt ?? 0);
 const worstFirst = (a: Deployment, b: Deployment) => SEVERITY[b.state] - SEVERITY[a.state] || newestFirst(a, b);
 
 export interface SummaryExtras {
-  /** Production environments the repository lists, or null when that list was not read. */
+  /** Production environments the repository lists, or null when that list was not read or was cut off. */
   productionEnvironments?: string[] | null;
   note?: string | null;
 }
@@ -197,7 +235,7 @@ export function summarizeDeployments(source: DeploymentSource, list: readonly De
   const sorted = list.map((d) => settle(d, now)).sort(newestFirst);
   const latestByEnvironment = new Map<string, Deployment>();
   for (const d of sorted) {
-    const key = (d.environment ?? '').toLowerCase();
+    const key = environmentKey(d.environment ?? '');
     if (d.production && !latestByEnvironment.has(key)) latestByEnvironment.set(key, d);
   }
   const candidates = [...latestByEnvironment.values()];
@@ -216,7 +254,19 @@ export function mergeDeployments(first: readonly Deployment[], second: readonly 
   return [...byId.values()].sort(newestFirst);
 }
 
-const joinNotes = (...notes: (string | null)[]) => notes.filter(Boolean).join(' ') || null;
+export const joinNotes = (...notes: (string | null)[]) => notes.filter(Boolean).join(' ') || null;
+
+const NOTES = [VERCEL_FELL_BACK, OLDER_PRODUCTION_UNREAD, ENVIRONMENTS_CUT_OFF, SOME_RECORDS_UNREAD];
+
+/**
+ * The fixed sentence of each note in a deployments section, for the project's one-line reason. The panel keeps the full
+ * note, where Vercel's own words and a setting's name stay behind Details; the reason never carries either.
+ */
+export function noteReasons(note: string | null): string[] {
+  if (!note) return [];
+  const known = NOTES.filter((sentence) => note.includes(sentence));
+  return known.length ? known : [SOME_DETAIL_UNREAD];
+}
 
 /**
  * Which deployment records a project shows. A linked Vercel project read with a token wins, for its richer detail;

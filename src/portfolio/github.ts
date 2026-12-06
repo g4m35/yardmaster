@@ -1,21 +1,32 @@
 import * as z from 'zod/v4';
 import { GitHubError, type GitHub } from '../ci/github.ts';
 import type {
-  BuildHealth, CheckState, DeploymentSection, DiscoveredRepo, GitHubIssue, GitHubPullRequest, GitHubSection, RecentWorkflowRun,
+  BuildHealth, CheckState, Deployment, DeploymentSection, DiscoveredRepo, GitHubIssue, GitHubPullRequest, GitHubSection, RecentWorkflowRun,
   ReviewDecision, Section, SectionError, WorkflowRunSummary,
 } from '../portfolio-types.ts';
-import { isProduction, mapGitHubDeployment, mergeDeployments, summarizeDeployments } from './deployments.ts';
+import {
+  ENVIRONMENTS_CUT_OFF, environmentKey, fullEnvironment, isProduction, joinNotes, mapGitHubDeployment, mergeDeployments, OLDER_PRODUCTION_UNREAD,
+  productionCounterpart, skippedByVercel, SOME_RECORDS_UNREAD, summarizeDeployments,
+} from './deployments.ts';
 
 /** The page shows the text before "Setting name:" and keeps the setting behind Details (see roots.ts REFUSED). */
 export const GITHUB_OFF = 'GitHub is not connected. Run "gh auth login" in Terminal, then restart Yardmaster. Setting name: GH_TOKEN';
 const DEPLOYMENTS_REFUSED = 'Your GitHub login is not allowed to read this repository\'s deployments.';
-export const OLDER_PRODUCTION_UNREAD = 'Older production deployments could not be read from GitHub, so the latest one may be missing.';
+const RECORDS_UNREAD = 'GitHub\'s deployment records could not be read.';
 const PR_PAGE = 50;
 const PR_PAGES = 2;
 const DEPLOYMENT_PAGE = 20;
 const ENVIRONMENT_PAGE = 100;
-/** How long a refusal to show deployments is remembered, so each read of such a repository costs one query, not two. */
+/**
+ * How long a refusal to show deployments is remembered, so each read of such a repository costs one query, not two; and
+ * how long a production environment with no deployment records is left out of the follow-up query.
+ */
 export const REFUSAL_MS = 60 * 60_000;
+/**
+ * Names a production environment commonly has, asked for when the repository has more environments than one page holds,
+ * so production may be among those not listed.
+ */
+const PRODUCTION_GUESSES = ['production', 'Production', 'prod', 'Prod', 'PRODUCTION', 'github-pages'];
 
 /** "owner/name" from what the owner typed: the slug itself or a github.com address. */
 export function repoName(value: string): string | null {
@@ -136,6 +147,7 @@ const DeploymentNode = z.object({
   latestStatus: z.object({ state: z.string().nullish(), description: z.string().nullish(), environmentUrl: z.string().nullish(), logUrl: z.string().nullish() }).nullish(),
 });
 const RecordList = z.object({ nodes: z.array(z.unknown()) });
+const EnvironmentList = RecordList.extend({ pageInfo: z.object({ hasNextPage: z.boolean() }) });
 const EnvironmentNode = z.object({ name: z.string() });
 const GraphError = z.object({ type: z.string().optional(), message: z.string(), path: z.array(z.union([z.string(), z.number()])).optional() });
 const OlderProductionAnswer = z.object({
@@ -158,7 +170,7 @@ const OverviewAnswer = z.object({
       // Absent when the query left them out; null alongside GitHub's error saying why. Each record is checked on its own,
       // so one GitHub could not finish (an error inside it) does not cost the others.
       deployments: RecordList.nullish(),
-      environments: RecordList.nullish(),
+      environments: EnvironmentList.nullish(),
     }).nullable(),
   }).nullable(),
   errors: z.array(GraphError).optional(),
@@ -177,7 +189,7 @@ type Extra = 'deployments' | 'environments';
 const ALL_EXTRAS: readonly Extra[] = ['deployments', 'environments'];
 const EXTRA_FIELDS: Record<Extra, string> = {
   deployments: `deployments(first: ${DEPLOYMENT_PAGE}, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { ${DEPLOYMENT_NODE} } }`,
-  environments: `environments(first: ${ENVIRONMENT_PAGE}) { nodes { name } }`,
+  environments: `environments(first: ${ENVIRONMENT_PAGE}) { pageInfo { hasNextPage } nodes { name } }`,
 };
 /** Deployments and environments ride along in the same query as issues and pull requests, so they cost no extra request. */
 const overviewQuery = (extras: readonly Extra[]) => `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {
@@ -213,29 +225,69 @@ function extraOf(e: GraphErr): Extra | null {
   return root === 'repository' && (field === 'deployments' || field === 'environments') ? field : null;
 }
 
-/**
- * Repositories whose deployments (or environments) GitHub refused to show this login, remembered in memory for an hour
- * so the overview query leaves them out instead of failing and being asked again on every read. "Read again" asks afresh.
- */
-export class DeploymentRefusals {
-  private readonly refused = new Map<string, { until: number; skip: Extra }>();
+/** A name until a time, per repository; an entry whose time has passed counts as absent. */
+class Expiring {
+  private readonly byRepo = new Map<string, Map<string, number>>();
 
-  /** The extra parts to ask for this repository now. */
-  extras(repo: string, now: number): readonly Extra[] {
-    const kept = this.refused.get(repo.toLowerCase());
-    if (!kept || now >= kept.until) return ALL_EXTRAS;
-    // Environments only serve to find production deployments, so without deployments they are not asked for either.
-    return kept.skip === 'deployments' ? [] : ['deployments'];
+  live(repo: string, now: number): Set<string> {
+    return new Set([...this.byRepo.get(repo.toLowerCase()) ?? []].filter(([, until]) => until > now).map(([name]) => name));
   }
 
-  /** What GitHub just answered: a refused part is remembered for an hour; an answer without one forgets an earlier one. */
-  record(repo: string, skip: Extra | null, now: number): void {
-    if (skip) this.refused.set(repo.toLowerCase(), { until: now + REFUSAL_MS, skip });
-    else this.refused.delete(repo.toLowerCase());
+  /** Sets and clears names, keeping what was remembered of the others. */
+  update(repo: string, set: readonly string[], clear: readonly string[], until: number, now: number): void {
+    const key = repo.toLowerCase();
+    const kept = new Map([...this.byRepo.get(key) ?? []].filter(([, at]) => at > now));
+    for (const name of clear) kept.delete(name);
+    for (const name of set) kept.set(name, until);
+    if (kept.size) this.byRepo.set(key, kept);
+    else this.byRepo.delete(key);
   }
 
   forget(repo: string): void {
-    this.refused.delete(repo.toLowerCase());
+    this.byRepo.delete(repo.toLowerCase());
+  }
+}
+
+/**
+ * What reading a repository's deployments taught, kept in memory for an hour so each read costs as little as it can.
+ * Parts GitHub refused to show this login (deployments, environments) are left out of the overview query instead of
+ * failing and being asked again on every read. Production environments the follow-up query found no records of (one set
+ * up but never deployed to, or a common name guessed for a repository with many environments) are not asked for again.
+ * "Read again" forgets both and asks afresh.
+ */
+export class DeploymentMemory {
+  private readonly refused = new Expiring();
+  private readonly unused = new Expiring();
+
+  /** The extra parts to ask for this repository now. */
+  extras(repo: string, now: number): readonly Extra[] {
+    const refused = this.refused.live(repo, now);
+    // Environments only serve to find production deployments, so without deployments they are not asked for either.
+    if (refused.has('deployments')) return [];
+    return ALL_EXTRAS.filter((e) => !refused.has(e));
+  }
+
+  /**
+   * What GitHub just answered: each part asked for and refused is remembered for an hour, each part asked for and given
+   * forgets an earlier refusal, and parts not asked for keep what was remembered.
+   */
+  record(repo: string, asked: readonly Extra[], refused: readonly Extra[], now: number): void {
+    this.refused.update(repo, asked.filter((e) => refused.includes(e)), asked.filter((e) => !refused.includes(e)), now + REFUSAL_MS, now);
+  }
+
+  /** Production environments (as environmentKey gives them) with no deployment records when last asked. */
+  unusedEnvironments(repo: string, now: number): Set<string> {
+    return this.unused.live(repo, now);
+  }
+
+  /** What the follow-up query found: names without records are remembered for an hour, names with records forgotten. */
+  recordFollowUp(repo: string, unused: readonly string[], used: readonly string[], now: number): void {
+    this.unused.update(repo, unused, used, now + REFUSAL_MS, now);
+  }
+
+  forget(repo: string): void {
+    this.refused.forget(repo);
+    this.unused.forget(repo);
   }
 }
 
@@ -373,29 +425,62 @@ async function readOverview(github: GitHub, owner: string, name: string, extras:
   return { ...again, errors: [...errors, ...again.errors] };
 }
 
-function records(list: z.infer<typeof RecordList>, repo: string, offset: number) {
-  return list.nodes.flatMap((n, i) => {
-    const parsed = DeploymentNode.safeParse(n);
-    return parsed.success ? [mapGitHubDeployment(parsed.data, repo, offset + i)] : [];
-  });
+interface Records {
+  deployments: Deployment[];
+  /** Every record's full environment name, skipped ones included, as GitHub wrote it. */
+  names: string[];
+  /** Environments (as environmentKey gives them) with a real deployment among these records. */
+  deployed: Set<string>;
+  /** Records that had the expected shape, skipped ones included. */
+  read: number;
+  /** A record was missing or did not have the expected shape, or GitHub reported an error inside the records. */
+  troubled: boolean;
 }
 
-function environmentNames(list: z.infer<typeof RecordList> | null | undefined): string[] | null {
+function records(list: z.infer<typeof RecordList>, repo: string, offset: number, troubled: boolean): Records {
+  const out: Records = { deployments: [], names: [], deployed: new Set(), read: 0, troubled };
+  list.nodes.forEach((n, i) => {
+    const parsed = DeploymentNode.safeParse(n);
+    if (!parsed.success) { out.troubled = true; return; }
+    out.read++;
+    const environment = fullEnvironment(parsed.data);
+    if (environment) out.names.push(environment);
+    if (skippedByVercel(parsed.data)) return;
+    if (environment) out.deployed.add(environmentKey(environment));
+    out.deployments.push(mapGitHubDeployment(parsed.data, repo, offset + i));
+  });
+  return out;
+}
+
+/** The repository's production environments, and whether that list is all of them; null when it was not read. */
+function productionListed(list: z.infer<typeof EnvironmentList> | null | undefined): { production: string[]; complete: boolean } | null {
   if (!list) return null;
-  return list.nodes.flatMap((n) => {
+  const names = list.nodes.flatMap((n) => {
     const parsed = EnvironmentNode.safeParse(n);
     return parsed.success ? [parsed.data.name] : [];
   });
+  return { production: names.filter(isProduction), complete: !list.pageInfo.hasNextPage };
 }
 
 /**
- * The part GitHub refused this login outright: it came back empty with a FORBIDDEN error about it. A refusal inside one
- * record (its creator, say) leaves the part itself readable, so it is not remembered.
+ * The production environments worth one follow-up query. With the whole list, those it names. With a list cut off
+ * (GitHub orders environments by name, so a repository with one per pull request can push "production" past the first
+ * page), the production set is unknown: the listed ones, common production names, and the production form of each
+ * monorepo environment seen among the records ("Production – web" for "Preview – web").
  */
-function refusedPart(read: OverviewRead): Extra | null {
-  const refused = (extra: Extra) => read.errors.some((e) => e.type === 'FORBIDDEN' && extraOf(e) === extra)
-    && !(read.asked.includes(extra) && read.repository[extra]);
-  return refused('deployments') ? 'deployments' : refused('environments') ? 'environments' : null;
+function productionCandidates(listed: { production: string[]; complete: boolean }, seen: readonly string[]): string[] {
+  if (listed.complete) return listed.production;
+  const paired = seen.flatMap((name) => productionCounterpart(name) ?? []);
+  return [...new Set([...listed.production, ...PRODUCTION_GUESSES, ...paired])];
+}
+
+/**
+ * The parts GitHub refused this login outright: each came back empty with a FORBIDDEN error about it. A refusal inside
+ * one record (its creator, say) leaves the part itself readable, so it is not remembered.
+ */
+function refusedParts(read: OverviewRead): Extra[] {
+  return ALL_EXTRAS.filter((extra) => read.errors.some((e) => e.type === 'FORBIDDEN' && extraOf(e) === extra)
+    && !(read.asked.includes(extra) && read.repository[extra]));
 }
 
 /** Why there are no deployment records: left out for a remembered refusal, or GitHub's own error about them. */
@@ -407,57 +492,80 @@ function deploymentsProblem(read: OverviewRead): string {
 }
 
 /** One more query, at most, for production environments with no record among the newest ones. */
-async function readOlderProduction(github: GitHub, owner: string, name: string, environments: string[], repo: string) {
+async function readOlderProduction(github: GitHub, owner: string, name: string, environments: string[], repo: string): Promise<Records> {
   const answer = OlderProductionAnswer.parse(await ask(github, OLDER_PRODUCTION_QUERY, { owner, name, environments }));
   const list = answer.data?.repository?.deployments;
   if (!list || answer.errors?.some((e) => extraOf(e) === null)) throw new GraphQLProblem(answer.errors ?? []);
-  return records(list, repo, DEPLOYMENT_PAGE);
+  return records(list, repo, DEPLOYMENT_PAGE, Boolean(answer.errors?.length));
+}
+
+interface FollowUp { deployments: Deployment[]; notes: string[] }
+
+/**
+ * The follow-up for production environments missing from the newest records. What it finds no records of is remembered
+ * for an hour, but only from a page that was whole and not full: a full page may have left an environment's older
+ * records out, and a record that could not be read may have been one of them.
+ */
+async function followUp(github: GitHub, owner: string, name: string, repo: string, missing: string[], memory: DeploymentMemory | undefined,
+  now: number): Promise<FollowUp> {
+  try {
+    const older = await readOlderProduction(github, owner, name, missing, repo);
+    const found = new Set(older.names.map(environmentKey));
+    const asked = [...new Set(missing.map(environmentKey))];
+    const unused = older.read < DEPLOYMENT_PAGE && !older.troubled ? asked.filter((env) => !found.has(env)) : [];
+    memory?.recordFollowUp(repo, unused, asked.filter((env) => found.has(env)), now);
+    return { deployments: older.deployments, notes: older.troubled ? [SOME_RECORDS_UNREAD] : [] };
+  } catch {
+    // The newest records still stand; the page says the older ones are missing rather than that there are none.
+    return { deployments: [], notes: [OLDER_PRODUCTION_UNREAD] };
+  }
 }
 
 /**
  * The deployments section from the overview. The 20 newest records come first; a busy repository records a preview per
- * push, so a production environment the repository lists with no record among them is read with one more query.
+ * push, so a production environment with no record among them is read with one more query. Records GitHub could not
+ * give in full are said in a note when others remain, and as the section's error when none does.
  */
-async function readDeployments(github: GitHub, owner: string, name: string, read: OverviewRead, repo: string, now: number): Promise<DeploymentSection> {
+async function readDeployments(github: GitHub, owner: string, name: string, read: OverviewRead, repo: string, now: number,
+  memory: DeploymentMemory | undefined): Promise<DeploymentSection> {
   const list = read.asked.includes('deployments') ? read.repository.deployments : null;
   if (!list) return { state: 'error', message: deploymentsProblem(read) };
-  const newest = records(list, repo, 0);
-  const production = environmentNames(read.asked.includes('environments') ? read.repository.environments : null)?.filter(isProduction) ?? null;
-  const seen = new Set(newest.map((d) => (d.environment ?? '').toLowerCase()));
-  const missing = (production ?? []).filter((env) => !seen.has(env.toLowerCase()));
-  let all = newest;
-  let note: string | null = null;
-  if (missing.length) {
-    try {
-      all = mergeDeployments(newest, await readOlderProduction(github, owner, name, missing, repo));
-    } catch {
-      // The newest records still stand; the page says the older ones are missing rather than that there are none.
-      note = OLDER_PRODUCTION_UNREAD;
-    }
-  }
-  return { state: 'ready', fetchedAt: now, ...summarizeDeployments('github', all, now, { productionEnvironments: production, note }) };
+  const newest = records(list, repo, 0, read.errors.some((e) => extraOf(e) === 'deployments'));
+  if (newest.troubled && newest.read === 0) return { state: 'error', message: RECORDS_UNREAD };
+  const listed = productionListed(read.asked.includes('environments') ? read.repository.environments : null);
+  const unused = memory?.unusedEnvironments(repo, now) ?? new Set<string>();
+  const missing = (listed ? productionCandidates(listed, newest.names) : [])
+    .filter((env) => !newest.deployed.has(environmentKey(env)) && !unused.has(environmentKey(env)));
+  const older: FollowUp = missing.length ? await followUp(github, owner, name, repo, missing, memory, now) : { deployments: [], notes: [] };
+  const all = mergeDeployments(newest.deployments, older.deployments);
+  const summary = summarizeDeployments('github', all, now, { productionEnvironments: listed?.complete ? listed.production : null });
+  const cutOff = listed && !listed.complete && !summary.latestProduction ? ENVIRONMENTS_CUT_OFF : null;
+  const notes = [...new Set([...(newest.troubled ? [SOME_RECORDS_UNREAD] : []), ...older.notes])];
+  return { state: 'ready', fetchedAt: now, ...summary, note: joinNotes(...notes, cutOff) };
 }
 
 export interface ReadGitHubOptions {
-  /** Remembered refusals, shared across reads. */
-  refusals?: DeploymentRefusals;
-  /** Ask afresh even when a refusal is remembered ("Read again"). */
+  /** What earlier reads learned about deployments, shared across reads. */
+  memory?: DeploymentMemory;
+  /** Ask afresh, forgetting what was remembered ("Read again"). */
   fresh?: boolean;
 }
 
 /**
  * Everything the Projects view shows for one repository. Issues, pull requests and deployments come from one GraphQL
- * query (one more for a second page of pull requests, or for production environments too quiet to be among the newest
- * deployment records); build health and recent runs from the Actions REST API.
+ * query (one more for a second page of pull requests, one for production environments too quiet to be among the newest
+ * deployment records, and up to two when GitHub refuses a part and drops the repository); build health and recent runs
+ * from the Actions REST API.
  */
 export async function readGitHub(github: GitHub | null, repo: string, now = Date.now(), opts: ReadGitHubOptions = {}): Promise<GitHubSection> {
   if (!github) return { state: 'off', reason: GITHUB_OFF };
   const [owner, name] = repo.split('/') as [string, string];
+  const { memory } = opts;
   try {
-    const extras = opts.refusals && !opts.fresh ? opts.refusals.extras(repo, now) : ALL_EXTRAS;
+    if (opts.fresh) memory?.forget(repo);
+    const extras = memory ? memory.extras(repo, now) : ALL_EXTRAS;
     const read = await readOverview(github, owner, name, extras);
-    // Only an answer to the whole question says whether a refusal still holds.
-    if (extras.length === ALL_EXTRAS.length) opts.refusals?.record(repo, refusedPart(read), now);
+    memory?.record(repo, extras, refusedParts(read), now);
     const { repository } = read;
     const pulls = repository.pullRequests.nodes.filter((n) => n !== null);
     let page = repository.pullRequests.pageInfo;
@@ -472,7 +580,7 @@ export async function readGitHub(github: GitHub | null, repo: string, now = Date
     const [build, recentRuns, deployments] = await Promise.all([
       branch ? readBuild(github, slug, branch, now) : Promise.resolve<Section<BuildHealth>>({ state: 'off', reason: 'This repository has no commits yet, so there is no build to check.' }),
       readRecentRuns(github, slug, now),
-      readDeployments(github, owner, name, read, slug, now),
+      readDeployments(github, owner, name, read, slug, now, memory),
     ]);
     const issues: GitHubIssue[] = repository.issues.nodes.filter((n) => n !== null).map((n) => ({
       number: n.number, title: n.title, url: n.url, updatedAt: n.updatedAt,
