@@ -74,6 +74,8 @@ export interface DiscoveredRepo {
 export interface DiscoverResult {
   folders: DiscoveredFolder[];
   repos: Section<{ repos: DiscoveredRepo[] }>;
+  /** Allowed folders Yardmaster may not read, such as "~/Documents" before macOS allows it. Absent from older hubs. */
+  unreadableRoots?: string[];
 }
 
 // ---------------- GitHub ----------------

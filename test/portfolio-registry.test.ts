@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from '../src/db.ts';
 import { Coordinator } from '../src/coordinator.ts';
 import { Portfolio } from '../src/portfolio/service.ts';
 import { safeProjectPath } from '../src/portfolio/roots.ts';
-import { detectStack, findManifests, scanStack } from '../src/portfolio/stack.ts';
+import { portfolioMethods } from '../src/portfolio/rpc.ts';
+import { detectStack, findManifests, readWatchedFile, scanStack } from '../src/portfolio/stack.ts';
 import type { PortfolioConfig } from '../src/portfolio/config.ts';
 import { sandbox, sh, tempDir } from './helpers.ts';
 
@@ -168,4 +170,112 @@ test('stack detection reports evidence, hides the framework a bigger one is buil
   assert.deepEqual(scan.unreadable, ['broken/package.json']);
   assert.equal(scan.truncated, false);
   assert.ok(!findManifests(root).files.some((f) => f.includes('linked') || f.includes('node_modules') || f.includes('examples')));
+});
+
+test('files in a project folder are read without following links, waiting on pipes or reading past the cap', () => {
+  const root = tempDir('ym-unsafe-');
+  const big = join(root, 'big.json');
+  writeFileSync(big, JSON.stringify({ projectId: 'prj_big', pad: 'x'.repeat(3_000_000) }));
+  const small = join(root, 'elsewhere.json');
+  writeFileSync(small, JSON.stringify({ projectId: 'prj_outside' }));
+  const projects: Record<string, string> = {};
+  for (const [name, make] of [
+    ['large-link', (file: string) => symlinkSync(big, file)],
+    ['outside-link', (file: string) => symlinkSync(small, file)],
+    ['zero-link', (file: string) => symlinkSync('/dev/zero', file)],
+    ['fifo', (file: string) => sh(root, 'mkfifo', [file])],
+    ['conflict', (file: string) => writeFileSync(file, '<<<<<<< HEAD\n{"projectId":"prj_a"}\n=======\n{"projectId":"prj_b"}\n>>>>>>> branch\n')],
+  ] as const) {
+    const dir = join(root, name);
+    mkdirSync(join(dir, '.vercel'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { next: '1' } }));
+    make(join(dir, '.vercel', 'project.json'));
+    projects[name] = dir;
+  }
+  // A child process with a time limit, so a scan that blocks on the pipe or reads /dev/zero fails the test instead of hanging it.
+  const script = `import { scanStack, vercelLinkIn } from ${JSON.stringify(new URL('../src/portfolio/stack.ts', import.meta.url).href)};
+    const dirs = JSON.parse(process.argv[1]);
+    const out = {};
+    for (const [name, dir] of Object.entries(dirs)) {
+      const scan = scanStack(dir, null, 1);
+      out[name] = { link: vercelLinkIn(dir), unreadable: scan.unreadable, services: scan.services.map((s) => s.name) };
+    }
+    process.stdout.write(JSON.stringify(out));`;
+  const started = Date.now();
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script, JSON.stringify(projects)], { encoding: 'utf8', timeout: 20_000 });
+  assert.equal(run.signal, null, `the scan stopped on its own (${Date.now() - started} ms): ${run.stderr}`);
+  assert.equal(run.status, 0, run.stderr);
+  const results = JSON.parse(run.stdout) as Record<string, { link: unknown; unreadable: string[]; services: string[] }>;
+  for (const name of Object.keys(projects)) {
+    assert.deepEqual(results[name], { link: null, unreadable: ['.vercel/project.json'], services: ['Next.js'] }, name);
+  }
+});
+
+test('the safe reader returns a regular file up to the cap and refuses one byte more', () => {
+  const root = tempDir('ym-cap-');
+  writeFileSync(join(root, 'exact'), 'a'.repeat(64));
+  writeFileSync(join(root, 'over'), 'a'.repeat(65));
+  assert.deepEqual(readWatchedFile(join(root, 'exact'), 64), { state: 'ok', text: 'a'.repeat(64) });
+  assert.deepEqual(readWatchedFile(join(root, 'over'), 64), { state: 'unreadable' });
+  assert.deepEqual(readWatchedFile(join(root, 'absent'), 64), { state: 'missing' });
+  assert.deepEqual(readWatchedFile(root, 64), { state: 'unreadable' });
+});
+
+test('a broken .vercel/project.json does not stop a folder being added; it just has no Vercel link', async () => {
+  const f = fixture();
+  try {
+    const folder = join(f.dev, 'conflicted');
+    gitRepo(folder);
+    mkdirSync(join(folder, '.vercel'));
+    writeFileSync(join(folder, '.vercel', 'project.json'), '<<<<<<< HEAD\n{"projectId":"prj_a"}\n=======\n');
+    const added = await f.portfolio.addProject({ path: folder });
+    assert.equal(added.vercel, null);
+    assert.deepEqual(added.stack?.unreadable, ['.vercel/project.json']);
+  } finally {
+    f.coord.db.close();
+  }
+});
+
+const runningAsRoot = process.getuid?.() === 0;
+
+test('a project folder Yardmaster may not read is skipped by Discover and named without the home path', { skip: runningAsRoot && 'root reads every folder' }, async () => {
+  const f = fixture();
+  const locked = join(f.home, 'Documents');
+  const lockedProject = join(f.dev, 'locked-app');
+  try {
+    gitRepo(join(f.dev, 'visible'));
+    mkdirSync(join(locked, 'inside'), { recursive: true });
+    mkdirSync(lockedProject);
+    chmodSync(locked, 0o000);
+    chmodSync(lockedProject, 0o000);
+    const found = await f.portfolio.discover();
+    assert.deepEqual(found.folders.map((d) => d.name), ['visible']);
+    assert.deepEqual(found.unreadableRoots, ['~/Documents']);
+    // Adding a folder it may not read says so plainly, never in the system's words with the path.
+    await assert.rejects(f.portfolio.addProject({ path: lockedProject }), (err: Error) =>
+      err.message.startsWith('Yardmaster is not allowed to read that folder.') && !err.message.includes(f.box.root));
+  } finally {
+    chmodSync(locked, 0o755);
+    chmodSync(lockedProject, 0o755);
+    f.coord.db.close();
+  }
+});
+
+test('over the RPC, a filesystem failure becomes a plain sentence without a path', { skip: runningAsRoot && 'root reads every folder' }, async () => {
+  const f = fixture();
+  const lockedProject = join(f.dev, 'locked-rpc');
+  try {
+    mkdirSync(lockedProject);
+    const methods = portfolioMethods(f.portfolio);
+    const added = await methods['portfolio.addProject'].fn({ path: join(f.dev, 'nowhere') }).then(() => null, (err: Error) => err.message);
+    assert.equal(added, 'That folder is not available. Check that it still exists.');
+    const project = await f.portfolio.addProject({ path: lockedProject });
+    chmodSync(lockedProject, 0o000);
+    const rescanned = await methods['portfolio.rescan'].fn({ id: project.id }).then(() => null, (err: Error) => err.message);
+    assert.ok(rescanned !== null && !rescanned.includes(f.box.root), String(rescanned));
+    assert.match(String(rescanned), /^Yardmaster is not allowed to read that folder\./);
+  } finally {
+    chmodSync(lockedProject, 0o755);
+    f.coord.db.close();
+  }
 });

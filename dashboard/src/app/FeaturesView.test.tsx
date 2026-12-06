@@ -523,16 +523,35 @@ describe('projects and chats on the home screen', () => {
   ]);
   const home = (answers: Parameters<typeof portfolioAnswers>[0], list = all) => fakeHub(portfolioAnswers(answers, featureAnswers({ list }, rest)));
 
-  test('projects that need you sit under Needs you as plain lines, each linking to its project', async () => {
+  test('projects that need you sit under Needs you as plain lines, each linking to its project; at-risk ones are worth a look', async () => {
     home({ overview: overview([fine, soon, broken]) });
     page();
     const needsYou = await screen.findByRole('region', { name: /Needs you/ });
     const lines = await within(needsYou).findByRole('list', { name: 'Projects that need you' });
-    expect([...lines.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Shop: The latest build on the main branch failed.', 'Docs: "Vercel Pro" renews tomorrow.']);
+    expect([...lines.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Shop: The latest build on the main branch failed.']);
     expect(within(lines).getByRole('link', { name: 'Shop' }).getAttribute('href')).toBe(`#/projects/project/${pid(1)}`);
-    expect(within(needsYou).getByRole('heading', { level: 2 }).textContent).toBe('Needs you 4');
-    // The features heading and the one primary action stay as they were.
-    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+    expect(within(needsYou).getByRole('heading', { level: 2 }).textContent).toBe('Needs you 3');
+    const worth = screen.getByRole('region', { name: /Worth a look/ });
+    expect([...within(worth).getByRole('list', { name: 'Projects worth a look' }).querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Docs: "Vercel Pro" renews tomorrow.']);
+    const headings = [...document.querySelectorAll('section h2')].map((h) => h.textContent?.replace(/\s*\d+$/, ''));
+    expect(headings.indexOf('Worth a look')).toBeGreaterThan(headings.indexOf('In progress'));
+    // One heading, counting the project with the features.
+    expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual(['1 project needs you. 2 features need you. 2 in progress. 1 planned. 1 finished recently']);
+  });
+
+  test('the heading never says nothing needs you while a project does', async () => {
+    home({ overview: overview([fine, broken]) }, featureList([building, planned]));
+    page();
+    expect(await screen.findByRole('heading', { level: 1, name: '1 project needs you. 1 feature in progress. 1 planned' })).toBeTruthy();
+    await screen.findByRole('list', { name: 'Projects that need you' });
+  });
+
+  test('with nothing needing the owner the heading says so, and an at-risk project alone is only worth a look', async () => {
+    home({ overview: overview([fine, soon]) }, featureList([building]));
+    page();
+    expect(await screen.findByRole('heading', { level: 1, name: '1 feature in progress. Nothing needs you' })).toBeTruthy();
+    expect(await screen.findByRole('list', { name: 'Projects worth a look' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: /Needs you/ })).toBeNull();
   });
 
   test('In agent chats follows In progress: waiting first, then newest, at most twelve', async () => {

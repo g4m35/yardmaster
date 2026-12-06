@@ -1,15 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { CHAT_LIMIT, readChats, toMillis } from '../src/portfolio/chat-readers.ts';
+import { CHAT_LIMIT, chatTitle, readChats, toMillis } from '../src/portfolio/chat-readers.ts';
 import { ChatService, matchChat, runChatReader, type ReaderAnswer } from '../src/portfolio/chats.ts';
-import type { ChatRequest } from '../src/portfolio/chat-child.ts';
+import { READER_REFUSED, type ChatRequest } from '../src/portfolio/chat-child.ts';
 import { Portfolio } from '../src/portfolio/service.ts';
 import { Coordinator } from '../src/coordinator.ts';
 import { openDb } from '../src/db.ts';
-import { sh, tempDir } from './helpers.ts';
+import { sandbox, sh, tempDir } from './helpers.ts';
 
 const NOW = Date.parse('2026-12-05T12:00:00Z');
 
@@ -248,6 +248,7 @@ test('when every source fails the section is an error; one failing source is rep
 });
 
 test('the reader runs in its own process with a hard time limit, and the hub keeps running meanwhile', async () => {
+  sandbox({ portfolio: { chats: { enabled: true } } });
   const root = tempDir('ym-child-');
   const file = fixtureCodex(root);
   const answer = await runChatReader({ app: 'codex', file, now: NOW, limit: 5 });
@@ -272,4 +273,83 @@ test('the reader runs in its own process with a hard time limit, and the hub kee
   const pending = runChatReader({ app: 'codex', file, now: NOW, limit: 5 }, { command: [process.execPath, '-e', 'setTimeout(() => {}, 60000)'], signal: stop.signal });
   stop.abort();
   assert.match((await pending).result.state === 'error' ? ((await pending).result as { message: string }).message : '', /shutting down/);
+});
+
+test('titles are one line of at most 80 characters; a named Codex chat shows its name', () => {
+  const prompt = 'Please refactor the billing module so that every invoice is recalculated from the ledger and also tidy the tests';
+  const title = chatTitle(null, `\n  ${prompt}\nsecond line`);
+  assert.equal(title.length, 80);
+  assert.ok(title.endsWith('…') && prompt.startsWith(title.slice(0, -1)));
+  assert.equal(chatTitle('Billing cleanup', prompt), 'Billing cleanup');
+  assert.equal(chatTitle('tabs\tand   spaces'), 'tabs and spaces');
+});
+
+test('the hidden reader command reads nothing when chat reading is off, whoever starts it', async () => {
+  const file = fixtureCodex(tempDir('ym-child-off-'));
+  sandbox();
+  const refused = await runChatReader({ app: 'codex', file, now: NOW, limit: 5 });
+  assert.deepEqual(refused.result, { state: 'error', message: READER_REFUSED });
+  sandbox({ portfolio: { chats: { enabled: true } } });
+  assert.equal((await runChatReader({ app: 'codex', file, now: NOW, limit: 5 })).result.state, 'ready');
+});
+
+test('a snapshot older than one interval and one read is not served as current', async () => {
+  let clock = NOW;
+  let reads = 0;
+  const service = new ChatService({
+    now: () => clock, intervalMs: 15_000, timeoutMs: 20_000, overviewFile: '/nonexistent',
+    read: async (r) => { reads++; return ready(r.app === 't3' ? [raw('t-asks', 't3', { state: 'needs_you', cwd: '/w' })] : []); },
+  });
+  try {
+    await service.refresh();
+    const config = { enabled: true, includeUnmatched: true };
+    assert.equal(service.view(config, []).state, 'ready');
+    clock += 35_000;
+    assert.equal(service.view(config, []).state, 'ready', 'within one interval and one read it is current');
+    clock += 1;
+    assert.deepEqual(service.view(config, []), { state: 'loading' }, 'hours-old answers would say a chat still needs you');
+    await service.settled();
+    const before = reads;
+    await service.refresh();
+    assert.ok(reads > before);
+    assert.equal(service.view(config, []).state, 'ready');
+  } finally {
+    service.stop();
+  }
+});
+
+test('stopping the service stops a reader that is still running, and its timer never keeps the process alive', async () => {
+  sandbox({ portfolio: { chats: { enabled: true } } });
+  const dir = tempDir('ym-child-stop-');
+  const pidFile = join(dir, 'pid');
+  const coord = new Coordinator(openDb(join(dir, 'y.db')));
+  const hang = `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000)`;
+  const portfolio = new Portfolio(coord, {
+    github: async () => null, config: () => ({ roots: [], chats: { enabled: true, includeUnmatched: false } }),
+    chats: { readerCommand: [process.execPath, '-e', hang], timeoutMs: 60_000, overviewFile: join(dir, 'none.json') },
+  });
+  try {
+    const refresh = portfolio.chats.refresh();
+    for (let i = 0; i < 250 && !existsSync(pidFile); i++) await sleep(20);
+    const pid = Number(readFileSync(pidFile, 'utf8'));
+    assert.ok(pid > 0);
+    const started = Date.now();
+    portfolio.stop();
+    await refresh;
+    assert.ok(Date.now() - started < 5000, 'stop does not wait for the read');
+    let alive = true;
+    for (let i = 0; i < 100 && alive; i++) {
+      try { process.kill(pid, 0); await sleep(20); } catch { alive = false; }
+    }
+    assert.equal(alive, false, 'the reader process was stopped');
+    // The poller's timer is unref'd: a scheduled read never holds the process open on its own.
+    const idle = new ChatService({ read: async () => ready([]), overviewFile: join(dir, 'none.json'), intervalMs: 60_000 });
+    idle.demand();
+    const timer = (idle as unknown as { timer: NodeJS.Timeout | null }).timer;
+    assert.equal(timer?.hasRef(), false);
+    idle.stop();
+  } finally {
+    portfolio.stop();
+    coord.db.close();
+  }
 });

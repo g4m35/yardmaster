@@ -1,13 +1,15 @@
 /**
  * Reads chat titles and activity from the Codex and T3 Code app databases. This file runs only inside the short-lived
  * chat reader process (see chats.ts), never in the hub: the T3 database can be many gigabytes and SQLite reads block.
- * Databases are opened read-only. Message text, prompts and previews are never selected.
+ * Databases are opened read-only. Message text, prompts and previews are never selected; titles are, and Codex fills an
+ * unnamed chat's title from its first prompt, so the name column is preferred and every title is clipped (chatTitle).
  */
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { repoSlugFromUrl } from '../ci/github.ts';
 import type { ChatApp, ChatState } from '../portfolio-types.ts';
+import { readWatchedFile } from './stack.ts';
 
 export const CHAT_LIMIT = 200;
 /** Activity this recent counts as "working". Recent activity is all it means; it is not proof a task is running. */
@@ -56,10 +58,16 @@ export function toMillis(value: unknown): number | null {
 
 const text = (value: SQLOutputValue | undefined): string | null => (typeof value === 'string' ? value : null);
 
+export const TITLE_MAX = 80;
+
+/**
+ * The first candidate with text, as one line of at most 80 characters. A Codex chat nobody named keeps the start of its
+ * first prompt as its title, so a title can be prompt text; clipping keeps that to a short line.
+ */
 export function chatTitle(...candidates: (string | null)[]): string {
   for (const candidate of candidates) {
-    const line = candidate?.split('\n').find((l) => l.trim())?.trim();
-    if (line) return line.slice(0, 160);
+    const line = candidate?.split(/\r?\n/).find((l) => l.trim())?.trim().replace(/\s+/g, ' ');
+    if (line) return line.length > TITLE_MAX ? `${line.slice(0, TITLE_MAX - 1).trimEnd()}…` : line;
   }
   return 'Untitled chat';
 }
@@ -101,20 +109,26 @@ function realFolder(path: string | null): string | null {
   }
 }
 
+const GIT_FILE_BYTES = 256 * 1024;
+
+/** The git config of the repository at `dir`, following a worktree's pointer files. Each file is read safely, as the stack scan reads them. */
+function gitConfigAt(dir: string): string | null {
+  let gitDir = join(dir, '.git');
+  // A plain .git folder is not a regular file, so only a worktree's pointer file reads as one here.
+  const pointer = readWatchedFile(gitDir, GIT_FILE_BYTES);
+  if (pointer.state === 'ok') gitDir = resolve(dir, pointer.text.replace(/^gitdir:\s*/, '').trim());
+  const common = readWatchedFile(join(gitDir, 'commondir'), GIT_FILE_BYTES);
+  if (common.state === 'ok') gitDir = resolve(gitDir, common.text.trim());
+  const config = readWatchedFile(join(gitDir, 'config'), GIT_FILE_BYTES);
+  return config.state === 'ok' ? config.text : null;
+}
+
 /** The origin remote of the repository holding `folder`, read from git's config files (worktrees included). */
 export function originOf(folder: string): string | null {
   let dir = folder;
   for (let i = 0; i < 5; i++, dir = dirname(dir)) {
-    try {
-      let gitDir = join(dir, '.git');
-      if (statSync(gitDir).isFile()) gitDir = resolve(dir, readFileSync(gitDir, 'utf8').replace(/^gitdir:\s*/, '').trim());
-      const common = join(gitDir, 'commondir');
-      if (existsSync(common)) gitDir = resolve(gitDir, readFileSync(common, 'utf8').trim());
-      const config = readFileSync(join(gitDir, 'config'), 'utf8');
-      return config.match(/\[remote "origin"\]([^[]*)/)?.[1]?.match(/url\s*=\s*(.*)/)?.[1]?.trim() ?? null;
-    } catch (err) {
-      if (!missing(err)) throw err;
-    }
+    const config = gitConfigAt(dir);
+    if (config !== null) return config.match(/\[remote "origin"\]([^[]*)/)?.[1]?.match(/url\s*=\s*(.*)/)?.[1]?.trim() ?? null;
     if (dirname(dir) === dir) break;
   }
   return null;

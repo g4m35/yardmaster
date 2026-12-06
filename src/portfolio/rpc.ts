@@ -1,11 +1,24 @@
 import * as z from 'zod/v4';
 import { ProjectNameSchema, VercelLinkSchema } from './registry.ts';
 import { RenewalInputSchema } from './renewals.ts';
+import { folderProblem, isSystemError } from './roots.ts';
 import type { Portfolio } from './service.ts';
 
-/** Same shape as the methods in src/api.ts, so dispatch validates and calls these like any other. */
+/**
+ * Same shape as the methods in src/api.ts, so dispatch validates and calls these like any other. A failed system call
+ * that was not turned into a sentence on the way up becomes one here: its own text names absolute paths.
+ */
 function method<S extends z.ZodType, R>(schema: S, fn: (p: z.infer<S>) => R | Promise<R>) {
-  return { schema, fn };
+  return {
+    schema,
+    fn: async (p: z.infer<S>): Promise<Awaited<R>> => {
+      try {
+        return await fn(p);
+      } catch (err) {
+        throw isSystemError(err) ? folderProblem(err) : err;
+      }
+    },
+  };
 }
 
 const ProjectId = z.string().regex(/^pp-[a-f0-9]{12}$/, 'Unknown project.');

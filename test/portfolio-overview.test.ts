@@ -140,6 +140,76 @@ test('the overview reads providers at most three at a time, uses the caches, and
   }
 });
 
+test('renaming one project forgets only its own GitHub answer; answers are reused for five minutes', async () => {
+  const box = sandbox();
+  const coord = new Coordinator(openDb(join(box.home, 'cache.db')));
+  let clock = Date.now();
+  const fake = githubFetch(clock);
+  const portfolio = new Portfolio(coord, {
+    github: async () => createGitHub('fixture-token', { base: 'https://api.github.com', retries: 0, timeoutMs: 5000 }),
+    env: {}, home: box.root, now: () => clock,
+    config: () => ({ roots: [], chats: { enabled: false, includeUnmatched: false } }),
+  });
+  try {
+    const first = portfolio.registry.addRepo('acme/ok-1');
+    portfolio.registry.addRepo('acme/ok-2');
+    portfolio.registry.addRepo('acme/ok-3');
+    await portfolio.overview();
+    const perRepo = fake.stats().calls / 3;
+    let before = fake.stats().calls;
+    portfolio.updateProject(first.id, { name: 'Renamed' });
+    await portfolio.overview();
+    assert.equal(fake.stats().calls - before, perRepo, 'only the renamed project reads GitHub again');
+
+    before = fake.stats().calls;
+    clock += 4 * 60_000;
+    await portfolio.overview();
+    assert.equal(fake.stats().calls, before, 'a background reread within five minutes uses the cache');
+    clock += 2 * 60_000;
+    await portfolio.overview();
+    assert.equal(fake.stats().calls - before, 3 * perRepo, 'after five minutes every repository is read again');
+  } finally {
+    fake.restore();
+    portfolio.stop();
+    coord.db.close();
+  }
+});
+
+test('when GitHub says the request limit is used up, the reset time is shown and GitHub is not asked again', async () => {
+  const box = sandbox();
+  const coord = new Coordinator(openDb(join(box.home, 'limited.db')));
+  const reset = Math.floor(Date.now() / 1000) + 1800;
+  let calls = 0;
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    calls++;
+    return new Response(JSON.stringify({ message: 'API rate limit exceeded for user.' }), {
+      status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(reset) },
+    });
+  }) as typeof fetch;
+  const portfolio = new Portfolio(coord, {
+    github: async () => createGitHub('fixture-token', { base: 'https://api.github.com', retries: 2, retryDelayMs: 1, timeoutMs: 5000 }),
+    env: {}, home: box.root, config: () => ({ roots: [], chats: { enabled: false, includeUnmatched: false } }),
+  });
+  try {
+    portfolio.registry.addRepo('acme/one');
+    portfolio.registry.addRepo('acme/two');
+    const overview = await portfolio.overview();
+    const expected = `GitHub's request limit is used up. It resets at ${new Date(reset * 1000).toLocaleTimeString()}, and Yardmaster waits until then.`;
+    assert.ok(overview.rows.every((r) => r.github.state === 'error' && r.github.message === expected), JSON.stringify(overview.rows.map((r) => r.github)));
+    assert.ok(calls <= 2, `no retries against the limit (${calls} calls)`);
+    const seen = calls;
+    await portfolio.overview(true);
+    const detail = await portfolio.project(overview.rows[0]!.project.id, true);
+    assert.equal(calls, seen, 'even Read again waits for the pause to end');
+    assert.equal(detail.github.state === 'error' && detail.github.message, expected);
+  } finally {
+    globalThis.fetch = original;
+    portfolio.stop();
+    coord.db.close();
+  }
+});
+
 test('paired workers cannot call any portfolio method, over the policy or over HTTP', async () => {
   const box = sandbox({ cleanup: { auto: false } });
   const db = openDb(join(box.home, 'owner-only.db'));
@@ -152,13 +222,21 @@ test('paired workers cannot call any portfolio method, over the policy or over H
       body: JSON.stringify({ code: invite.code, machineId: 'm-worker' }) });
     const worker = (await paired.json()).result.token as string;
     const identity = new PairingStore(hub.coord.db, { ownerId: 'personal' }).authenticate(worker)!;
-    for (const method of ['portfolio.projects', 'portfolio.overview', 'portfolio.chats', 'portfolio.saveRenewal', 'portfolio.addProject']) {
+    // Every registered portfolio method, so one added later is covered without editing this list.
+    const methods = Object.keys(hub.methods).filter((m) => m.startsWith('portfolio.'));
+    assert.ok(methods.length >= 14, methods.join(', '));
+    for (const method of methods) {
       assert.throws(() => authorizeWorkerRpc(hub.coord, identity, method, { projectId: project.id }), undefined, method);
     }
-    const rpc = (method: string, token?: string) => fetch(`${url}/api/rpc/${method}`, {
+    const rpc = (method: string, token?: string, body: object = {}) => fetch(`${url}/api/rpc/${method}`, {
       method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) },
-      body: '{}', signal: AbortSignal.timeout(5000),
+      body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
     });
+    for (const method of methods) {
+      const answer = await rpc(method, worker);
+      assert.equal(answer.status, 403, method);
+      await answer.text();
+    }
     const guest = await rpc('portfolio.projects');
     assert.equal(guest.status, 401);
     await guest.text();
@@ -173,6 +251,22 @@ test('paired workers cannot call any portfolio method, over the policy or over H
     assert.equal(listed.result[0]?.yardProjectId, project.id);
     const renewals = await (await rpc('portfolio.renewals', hub.token)).json();
     assert.deepEqual(renewals, { ok: true, result: { renewals: [], monthlyTotals: [] } });
+
+    // Changes on the owner's side name nothing, and a worker reading its project's events never sees them.
+    const added = await (await rpc('portfolio.addProject', hub.token, { repo: 'acme/secret-launch', name: 'Secret launch' })).json() as { ok: boolean; result: { id: string } };
+    assert.equal(added.ok, true);
+    await (await rpc('portfolio.saveRenewal', hub.token, { name: 'Stealth domain', amount: 9, currency: 'USD', nextDue: '2030-01-01', interval: 'yearly', projectId: added.result.id })).text();
+    hub.coord.event(project.id, null, 'info', 'task.note', 'A project event the worker may read.');
+    const own = (await (await rpc('events.since', hub.token, { after: 0 })).json()).result as { kind: string; message: string; data: unknown }[];
+    const changes = own.filter((e) => e.kind === 'portfolio.changed');
+    assert.deepEqual(changes.map((e) => [e.message, e.data]), [['Projects changed.', { kind: 'project' }], ['Projects changed.', { kind: 'renewal' }]]);
+    for (const query of [{ projectId: project.id }, { projectId: project.id, after: 0, limit: 1000 }]) {
+      const seen = await (await rpc('events.since', worker, query)).json() as { ok: boolean; result: { kind: string; message: string }[] };
+      assert.equal(seen.ok, true, JSON.stringify(seen));
+      assert.ok(seen.result.some((e) => e.kind === 'task.note'), 'the worker still reads its project\'s events');
+      assert.ok(!seen.result.some((e) => e.kind.startsWith('portfolio.')), JSON.stringify(seen.result.map((e) => e.kind)));
+      assert.doesNotMatch(JSON.stringify(seen.result), /Secret launch|Stealth domain/);
+    }
   } finally {
     await hub.stop();
     db.close();

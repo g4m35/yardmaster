@@ -5,7 +5,7 @@ import {
   connections, defaults, deployment, fakeHub, now, overview, overviewRow, pid, portfolioAnswers, project, projectDetail, renewal, settle, type Respond,
 } from '@/test/fixtures';
 import { renderApp } from '@/test/render';
-import { dueWords, money, projectSentence, refusal, safeLink } from '@/lib/portfolio';
+import { dueWords, money, projectSentence, refusal, safeLink, withProjectNeeds } from '@/lib/portfolio';
 import type { PortfolioOverview } from '../../../src/portfolio-types';
 
 let cleanupApp: (() => void) | null = null;
@@ -124,14 +124,16 @@ describe('the projects list', () => {
     expect(hub.calls.filter((c) => c.method === 'portfolio.overview').length).toBe(reads);
   });
 
-  test('read every two minutes while the page is visible, never while it is hidden', async () => {
+  test('read every five minutes while the page is visible, never while it is hidden', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
     const hub = fakeHub(portfolioAnswers({ overview: four }));
     page();
     await screen.findByRole('button', { name: /^Shop/ });
     const reads = () => hub.calls.filter((c) => c.method === 'portfolio.overview').length;
     const first = reads();
-    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(299_000); });
+    expect(reads()).toBe(first);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
     expect(reads()).toBe(first + 1);
     const hidden = (value: boolean) => { Object.defineProperty(document, 'hidden', { configurable: true, value }); document.dispatchEvent(new Event('visibilitychange')); };
     act(() => hidden(true));
@@ -308,6 +310,34 @@ describe('a project in view', () => {
     expect(hub.calls.find((c) => c.method === 'portfolio.removeProject')!.params).toEqual({ id: pid(1) });
   });
 
+  test('a managed project is only hidden, and the panel says so', async () => {
+    location.hash = `#/projects/project/${pid(1)}`;
+    fakeHub(portfolioAnswers({ overview: overview([site]) }, (m, p) => m === 'portfolio.removeProject' ? { removed: true, hidden: true } : defaults(m, p)));
+    page();
+    const panel = within(await screen.findByRole('dialog', { name: 'Site' }));
+    await userEvent.click(await panel.findByRole('button', { name: 'Remove project' }));
+    await new Promise((r) => setTimeout(r, 320));
+    await userEvent.click(panel.getByRole('button', { name: 'Remove' }));
+    expect(await panel.findByText('Hidden. Add its folder again to bring it back. Its renewals stay with it.')).toBeTruthy();
+    expect(panel.queryByText(/marked as shared/)).toBeNull();
+  });
+
+  test('chats the hub is still reading are asked for again a few seconds later', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    location.hash = `#/projects/project/${pid(1)}`;
+    let loading = true;
+    const hub = fakeHub((m, p) => m === 'portfolio.project' ? projectDetail(pid(1), loading ? { chats: { state: 'loading' } } : {}) : portfolioAnswers({ overview: overview([site]) })(m, p));
+    page();
+    const panel = within(await screen.findByRole('dialog', { name: 'Site' }));
+    expect(await panel.findByLabelText('Reading chats')).toBeTruthy();
+    const reads = () => hub.calls.filter((c) => c.method === 'portfolio.project').length;
+    const first = reads();
+    loading = false;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(reads()).toBe(first + 1);
+    expect(await panel.findByText('Chat c1')).toBeTruthy();
+  });
+
   test('a refused rename is said beside the field in the hub\'s words', async () => {
     location.hash = `#/projects/project/${pid(1)}`;
     fakeHub(portfolioAnswers({ overview: overview([site]) }, (m, p) => m === 'portfolio.updateProject'
@@ -419,6 +449,62 @@ describe('renewals', () => {
   });
 });
 
+describe('the renewal dialog', () => {
+  const open = async (renewals: object = { renewals: [], monthlyTotals: [] }) => {
+    const hub = fakeHub(portfolioAnswers({ overview: overview([site]), renewals }, (m, p) => m === 'portfolio.saveRenewal' ? renewal('rn-000000000005', { name: 'Domain' }) : defaults(m, p)));
+    page();
+    return hub;
+  };
+  const dialogShown = () => screen.queryByRole('dialog', { name: 'Add a renewal' });
+  /** Radix marks a closing dialog at once, while its exit animation can keep it in the page a little longer. */
+  const stillOpen = async () => {
+    await new Promise((r) => setTimeout(r, 300));
+    expect(dialogShown()?.getAttribute('data-state')).toBe('open');
+  };
+
+  test('Escape in the open calendar closes only the calendar; the next Escape closes the dialog', async () => {
+    await open();
+    await userEvent.click(await screen.findByRole('button', { name: 'Add a renewal' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Add a renewal' }));
+    await userEvent.type(dialog.getByRole('textbox', { name: 'Service name' }), 'Hosting');
+    await userEvent.click(dialog.getByRole('button', { name: /Next due date/ }));
+    expect(await screen.findByRole('dialog', { name: 'Next due date calendar' })).toBeTruthy();
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Next due date calendar' })).toBeNull());
+    await stillOpen();
+    expect((dialog.getByRole('textbox', { name: 'Service name' }) as HTMLInputElement).value).toBe('Hosting');
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(dialogShown()).toBeNull());
+  });
+
+  test('Escape in the open currency list closes only the list; the next Escape closes the dialog', async () => {
+    await open();
+    await userEvent.click(await screen.findByRole('button', { name: 'Add a renewal' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Add a renewal' }));
+    await userEvent.type(dialog.getByRole('textbox', { name: 'Service name' }), 'Hosting');
+    await userEvent.click(dialog.getByRole('button', { name: /^Currency/ }));
+    expect(await dialog.findByRole('listbox', { name: 'Currency' })).toBeTruthy();
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(dialog.queryByRole('listbox', { name: 'Currency' })).toBeNull());
+    await stillOpen();
+    expect((dialog.getByRole('textbox', { name: 'Service name' }) as HTMLInputElement).value).toBe('Hosting');
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(dialogShown()).toBeNull());
+  });
+
+  test('a renewal of a hidden project keeps that project through an edit', async () => {
+    const hub = await open({ renewals: [renewal('rn-000000000005', { name: 'Domain', projectId: pid(7) })], monthlyTotals: [] });
+    const row = await screen.findByRole('button', { name: 'Change Domain' });
+    expect(within(row).getByText('A hidden project')).toBeTruthy();
+    await userEvent.click(row);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Change Domain' }));
+    expect(dialog.getByRole('combobox', { name: 'Project' }).textContent).toContain('A hidden project');
+    await userEvent.click(dialog.getByRole('button', { name: 'Save changes' }));
+    expect(await dialog.findByText('Domain saved')).toBeTruthy();
+    expect(hub.calls.find((c) => c.method === 'portfolio.saveRenewal')!.params).toMatchObject({ id: 'rn-000000000005', projectId: pid(7) });
+  });
+});
+
 describe('connections', () => {
   test('folded while something is connected', async () => {
     fakeHub(portfolioAnswers({ overview: overview([site]) }));
@@ -450,6 +536,13 @@ describe('plain words', () => {
     expect(projectSentence([site, site])).toBe('2 projects on track. Nothing needs you');
     expect(projectSentence([shop, shop, site])).toBe('2 projects need you. 1 on track');
     expect(projectSentence([docs, blog])).toBe('1 project at risk. 1 not connected');
+  });
+
+  test('the home heading counts projects that need you first and drops "Nothing needs you" when one does', () => {
+    expect(withProjectNeeds('1 feature in progress. Nothing needs you', 0)).toBe('1 feature in progress. Nothing needs you');
+    expect(withProjectNeeds('1 feature in progress. Nothing needs you', 1)).toBe('1 project needs you. 1 feature in progress');
+    expect(withProjectNeeds('2 features need you. 4 in progress', 3)).toBe('3 projects need you. 2 features need you. 4 in progress');
+    expect(withProjectNeeds('No features yet', 1)).toBe('1 project needs you');
   });
 
   test('due dates, money and refusals in words', () => {

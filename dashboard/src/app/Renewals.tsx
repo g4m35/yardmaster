@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Alert } from '@/components/arc/alert/alert';
 import { Button } from '@/components/arc/button/button';
 import { ConfirmMorph } from '@/components/arc/confirm-morph/confirm-morph';
@@ -60,7 +60,7 @@ export function Renewals({ offline, projects }: { offline: boolean; projects: Pr
                   <span className={styles.name}>{r.name}</span>
                   <span className={styles.facts}>
                     <span>{INTERVAL[r.interval]}</span>
-                    <span>{r.projectId ? names.get(r.projectId) ?? 'A removed project' : 'Shared'}</span>
+                    <span>{r.projectId ? names.get(r.projectId) ?? HIDDEN_PROJECT : 'Shared'}</span>
                   </span>
                 </span>
                 <span className={styles.side}>
@@ -94,6 +94,10 @@ export function Renewals({ offline, projects }: { offline: boolean; projects: Pr
 }
 
 const SHARED = '__shared';
+/** A removed project that Yardmaster manages is only hidden; its renewals keep it for when its folder is added again. */
+const HIDDEN_PROJECT = 'A hidden project';
+/** The date picker's calendar and the currency list mark their open trigger this way. */
+const OPEN_POPUP = '[aria-haspopup="dialog"][aria-expanded="true"], [aria-haspopup="listbox"][aria-expanded="true"]';
 const INTERVALS: { value: RenewalInterval; label: string }[] = [
   { value: 'monthly', label: 'Monthly' }, { value: 'yearly', label: 'Yearly' }, { value: 'one-time', label: 'One time' },
 ];
@@ -124,7 +128,9 @@ function RenewalDialog({ open, renewal, projects, offline, onOpenChange }: {
   const [removeError, setRemoveError] = useState<string | null>(null);
   const digits = minorDigits(currency);
   const fields: Record<string, string> = outcome.kind === 'refused' ? outcome.refusal.fields : {};
-  const projectChoice = project === SHARED || projects.some((p) => p.id === project) ? project : SHARED;
+  // A renewal of a hidden project keeps that project unless the owner picks another; it is never moved to Shared unasked.
+  const hiddenProject = project !== SHARED && !projects.some((p) => p.id === project);
+  const formRef = useRef<HTMLFormElement>(null);
 
   const reset = () => {
     setName(''); setAmount(null); setCurrency('USD'); setDue(''); setRenewInterval('monthly'); setProject(SHARED); setNotes('');
@@ -137,7 +143,7 @@ function RenewalDialog({ open, renewal, projects, offline, onOpenChange }: {
     if (!dayOf(due)) { setDueProblem('Choose the next due date.'); return; }
     setDueProblem(null);
     // An empty amount is sent as missing, so the hub says what it needs in its own words.
-    const input: RenewalDraft = { name, currency, nextDue: due, interval, projectId: projectChoice === SHARED ? null : projectChoice, notes };
+    const input: RenewalDraft = { name, currency, nextDue: due, interval, projectId: project === SHARED ? null : project, notes };
     if (amount !== null) input.amount = amount;
     if (renewal) input.id = renewal.id;
     setOutcome({ kind: 'pending' });
@@ -173,7 +179,7 @@ function RenewalDialog({ open, renewal, projects, offline, onOpenChange }: {
   } else {
     const general = outcome.kind === 'refused' && !Object.keys(fields).length ? outcome.refusal.text : null;
     body = (
-      <form className={styles.form} onSubmit={submit} noValidate aria-label={title}>
+      <form ref={formRef} className={styles.form} onSubmit={submit} noValidate aria-label={title}>
         <Input label="Service name" value={name} maxLength={100} autoComplete="off" autoFocus placeholder="For example: Vercel Pro"
           error={fields.name} onChange={(e) => setName(e.target.value)} />
         <MoneyInput label="Amount" value={amount === null ? null : Math.round(amount * 10 ** digits)} currency={currency}
@@ -186,8 +192,9 @@ function RenewalDialog({ open, renewal, projects, offline, onOpenChange }: {
         </div>
         <RadioGroup label="How often it renews" options={INTERVALS} value={interval} onValueChange={(v) => { if (isInterval(v)) setRenewInterval(v); }} />
         {fields.interval && <p className={styles.problem}>{fields.interval}</p>}
-        <Select label="Project" value={projectChoice} onValueChange={setProject}
-          options={[{ value: SHARED, label: 'Shared by every project' }, ...projects.map((p) => ({ value: p.id, label: p.name }))]} />
+        <Select label="Project" value={project} onValueChange={setProject}
+          options={[{ value: SHARED, label: 'Shared by every project' }, ...projects.map((p) => ({ value: p.id, label: p.name })),
+            ...(hiddenProject ? [{ value: project, label: HIDDEN_PROJECT }] : [])]} />
         {fields.projectId && <p className={styles.problem}>{fields.projectId}</p>}
         <Textarea label="Notes" description="Optional." value={notes} rows={2} maxLength={1000} error={fields.notes} onChange={(e) => setNotes(e.target.value)} />
         {general && <p className={styles.problem} role="alert">{`The renewal was not saved. ${general}`}</p>}
@@ -216,7 +223,10 @@ function RenewalDialog({ open, renewal, projects, offline, onOpenChange }: {
   }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={styles.dialog} title={title} aria-describedby={undefined}>{body}</DialogContent>
+      {/* The dialog hears Escape before an open calendar or currency list can claim it, so it waits while one is open:
+          that Escape closes only the top layer, and the next one closes the dialog. */}
+      <DialogContent className={styles.dialog} title={title} aria-describedby={undefined}
+        onEscapeKeyDown={(event) => { if (formRef.current?.querySelector(OPEN_POPUP)) event.preventDefault(); }}>{body}</DialogContent>
     </Dialog>
   );
 }

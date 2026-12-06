@@ -118,10 +118,15 @@ export class RenewalStore {
     return row ? view(row, today) : null;
   }
 
-  /** `projectExists` keeps a renewal from pointing at a project that is not listed. */
+  /**
+   * `projectExists` keeps a renewal from pointing at a project that is not listed. A renewal may keep the project it
+   * already has, though: a hidden managed project's renewals wait for it to come back.
+   */
   save(input: RenewalInputParsed, projectExists: (id: string) => boolean, today: string, now = Date.now()): Renewal {
-    if (input.projectId !== null && !projectExists(input.projectId)) throw new Error('Choose a listed project, or none for a shared renewal.');
-    if (input.id && !this.db.prepare('SELECT 1 FROM portfolio_renewals WHERE id = ?').get(input.id)) throw new Error('That renewal no longer exists.');
+    const stored = input.id ? this.db.prepare('SELECT project_id FROM portfolio_renewals WHERE id = ?').get(input.id) as { project_id: string | null } | undefined : undefined;
+    const kept = stored !== undefined && input.projectId === stored.project_id;
+    if (input.projectId !== null && !kept && !projectExists(input.projectId)) throw new Error('Choose a listed project, or none for a shared renewal.');
+    if (input.id && !stored) throw new Error('That renewal no longer exists.');
     const id = input.id ?? `rn-${randomBytes(6).toString('hex')}`;
     this.db.prepare(`INSERT INTO portfolio_renewals (id, name, amount, currency, next_due, interval, project_id, notes, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, amount = excluded.amount,

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
 import { openDb, type Db } from './db.ts';
 import { Coordinator } from './coordinator.ts';
-import { buildMethods, dispatch, localClient, type Client, type Methods, type HubHooks } from './api.ts';
+import { buildMethods, dispatch, localClient, workerEventsSince, type Client, type Methods, type HubHooks } from './api.ts';
 import { Integrator } from './integrator.ts';
 import { WorkerLoop } from './worker.ts';
 import { Semaphore } from './runner.ts';
@@ -59,6 +59,8 @@ export class Hub {
   readonly coord: Coordinator;
   readonly methods: Methods;
   private readonly httpMethods: Methods;
+  /** The HTTP table for paired workers: the same methods, with events that only the owner may read left out. */
+  private readonly workerMethods: Methods;
   readonly client: Client;
   readonly integrator: Integrator;
   readonly worker: WorkerLoop;
@@ -120,6 +122,7 @@ export class Hub {
     };
     this.methods = buildMethods(this.coord, hooks);
     this.httpMethods = buildMethods(this.coord, { ...hooks, externalWorker: true });
+    this.workerMethods = { ...this.httpMethods, 'events.since': workerEventsSince(this.coord) };
     this.client = localClient(this.methods);
     const includeMock = opts.includeMock ?? process.env.YARDMASTER_ENABLE_MOCK === '1';
     this.worker = new WorkerLoop({
@@ -451,7 +454,7 @@ export class Hub {
           }
           const params = body.length ? JSON.parse(body.toString('utf8')) : {};
           if (worker) authorizeWorkerRpc(this.coord, worker, method, params);
-          const result = await dispatch(this.httpMethods, method, params);
+          const result = await dispatch(worker ? this.workerMethods : this.httpMethods, method, params);
           return json(res, 200, { ok: true, result: result ?? null });
         } catch (err) {
           return json(res, 200, { ok: false, error: (err as Error).message });

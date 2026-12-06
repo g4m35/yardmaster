@@ -83,6 +83,9 @@ export function AddProject({ open, onOpenChange, offline }: { open: boolean; onO
                 <Suggestions label="Folders that look like projects" found={found}
                   items={found.state === 'ready' ? found.result.folders.filter((f) => !listedPaths.has(f.path)).map((f) => ({ key: f.path, name: f.name, detail: f.path })) : []}
                   empty="No new project folders were found in your usual places." chosen={path} onChoose={(v) => { setPath(v); setResult({ kind: 'idle' }); }} />
+                {found.state === 'ready' && found.result.unreadableRoots?.length ? (
+                  <p className={styles.note}>{`Yardmaster may not look in ${found.result.unreadableRoots.join(' or ')}. On a Mac, allow it in System Settings, Privacy and Security, Files and Folders.`}</p>
+                ) : null}
                 <Input label="Folder path" value={path} autoComplete="off" spellCheck={false} placeholder="~/dev/my-app"
                   description="Folders inside ~/dev, ~/Developer, ~/Desktop, ~/Documents or a folder you allowed."
                   error={refused} onChange={(e) => { setPath(e.target.value); setResult({ kind: 'idle' }); }} />

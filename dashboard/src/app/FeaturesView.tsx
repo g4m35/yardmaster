@@ -44,7 +44,7 @@ export function FeaturesView({ offline }: { offline: boolean }) {
   const now = useNow(30_000);
   const groups = useMemo(() => list ? featureGroups(list.features) : null, [list]);
   const [marked, setMarked] = useState(false);
-  const { projects, chats, names } = useHomeProjects();
+  const { needs, worth, chats, names } = useHomeProjects();
 
   if (!board) return <Loading />;
   if (!board.projects.length) {
@@ -79,16 +79,18 @@ export function FeaturesView({ offline }: { offline: boolean }) {
       <ScorecardView card={scorecard} now={now} />
       {!list.features.length ? (
         <>
-          <Group id="f-needs" title="Needs you" items={[]} now={now} offline={offline} projects={projects} />
+          <Group id="f-needs" title="Needs you" items={[]} now={now} offline={offline} projects={needs} />
+          <WorthALook rows={worth} />
           <EmptyState title="Add work to see it here as a feature"
             description="Each feature is something you will be able to do. Its pieces are the tasks a coding agent works on." />
           <AgentChats chats={chats} names={names} now={now} />
         </>
       ) : (
         <>
-          <Group id="f-needs" title="Needs you" items={groups.needs} now={now} review={review?.piece ?? null} reviewFor={review?.feature.id ?? null} offline={offline} projects={projects} />
+          <Group id="f-needs" title="Needs you" items={groups.needs} now={now} review={review?.piece ?? null} reviewFor={review?.feature.id ?? null} offline={offline} projects={needs} />
           <Group id="f-progress" title="In progress" items={groups.progress} now={now} offline={offline} />
           <AgentChats chats={chats} names={names} now={now} />
+          <WorthALook rows={worth} />
           <Group id="f-planned" title="Planned" items={groups.planned} now={now} offline={offline} />
           <Group id="f-finished" title="Finished recently" items={groups.finished} now={now} offline={offline} />
         </>
@@ -220,15 +222,29 @@ function Group({ id, title, items, now, offline, review = null, reviewFor = null
           {items.map((f) => <FeatureItem key={f.id} feature={f} now={now} offline={offline} review={f.id === reviewFor ? review : null} />)}
         </ul>
       )}
-      {projects.length > 0 && (
-        <ul className={styles.projectLines} aria-label="Projects that need you">
-          {projects.map((row) => (
-            <li key={row.project.id}>
-              <a className={styles.link} href={routeHash({ view: 'projects', project: row.project.id, task: null, entry: null })}>{row.project.name}</a>: {row.why}
-            </li>
-          ))}
-        </ul>
-      )}
+      {projects.length > 0 && <ProjectLines rows={projects} label="Projects that need you" />}
+    </Section>
+  );
+}
+
+function ProjectLines({ rows, label }: { rows: OverviewRow[]; label: string }) {
+  return (
+    <ul className={styles.projectLines} aria-label={label}>
+      {rows.map((row) => (
+        <li key={row.project.id}>
+          <a className={styles.link} href={routeHash({ view: 'projects', project: row.project.id, task: null, entry: null })}>{row.project.name}</a>: {row.why}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** At-risk projects: nothing to do yet, so short lines after the work in progress and its chats, not under Needs you. */
+function WorthALook({ rows }: { rows: OverviewRow[] }) {
+  if (!rows.length) return null;
+  return (
+    <Section id="f-worth" title="Worth a look" count={rows.length}>
+      <ProjectLines rows={rows} label="Projects worth a look" />
     </Section>
   );
 }
@@ -236,20 +252,23 @@ function Group({ id, title, items, now, offline, review = null, reviewFor = null
 // ---------- projects and chats from the Projects view ----------
 
 /**
- * The home screen's two reads from Projects: projects that need the owner, and chats that are working or waiting.
- * They are separate requests from the features list, so they never hold it up, and a failure shows nothing here.
+ * The home screen's two reads from Projects: projects that need the owner or are worth a look, and chats that are
+ * working or waiting. They are separate requests from the features list, so they never hold it up, and a failure shows
+ * nothing here.
  */
-function useHomeProjects(): { projects: OverviewRow[]; chats: PortfolioChat[]; names: Map<string, string> } {
+function useHomeProjects(): { needs: OverviewRow[]; worth: OverviewRow[]; chats: PortfolioChat[]; names: Map<string, string> } {
   const store = useStore();
   const portfolio = portfolioOf(store);
   useEffect(() => portfolio.retain('home'), [portfolio]);
   const overview = usePortfolio((s) => s.overview);
   const failed = usePortfolio((s) => !!s.overviewError || s.oldHub);
   const section = usePortfolio((s) => s.chats);
-  const projects = useMemo(() => overview && !failed ? orderRows(overview.rows).filter((r) => r.health === 'needs_you' || r.health === 'at_risk') : [], [overview, failed]);
+  const rows = useMemo(() => overview && !failed ? orderRows(overview.rows) : [], [overview, failed]);
+  const needs = useMemo(() => rows.filter((r) => r.health === 'needs_you'), [rows]);
+  const worth = useMemo(() => rows.filter((r) => r.health === 'at_risk'), [rows]);
   const chats = useMemo(() => section?.state === 'ready' ? activeChats(section.chats) : [], [section]);
   const names = useMemo(() => new Map(overview?.rows.map((r) => [r.project.id, r.project.name]) ?? []), [overview]);
-  return { projects, chats, names };
+  return { needs, worth, chats, names };
 }
 
 function AgentChats({ chats, names, now }: { chats: PortfolioChat[]; names: Map<string, string>; now: number }) {

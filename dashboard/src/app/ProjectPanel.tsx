@@ -42,7 +42,7 @@ export function ProjectPanel({ route, offline }: { route: Route; offline: boolea
   const title = mine?.data?.project.name ?? listed ?? 'Project';
   const body = !shown ? <Skeleton lines={4} />
     : oldHub ? <Alert tone="info" title="Update Yardmaster on the hub to see projects">This hub cannot list projects yet.</Alert>
-      : mine?.removed ? <Removed name={title} />
+      : mine?.removed ? <Removed name={title} hidden={mine.removed === 'hidden'} />
         : mine?.data ? <ProjectBody key={shown} detail={mine.data} error={mine.error} pending={mine.pending} offline={offline} />
           : mine?.error ? (
             <div className={styles.detail}>
@@ -68,11 +68,13 @@ export function ProjectPanel({ route, offline }: { route: Route; offline: boolea
   );
 }
 
-function Removed({ name }: { name: string }) {
+/** A project Yardmaster manages is only hidden, and its renewals keep it; any other project is gone and its renewals become shared. */
+function Removed({ name, hidden }: { name: string; hidden: boolean }) {
   return (
     <div className={styles.detail}>
       <Alert tone="success" title={`${name} was removed from Projects`}>
-        Its renewals stay, marked as shared. Add its folder or repository again to bring it back.
+        {hidden ? 'Hidden. Add its folder again to bring it back. Its renewals stay with it.'
+          : 'Its renewals stay, marked as shared. Add its folder or repository again to bring it back.'}
       </Alert>
       <div><Button variant="secondary" onClick={close}>Back to projects</Button></div>
     </div>

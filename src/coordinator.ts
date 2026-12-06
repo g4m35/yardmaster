@@ -39,6 +39,8 @@ import { attachRun, createAllowanceReader, describeBudgetHold, enforcementFor, l
 type Row = Record<string, unknown>;
 
 export const LEASE_MS = 90_000;
+/** Events of this kind belong to the owner-only Projects view; a paired worker never reads them. */
+export const OWNER_ONLY_EVENT_PREFIX = 'portfolio.';
 
 function toTask(r: Row): Task {
   return {
@@ -1593,9 +1595,14 @@ export class Coordinator {
       .run(projectId, taskId, level, kind, message, data === undefined ? null : JSON.stringify(data), Date.now());
   }
 
-  eventsSince(afterId: number, projectId?: string | null, limit = 200, taskId?: string | null): YardEvent[] {
+  /** `ownerOnly: false` leaves out events only the owner may read (the Projects view's), for paired workers. */
+  eventsSince(afterId: number, projectId?: string | null, limit = 200, taskId?: string | null, opts: { ownerOnly?: boolean } = {}): YardEvent[] {
     const where = ['id > ?'];
     const params: (string | number)[] = [afterId];
+    if (opts.ownerOnly === false) {
+      where.push('kind NOT LIKE ?');
+      params.push(`${OWNER_ONLY_EVENT_PREFIX}%`);
+    }
     if (projectId) {
       where.push('(project_id = ? OR project_id IS NULL)');
       params.push(projectId);

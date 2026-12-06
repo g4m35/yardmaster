@@ -7,7 +7,7 @@ import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { featureGroups, featureSentence, hasNeedAction, pauseView, reviewOf, statusSentence, workLists } from '@/lib/derive';
 import { plural, when } from '@/lib/format';
 import { go, useRoute, type View } from '@/lib/route';
-import { projectSentence } from '@/lib/portfolio';
+import { projectSentence, withProjectNeeds } from '@/lib/portfolio';
 import { linkOf } from '@/lib/store';
 import { ActivityView } from './ActivityView';
 import { AddProject } from './AddProject';
@@ -59,7 +59,9 @@ function Shell() {
   const groups = useMemo(() => featureList ? featureGroups(featureList.features) : null, [featureList]);
   // On Features the sentence speaks in features. Until they are read it waits, unless the hub cannot give them.
   const speaksFeatures = onFeatures && !!board?.projects.length && !oldHub;
-  const featureLine = speaksFeatures && groups ? featureSentence(groups, paused) : null;
+  // The home also lists projects that need the owner (FeaturesView), so its sentence counts them too.
+  const projectNeeds = speaksFeatures && projectOverview && !projectError && !projectsOld ? projectOverview.rows.filter((r) => r.health === 'needs_you').length : 0;
+  const featureLine = speaksFeatures && groups ? withProjectNeeds(featureSentence(groups, paused), projectNeeds) : null;
   const waitingForFeatures = speaksFeatures && !groups && !featureError;
   // On Projects the sentence speaks in projects, the same way; an old hub or a failed first read falls back to tasks.
   const projectLine = onProjects && !projectsOld && projectOverview ? projectSentence(projectOverview.rows) : null;

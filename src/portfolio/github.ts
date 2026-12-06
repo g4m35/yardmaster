@@ -149,9 +149,11 @@ const MORE_PULLS_QUERY = `query($owner: String!, $name: String!, $after: String!
 /** A GraphQL answer can be HTTP 200 and still carry errors; never mistake that for an empty repository. */
 class GraphQLProblem extends Error {
   readonly notFound: boolean;
+  readonly rateLimited: boolean;
   constructor(errors: z.infer<typeof GraphError>[]) {
     super(errors.map((e) => e.message).join('; ').slice(0, 300));
     this.notFound = errors.some((e) => e.type === 'NOT_FOUND');
+    this.rateLimited = errors.some((e) => e.type === 'RATE_LIMITED');
   }
 }
 
@@ -185,14 +187,31 @@ export function mapPullRequest(node: z.infer<typeof PullRequestNode>): GitHubPul
 
 // ---------------- errors ----------------
 
-/** A plain sentence for the page. GitHub's own wording is kept only for the rate limit, which names a reset time. */
+const LIMITED = "GitHub's request limit is used up.";
+
+/**
+ * The rate-limit sentence. The shared GitHub client reads the reset time from GitHub's x-ratelimit-reset header into
+ * its error ("rate limit reached; resets 3:04:05 PM"); that time is the only part of GitHub's wording kept.
+ */
+function limitedMessage(detail: string): string {
+  const reset = /resets ([^;)]{1,40})$/.exec(detail)?.[1]?.trim();
+  return reset ? `${LIMITED} It resets at ${reset}, and Yardmaster waits until then.` : `${LIMITED} Yardmaster waits a few minutes before asking again.`;
+}
+
+/** The section is GitHub's rate-limit answer, so asking again before the reset would only fail again. */
+export function githubRateLimited(section: SectionError): boolean {
+  return section.message.startsWith(LIMITED);
+}
+
+/** A plain sentence for the page. GitHub's own wording is kept only for the rate limit's reset time. */
 export function githubMessage(err: unknown): string {
   if (err instanceof z.ZodError) return 'GitHub sent an answer Yardmaster did not expect. Update Yardmaster, then try again.';
   if (err instanceof GraphQLProblem) {
+    if (err.rateLimited) return limitedMessage('');
     return err.notFound ? 'GitHub could not find this repository, or your login cannot see it.' : 'GitHub could not answer this request. Try again in a minute.';
   }
   if (err instanceof GitHubError) {
-    if (/rate limit/i.test(err.message)) return `GitHub's hourly request limit is used up (${err.message.replace(/^.*?: /, '')}). Try again later.`;
+    if (/rate limit/i.test(err.message)) return limitedMessage(err.message);
     if (err.status === 401) return 'GitHub did not accept your login. Run "gh auth login" in Terminal, then restart Yardmaster.';
     if (err.status === 403) return 'Your GitHub login is not allowed to read this repository.';
     if (err.status === 404) return 'GitHub could not find this repository, or your login cannot see it.';

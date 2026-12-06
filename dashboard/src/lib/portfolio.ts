@@ -17,8 +17,11 @@ export interface DetailState {
   data: ProjectDetail | null;
   error: string | null;
   pending: boolean;
-  /** The owner removed this project from the panel; nothing is read for it again. */
-  removed: boolean;
+  /**
+   * The owner removed this project from the panel; nothing is read for it again. "hidden" when the hub only hid it (a
+   * project Yardmaster manages, whose renewals keep it), "deleted" when it is gone.
+   */
+  removed: false | 'deleted' | 'hidden';
 }
 
 export interface PortfolioState {
@@ -39,7 +42,8 @@ export interface PortfolioState {
 /** A renewal as the form sends it: an amount left empty is missing, and the hub says what it needs. */
 export type RenewalDraft = Omit<RenewalInput, 'amount'> & { amount?: number };
 
-export const REREAD_MS = 120_000;
+/** Background rereads; the hub reuses GitHub and Vercel answers for as long, so an open page costs little of either. */
+export const REREAD_MS = 5 * 60_000;
 const DEBOUNCE_MS = 400;
 const CHATS_AGAIN_MS = 5_000;
 const UNKNOWN_METHOD = /^Unknown method portfolio\./;
@@ -69,6 +73,7 @@ export class PortfolioStore {
   private debounce: ReturnType<typeof setTimeout> | null = null;
   private interval: ReturnType<typeof setInterval> | null = null;
   private chatsAgain: ReturnType<typeof setTimeout> | null = null;
+  private detailAgain: ReturnType<typeof setTimeout> | null = null;
   private seenChange = 0;
   private waitingForBoard = false;
   private readAt = 0;
@@ -86,7 +91,7 @@ export class PortfolioStore {
 
   /**
    * The Projects view (`page`) and the home screen (`home`) keep the data fresh while they are shown: a read when they
-   * open, another after the hub says a project or renewal changed, and one every two minutes while the page is visible.
+   * open, another after the hub says a project or renewal changed, and one every five minutes while the page is visible.
    */
   retain(kind: 'page' | 'home'): () => void {
     const first = this.users.page + this.users.home === 0;
@@ -114,7 +119,10 @@ export class PortfolioStore {
     this.stopInterval();
     if (this.debounce !== null) { clearTimeout(this.debounce); this.debounce = null; }
     if (this.chatsAgain !== null) { clearTimeout(this.chatsAgain); this.chatsAgain = null; }
+    this.stopDetailAgain();
   }
+
+  private stopDetailAgain() { if (this.detailAgain !== null) { clearTimeout(this.detailAgain); this.detailAgain = null; } }
 
   private startInterval() {
     if (this.interval !== null || document.hidden) return;
@@ -222,6 +230,7 @@ export class PortfolioStore {
    */
   openProject(id: string | null) {
     this.openId = id;
+    this.stopDetailAgain();
     if (!id) {
       ++this.generation.detail;
       const shown = this.state.detail;
@@ -241,6 +250,10 @@ export class PortfolioStore {
     const now = this.state.detail;
     if (!r || this.openId !== id || now?.id !== id || now.removed) return;
     this.set({ detail: r.ok ? { ...now, data: r.value, error: null, pending: false } : { ...now, error: r.message, pending: false } });
+    // Chats read while nobody asked are not shown as current; the hub reads them now, so ask again shortly.
+    if (r.ok && r.value.chats.state === 'loading' && this.detailAgain === null) {
+      this.detailAgain = setTimeout(() => { this.detailAgain = null; if (this.openId === id) void this.readDetail(id); }, CHATS_AGAIN_MS);
+    }
   };
 
   // ---------- owner changes ----------
@@ -261,9 +274,9 @@ export class PortfolioStore {
   removeRenewal(id: string) { return this.change<{ removed: true }>('portfolio.removeRenewal', { id }); }
 
   async removeProject(id: string): Promise<void> {
-    await this.hub.rpc('portfolio.removeProject', { id });
+    const result = await this.hub.rpc<{ removed: true; hidden?: boolean }>('portfolio.removeProject', { id });
     const open = this.state.detail;
-    if (open?.id === id) { ++this.generation.detail; this.set({ detail: { ...open, removed: true, pending: false } }); }
+    if (open?.id === id) { ++this.generation.detail; this.set({ detail: { ...open, removed: result?.hidden ? 'hidden' : 'deleted', pending: false } }); }
     void this.readAll();
   }
 
@@ -308,6 +321,16 @@ export function projectSentence(rows: readonly OverviewRow[]): string {
   add(count('unknown'), 'project not connected', 'projects not connected', 'not connected');
   if (!count('needs_you') && !count('at_risk')) parts.push('Nothing needs you');
   return parts.join('. ');
+}
+
+/**
+ * The home screen's heading: the features sentence with the projects that need the owner counted first, so it never
+ * says nothing needs you while a project does. "1 project needs you. 2 features in progress".
+ */
+export function withProjectNeeds(featureLine: string, projectsNeedingYou: number): string {
+  if (!projectsNeedingYou) return featureLine;
+  const rest = featureLine.split('. ').filter((part) => part !== 'Nothing needs you' && part !== 'No features yet');
+  return [`${plural(projectsNeedingYou, 'project needs', 'projects need')} you`, ...rest].join('. ');
 }
 
 /** A Vercel deployment's state in plain words. */

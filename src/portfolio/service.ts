@@ -9,14 +9,19 @@ import type {
 import { TtlCache } from './cache.ts';
 import { ChatService, type ChatServiceOptions } from './chats.ts';
 import type { PortfolioConfig } from './config.ts';
-import { GITHUB_OFF, readGitHub, readRecentRepos } from './github.ts';
+import { GITHUB_OFF, githubRateLimited, readGitHub, readRecentRepos } from './github.ts';
 import { projectHealth, type HealthSignals } from './health.ts';
 import { ProjectRegistry, type ProjectPatch } from './registry.ts';
 import { localDate, RenewalStore, type RenewalInputParsed } from './renewals.ts';
-import { allowedRoots } from './roots.ts';
+import { allowedRoots, folderLabel } from './roots.ts';
 import { readVercel, readVercelProjects, vercelClient, vercelToken, type FetchLike, type VercelGet } from './vercel.ts';
 
-export const CACHE_MS = 60_000;
+/**
+ * How long a GitHub or Vercel answer is reused for background rereads. Each linked repository costs about 3 REST calls
+ * and 1 GraphQL query per read, shared with Yardmaster's own CI features, so a page left open must not spend much.
+ * "Read again" (refresh) always asks afresh.
+ */
+export const CACHE_MS = 5 * 60_000;
 const PROVIDER_CONCURRENCY = 3;
 const DAY_MS = 86_400_000;
 const NO_REPO = 'Link a GitHub repository to see issues, pull requests and builds.';
@@ -41,6 +46,7 @@ async function defaultGitHub(): Promise<GitHub | null> {
 }
 
 const keepReady = (section: { state: string }) => section.state === 'ready';
+const githubKey = (repo: string) => `gh:${repo.toLowerCase()}`;
 
 /** The Projects view: a registry of watched projects plus read-only signals from GitHub, Vercel, chats and renewals. */
 export class Portfolio {
@@ -52,6 +58,8 @@ export class Portfolio {
   private readonly now: () => number;
   private readonly githubCache: TtlCache<GitHubSection>;
   private readonly vercelCache: TtlCache<VercelSection>;
+  /** Set when GitHub said its request limit is used up: every repository is answered with that until the pause ends. */
+  private githubPause: { until: number; section: SectionError } | null = null;
 
   constructor(host: PortfolioHost, opts: PortfolioOptions = {}) {
     this.host = host;
@@ -85,8 +93,12 @@ export class Portfolio {
     return token ? vercelClient(token, this.opts.vercelFetch) : null;
   }
 
-  private changed(kind: 'project' | 'renewal', id: string, message: string): void {
-    this.host.event(null, null, 'info', 'portfolio.changed', message, { kind, id });
+  /**
+   * Tells open pages to read again. The event is global, so it names nothing: no project, renewal, name or path, only
+   * which list changed. Paired workers never read portfolio events either (see eventsSince).
+   */
+  private changed(kind: 'project' | 'renewal'): void {
+    this.host.event(null, null, 'info', 'portfolio.changed', 'Projects changed.', { kind });
   }
 
   // ---------------- projects ----------------
@@ -100,38 +112,39 @@ export class Portfolio {
     const project = input.path !== undefined
       ? await this.registry.addFolder(input.path, this.roots(this.config()), input.name)
       : this.registry.addRepo(input.repo ?? '', input.name);
-    this.changed('project', project.id, `"${project.name}" was added to Projects.`);
+    this.changed('project');
     return project;
   }
 
   updateProject(id: string, patch: ProjectPatch): PortfolioProject {
+    const before = this.registry.require(id);
     const project = this.registry.update(id, patch);
-    this.githubCache.forget('gh:');
-    this.vercelCache.forget(`vc:${id}`);
-    this.changed('project', id, `"${project.name}" was updated.`);
+    for (const repo of [before.repo, project.repo]) if (repo) this.githubCache.delete(githubKey(repo));
+    this.vercelCache.forget(`vc:${id}:`);
+    this.changed('project');
     return project;
   }
 
   removeProject(id: string): { removed: true; hidden: boolean } {
-    const project = this.registry.require(id);
     const result = this.registry.remove(id);
-    // Renewals stay, shared, rather than vanishing with the project.
+    // A deleted project's renewals become shared rather than vanish; a hidden one keeps its renewals for when it comes back.
     if (!result.hidden) this.renewalStore.detachProject(id);
-    this.changed('project', id, `"${project.name}" was removed from Projects.`);
+    this.changed('project');
     return result;
   }
 
   async rescan(id: string): Promise<PortfolioProject> {
     const project = await this.registry.rescan(id);
-    this.changed('project', id, `"${project.name}" was scanned again.`);
+    this.changed('project');
     return project;
   }
 
   async discover(): Promise<DiscoverResult> {
     const cfg = this.config();
     // Managed project roots are not searched: their child folders are parts of a project, not projects.
-    const folders = this.registry.discoverFolders(allowedRoots(cfg.roots, [], this.opts.home));
-    return { folders, repos: await readRecentRepos(await this.github(), this.now()) };
+    const { folders, unreadable } = this.registry.discoverFolders(allowedRoots(cfg.roots, [], this.opts.home));
+    const unreadableRoots = unreadable.map((root) => folderLabel(root, this.opts.home));
+    return { folders, repos: await readRecentRepos(await this.github(), this.now()), ...(unreadableRoots.length ? { unreadableRoots } : {}) };
   }
 
   vercelProjects(): Promise<VercelProjectsSection> {
@@ -143,7 +156,11 @@ export class Portfolio {
   private async githubFor(repo: string, refresh: boolean): Promise<GitHubSection> {
     const client = await this.github();
     if (!client) return { state: 'off', reason: GITHUB_OFF };
-    return this.githubCache.get(`gh:${repo.toLowerCase()}`, () => readGitHub(client, repo, this.now()), { refresh, keep: keepReady });
+    // Asking again while the limit is used up only fails again and delays the reset, so even "Read again" waits.
+    if (this.githubPause && this.now() < this.githubPause.until) return this.githubPause.section;
+    const section = await this.githubCache.get(githubKey(repo), () => readGitHub(client, repo, this.now()), { refresh, keep: keepReady });
+    if (section.state === 'error' && githubRateLimited(section)) this.githubPause = { until: this.now() + CACHE_MS, section };
+    return section;
   }
 
   private vercelFor(projectId: string, link: VercelLink, refresh: boolean, cfg: PortfolioConfig): Promise<VercelSection> {
@@ -166,14 +183,13 @@ export class Portfolio {
 
   saveRenewal(input: RenewalInputParsed): Renewal {
     const renewal = this.renewalStore.save(input, (id) => this.registry.get(id) !== null, localDate(this.now()), this.now());
-    this.changed('renewal', renewal.id, `The "${renewal.name}" renewal was saved.`);
+    this.changed('renewal');
     return renewal;
   }
 
   removeRenewal(id: string): { removed: true } {
-    const renewal = this.renewalStore.get(id, localDate(this.now()));
-    if (!renewal || !this.renewalStore.remove(id)) throw new Error('That renewal no longer exists.');
-    this.changed('renewal', id, `The "${renewal.name}" renewal was removed.`);
+    if (!this.renewalStore.remove(id)) throw new Error('That renewal no longer exists.');
+    this.changed('renewal');
     return { removed: true };
   }
 
@@ -266,7 +282,8 @@ export class Portfolio {
       vercel: { connected: vercel, detail: vercel ? 'Connected with a Vercel token.' : 'Vercel is not connected. Make a token at vercel.com/account/tokens, set it as YARDMASTER_VERCEL_TOKEN, then restart Yardmaster.' },
       chats: {
         connected: cfg.chats.enabled,
-        detail: cfg.chats.enabled ? 'Chat titles and activity from Codex and T3 Code are read for your listed projects. Message text is never read.'
+        detail: cfg.chats.enabled ? 'Chat titles and activity from Codex and T3 Code are read for your listed projects. Message text is never read, ' +
+          'but Codex titles a chat you did not name with the start of its first prompt.'
           : 'Chat reading is off. Set portfolio.chats.enabled to true in the Yardmaster config to see chat titles and activity.',
       },
       unmatchedChats: {

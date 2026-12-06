@@ -11,11 +11,14 @@ worker machines are refused. Tokens stay on the hub and are never sent to the pa
 
 - **Every project Yardmaster manages** appears automatically, with its GitHub repository read from the folder's `origin`
   remote. Removing one only hides it from Projects; add its folder again to bring it back with its links and renewals.
+  Its renewals keep it as their project meanwhile, listed as "A hidden project", and editing one keeps that.
 - **Watch-only projects** can be added by local folder or by GitHub repository (`owner/name` or a github.com address).
   You can rename them, change the linked repository or Vercel project, and remove them. Renewals of a removed project
   stay, marked as shared.
 - **Discover** suggests child folders of your project folders that look like projects (they hold `.git`, `package.json`,
   `pyproject.toml`, `Cargo.toml` or `go.mod`), and, when GitHub is connected, your 50 most recently pushed repositories.
+  A project folder Yardmaster is not allowed to read (macOS asks before an app reads Desktop or Documents) is skipped
+  and named, as `~/Documents`, so the others are still suggested.
 
 ### Allowed folders
 
@@ -26,7 +29,12 @@ A folder can only be added when it is inside one of these, after following every
 - folders you list under `portfolio.roots` in `~/.yardmaster/config.json`.
 
 A link inside an allowed folder that points somewhere else is refused, and so is anything that is not a folder. Error
-messages never repeat the path you sent.
+messages never repeat the path you sent, and a filesystem error never reaches the page in the system's own words (they
+name absolute paths); it becomes a plain sentence.
+
+Files read from a project folder (`package.json` files and `.vercel/project.json`) are opened without following a link
+and without waiting on a pipe or device, must be regular files, and are read only up to 2 MB; anything else is listed as
+unreadable instead. A broken `.vercel/project.json` only means the folder has no Vercel link.
 
 ## What each signal means, and its limits
 
@@ -41,8 +49,12 @@ messages never repeat the path you sent.
 | **Chats** | Codex and T3 Code chats matched to the project (see below). | Off until you turn it on. |
 | **Renewals** | Subscriptions and bills you enter. Monthly and yearly ones whose date has passed show their next date; the saved date is kept as entered. A per-month total is shown for each currency (yearly ones count as a twelfth). | Amounts are not converted between currencies. |
 
-GitHub and Vercel answers are kept for one minute; **Refresh** asks again. A provider that fails shows its own error and
-is asked again next time; it is never shown as healthy.
+GitHub and Vercel answers are kept for five minutes, and an open page reads again every five minutes, so each linked
+repository costs at most 12 reads an hour: about 36 REST calls and 12 GraphQL queries (one more query when it has more
+than 50 open pull requests), out of GitHub's 5,000 REST calls an hour, which Yardmaster's own CI features share. **Read again** always
+asks afresh. A provider that fails shows its own error and is asked again next time; it is never shown as healthy. When
+GitHub says its request limit is used up, every project shows that with the reset time GitHub gave, and GitHub is not
+asked again for five minutes, even by Read again.
 
 ### Health
 
@@ -54,7 +66,10 @@ Each project gets one label, decided by the first rule that applies:
 3. **On track**: at least one signal (GitHub, Vercel, or chats matched to the project) answered and nothing above applies.
 4. **Unknown** (gray): nothing is connected for the project, or nothing connected could be checked.
 
-The label always comes with a one-sentence reason.
+The label always comes with a one-sentence reason. Chats that are still being read count as no signal, not as a problem.
+
+On the home screen, projects that need you are listed under **Needs you** and counted in the heading ("1 project needs
+you. 2 features in progress"); at-risk projects get short lines under **Worth a look**, after the work in progress.
 
 ## Connect GitHub
 
@@ -83,12 +98,16 @@ Chat reading is **off** by default. To turn it on, add this to `~/.yardmaster/co
 
 **What is read**: from Codex (`~/.codex/state_5.sqlite`, or `$CODEX_HOME`) and T3 Code (`~/.t3/userdata/statev2.sqlite`,
 or the older `state.sqlite`), for the 200 most recently updated chats that are not archived and are not helper agents:
-the chat id, its title (Codex uses the name you gave it, otherwise its title; at most the first line, 160 characters),
+the chat id, its title (Codex uses the name you gave it, otherwise its title; at most the first line, 80 characters),
 when it was last updated, its working folder and that folder's GitHub remote (read from the repository's git config),
 whether T3 Code reports a run in progress, a failed run, or a question waiting for you, and for Codex the time its log
 file last changed (file metadata only; the log is never opened).
 
 **What is never read**: message text, prompts, previews, tool output or log contents. The databases are opened read-only.
+
+**What a title may contain**: for a Codex chat you have not named, Codex stores the start of your first prompt as its
+title, so that title shows up to 80 characters of that prompt. Name the chat in Codex to show your name instead. T3 Code
+titles are the thread titles T3 Code shows.
 
 **What the page sees**: only chats matched to a listed project, with id, app, title, state, last update time, the matched
 project and a link to open it. Working folders are used for matching on the hub and are not sent. To also see chats that
@@ -103,7 +122,9 @@ running right now. *error* means T3 Code reports the last run failed. Everything
 
 **How reads stay out of the way**: the T3 Code database can be many gigabytes, so each read runs in a separate,
 short-lived Yardmaster process with a 20-second limit, and the hub only ever reads the last result. Reads happen at most
-every 15 seconds, and only while a dashboard has asked in the last 2 minutes. If an app's database changes shape, that
+every 15 seconds, and only while a dashboard has asked in the last 2 minutes. After a pause the last result is not shown
+as current: the page says chats are loading and asks again a few seconds later. The reader checks
+`portfolio.chats.enabled` itself and reads nothing when it is off, whoever started it. If an app's database changes shape, that
 app shows "The T3 Code chat database changed shape; update Yardmaster." instead of guessing.
 
 When `~/.yardmaster/t3-overview.json` is present and less than 30 minutes old (see [DASHBOARD.md](DASHBOARD.md)), its goal,
@@ -164,4 +185,6 @@ All owner-only. Results are typed in `src/portfolio-types.ts`.
 | `portfolio.project` | `{ id, refresh? }` | `ProjectDetail` |
 | `portfolio.connections` | `{}` | `Connections` |
 
-A change to a project or renewal adds a `portfolio.changed` event, so open pages refresh.
+A change to a project or renewal adds a `portfolio.changed` event, so open pages refresh. The event says only
+"Projects changed." and which list changed (`{ kind: "project" | "renewal" }`), never a name or path, and paired workers
+never receive `portfolio.*` events through `events.since` (the event stream is owner-only already).

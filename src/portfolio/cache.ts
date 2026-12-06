@@ -27,6 +27,10 @@ export class TtlCache<V> {
     return started;
   }
 
+  delete(key: string): void {
+    this.kept.delete(key);
+  }
+
   forget(prefix: string): void {
     for (const key of this.kept.keys()) if (key.startsWith(prefix)) this.kept.delete(key);
   }

@@ -77,3 +77,19 @@ test('monthly totals leave out one-time renewals', () => {
     { ...base, amount: 500, currency: 'EUR', interval: 'one-time' },
   ]), [{ currency: 'EUR', perMonth: 18.32 }]);
 });
+
+test('a renewal keeps the hidden project it already has when edited, but cannot be moved to one', () => {
+  const db = openDb(join(tempDir('ym-renewals-hidden-'), 'r.db'));
+  const store = new RenewalStore(db);
+  const listed = (id: string) => id === 'pp-000000000002';
+  const today = '2026-10-01';
+  // pp-000000000001 was listed when the renewal was saved and is hidden now.
+  const saved = store.save(RenewalInputSchema.parse(valid), () => true, today);
+  const edited = store.save(RenewalInputSchema.parse({ ...valid, id: saved.id, amount: 25 }), listed, today);
+  assert.deepEqual([edited.projectId, edited.amount], ['pp-000000000001', 25]);
+  assert.throws(() => store.save(RenewalInputSchema.parse({ ...valid, name: 'New' }), listed, today), /Choose a listed project/);
+  const other = store.save(RenewalInputSchema.parse({ ...valid, name: 'Other', projectId: null }), listed, today);
+  assert.throws(() => store.save(RenewalInputSchema.parse({ ...valid, id: other.id }), listed, today), /Choose a listed project/);
+  assert.equal(store.save(RenewalInputSchema.parse({ ...valid, id: saved.id, projectId: 'pp-000000000002' }), listed, today).projectId, 'pp-000000000002');
+  db.close();
+});

@@ -70,6 +70,13 @@ function method<S extends z.ZodType, R>(schema: S, fn: (p: z.infer<S>) => R | Pr
   return { schema, fn };
 }
 
+const EventsSinceSchema = z.object({ after: z.number().int().default(0), projectId: z.string().nullish(), taskId: z.string().nullish(), limit: z.number().int().max(1000).default(200) });
+
+/** What a paired worker reads for events.since: the same page without the owner-only Projects events. */
+export function workerEventsSince(coord: Coordinator) {
+  return method(EventsSinceSchema, (p) => coord.eventsSince(p.after, p.projectId, p.limit, p.taskId, { ownerOnly: false }));
+}
+
 export function activityLogPath(runId: string): string {
   if (!/^r-[a-z0-9]+$/.test(runId)) throw new Error('bad run id');
   return join(paths.logs(), `${runId}.log`);
@@ -542,9 +549,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       return coord.pausedState(p.projectId);
     }),
     'disk.report': method(z.object({ projectId: z.string().nullish() }), (p) => diskReport(coord, p.projectId ?? null)),
-    'events.since': method(z.object({ after: z.number().int().default(0), projectId: z.string().nullish(), taskId: z.string().nullish(), limit: z.number().int().max(1000).default(200) }), (p) =>
-      coord.eventsSince(p.after, p.projectId, p.limit, p.taskId),
-    ),
+    'events.since': method(EventsSinceSchema, (p) => coord.eventsSince(p.after, p.projectId, p.limit, p.taskId)),
 
     'lock.claim': method(
       z.object({ projectId: Id, holder: Id, patterns: z.array(ScopePattern).min(1).max(100), reason: z.string().nullish(), ttlMinutes: z.number().min(1).max(24 * 60).default(30) }),

@@ -8,7 +8,7 @@ import { git } from '../git.ts';
 import type { DiscoveredFolder, PortfolioProject, StackScan, VercelLink } from '../portfolio-types.ts';
 import type { Project } from '../types.ts';
 import { repoName } from './github.ts';
-import { safeProjectPath } from './roots.ts';
+import { folderProblem, gone, notAllowed, safeProjectPath } from './roots.ts';
 import { scanStack, vercelLinkIn } from './stack.ts';
 
 interface Row {
@@ -54,6 +54,16 @@ function toProject(row: Row): PortfolioProject {
 }
 
 const newId = () => `pp-${randomBytes(6).toString('hex')}`;
+
+/** A folder that went away or cannot be looked at since it was listed is simply not suggested. */
+function modifiedAtOf(path: string): number | null {
+  try {
+    return statSync(path).mtimeMs;
+  } catch (err) {
+    if (gone(err) || notAllowed(err)) return null;
+    throw folderProblem(err);
+  }
+}
 const FOLDER_SIGNS = ['.git', 'package.json', 'pyproject.toml', 'Cargo.toml', 'go.mod'];
 
 export interface ProjectPatch {
@@ -181,10 +191,15 @@ export class ProjectRegistry {
     return this.require(id);
   }
 
-  /** Child folders of the allowed folders that look like projects and are not listed yet, newest first. */
-  discoverFolders(roots: readonly string[], limit = 100): DiscoveredFolder[] {
+  /**
+   * Child folders of the allowed folders that look like projects and are not listed yet, newest first. An allowed folder
+   * Yardmaster may not read (macOS asks before an app reads Desktop or Documents) is skipped and returned in `unreadable`,
+   * so one such folder never hides the others.
+   */
+  discoverFolders(roots: readonly string[], limit = 100): { folders: DiscoveredFolder[]; unreadable: string[] } {
     const listed = new Set((this.db.prepare('SELECT path FROM portfolio_projects WHERE path IS NOT NULL AND hidden = 0').all() as { path: string }[]).map((r) => r.path));
     const found = new Map<string, DiscoveredFolder>();
+    const unreadable: string[] = [];
     for (const configured of roots) {
       let root: string;
       let entries: Dirent[];
@@ -193,17 +208,22 @@ export class ProjectRegistry {
         entries = readdirSync(root, { withFileTypes: true });
       } catch (err) {
         // A default folder such as ~/Developer often does not exist.
-        if (['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '')) continue;
-        throw err;
+        if (gone(err)) continue;
+        if (notAllowed(err)) {
+          unreadable.push(configured);
+          continue;
+        }
+        throw folderProblem(err);
       }
       for (const e of entries) {
         if (!e.isDirectory() || e.name.startsWith('.')) continue;
         const path = join(root, e.name);
         if (listed.has(path) || found.has(path) || !FOLDER_SIGNS.some((n) => existsSync(join(path, n)))) continue;
-        found.set(path, { path, name: e.name, modifiedAt: statSync(path).mtimeMs });
+        const modifiedAt = modifiedAtOf(path);
+        if (modifiedAt !== null) found.set(path, { path, name: e.name, modifiedAt });
       }
     }
-    return [...found.values()].sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, limit);
+    return { folders: [...found.values()].sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, limit), unreadable };
   }
 
   /** Projects for chat matching: listed ones with a folder or repository. */

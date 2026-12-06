@@ -126,7 +126,10 @@ export function matchChat(chat: { repo: string | null; cwd: string | null }, tar
 // ---------------- the cached snapshot and its poller ----------------
 
 export interface ChatSnapshot {
+  /** When the read started: the time the data describes. */
   fetchedAt: number;
+  /** When the read finished, for deciding whether the snapshot is still current. */
+  takenAt: number;
   results: Record<ChatApp, ReaderResult>;
   overview: T3Overview | null;
 }
@@ -139,6 +142,8 @@ export interface ChatServiceOptions {
   intervalMs?: number;
   demandWindowMs?: number;
   timeoutMs?: number;
+  /** The reader process to start (tests); the hub's own reader otherwise. */
+  readerCommand?: string[];
   read?: (request: ChatRequest) => Promise<ReaderAnswer>;
 }
 
@@ -191,13 +196,14 @@ export class ChatService {
   async refresh(): Promise<void> {
     const files = { ...defaultChatFiles(), ...(this.opts.codexFile ? { codex: this.opts.codexFile } : {}), ...(this.opts.t3File ? { t3: this.opts.t3File } : {}) };
     const now = this.now();
-    const read = this.opts.read ?? ((request: ChatRequest) => runChatReader(request, { timeoutMs: this.opts.timeoutMs, signal: this.abort.signal }));
+    const read = this.opts.read ?? ((request: ChatRequest) =>
+      runChatReader(request, { command: this.opts.readerCommand, timeoutMs: this.opts.timeoutMs, signal: this.abort.signal }));
     const [codex, t3, overview] = await Promise.all([
       read({ app: 'codex', file: files.codex, now, limit: CHAT_LIMIT }),
       read({ app: 't3', file: files.t3, now, limit: CHAT_LIMIT }),
       readT3Overview(this.opts.overviewFile ?? join(paths.home(), 't3-overview.json'), now),
     ]);
-    this.snapshot = { fetchedAt: now, results: { codex: codex.result, t3: t3.result }, overview };
+    this.snapshot = { fetchedAt: now, takenAt: this.now(), results: { codex: codex.result, t3: t3.result }, overview };
   }
 
   /** Waits for a read in progress (tests and shutdown). */
@@ -216,7 +222,10 @@ export class ChatService {
     if (!config.enabled) return { state: 'off', reason: CHATS_OFF };
     this.demand();
     const snapshot = this.snapshot;
-    if (!snapshot) return { state: 'loading' };
+    // While pages keep asking, a new snapshot lands within one interval plus one read. An older one means nobody asked
+    // for a while and the poller stopped: it could say a chat needs you after it was answered, so it is not shown.
+    const current = (this.opts.intervalMs ?? 15_000) + (this.opts.timeoutMs ?? READER_TIMEOUT_MS);
+    if (!snapshot || this.now() - snapshot.takenAt > current) return { state: 'loading' };
     const enrich = enrichment(snapshot.overview);
     const sources = {} as Record<ChatApp, ChatSourceStatus>;
     const chats: PortfolioChat[] = [];
