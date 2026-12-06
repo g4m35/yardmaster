@@ -12,6 +12,7 @@ import type { AttentionKind } from '@/lib/types';
 import { useAction } from './action';
 import { useArmed } from './approve';
 import { useStore } from './hub';
+import { Term } from './Term';
 import styles from './NeedRow.module.css';
 
 export const KIND: Record<AttentionKind, { label: string; tone: BadgeTone }> = {
@@ -31,7 +32,7 @@ export function NeedRow({ item, primary, disabled }: { item: NeedItem; primary: 
   return (
     <li className={styles.need} data-kind={item.kind}>
       <div className={styles.head}>
-        <Badge size="sm" tone={kind.tone}>{item.status === 'failed' ? 'Failed' : kind.label}</Badge>
+        <Badge size="sm" tone={kind.tone}>{item.status === 'failed' ? 'Failed' : item.kind === 'approval' ? <>Ready to <Term word="merge">merge</Term></> : kind.label}</Badge>
         <button type="button" className={styles.title} data-item={item.id} onClick={() => open()}>{shortTitle(item.title)}</button>
       </div>
       {item.kind === 'question' && takesGuidance(item)

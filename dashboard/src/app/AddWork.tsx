@@ -9,11 +9,13 @@ import { Select } from '@/components/arc/select/select';
 import { Textarea } from '@/components/arc/textarea/textarea';
 import { pauseView } from '@/lib/derive';
 import { clearSent, takeDraft, useDraft, type Sent } from '@/lib/drafts';
+import { featuresOf } from '@/lib/features';
 import { shortTitle } from '@/lib/format';
 import { go } from '@/lib/route';
 import { linkOf } from '@/lib/store';
+import { FEATURE_NAME_MAX, FEATURE_OUTCOME_MAX, featureNameKey } from '../../../src/features-types';
 import { mainRegion, useReturnFocus } from './focus';
-import { useHub, useStore } from './hub';
+import { useFeatures, useHub, useStore } from './hub';
 import styles from './AddWork.module.css';
 
 const TIERS = [
@@ -24,6 +26,8 @@ const TIERS = [
 ];
 const SOON = 'now';
 const DRAFT = 'add:text';
+const NO_FEATURE = '__none';
+const NEW_FEATURE = '__new';
 
 type Result = { kind: 'idle' } | { kind: 'pending' } | { kind: 'queued'; id: string; title: string; sent: Sent }
   | { kind: 'duplicate'; id?: string; title: string } | { kind: 'error'; message: string };
@@ -40,10 +44,14 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
   const [dependencies, setDependencies] = useState<{ scope: string | null; items: { id: string; title: string }[] }>();
   const [dependencyError, setDependencyError] = useState(false);
   const [project, setProject] = useState('');
+  const [featureChoice, setFeatureChoice] = useState(NO_FEATURE);
+  const [featureName, setFeatureName] = useState('');
+  const [outcome, setOutcome] = useState('');
   const [result, setResult] = useState<Result>({ kind: 'idle' });
-  const [problem, setProblem] = useState<'request' | 'project' | null>(null);
+  const [problem, setProblem] = useState<'request' | 'project' | 'feature' | null>(null);
   const requestField = useRef<HTMLTextAreaElement>(null);
   const projectField = useRef<HTMLButtonElement>(null);
+  const featureField = useRef<HTMLInputElement>(null);
   const viewButton = useRef<HTMLButtonElement>(null);
   const projects = board?.projects ?? [];
   const fixed = store.actionProject;
@@ -59,6 +67,15 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
     } catch { if (store.scope === scope) setDependencyError(true); }
   };
   const availableDependencies = dependencies?.scope === scope ? dependencies.items : board?.active ?? [];
+  const featureList = useFeatures((s) => s.list);
+  const oldHub = useFeatures((s) => s.oldHub);
+  // Names of the project's features, once each, so new work can join one.
+  const existing = target && featureList ? [...new Map(featureList.features
+    .filter((f) => f.named && f.projectId === target.id)
+    .map((f) => [featureNameKey(f.name), f.name])).values()] : [];
+  const chosenFeature = featureChoice === NEW_FEATURE || featureChoice === NO_FEATURE || existing.includes(featureChoice) ? featureChoice : NO_FEATURE;
+  const typesName = !existing.length || chosenFeature === NEW_FEATURE;
+  useEffect(() => { if (open) featuresOf(store).ensureList(); }, [open, store]);
   useReturnFocus(open, mainRegion);
   useEffect(() => { if (open && result.kind === 'queued') viewButton.current?.focus(); }, [open, result.kind]);
 
@@ -68,6 +85,9 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
     setFiles('');
     setTier('auto');
     setAfter(SOON);
+    setFeatureChoice(NO_FEATURE);
+    setFeatureName('');
+    setOutcome('');
     setResult({ kind: 'idle' });
     setProblem(null);
   };
@@ -84,12 +104,16 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
     const request = sent.text.trim();
     if (request.length < 3) { setProblem('request'); requestField.current?.focus(); return; }
     if (!target) { setProblem('project'); projectField.current?.focus(); return; }
+    const feature = oldHub ? '' : (typesName ? featureName : chosenFeature === NO_FEATURE ? '' : chosenFeature).replace(/\s+/g, ' ').trim();
+    if (feature && feature.length < 3) { setProblem('feature'); featureField.current?.focus(); return; }
     setProblem(null);
     const task: Record<string, unknown> = { title: shortTitle(request.split('\n').find((line) => line.trim()) || request), prompt: request };
     const paths = files.split(',').map((s) => s.trim()).filter(Boolean);
     if (paths.length) task.files = paths;
     if (tier !== 'auto') task.tier = tier;
     if (after !== SOON) task.after = [after];
+    if (feature) task.feature = feature;
+    if (outcome.trim() && !oldHub) task.outcome = outcome.replace(/\s+/g, ' ').trim();
     setResult({ kind: 'pending' });
     try {
       const r = await store.act<{ created: { id: string; title: string }[]; duplicates: { existing: string; existingTitle: string }[] }>('task.add', { projectId: target.id, tasks: [task], createdBy: 'dashboard' });
@@ -130,6 +154,24 @@ export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (
                   onValueChange={(id) => { setProject(id); if (problem === 'project') setProblem(null); }}
                   options={projects.map((p) => ({ value: p.id, label: p.name }))} />
                 {problem === 'project' && <p className={styles.problem} role="alert">Choose the project for this task.</p>}
+              </div>
+            )}
+            {!oldHub && (
+              <div className={styles.featureFields}>
+                {existing.length > 0 && (
+                  <Select label="Feature" value={chosenFeature} onValueChange={setFeatureChoice}
+                    description="Optional. Group this work with the rest of what it is for."
+                    options={[{ value: NO_FEATURE, label: 'None yet' }, ...existing.map((name) => ({ value: name, label: name })), { value: NEW_FEATURE, label: 'A new feature' }]} />
+                )}
+                {typesName && (
+                  <Input ref={featureField} label={existing.length ? 'New feature name' : 'Feature'} value={featureName} maxLength={FEATURE_NAME_MAX} autoComplete="off"
+                    description={existing.length ? undefined : 'Optional. A few words for what this work is for, for example Dark mode.'}
+                    error={problem === 'feature' ? 'A feature name needs at least 3 characters.' : undefined}
+                    onChange={(e) => { setFeatureName(e.target.value); if (problem === 'feature') setProblem(null); }} />
+                )}
+                <Input label="What you will be able to do" value={outcome} maxLength={FEATURE_OUTCOME_MAX} autoComplete="off"
+                  description="Optional. One sentence, for example: Switch the app to dark mode from Settings."
+                  onChange={(e) => setOutcome(e.target.value)} />
               </div>
             )}
             {/* The request is the form; the rest has sensible defaults and folds away. */}

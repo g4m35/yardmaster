@@ -4,16 +4,18 @@ import { Alert } from '@/components/arc/alert/alert';
 import { Button } from '@/components/arc/button/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/arc/tabs/tabs';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
-import { hasNeedAction, pauseView, statusSentence, workLists } from '@/lib/derive';
+import { featureGroups, featureSentence, hasNeedAction, pauseView, reviewOf, statusSentence, workLists } from '@/lib/derive';
 import { plural, when } from '@/lib/format';
 import { go, useRoute, type View } from '@/lib/route';
 import { linkOf } from '@/lib/store';
 import { ActivityView } from './ActivityView';
 import { AddWork } from './AddWork';
+import { FeaturePanel } from './FeaturePanel';
+import { FeaturesView } from './FeaturesView';
 import { Gate } from './Gate';
 import { Help } from './Help';
 import { HubView } from './HubView';
-import { useHub, useStore } from './hub';
+import { useFeatures, useHub, useStore } from './hub';
 import { useShortcuts } from './keys';
 import { StateBand } from './StateBand';
 import { T3OverviewView } from './T3OverviewView';
@@ -36,12 +38,23 @@ function Shell() {
   const boardAt = useHub((s) => s.boardAt);
   const route = useRoute();
   const overview = route.view === 't3';
+  const onFeatures = route.view === 'features';
+  const featureList = useFeatures((s) => s.list);
+  const featureError = useFeatures((s) => s.error);
+  const oldHub = useFeatures((s) => s.oldHub);
   const [adding, setAdding] = useState(false);
   const [help, setHelp] = useState(false);
 
   const lists = useMemo(() => board ? workLists(board) : null, [board]);
   const paused = useMemo(() => board ? pauseView(board, store.actionProject) : null, [board, store, choice]);
-  const sentence = board && lists ? statusSentence(board, lists, paused) : null;
+  const groups = useMemo(() => featureList ? featureGroups(featureList.features) : null, [featureList]);
+  // On Features the sentence speaks in features. Until they are read it waits, unless the hub cannot give them.
+  const speaksFeatures = onFeatures && !!board?.projects.length && !oldHub;
+  const featureLine = speaksFeatures && groups ? featureSentence(groups, paused) : null;
+  const waitingForFeatures = speaksFeatures && !groups && !featureError;
+  const sentence = board && lists && !waitingForFeatures ? featureLine ?? statusSentence(board, lists, paused) : null;
+  // A feature that needs the owner makes Review the page's one primary action.
+  const review = onFeatures && groups && !oldHub ? reviewOf(groups) : null;
   const needs = lists?.needs.length ?? 0;
   const primaryNeed = lists?.needs.find(hasNeedAction)?.id;
   const canAdd = !overview && !!board?.projects.length;
@@ -77,19 +90,22 @@ function Shell() {
                   ? <><h1 className={styles.sentence}>Not connected to your hub</h1><p className={styles.summaryNote}>Last update at {boardAt ? when(boardAt, Date.now()) : 'an unknown time'}. {sentence}.</p></>
                   : <h1 className={styles.sentence}>{sentence}</h1>}
               {canAdd && !offline && route.view === 'work' && <p className={styles.summaryNote}>Tell a coding agent what to do in your repository.</p>}
+              {canAdd && !offline && onFeatures && <p className={styles.summaryNote}>Each feature is something you will be able to do. Its pieces are tasks for a coding agent.</p>}
             </div>
-            {canAdd && <Button className={styles.newTask} onClick={openAdd} aria-haspopup="dialog" aria-keyshortcuts="N">
+            {canAdd && <Button className={styles.newTask} variant={review ? 'secondary' : 'primary'} onClick={openAdd} aria-haspopup="dialog" aria-keyshortcuts="N">
               <Plus size={18} aria-hidden="true" />New AI task
             </Button>}
           </div>
           {!overview && <p className="sr-only" role="status">{lists ? (needs ? `${plural(needs, 'task needs', 'tasks need')} you` : 'Nothing needs you') : ''}</p>}
           <Tabs value={route.view} onValueChange={setView} className={styles.tabs}>
             <TabsList aria-label="Sections">
+              <TabsTrigger className={styles.sectionTab} value="features">Features</TabsTrigger>
               <TabsTrigger className={styles.sectionTab} value="work">Work</TabsTrigger>
               <TabsTrigger className={styles.sectionTab} value="activity">Activity</TabsTrigger>
               <TabsTrigger className={styles.sectionTab} value="hub">Hub</TabsTrigger>
               <TabsTrigger className={styles.sectionTab} value="t3">T3 overview</TabsTrigger>
             </TabsList>
+            <TabsContent value="features" className={styles.panel}>{onFeatures && <FeaturesView offline={offline} />}</TabsContent>
             <TabsContent value="work" className={styles.panel}><WorkView lists={lists} paused={paused} primaryNeed={primaryNeed} /></TabsContent>
             <TabsContent value="activity" className={styles.panel}><ActivityView /></TabsContent>
             <TabsContent value="hub" className={styles.panel}><HubView /></TabsContent>
@@ -98,6 +114,7 @@ function Shell() {
         </main>
       </div>
       <TaskPanel route={route} lists={lists} />
+      <FeaturePanel route={route} offline={offline} />
       <AddWork open={adding} onOpenChange={setAdding} />
       <Help open={help} onOpenChange={setHelp} />
     </>

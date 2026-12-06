@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react';
+import { featuresOf, type FeaturesState } from '@/lib/features';
 import type { HubState, HubStore } from '@/lib/store';
 
 export const HubContext = createContext<HubStore | null>(null);
@@ -13,6 +14,12 @@ export function useStore(): HubStore {
 export function useHub<T>(select: (state: HubState) => T): T {
   const store = useStore();
   return useSyncExternalStore(store.subscribe, () => select(store.getState()));
+}
+
+/** Reads one part of the Features view's data, shared by every surface that names features. */
+export function useFeatures<T>(select: (state: FeaturesState) => T): T {
+  const features = featuresOf(useStore());
+  return useSyncExternalStore(features.subscribe, () => select(features.getState()));
 }
 
 /** A clock for elapsed times and ages, so they keep counting between hub events. */

@@ -24,8 +24,11 @@ export function TaskPanel({ route, lists }: { route: Route; lists: WorkLists | n
   const key = useDrawerItem(route.task ? 'task:' + route.task : route.entry ? 'entry:' + route.entry : null);
   const shown = key ? { kind: key.startsWith('task:') ? 'task' as const : 'entry' as const, id: key.slice(key.indexOf(':') + 1) } : null;
   const close = () => go({ ...route, task: null, entry: null });
-  // Back to the row or button that opened it; if that left the page, to the row of the task last shown.
-  useReturnFocus(open, () => (shown?.kind === 'task' ? document.querySelector<HTMLElement>(`[data-item="${CSS.escape(shown.id)}"]`) : null) ?? mainRegion());
+  // Back to the row or button that opened it; if that left the page, to the row of the task last shown, or on
+  // Features to the feature that task is a piece of.
+  useReturnFocus(open, () => (shown?.kind === 'task'
+    ? document.querySelector<HTMLElement>(`[data-item="${CSS.escape(shown.id)}"]`) ?? document.querySelector<HTMLElement>(`[data-pieces~="${CSS.escape(shown.id)}"]`)
+    : null) ?? mainRegion());
 
   let title = 'Task';
   if (shown?.kind === 'task') {

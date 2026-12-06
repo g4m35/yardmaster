@@ -86,7 +86,8 @@ export function buildMcpServer(ctx: Ctx): McpServer {
 
   tool(
     'yard_add_tasks',
-    'Queue work for background agents. Each task runs in its own worktree; tasks with overlapping "files" never run at once; "after" orders them. Use "key" to reference tasks in the same call.',
+    'Queue work for background agents. Each task runs in its own worktree; tasks with overlapping "files" never run at once; "after" orders them. Use "key" to reference tasks in the same call. ' +
+      'Always give every task a "feature" and an "outcome", written for a non-technical owner in outcome language: "feature" names what a person will be able to do (for example "Renters can pay a deposit"), and tasks that build the same thing share the same feature name; "outcome" is one sentence on what the owner will see when it is finished. Never use words like PR, CI, merge or refactor in them.',
     z.object({ tasks: z.array(NewTaskSchema).min(1).max(30), ...repoArg }),
     async (a) => {
       const p = await projectId(ctx, a.repo);

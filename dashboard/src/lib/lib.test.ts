@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'vitest';
-import { board, now } from '@/test/fixtures';
-import { pauseView, queueReason, statusSentence, warningGroups, workLists } from './derive';
+import { board, digest, feature, now, piece } from '@/test/fixtures';
+import { featureGroups, featureSentence, pauseView, queueReason, reviewOf, statusSentence, warningGroups, workLists } from './derive';
 import { parsePatch } from './diff';
-import { ago, elapsed, feedText, phaseOf, roughAgo, shortTitle, tidyActivity, tidyPaths } from './format';
+import { digestSummary } from './features';
+import { agoWords, ago, duration, elapsed, feedText, phaseOf, roughAgo, shortTitle, tidyActivity, tidyPaths } from './format';
+import { parseRoute, routeHash } from './route';
 import { listed, outsideFiles } from './scope';
 
 describe('plain words for a row', () => {
@@ -117,5 +119,76 @@ describe('the change', () => {
     expect(sections[0]!.lines.filter((l) => l.kind === 'add').map((l) => l.number)).toEqual([2, 3]);
     expect(sections[0]!.lines.filter((l) => l.kind === 'del').map((l) => l.text)).toEqual(['-old line', '--- counter;']);
     expect(sections[0]!.lines.some((l) => /index 1111111|\+\+\+ b\//.test(l.text))).toBe(false);
+  });
+});
+
+describe('routes', () => {
+  test('an empty or unknown address opens Features, the home', () => {
+    expect(parseRoute('')).toEqual({ view: 'features', task: null, entry: null, feature: null, invalidLink: null });
+    expect(parseRoute('#/')).toMatchObject({ view: 'features', task: null, feature: null });
+    expect(parseRoute('#/nowhere/else')).toMatchObject({ view: 'features', task: null, feature: null });
+  });
+  test('existing links keep working', () => {
+    expect(parseRoute('#/work/task/t-one')).toMatchObject({ view: 'work', task: 't-one', feature: null });
+    expect(parseRoute('#/activity')).toMatchObject({ view: 'activity', task: null });
+    expect(parseRoute('#/hub/agent/run%3Ar-one')).toMatchObject({ view: 'hub', entry: 'run:r-one' });
+    expect(parseRoute('#/t3/task/x')).toMatchObject({ view: 't3', task: null });
+    expect(parseRoute('#/work/task/%ZZ')).toMatchObject({ view: 'work', task: null, invalidLink: '#/work/task/%ZZ' });
+  });
+  test('a feature and a piece open on Features, and both survive a round trip through the address', () => {
+    const open = parseRoute('#/features/feature/task%3At-lone');
+    expect(open).toMatchObject({ view: 'features', feature: 'task:t-lone', task: null });
+    expect(routeHash(open)).toBe('#/features/feature/task%3At-lone');
+    const pieceRoute = parseRoute('#/features/task/t-one');
+    expect(pieceRoute).toMatchObject({ view: 'features', task: 't-one', feature: null });
+    expect(routeHash(pieceRoute)).toBe('#/features/task/t-one');
+    // A feature belongs to Features only; elsewhere the segment is ignored.
+    expect(parseRoute('#/work/feature/x')).toMatchObject({ view: 'work', feature: null, invalidLink: null });
+    expect(routeHash({ view: 'work', task: null, entry: null, feature: 'x' })).toBe('#/work');
+    expect(parseRoute('#/features/feature/')).toMatchObject({ view: 'features', feature: null, invalidLink: '#/features/feature/' });
+  });
+});
+
+describe('features in plain words', () => {
+  const groups = (list: Parameters<typeof featureGroups>[0]) => featureGroups(list);
+  test('the sentence speaks in features, counting a flagged feature once, as needing the owner', () => {
+    const list = [
+      feature('a', { stage: 'ready', flags: ['needs_you'] }), feature('b', { flags: ['stuck'] }),
+      feature('c'), feature('d', { stage: 'checking', flags: ['slow'] }), feature('e', { stage: 'checking' }), feature('f', { stage: 'building' }),
+      feature('g', { stage: 'planned' }), feature('h', { stage: 'finished' }),
+    ];
+    const g = groups(list);
+    expect([g.needs, g.progress, g.planned, g.finished].map((x) => x.map((f) => f.id))).toEqual([['a', 'b'], ['c', 'd', 'e', 'f'], ['g'], ['h']]);
+    expect(featureSentence(g, null)).toBe('2 features need you. 4 in progress. 1 planned. 1 finished recently');
+    expect(featureSentence(groups([feature('a', { flags: ['needs_you'] })]), null)).toBe('1 feature needs you');
+    expect(featureSentence(groups([feature('c'), feature('d'), feature('e'), feature('f', { flags: ['needs_you'] })]), null)).toBe('1 feature needs you. 3 in progress');
+    expect(featureSentence(groups([feature('c')]), null)).toBe('1 feature in progress. Nothing needs you');
+    expect(featureSentence(groups([feature('g', { stage: 'planned' })]), pauseView(board({ paused: { paused: true, scope: 'all', by: 'you', since: 1 } }), null))).toBe('1 feature planned while paused. Nothing needs you');
+    expect(featureSentence(groups([]), null)).toBe('No features yet');
+  });
+  test('Review starts at the piece that has waited longest in the first feature that needs the owner', () => {
+    const late = piece('t-late', { wait: 'approval', waitingSince: now - 1000 });
+    const early = piece('t-early', { wait: 'question', waitingSince: now - 9000 });
+    const g = featureGroups([feature('quiet'), feature('a', { flags: ['needs_you'], pieces: [piece('t-ok'), late, early] })]);
+    expect(reviewOf(g)).toMatchObject({ feature: { id: 'a' }, piece: { taskId: 't-early' } });
+    expect(reviewOf(featureGroups([feature('quiet')]))).toBeNull();
+  });
+  test('durations read the way a person says them', () => {
+    expect(duration(20_000)).toBe('under a minute');
+    expect(duration(40 * 60_000)).toBe('40 minutes');
+    expect(duration(5 * 3600_000)).toBe('5 hours');
+    expect(duration(30 * 3600_000)).toBe('30 hours');
+    expect(duration(2 * 86400_000)).toBe('2 days');
+    expect(agoWords(now - 10_000, now)).toBe('just now');
+    expect(agoWords(now - 2 * 3600_000, now)).toBe('2 hours ago');
+  });
+  test('the digest says facts in sentences, most urgent named first, and nothing when nothing changed', () => {
+    const item = (featureId: string, why?: string) => ({ featureId, name: 'Name ' + featureId, projectName: 'Fixture', at: now, why });
+    expect(digestSummary(digest(), now)).toBeNull();
+    const summary = digestSummary(digest({ since: now - 60_000, finished: [item('a'), item('b')], needsYou: [item('c', 'It asked which color.')], stuck: [item('d')], started: [item('a'), item('e'), item('f'), item('g')] }), now)!;
+    expect(summary.lead).toMatch(/^Since .+: 2 features finished, 1 needs you, 1 got stuck, 4 started\.$/);
+    expect(summary.lines.map((l) => [l.featureId, l.text])).toEqual([['c', 'needs you: It asked which color.'], ['d', 'got stuck'], ['a', 'finished'], ['b', 'finished'], ['e', 'started']]);
+    expect(digestSummary(digest({ stuck: [item('d'), item('e')] }), now)!.lead).toMatch(/: 2 features got stuck\.$/);
+    expect(digestSummary(digest({ needsYou: [item('d')], started: [item('e'), item('f')] }), now)!.lead).toMatch(/: 1 feature needs you, 2 started\.$/);
   });
 });

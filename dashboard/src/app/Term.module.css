@@ -1,0 +1,17 @@
+/* Reads as part of the sentence: same type, a dotted underline says there is more to it. */
+.term {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: inherit;
+  text-decoration: underline dotted;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+  cursor: help;
+}
+@media (hover: hover) and (pointer: fine) { .term:hover { text-decoration-color: currentColor; } }
+.text { color: var(--foreground); font-size: var(--text-sm); font-weight: 400; line-height: var(--leading-body); }

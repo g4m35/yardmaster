@@ -53,19 +53,21 @@ interface TaskRow {
   finished_at: number | null;
 }
 
-export function buildReport(db: Db, opts: { projectId?: string | null; days: number; now?: number }): Report {
+/** `until` closes the window (inclusive); without it the window runs to whatever was recorded last. */
+export function buildReport(db: Db, opts: { projectId?: string | null; days: number; now?: number; until?: number }): Report {
   const since = (opts.now ?? Date.now()) - opts.days * 86_400_000;
+  const until = opts.until ?? Number.MAX_SAFE_INTEGER;
   const scope = opts.projectId ? ' AND t.project_id = ?' : '';
-  const args = opts.projectId ? [since, opts.projectId] : [since];
+  const scopeArgs = opts.projectId ? [opts.projectId] : [];
   const runs = db
-    .prepare(`SELECT r.task_id, r.agent, r.model, r.role, r.status, r.cost_usd, r.cost_estimated, r.tokens_in, r.tokens_out, r.attempt, r.phases, r.resumed FROM runs r JOIN tasks t ON t.id = r.task_id WHERE r.started_at >= ?${scope}`)
-    .all(...args) as unknown as RunRow[];
-  const tasks = db.prepare(`SELECT t.id, t.status, t.created_at, t.started_at, t.ready_at, t.finished_at FROM tasks t WHERE (t.created_at >= ? OR t.updated_at >= ?)${scope}`).all(since, ...args) as unknown as TaskRow[];
+    .prepare(`SELECT r.task_id, r.agent, r.model, r.role, r.status, r.cost_usd, r.cost_estimated, r.tokens_in, r.tokens_out, r.attempt, r.phases, r.resumed FROM runs r JOIN tasks t ON t.id = r.task_id WHERE r.started_at >= ? AND r.started_at <= ?${scope}`)
+    .all(since, until, ...scopeArgs) as unknown as RunRow[];
+  const tasks = db.prepare(`SELECT t.id, t.status, t.created_at, t.started_at, t.ready_at, t.finished_at FROM tasks t WHERE (t.created_at >= ? OR t.updated_at >= ?)${scope}`).all(since, since, ...scopeArgs) as unknown as TaskRow[];
   const status = new Map(tasks.map((t) => [t.id, t.status]));
   // Planning isn't a task, so it isn't in the join above; it still counts toward what was spent.
   const planScope = opts.projectId ? ' AND task_id = ?' : '';
-  const planArgs = opts.projectId ? [since, `plan:${opts.projectId}`] : [since];
-  const plan = (db.prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s FROM runs WHERE role = 'plan' AND started_at >= ?${planScope}`).get(...planArgs) as { s: number }).s;
+  const planArgs = opts.projectId ? [since, until, `plan:${opts.projectId}`] : [since, until];
+  const plan = (db.prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s FROM runs WHERE role = 'plan' AND started_at >= ? AND started_at <= ?${planScope}`).get(...planArgs) as { s: number }).s;
 
   const count = (s: string) => tasks.filter((t) => t.status === s).length;
   const sum = (rs: RunRow[]) => rs.reduce((n, r) => n + r.cost_usd, 0);

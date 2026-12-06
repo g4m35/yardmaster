@@ -144,6 +144,22 @@ const MIGRATIONS: string[] = [
    UPDATE tasks SET approved = 0, needs_approval = 1,
      attention = CASE WHEN status = 'ready' THEN 'Waiting for your approval to merge' ELSE attention END
      WHERE approved = 1 AND status <> 'done';`,
+  // Features (src/features.ts): what a person will be able to do, with tasks as its pieces. Work already waiting on the
+  // owner gets the best moment the old columns can tell, so it does not look new after the upgrade.
+  `
+  CREATE TABLE features (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT NOT NULL, name_key TEXT NOT NULL, outcome TEXT,
+    created_by TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX features_project_name ON features(project_id, name_key);
+  ALTER TABLE tasks ADD COLUMN feature_id TEXT;
+  ALTER TABLE tasks ADD COLUMN attention_since INTEGER;
+  ALTER TABLE tasks ADD COLUMN landed_at INTEGER;
+  CREATE INDEX tasks_feature ON tasks(feature_id);
+  CREATE INDEX tasks_created ON tasks(created_at);
+  UPDATE tasks SET attention_since = CASE status WHEN 'ready' THEN COALESCE(ready_at, updated_at) WHEN 'failed' THEN COALESCE(finished_at, updated_at) ELSE updated_at END
+    WHERE status IN ('needs_human', 'failed') OR (status = 'ready' AND attention IS NOT NULL);
+  `,
 ];
 
 export type Db = DatabaseSync;

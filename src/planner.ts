@@ -6,8 +6,28 @@ import type { Client } from './api.ts';
 import { processStartTime } from './proc.ts';
 import { NewTaskSchema, type NewTask } from './types.ts';
 import { normalizePlanningHub, PlanningJournal } from './planning-journal.ts';
+import { FEATURE_NAME_MAX, FEATURE_OUTCOME_MAX } from './features-types.ts';
+import { clip } from './text.ts';
 
-const PlanSchema = z.object({ tasks: z.array(NewTaskSchema).min(1).max(30) });
+// A plan with a slightly long or empty feature name is still a good plan: the name is tidied, never a reason to
+// throw away (and pay again for) the planning run.
+const PlanFeature = z.string().optional().transform((s) => {
+  const name = s?.replace(/\s+/g, ' ').trim() ?? '';
+  return name.length >= 3 ? clip(name, FEATURE_NAME_MAX) : undefined;
+});
+const PlanOutcome = z.string().optional().transform((s) => (s?.trim() ? clip(s, FEATURE_OUTCOME_MAX) : undefined));
+export const PlanSchema = z.object({
+  feature: PlanFeature,
+  outcome: PlanOutcome,
+  tasks: z.array(NewTaskSchema.extend({ feature: PlanFeature, outcome: PlanOutcome })).min(1).max(30),
+});
+
+/** A plan is one feature, except for a task the planner put in another one with its own "feature". */
+export function planTasks(plan: z.infer<typeof PlanSchema>): NewTask[] {
+  return plan.tasks.map((t) => t.feature
+    ? { ...t, feature: t.feature, outcome: t.outcome }
+    : { ...t, feature: plan.feature, outcome: plan.feature ? plan.outcome : undefined });
+}
 
 function planningPrompt(goal: string): string {
   return `You are planning work for several coding agents that will run in parallel, each in its own git worktree.
@@ -21,9 +41,13 @@ Rules:
 - Use "after" with another task's "key" only when a task truly needs the other's result.
 - "tier": "cheap" for docs/renames/small edits, "strong" for architecture/security/tricky logic, otherwise "standard".
 - 2 to 8 tasks is usually right. Each "prompt" must be self-contained: the agent will not see this conversation.
+- "feature" names what a person will be able to do once this goal is finished, in plain words for a non-technical
+  owner, for example "Renters can pay a deposit". "outcome" is one sentence on what the owner will see when it is
+  finished. Write both in outcome language; never use words like PR, CI, merge or refactor.
+- All tasks belong to that one feature. Only a task that delivers something else gets its own "feature" and "outcome".
 
 Reply with ONLY a JSON object, no prose, in this exact shape:
-{"tasks":[{"key":"short-id","title":"...","prompt":"...","files":["src/x/**"],"after":[],"tier":"standard"}]}`;
+{"feature":"...","outcome":"...","tasks":[{"key":"short-id","title":"...","prompt":"...","files":["src/x/**"],"after":[],"tier":"standard"}]}`;
 }
 
 export function extractJson(text: string): unknown {
@@ -73,7 +97,7 @@ export async function planGoal(goal: string, opts: { cwd: string; agent: string;
   }
   const parsed = PlanSchema.safeParse(json);
   if (!parsed.success) throw new PlanError(`The plan was not in the expected shape: ${z.prettifyError(parsed.error)}`, spend);
-  return { tasks: parsed.data.tasks, costUsd: r.costUsd, tokensIn: r.tokensIn, tokensOut: r.tokensOut, model };
+  return { tasks: planTasks(parsed.data), costUsd: r.costUsd, tokensIn: r.tokensIn, tokensOut: r.tokensOut, model };
 }
 
 /** Product planning lifecycle. The owner API admits before launch and records every outcome, including bad JSON. */

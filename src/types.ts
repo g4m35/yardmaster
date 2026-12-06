@@ -1,6 +1,7 @@
 import { ScopePattern } from './run-schema.ts';
 import * as z from 'zod/v4';
 import { TierSchema, type Tier } from './config.ts';
+import { FEATURE_NAME_MAX, FEATURE_OUTCOME_MAX } from './features-types.ts';
 
 export const TASK_STATUSES = ['queued', 'running', 'verifying', 'ready', 'merging', 'done', 'needs_human', 'failed', 'canceled'] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
@@ -88,6 +89,12 @@ export interface Task {
   session_fingerprint: string | null;
   /** Tier the task was created with (escalation on retries raises `tier`, not this). */
   created_tier: Tier | null;
+  /** The feature this task is a piece of (src/features.ts), or null. Never part of the request identity. */
+  feature_id: string | null;
+  /** When the task started waiting on the owner (approval or a stop), kept while it keeps waiting. */
+  attention_since: number | null;
+  /** When `ym land` brought this finished work into the owner's own branch. */
+  landed_at: number | null;
 }
 
 export interface Project {
@@ -184,5 +191,9 @@ export const NewTaskSchema = z.object({
   allowNoChanges: z.boolean().optional().describe('True for research/review tasks that may not edit files.'),
   bestOf: z.number().int().min(1).max(4).optional().describe('Race this many agents on the same task; the first verified result wins.'),
   review: z.enum(['always', 'never']).optional().describe('Force or skip a cross-model review before merging.'),
+  feature: z.string().trim().min(3).max(FEATURE_NAME_MAX).optional()
+    .describe('The feature this piece belongs to, named by what a person will be able to do, for example "Renters can pay a deposit". Pieces with the same feature name are grouped together.'),
+  outcome: z.string().trim().max(FEATURE_OUTCOME_MAX).optional()
+    .describe('One sentence on what the owner will see when the feature is finished.'),
 });
 export type NewTask = z.infer<typeof NewTaskSchema>;

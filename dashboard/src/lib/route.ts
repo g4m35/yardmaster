@@ -1,38 +1,48 @@
 import { useRef, useSyncExternalStore } from 'react';
 
-export type View = 'work' | 'activity' | 'hub' | 't3';
-export interface Route { view: View; task: string | null; entry: string | null; invalidLink?: string | null }
+export type View = 'features' | 'work' | 'activity' | 'hub' | 't3';
+/** `feature` is set only on the Features view; older call sites leave it out, which means none. */
+export interface Route { view: View; task: string | null; entry: string | null; feature?: string | null; invalidLink?: string | null }
+
+const VIEWS: readonly View[] = ['features', 'work', 'activity', 'hub', 't3'];
+const isView = (value: string | undefined): value is View => VIEWS.includes(value as View);
 
 function decodeSegment(raw: string): { ok: true; value: string } | { ok: false } {
   try { return { ok: true, value: decodeURIComponent(raw) }; }
   catch { return { ok: false }; }
 }
 
-/** Routes live in the fragment, so reload, back and links work and the hub needs no routes of its own. */
+/**
+ * Routes live in the fragment, so reload, back and links work and the hub needs no routes of its own. Features is the
+ * home: an empty or unknown address opens it.
+ */
 export function parseRoute(hash: string): Route {
   const [view, kind, id] = hash.replace(/^#\/?/, '').split('/');
-  const known: View = view === 'activity' || view === 'hub' || view === 't3' ? view : 'work';
-  if (known === 't3') return { view: known, task: null, entry: null, invalidLink: null };
-  if (kind === 'task' || kind === 'agent') {
-    if (!id) return { view: known, task: null, entry: null, invalidLink: hash };
-    const decoded = decodeSegment(id);
-    if (!decoded.ok) return { view: known, task: null, entry: null, invalidLink: hash };
-    return kind === 'task'
-      ? { view: known, task: decoded.value, entry: null, invalidLink: null }
-      : { view: known, task: null, entry: decoded.value, invalidLink: null };
-  }
-  return { view: known, task: null, entry: null, invalidLink: null };
+  const known: View = isView(view) ? view : 'features';
+  const plain: Route = { view: known, task: null, entry: null, feature: null, invalidLink: null };
+  if (known === 't3') return plain;
+  const opens = kind === 'task' || kind === 'agent' || (kind === 'feature' && known === 'features');
+  if (!opens) return plain;
+  if (!id) return { ...plain, invalidLink: hash };
+  const decoded = decodeSegment(id);
+  if (!decoded.ok) return { ...plain, invalidLink: hash };
+  if (kind === 'task') return { ...plain, task: decoded.value };
+  if (kind === 'agent') return { ...plain, entry: decoded.value };
+  return { ...plain, feature: decoded.value };
 }
 
 export function routeHash(route: Route): string {
-  return '#/' + route.view + (route.task ? '/task/' + encodeURIComponent(route.task) : route.entry ? '/agent/' + encodeURIComponent(route.entry) : '');
+  const open = route.task ? '/task/' + encodeURIComponent(route.task)
+    : route.entry ? '/agent/' + encodeURIComponent(route.entry)
+      : route.feature && route.view === 'features' ? '/feature/' + encodeURIComponent(route.feature) : '';
+  return '#/' + route.view + open;
 }
 
 const subscribe = (onChange: () => void) => { addEventListener('hashchange', onChange); return () => removeEventListener('hashchange', onChange); };
 
 export function useRoute(): Route {
   const hash = useSyncExternalStore(subscribe, () => location.hash);
-  const last = useRef<Route>({ view: 'work', task: null, entry: null, invalidLink: null });
+  const last = useRef<Route>({ view: 'features', task: null, entry: null, feature: null, invalidLink: null });
   const route = hash === '#main' ? last.current : parseRoute(hash);
   if (hash !== '#main') last.current = route;
   return route;

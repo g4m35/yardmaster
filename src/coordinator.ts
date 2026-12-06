@@ -11,6 +11,8 @@ import { coupling, type ImportGraph } from './imports.ts';
 import { addLesson, widenScope } from './lessons.ts';
 import { fromLiteralPattern, inferScope, literalPattern, normalizePattern, scopesOverlap, validPatterns } from './scope.ts';
 import { clip, sha1, shortId, taskFingerprint } from './text.ts';
+import { featureNameKey } from './features-types.ts';
+import { WAITS_ON_OWNER_SQL } from './attention.ts';
 import {
   ACTIVE_STATUSES,
   TASK_STATUSES,
@@ -236,7 +238,9 @@ export class Coordinator {
 
       const plans = inputs.map((input) => {
         const prompt = input.prompt?.trim() || input.title;
-        const { key: _key, title: _title, prompt: _prompt, ...options } = input;
+        // The feature is how the owner groups work, not what the work is: renaming or regrouping must never make a
+        // repeated request look new, so it stays out of the identity like the key, title and prompt.
+        const { key: _key, title: _title, prompt: _prompt, feature: _feature, outcome: _outcome, ...options } = input;
         const fingerprint = taskFingerprint(input.title, prompt, { ...options,
           files: [...new Set((input.files ?? []).map(normalizePattern))].sort(),
           // A batch-local key can name different prerequisite work in the next request.
@@ -257,6 +261,7 @@ export class Coordinator {
       for (const plan of plans) {
         if (!plan) continue;
         const { input, prompt, id, fingerprint } = plan;
+        const featureId = input.feature ? this.featureFor(projectId, input.feature, input.outcome, createdBy, now) : null;
         const explicit = input.files?.map(normalizePattern) ?? [];
         const scope = explicit.length ? explicit : inferScope(`${input.title}\n${prompt}`);
         const inferred = inferTier(`${input.title} ${prompt}`, cfg.defaultTier ?? 'standard');
@@ -270,14 +275,15 @@ export class Coordinator {
           this.db
             .prepare(
               `INSERT INTO tasks (id, project_id, title, prompt, fingerprint, status, priority, tier, agent, scope, scope_inferred, verify,
-                allow_no_changes, max_attempts, budget_usd, created_by, created_at, updated_at, review, race_group, guidance, needs_approval, policies, created_tier)
-               VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                allow_no_changes, max_attempts, budget_usd, created_by, created_at, updated_at, review, race_group, guidance, needs_approval, policies, created_tier, feature_id)
+               VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             )
             .run(
               taskId, projectId, title, prompt, fingerprint, input.priority ?? effects.priority ?? 0, tier, agent,
               JSON.stringify(scope), explicit.length ? 0 : 1, (input.verify ?? effects.verify) ? JSON.stringify(input.verify ?? effects.verify) : null,
               input.allowNoChanges ? 1 : 0, effects.maxAttempts ?? cfg.retry.maxAttempts, input.budgetUsd ?? effects.budgetUsd ?? cfg.budget.perTaskUsd,
               createdBy, now, now, input.review ?? effects.review ?? null, raceGroup, effects.guidance ?? null, effects.requireApproval ? 1 : 0, JSON.stringify(matched), tier,
+              featureId,
             );
         if (bestOf < 2) {
           insert(id, input.title.trim(), input.agent ?? effects.agent ?? null, null);
@@ -321,6 +327,24 @@ export class Coordinator {
       if (created.length) this.changed();
       return { created, duplicates };
     });
+  }
+
+  /**
+   * The project's feature with this name (compared by featureNameKey), created when there is none. An outcome is
+   * recorded when the feature is new or has none yet; an existing one is never replaced by a later add.
+   */
+  featureFor(projectId: string, rawName: string, outcome: string | null | undefined, createdBy: string, now = Date.now()): string {
+    const name = rawName.replace(/\s+/g, ' ').trim();
+    const text = outcome?.trim() || null;
+    const existing = this.db.prepare('SELECT id, outcome FROM features WHERE project_id = ? AND name_key = ?').get(projectId, featureNameKey(name)) as { id: string; outcome: string | null } | undefined;
+    if (existing) {
+      if (text && !existing.outcome) this.db.prepare('UPDATE features SET outcome = ?, updated_at = ? WHERE id = ?').run(text, now, existing.id);
+      return existing.id;
+    }
+    const id = shortId('f');
+    this.db.prepare('INSERT INTO features (id, project_id, name, name_key, outcome, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, projectId, name, featureNameKey(name), text, createdBy, now, now);
+    return id;
   }
 
   /** Distinct agents for a race, from the tier's preference list, preferring ones some online machine has. */
@@ -519,6 +543,11 @@ export class Coordinator {
     sets.push('updated_at = ?');
     vals.push(Date.now());
     this.db.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
+    // Every status and attention change passes here, so this is the one place that notes when a task started waiting
+    // on the owner. A task that keeps waiting (asked a question, then failed) keeps the moment it first stopped.
+    if ('status' in patch || 'attention' in patch) {
+      this.db.prepare(`UPDATE tasks SET attention_since = CASE WHEN ${WAITS_ON_OWNER_SQL} THEN COALESCE(attention_since, ?) ELSE NULL END WHERE id = ?`).run(Date.now(), id);
+    }
     const t = this.getTask(id);
     if (!t) throw new Error(`Unknown task ${id}`);
     return t;

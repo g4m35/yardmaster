@@ -1,3 +1,4 @@
+import type { FeaturePiece, FeatureRow } from '../../../src/features-types';
 import { plural } from './format';
 import type { ActiveTask, AttentionKind, Board, PausedProject, TaskStatus, Warning, WarningKind } from './types';
 
@@ -98,6 +99,52 @@ export function statusSentence(board: Board, lists: WorkLists, paused: PauseView
   if (moving) parts.push(`${plural(moving, 'task', 'tasks')} working.`);
   if (waiting) parts.push(`${plural(waiting, 'task', 'tasks')} queued${paused ? ' while paused' : ''}.`);
   if (!parts.length) return paused ? 'Paused. Nothing is running' : 'All quiet. Nothing is running';
+  if (!needs) parts.push('Nothing needs you.');
+  return parts.join(' ').replace(/\.$/, '');
+}
+
+/** Features in the hub's order under the four headings of the Features view. A flag that needs the owner wins over the stage. */
+export interface FeatureGroups { needs: FeatureRow[]; progress: FeatureRow[]; planned: FeatureRow[]; finished: FeatureRow[] }
+
+export const needsOwner = (f: Pick<FeatureRow, 'flags'>) => f.flags.includes('needs_you') || f.flags.includes('stuck');
+
+export function featureGroups(features: readonly FeatureRow[]): FeatureGroups {
+  const groups: FeatureGroups = { needs: [], progress: [], planned: [], finished: [] };
+  for (const f of features) {
+    if (needsOwner(f)) groups.needs.push(f);
+    else if (f.stage === 'finished') groups.finished.push(f);
+    else if (f.stage === 'planned') groups.planned.push(f);
+    else groups.progress.push(f);
+  }
+  return groups;
+}
+
+/** The piece that has waited on the owner longest, which is where a review starts. */
+export function waitingPiece(f: FeatureRow): FeaturePiece | null {
+  const waiting = f.pieces.filter((p) => p.wait !== null);
+  return waiting.sort((a, b) => (a.waitingSince ?? Infinity) - (b.waitingSince ?? Infinity))[0] ?? null;
+}
+
+/** The Features view's one primary action: review the first feature that needs the owner, when one does. */
+export function reviewOf(groups: FeatureGroups): { feature: FeatureRow; piece: FeaturePiece } | null {
+  for (const feature of groups.needs) {
+    const piece = waitingPiece(feature);
+    if (piece) return { feature, piece };
+  }
+  return null;
+}
+
+/** The one sentence at the top of the Features view, in the same shape as statusSentence: "1 feature needs you. 3 in progress". */
+export function featureSentence(groups: FeatureGroups, paused: PauseView | null): string {
+  const parts: string[] = [];
+  // Only the first part names the thing counted; the rest read on from it.
+  const count = (n: number) => parts.length ? String(n) : plural(n, 'feature', 'features');
+  const needs = groups.needs.length;
+  if (needs) parts.push(`${plural(needs, 'feature needs', 'features need')} you.`);
+  if (groups.progress.length) parts.push(`${count(groups.progress.length)} in progress.`);
+  if (groups.planned.length) parts.push(`${count(groups.planned.length)} planned${paused ? ' while paused' : ''}.`);
+  if (groups.finished.length) parts.push(`${count(groups.finished.length)} finished recently.`);
+  if (!parts.length) return paused ? 'Paused. Nothing in progress' : 'No features yet';
   if (!needs) parts.push('Nothing needs you.');
   return parts.join(' ').replace(/\.$/, '');
 }

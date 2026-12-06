@@ -1,5 +1,6 @@
 import { vi } from 'vitest';
 import type { Board, Registry, RegistryEntry, TaskDetail } from '@/lib/types';
+import type { Digest, FeatureList, FeaturePiece, FeatureRow, Scorecard } from '../../../src/features-types';
 
 export const now = Date.now();
 export const nativeHandoff = JSON.stringify({
@@ -66,6 +67,8 @@ export function fakeHub(initial: Respond = defaults) {
     calls.push({ method, params });
     const result = await respond(method, params);
     if (result instanceof Error) throw new TypeError('Failed to fetch');
+    // The hub refused the call with its own words, as it does for a method it does not know.
+    if (result && typeof result === 'object' && 'hubError' in result) return { status: 200, ok: true, json: async () => ({ ok: false, error: (result as { hubError: string }).hubError }) };
     if (result && typeof result === 'object' && 'httpStatus' in result) return { status: (result as { httpStatus: number }).httpStatus, ok: false, json: async () => ({}) };
     return { status: 200, ok: true, json: async () => ({ ok: true, result }) };
   });
@@ -82,3 +85,48 @@ export const defaults: Respond = (method) => method === 'board.status' ? board()
 
 /** Lets pending promises and React updates settle. */
 export const settle = async (rounds = 30) => { for (let i = 0; i < rounds; i++) await Promise.resolve(); };
+
+// ---------- features ----------
+
+export function piece(taskId: string, overrides: Partial<FeaturePiece> = {}): FeaturePiece {
+  return { taskId, title: 'Piece ' + taskId, stage: 'building', wait: null, waitingSince: null, why: null, step: null, attempts: 1,
+    reworked: false, cost: 0, createdAt: now - 3 * 3600_000, finishedAt: null, hasScreenshot: false, ...overrides };
+}
+
+export function feature(id: string, overrides: Partial<FeatureRow> = {}): FeatureRow {
+  const pieces = overrides.pieces ?? [piece('t-' + id)];
+  const counted = pieces.filter((p) => p.stage !== 'dropped');
+  return { id, projectId: 'p-one', projectName: 'Fixture', name: 'Feature ' + id, outcome: null, named: true, stage: 'building', flags: [],
+    why: null, piecesDone: counted.filter((p) => p.stage === 'finished').length, piecesTotal: counted.length, pieces,
+    startedAt: now - 3 * 3600_000, updatedAt: now, finishedAt: null, landedAt: null, waitingSince: null, cost: 0, screenshotTaskId: null, ...overrides };
+}
+
+export const featureList = (features: FeatureRow[]): FeatureList => ({ generatedAt: now, features, finishedDays: 7 });
+
+export function scorecard(overrides: Partial<Scorecard> = {}): Scorecard {
+  const week = 7 * 24 * 3600_000;
+  return {
+    generatedAt: now,
+    weeks: [1, 3, 2, 4].map((finished, i) => ({ start: now - (4 - i) * week, end: now - (3 - i) * week, finished })),
+    startToFinish: { median: 2 * 24 * 3600_000, low: 5 * 3600_000, high: 4 * 24 * 3600_000, sample: 10 },
+    waitingOnYou: { count: 1, oldestSince: now - 6 * 3600_000 },
+    firstTry: { rate: 0.6, sample: 5 },
+    costPerFinished: 1.25,
+    thrownAway: { usd: 0.8, share: 0.16 },
+    spent: 5,
+    estimated: false,
+    ...overrides,
+  };
+}
+
+export function digest(overrides: Partial<Digest> = {}): Digest {
+  return { since: now - 3600_000, generatedAt: now, finished: [], needsYou: [], stuck: [], started: [], ...overrides };
+}
+
+/** Answers for the Features view's reads; anything else falls back to `rest`. */
+export const featureAnswers = (answers: { list?: unknown; scorecard?: unknown; digest?: unknown; screenshot?: unknown }, rest: Respond = defaults): Respond =>
+  (method, params) => method === 'features.list' ? answers.list ?? featureList([])
+    : method === 'features.scorecard' ? answers.scorecard ?? scorecard()
+      : method === 'features.digest' ? answers.digest ?? digest()
+        : method === 'features.screenshot' ? answers.screenshot ?? { state: 'unavailable', reason: 'none' }
+          : rest(method, params);

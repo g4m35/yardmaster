@@ -48,3 +48,5 @@
 @media (max-width: 479px) { .fact { grid-template-columns: minmax(0, 1fr); gap: 0; } }
 .device { display: grid; gap: var(--space-3); }
 .levels { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.link { color: var(--foreground); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+@media (hover: hover) and (pointer: fine) { .link:hover { text-decoration-color: currentColor; } }

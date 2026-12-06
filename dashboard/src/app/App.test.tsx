@@ -7,7 +7,7 @@ import type { Board } from '@/lib/types';
 
 let cleanupApp: (() => void) | null = null;
 const page = (options?: Parameters<typeof renderApp>[0]) => { const r = renderApp(options); cleanupApp = r.unmount; return r; };
-beforeEach(() => { location.hash = ''; document.documentElement.removeAttribute('data-theme'); });
+beforeEach(() => { location.hash = '#/work'; document.documentElement.removeAttribute('data-theme'); });
 afterEach(() => { cleanupApp?.(); cleanupApp = null; vi.unstubAllGlobals(); });
 
 const withBoard = (b: Board, reg = registry([])) => fakeHub((m) => m === 'board.status' ? b : m === 'registry.list' ? reg : m === 'events.since' ? [] : m === 'task.control' || m === 'fleet.pause' || m === 'fleet.resume' ? {} : null);
@@ -761,7 +761,7 @@ describe('keyboard', () => {
     page();
     await screen.findByRole('textbox', { name: 'Your answer' });
     const order = [...document.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), textarea, input, [tabindex="0"]')].filter((n) => !n.closest('[aria-hidden="true"]'));
-    const names = order.map((n) => n.getAttribute('aria-label') || n.textContent?.trim()).slice(0, 12);
+    const names = order.map((n) => n.getAttribute('aria-label') || n.textContent?.trim()).slice(0, 13);
     expect(names[0]).toBe('Skip to work');
     const firstDecision = names.indexOf('Add a schema field');
     expect(firstDecision).toBeGreaterThan(names.indexOf('New AI task'));
