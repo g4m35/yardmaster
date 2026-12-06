@@ -21,13 +21,15 @@ test('deployments are normalized: commit first line, bounded strings, vercel.com
     inspectorUrl: 'https://vercel.com/team/site/dpl_1', meta: { githubCommitMessage: 'Fix header\n\nLong body', githubCommitRef: 'main' },
   });
   assert.deepEqual(d, {
-    id: 'dpl_1', state: 'READY', target: 'production', branch: 'main', title: 'Fix header', createdAt: 1700000000000,
-    url: 'https://vercel.com/team/site/dpl_1', siteUrl: 'https://site-abc.vercel.app',
+    id: 'dpl_1', source: 'vercel', host: 'Vercel', environment: 'Production', production: true, state: 'live', providerState: 'READY',
+    branch: 'main', title: 'Fix header', createdAt: 1700000000000, url: 'https://vercel.com/team/site/dpl_1', siteUrl: 'https://site-abc.vercel.app',
   });
   const hostile = normalizeDeployment({ uid: 'dpl_2', url: 'evil.example.com', readyState: 'ERROR', inspectorUrl: 'https://evil.example.com/x', meta: {} });
   assert.equal(hostile.siteUrl, null);
   assert.equal(hostile.url, 'https://vercel.com/~/deployments/dpl_2');
-  assert.equal(hostile.state, 'ERROR');
+  assert.deepEqual([hostile.state, hostile.providerState, hostile.environment, hostile.production], ['failed', 'ERROR', 'Preview', false]);
+  assert.equal(normalizeDeployment({ uid: 'dpl_3', state: 'CANCELED' }).state, 'canceled');
+  assert.equal(normalizeDeployment({ uid: 'dpl_4', state: 'DELETED' }).state, 'unknown');
   assert.equal(hostile.title, 'Deployment');
   assert.equal(normalizeDeployment({ uid: 'x'.repeat(500), name: 'n'.repeat(1000) }).id.length, 100);
 });
@@ -39,8 +41,13 @@ test('the latest production deployment and recent deployments come from api.verc
   const section = await readVercel(vercelClient('fixture-vercel-token', fetchImpl), link, 1);
   assert.equal(section.state, 'ready');
   if (section.state !== 'ready') return;
-  assert.equal(section.latestProduction?.state, 'ERROR');
+  assert.equal(section.source, 'vercel');
+  assert.equal(section.latestProduction?.state, 'failed');
+  assert.deepEqual(section.production.map((d) => d.id), ['dpl_p']);
+  assert.equal(section.latest?.id, 'dpl_0');
   assert.equal(section.deployments.length, 10);
+  // Vercel has no environment list to read, and nothing failed beside it.
+  assert.deepEqual([section.productionEnvironments, section.note], [null, null]);
   assert.ok(calls.length === 2 && calls.every((c) => c.url.origin === 'https://api.vercel.com' && c.auth === 'Bearer fixture-vercel-token' && c.redirect === 'error'));
   assert.ok(calls.every((c) => c.url.searchParams.get('projectId') === 'prj_fixture' && c.url.searchParams.get('teamId') === 'team_fixture'));
   // A path that tries to leave the API host is refused before any request carries the token.
@@ -63,6 +70,8 @@ test('no token is "off"; Vercel failures are plain error states that never repea
     if (status === 401) assert.match(text, /\. Setting name: YARDMASTER_VERCEL_TOKEN \(or portfolio\.vercelToken\)$/);
   }
   assert.match(VERCEL_OFF, /\. Setting name: YARDMASTER_VERCEL_TOKEN \(or portfolio\.vercelToken\)$/);
+  // Vercel is optional: the sentence never says deployments need it.
+  assert.match(VERCEL_OFF, /^Vercel is optional: deployments come from GitHub without it\./);
   const { fetchImpl } = fake(() => ({ status: 200, body: { deployments: 'nope' } }));
   const odd = await readVercel(vercelClient('t', fetchImpl), link);
   assert.match(odd.state === 'error' ? odd.message : '', /did not expect/);

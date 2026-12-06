@@ -13,7 +13,7 @@ export const GLOSSARY = {
   hub: 'The hub is the Yardmaster program on your computer that hands out work and keeps track of it.',
   worktree: 'A worktree is a private folder where one task changes the code without disturbing other work.',
   build: 'A build is GitHub running your project\'s automatic tests and steps after code changes; it passes or fails.',
-  deployment: 'A deployment is a version of your site put online by Vercel; the live one is what visitors see.',
+  deployment: 'A deployment is a version of your site put online by its host, such as Vercel or Cloudflare; the live one is what visitors see.',
   issue: 'An issue is a note on GitHub about a bug to fix or an idea to do, kept open until it is dealt with.',
   renewal: 'A renewal is a subscription or bill that charges you again on a set date.',
   repository: 'A repository is your project\'s code and its history, kept on GitHub.',

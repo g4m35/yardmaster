@@ -1,5 +1,6 @@
 import * as z from 'zod/v4';
-import type { VercelDeployment, VercelLink, VercelProjectChoice, VercelProjectsSection, VercelSection } from '../portfolio-types.ts';
+import type { Deployment, DeploymentSection, VercelLink, VercelProjectChoice, VercelProjectsSection } from '../portfolio-types.ts';
+import { settle, vercelState } from './deployments.ts';
 
 export const VERCEL_ORIGIN = 'https://api.vercel.com';
 /**
@@ -7,7 +8,8 @@ export const VERCEL_ORIGIN = 'https://api.vercel.com';
  * goes in the environment, or in the Yardmaster config under the key in brackets.
  */
 const TOKEN_SETTING = 'Setting name: YARDMASTER_VERCEL_TOKEN (or portfolio.vercelToken)';
-export const VERCEL_OFF = `Vercel is not connected. Make a token at vercel.com/account/tokens, give it to Yardmaster, then restart Yardmaster. ${TOKEN_SETTING}`;
+export const VERCEL_OFF = 'Vercel is optional: deployments come from GitHub without it. To link Vercel projects for more detail, make a token at ' +
+  `vercel.com/account/tokens, give it to Yardmaster, then restart Yardmaster. ${TOKEN_SETTING}`;
 const TIMEOUT_MS = 20_000;
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
@@ -94,16 +96,23 @@ function safeHttps(value: string | null | undefined, hostname: string): string |
 }
 
 /** Ported from Project Hub: only vercel.com links and vercel.app sites survive, and every string is bounded. */
-export function normalizeDeployment(d: z.infer<typeof DeploymentSchema>): VercelDeployment {
+export function normalizeDeployment(d: z.infer<typeof DeploymentSchema>): Deployment {
   const id = short(d.uid ?? d.id, 100);
   const host = short(d.url).replace(/^https:\/\//, '');
   const commit = d.meta?.githubCommitMessage;
   const ref = d.meta?.githubCommitRef;
   const created = d.createdAt ?? d.created ?? null;
+  const target = short(d.target, 30) || null;
+  const providerState = short(d.state ?? d.readyState, 30) || 'UNKNOWN';
   return {
     id,
-    state: short(d.state ?? d.readyState, 30) || 'UNKNOWN',
-    target: short(d.target, 30) || null,
+    source: 'vercel',
+    host: 'Vercel',
+    // Vercel calls a deployment without a target a preview.
+    environment: target === 'production' ? 'Production' : target ?? 'Preview',
+    production: target === 'production',
+    state: vercelState(providerState),
+    providerState,
     branch: short(ref, 120) || null,
     title: (typeof commit === 'string' ? commit.split('\n')[0]?.slice(0, 300) : '') || short(d.name) || 'Deployment',
     createdAt: created !== null && Number.isFinite(created) ? created : null,
@@ -112,7 +121,7 @@ export function normalizeDeployment(d: z.infer<typeof DeploymentSchema>): Vercel
   };
 }
 
-export async function readVercel(get: VercelGet | null, link: VercelLink, now = Date.now()): Promise<VercelSection> {
+export async function readVercel(get: VercelGet | null, link: VercelLink, now = Date.now()): Promise<DeploymentSection> {
   if (!get) return { state: 'off', reason: VERCEL_OFF };
   try {
     const scope = { projectId: link.projectId, teamId: link.teamId };
@@ -120,11 +129,13 @@ export async function readVercel(get: VercelGet | null, link: VercelLink, now = 
       get('/v7/deployments', { ...scope, limit: 10 }).then((r) => DeploymentsSchema.parse(r)),
       get('/v7/deployments', { ...scope, target: 'production', limit: 1 }).then((r) => DeploymentsSchema.parse(r)),
     ]);
-    const latest = production.deployments[0];
+    const first = production.deployments[0];
+    const latestProduction = first ? settle(normalizeDeployment(first), now) : null;
+    const deployments = recent.deployments.slice(0, 10).map((d) => settle(normalizeDeployment(d), now));
     return {
-      state: 'ready', fetchedAt: now, projectId: link.projectId,
-      latestProduction: latest ? normalizeDeployment(latest) : null,
-      deployments: recent.deployments.slice(0, 10).map(normalizeDeployment),
+      state: 'ready', fetchedAt: now, source: 'vercel',
+      latestProduction, production: latestProduction ? [latestProduction] : [], latest: deployments[0] ?? null, deployments,
+      productionEnvironments: null, note: null,
     };
   } catch (err) {
     return { state: 'error', message: vercelMessage(err) };

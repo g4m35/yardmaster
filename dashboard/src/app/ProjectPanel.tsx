@@ -10,10 +10,13 @@ import { Select } from '@/components/arc/select/select';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { agoWords, plural } from '@/lib/format';
 import {
-  CHAT_APP, CHAT_LINK_SCHEMES, CHAT_STATE, CHECKS, dateWords, deploymentWords, dueWords, INTERVAL, money, portfolioOf, refusal, reviewWords, runWords,
+  CHAT_APP, CHAT_LINK_SCHEMES, CHAT_STATE, CHECKS, dateWords, DEPLOYMENT_SOURCE, deploymentWhere, deploymentWords, dueWords, INTERVAL, money, noProductionWords, portfolioOf,
+  refusal, reviewWords, runWords,
 } from '@/lib/portfolio';
 import { go, type Route } from '@/lib/route';
-import type { ChatSection, GitHubSection, PortfolioChat, PortfolioProject, ProjectDetail, VercelDeployment, VercelProjectChoice, VercelSection } from '../../../src/portfolio-types';
+import type {
+  ChatSection, Deployment, DeploymentData, DeploymentSection, GitHubSection, PortfolioChat, PortfolioProject, ProjectDetail, VercelProjectChoice,
+} from '../../../src/portfolio-types';
 import { useAction } from './action';
 import { mainRegion, useReturnFocus } from './focus';
 import { PHONE, useMedia, useNow, usePortfolio, useStore, useTapSize } from './hub';
@@ -96,7 +99,7 @@ function Block({ id, title, count, children }: { id: string; title: ReactNode; c
 
 function ProjectBody({ detail, error, pending, offline }: { detail: ProjectDetail; error: string | null; pending: boolean; offline: boolean }) {
   const now = useNow(30_000);
-  const { project, github, vercel, chats } = detail;
+  const { project, github, deployments, chats } = detail;
   const own = detail.renewals.filter((r) => r.projectId === project.id);
   return (
     <div className={styles.detail} aria-busy={pending}>
@@ -113,7 +116,7 @@ function ProjectBody({ detail, error, pending, offline }: { detail: ProjectDetai
       <BuildBlock github={github} now={now} />
       <PullRequestsBlock github={github} now={now} />
       <IssuesBlock github={github} now={now} />
-      <DeploymentsBlock vercel={vercel} now={now} />
+      <DeploymentsBlock deployments={deployments} now={now} />
       <ChatsBlock chats={chats} now={now} />
       <StackBlock project={project} offline={offline} />
       <Block id="pp-renewals-h" title={<Term word="renewal" standalone>Renewals</Term>} count={own.length}>
@@ -233,44 +236,84 @@ function IssuesBlock({ github, now }: { github: GitHubSection; now: number }) {
   );
 }
 
-// ---------- Vercel ----------
+// ---------- deployments ----------
 
-function DeploymentLine({ d, now }: { d: VercelDeployment; now: number }) {
-  const words = deploymentWords(d, now);
+function DeploymentMeta({ d, now, shownAbove = false }: { d: Deployment; now: number; shownAbove?: boolean }) {
+  const where = deploymentWhere(d);
+  return (
+    <span className={styles.meta}>
+      {where && <span>{where}</span>}
+      {d.branch && <span>{d.branch}</span>}
+      {d.createdAt !== null && <span>{agoWords(d.createdAt, now)}</span>}
+      {shownAbove && <span>Shown above</span>}
+    </span>
+  );
+}
+
+function DeploymentLine({ d, now, shownAbove }: { d: Deployment; now: number; shownAbove?: boolean }) {
+  const words = deploymentWords(d);
   return (
     <li className={styles.item}>
-      <span className={styles.itemHead}>
-        <Badge size="sm" tone={words.tone}>{d.state === 'READY' ? 'Ready' : words.text}</Badge>
-        <ExternalLink url={d.url}>{d.title}</ExternalLink>
-      </span>
-      <span className={styles.meta}>
-        {d.target === 'production' && <span>Live site</span>}
-        {d.branch && <span>{d.branch}</span>}
-        {d.createdAt && <span>{agoWords(d.createdAt, now)}</span>}
-      </span>
+      <span className={styles.itemHead}><ExternalLink url={d.url}>{d.title}</ExternalLink><Badge size="sm" tone={words.tone}>{words.text}</Badge></span>
+      <DeploymentMeta d={d} now={now} shownAbove={shownAbove} />
     </li>
   );
 }
 
-function DeploymentsBlock({ vercel, now }: { vercel: VercelSection; now: number }) {
+/** A list under its own visible heading, one level below the region's, which also names the list. */
+function DeploymentList({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+  return (
+    <div className={styles.subBlock}>
+      <h4 id={id} className={styles.subTitle}>{title}</h4>
+      <ul className={styles.list} aria-labelledby={id}>{children}</ul>
+    </div>
+  );
+}
+
+/**
+ * The deployment that decides health once, at the top (or the latest one when nothing went to production). Other
+ * production environments are listed only when there are several, and Recent deployments is the whole history, the
+ * one at the top marked rather than left out.
+ */
+function DeploymentsReady({ data, now }: { data: DeploymentData; now: number }) {
+  const shown = data.latestProduction ?? data.latest;
+  const words = shown ? deploymentWords(shown) : null;
+  const otherProduction = data.production.length > 1 ? data.production.filter((d) => d.id !== shown?.id) : [];
+  return (
+    <div className={styles.deployments}>
+      {!shown || !words ? (
+        <p className={styles.note}>{data.source === 'github' ? 'No deployments are recorded on GitHub for this project.' : 'No deployments are recorded on Vercel for this project.'}</p>
+      ) : (
+        <div className={styles.status}>
+          <div className={styles.buildHead}>
+            <Badge size="sm" tone={words.tone}>{words.text}</Badge>
+            <ExternalLink url={shown.url}>{shown.title}</ExternalLink>
+          </div>
+          <DeploymentMeta d={shown} now={now} />
+          {shown.siteUrl && <span className={styles.links}><ExternalLink url={shown.siteUrl}>Open the site</ExternalLink></span>}
+          {!data.latestProduction && <p className={styles.note}>{noProductionWords(data)}</p>}
+        </div>
+      )}
+      {otherProduction.length > 0 && (
+        <DeploymentList id="pp-deploys-other-h" title="Other production environments">
+          {otherProduction.map((d) => <DeploymentLine key={d.id} d={d} now={now} />)}
+        </DeploymentList>
+      )}
+      {data.deployments.some((d) => d.id !== shown?.id) && (
+        <DeploymentList id="pp-deploys-recent-h" title="Recent deployments">
+          {data.deployments.map((d) => <DeploymentLine key={d.id} d={d} now={now} shownAbove={d.id === shown?.id} />)}
+        </DeploymentList>
+      )}
+      {data.note && <OffReason text={data.note} />}
+      <p className={styles.note}>{DEPLOYMENT_SOURCE[data.source]}</p>
+    </div>
+  );
+}
+
+function DeploymentsBlock({ deployments, now }: { deployments: DeploymentSection; now: number }) {
   return (
     <Block id="pp-deploys-h" title={<Term word="deployment" standalone>Deployments</Term>}>
-      {vercel.state !== 'ready' ? <NotReady section={vercel} what="Vercel" /> : (
-        <>
-          <div className={styles.buildHead}>
-            <Badge size="sm" tone={deploymentWords(vercel.latestProduction, now).tone}>{deploymentWords(vercel.latestProduction, now).text}</Badge>
-            {vercel.latestProduction && <span className={styles.links}>
-              <ExternalLink url={vercel.latestProduction.url}>Open on Vercel</ExternalLink>
-              {vercel.latestProduction.siteUrl && <ExternalLink url={vercel.latestProduction.siteUrl}>Open the site</ExternalLink>}
-            </span>}
-          </div>
-          {!vercel.deployments.length ? <p className={styles.note}>No recent deployments.</p> : (
-            <ul className={styles.list} aria-label="Recent deployments">
-              {vercel.deployments.map((d) => <DeploymentLine key={d.id} d={d} now={now} />)}
-            </ul>
-          )}
-        </>
-      )}
+      {deployments.state !== 'ready' ? <NotReady section={deployments} what="deployments" /> : <DeploymentsReady data={deployments} now={now} />}
     </Block>
   );
 }

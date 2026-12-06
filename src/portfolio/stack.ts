@@ -7,7 +7,7 @@ import { folderProblem } from './roots.ts';
 const IGNORED = new Set(['node_modules', '.git', '.next', 'dist', 'build', 'vendor', 'Pods', 'coverage', '.cache', '.venv',
   'venv', 'DerivedData', 'outputs', 'output', 'work', 'scratchpad', '.turbo', 'examples', 'fixtures', '__fixtures__']);
 const MANIFESTS = new Set(['package.json', 'pyproject.toml', 'requirements.txt', 'Cargo.toml', 'go.mod', 'docker-compose.yml',
-  'compose.yaml', 'schema.prisma', 'wrangler.toml', 'vercel.json', 'app.json']);
+  'compose.yaml', 'schema.prisma', 'wrangler.toml', 'wrangler.json', 'wrangler.jsonc', 'vercel.json', 'app.json']);
 export const MAX_DEPTH = 3;
 export const MAX_FOLDERS = 600;
 const MAX_MANIFEST_BYTES = 2_000_000;
@@ -163,7 +163,7 @@ const EXTRA_BY_FILE: readonly [RegExp, Omit<StackService, 'evidence'>][] = [
   [/(^|\/)Cargo\.toml$/, { name: 'Rust', role: 'Application', kind: 'app' }],
   [/(^|\/)go\.mod$/, { name: 'Go', role: 'Backend', kind: 'api' }],
   [/(^|\/)(docker-compose\.yml|compose\.yaml)$/, { name: 'Docker', role: 'Local services', kind: 'deploy' }],
-  [/(^|\/)wrangler\.toml$/, { name: 'Cloudflare', role: 'Hosting', kind: 'deploy' }],
+  [/(^|\/)wrangler\.(toml|json|jsonc)$/, { name: 'Cloudflare', role: 'Hosting', kind: 'deploy' }],
   [/(^|\/)vercel\.json$/, { name: 'Vercel', role: 'Hosting', kind: 'deploy' }],
 ];
 

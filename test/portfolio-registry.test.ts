@@ -196,6 +196,29 @@ test('stack detection reports evidence, hides the framework a bigger one is buil
   assert.ok(!findManifests(root).files.some((f) => f.includes('linked') || f.includes('node_modules') || f.includes('examples')));
 });
 
+test('wrangler.toml, wrangler.json and wrangler.jsonc each mean Cloudflare hosting, with the file as evidence', () => {
+  for (const file of ['wrangler.toml', 'wrangler.json', 'wrangler.jsonc']) {
+    const root = tempDir('ym-wrangler-');
+    writeFileSync(join(root, file), file.endsWith('toml') ? 'name = "fixture"\n' : '{ "name": "fixture" }\n');
+    const scan = scanStack(root, null, 1);
+    assert.deepEqual(scan.services, [{ name: 'Cloudflare', role: 'Hosting', kind: 'deploy', evidence: [file] }], file);
+    assert.deepEqual(scan.files, [file]);
+  }
+  // A monorepo with a worker in a subfolder and one at the root lists both files under one service.
+  const root = tempDir('ym-wrangler-');
+  mkdirSync(join(root, 'workers', 'api'), { recursive: true });
+  writeFileSync(join(root, 'wrangler.jsonc'), '{}');
+  writeFileSync(join(root, 'workers', 'api', 'wrangler.json'), '{}');
+  const cloudflare = scanStack(root, null, 1).services.filter((s) => s.name === 'Cloudflare');
+  assert.equal(cloudflare.length, 1);
+  assert.deepEqual([...cloudflare[0]!.evidence].sort(), ['workers/api/wrangler.json', 'wrangler.jsonc']);
+  // Only the exact names count.
+  const other = tempDir('ym-wrangler-');
+  writeFileSync(join(other, 'wrangler.json.bak'), '{}');
+  writeFileSync(join(other, 'my-wrangler.json'), '{}');
+  assert.deepEqual(scanStack(other, null, 1).services, []);
+});
+
 test('files in a project folder are read without following links, waiting on pipes or reading past the cap', () => {
   const root = tempDir('ym-unsafe-');
   const big = join(root, 'big.json');

@@ -8,11 +8,11 @@ import { EmptyState } from '@/components/arc/empty-state/empty-state';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/arc/popover/popover';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { plural, when } from '@/lib/format';
-import { dateWords, deploymentWords, money, orderRows, portfolioOf } from '@/lib/portfolio';
-import type { Connection, Connections, OverviewRow } from '../../../src/portfolio-types';
+import { dateWords, deploymentSentence, money, orderRows, portfolioOf } from '@/lib/portfolio';
+import type { Connection, Connections, Deployment, OverviewRow } from '../../../src/portfolio-types';
 import { useHub, useNow, usePortfolio, useStore, useTapSize } from './hub';
 import { Details } from './Details';
-import { HealthBadge, openProject } from './ProjectParts';
+import { ExternalLink, HealthBadge, openProject } from './ProjectParts';
 import { Renewals } from './Renewals';
 import { Term } from './Term';
 import styles from './ProjectsView.module.css';
@@ -149,8 +149,13 @@ export function rowSignals(row: OverviewRow, now: number): ReactNode[] {
       ? <><Term word="pull request">Pull requests</Term>: {github.openPullRequests} open{github.waitingForReview ? `, ${github.waitingForReview} waiting for review` : ''}</>
       : <>No open <Term word="pull request">pull requests</Term></>));
   }
-  if (deployment.state === 'ready') out.push(signal('deployment', deploymentWords(deployment.latestProduction, now).text));
-  else if (deployment.state === 'error') problem('deployment', 'deployments', deployment.message);
+  if (deployment.state === 'ready') {
+    // Without a production environment the latest deployment shows, named by its environment; a repository that
+    // has never deployed shows nothing here, since many never do.
+    const shown = deployment.latestProduction ?? deployment.latest;
+    if (shown) out.push(signal('deployment', <DeploymentSignal d={shown} now={now} />));
+    else if (deployment.source === 'vercel') out.push(signal('deployment', 'Nothing live yet'));
+  } else if (deployment.state === 'error') problem('deployment', 'deployments', deployment.message);
   if (chats && (chats.working || chats.needsYou)) {
     const parts: string[] = [];
     if (chats.working) parts.push(plural(chats.working, 'chat working', 'chats working'));
@@ -161,11 +166,17 @@ export function rowSignals(row: OverviewRow, now: number): ReactNode[] {
   return out;
 }
 
+/** "Live 2 hours ago on Cloudflare (cloudflare-production): Fix the header", the commit linking to its deployment. */
+function DeploymentSignal({ d, now }: { d: Deployment; now: number }) {
+  return <>{deploymentSentence(d, now)}: <ExternalLink url={d.url}>{d.title}</ExternalLink></>;
+}
+
 // ---------- connections ----------
 
 const CONNECTIONS: { key: keyof Pick<Connections, 'github' | 'vercel' | 'chats'>; name: string; on: string; off: string }[] = [
   { key: 'github', name: 'GitHub', on: 'Connected', off: 'Not connected' },
-  { key: 'vercel', name: 'Vercel', on: 'Connected', off: 'Not connected' },
+  // Optional: deployments come from GitHub without it, so a missing token is not shown as a gap.
+  { key: 'vercel', name: 'Vercel', on: 'Connected', off: 'Optional' },
   { key: 'chats', name: 'Chat reading', on: 'On', off: 'Off' },
 ];
 
