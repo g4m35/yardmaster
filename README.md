@@ -212,7 +212,29 @@ In the agent-heavy private repos we audited, 15 to 20% of billed minutes went to
 
 Claude Code background agents use lean context by default: your CLAUDE.md, AGENTS.md, hooks and permission rules apply, while optional MCP servers, skills and tools are omitted. Set `agents.claude.context` to `"full"` to load everything, or use `mcpConfig` to keep chosen MCP servers. The token savings were measured on Claude Code only; other adapters are not claimed to save the same. `autonomy: "workspace"` (default) keeps unattended agents inside their task. Claude Code runs in its sandbox: shell commands can write only inside the task's worktree and temp folders (not your checkout, the repo's `.git` folder or `~/.yardmaster`) and reach only common package registries and GitHub; any other host is refused. Add hosts or writable folders with `agents.claude.sandbox.allowedDomains` / `allowWrite` (the list replaces the defaults), or turn it off with `"sandbox": { "enabled": false }`. On Linux the sandbox needs bubblewrap; without it commands run unsandboxed. Codex uses its workspace-write sandbox. `autonomy: "full"` uses each agent's bypass mode, with no sandbox.
 
-Usage has actual, estimated, mixed or unknown provenance. Provider-reported dollar amounts are actual; token-only usage uses list-price estimates where pricing is available. Missing usage is unknown, not a measured zero-cost run. Override prices in `pricing`.
+### Run a local model
+
+Start a tool-capable model on the worker with Ollama, llama.cpp, LM Studio or an OpenAI-compatible server. Download the model before going offline. List the models and configure Yardmaster with an ID returned by your server.
+
+```sh
+ym local models
+ym local configure --provider ollama --model MODEL_ID --route --review
+ym local status
+ym doctor
+```
+
+The provider names are `ollama`, `llamacpp`, `lmstudio` and `openai-compatible`. Each defaults to a loopback endpoint. Use `--endpoint` for a different address or port. The `--route` and `--review` flags add the local adapter alongside your configured agents. To keep ordinary task routing, planning and review on the worker while disconnected, set these lists in the project's `yardmaster.json`.
+
+```json
+{
+  "routing": { "cheap": ["local"], "standard": ["local"], "strong": ["local"] },
+  "review": { "reviewers": ["local"] }
+}
+```
+
+Run `ym plan "your goal" --agent local` to try the planner. Planning and review have read-only file tools. During implementation, shell commands run with the worker's OS permissions. Use a trusted local model and repository.
+
+Usage records for local runs show `local` provenance and $0 API spend. Hardware and electricity costs are outside that figure. Cloud usage has actual, estimated, mixed or unknown provenance. Provider-reported dollar amounts are actual. Token-only usage uses list-price estimates where pricing is available. Override prices in `pricing`.
 
 The Claude Code adapter passes its native `--max-budget-usd` option with the run's reserved allowance when that allowance is positive. Other adapters and custom clients rely on reported or estimated usage, and a run is stopped after its usage passes the reservation. Admission uses atomic reservations against recorded spend, so concurrent tasks cannot claim the same dollars, but delayed or missing usage can still overshoot. None of this is a provider billing cap. Optional JEV classifier charges are not in task totals; account for them separately. Details: [docs/BUDGETS.md](docs/BUDGETS.md).
 

@@ -12,6 +12,7 @@ import { expandHome, hubToken, machineId, paths, yardHome } from './paths.ts';
 import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, writeProjectConfig, type Tier } from './config.ts';
 import { detectAgents, getAdapter } from './adapters/index.ts';
 import { clearHubInfo, Hub, readHubInfo, readNotices, writeHubInfo } from './hub.ts';
+import { DashboardSessions } from './dashboard-session.ts';
 import { createCleanupSession, type CleanPlan } from './janitor.ts';
 import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, revParse } from './git.ts';
 import { isAlive, run, which } from './proc.ts';
@@ -33,7 +34,9 @@ import { VERSION } from './version.ts';
 import { serviceFiles, installService, uninstallService } from './service.ts';
 import { inSea } from './assets.ts';
 import { runMockAgent } from './mockagent.ts';
-import { TIERS, agentSettings, defaultAgentSettings, verifySlotsFor } from './config.ts';
+import { runLocalAgent } from './local-agent.ts';
+import { discoverLocalModels, localModelFor, localModelStatus, updateLocalModelConfig } from './local-models.ts';
+import { LocalProviderSchema, TIERS, agentSettings, defaultAgentSettings, routingFor, verifySlotsFor } from './config.ts';
 import { detectVerify } from './detect.ts';
 import { dedupeGroup, defaultScanRoots, purgeDedupeTrash, restoreLatest, scanDeps } from './devdeps.ts';
 
@@ -57,7 +60,7 @@ function parseArgs(argv: string[]): Args {
       const k = equals === -1 ? a.slice(2) : a.slice(2, equals);
       const next = argv[i + 1];
       if (equals !== -1) out.flags[k] = a.slice(equals + 1);
-      else if (!BOOLEAN_FLAGS.has(k) && next !== undefined && (!next.startsWith('-') || (FREE_TEXT_FLAGS.has(k) && !looksLikeOption(next)))) {
+      else if (!BOOLEAN_FLAGS.has(k) && !(k === 'review' && out._[0] === 'local') && next !== undefined && (!next.startsWith('-') || (FREE_TEXT_FLAGS.has(k) && !looksLikeOption(next)))) {
         out.flags[k] = next;
         i++;
       } else out.flags[k] = true;
@@ -74,7 +77,7 @@ function parseArgs(argv: string[]): Args {
 }
 
 const SHORT: Record<string, string> = { f: 'follow', n: 'lines', y: 'yes', j: 'json', h: 'help' };
-const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'experimental', 'no-skill', 'now', 'version', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network']);
+const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'experimental', 'no-skill', 'now', 'version', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network', 'invitation', 'enable', 'disable', 'route', 'allow-remote-endpoint']);
 
 // Only these flags take prose, which may begin with a dash. Every other flag keeps the rule that a dash-leading
 // argument is never its value, so a switch missing from BOOLEAN_FLAGS cannot swallow the option after it.
@@ -189,6 +192,9 @@ ${bold('Get started')}
   ym status                    what's happening (--watch, --all, --json)
   ym features [--project ID]   each feature, how far along it is, and what needs you (--json)
   ym dashboard                 open the live dashboard
+  ym dashboard invite          create a one-use code for a second browser (on the hub)
+  ym dashboard devices         list browser devices and outstanding invitations
+  ym dashboard revoke ID       revoke a browser device (add --invitation for a code)
 
 ${bold('Manage work')}
   ym show <id>   ym logs <id> [-f]   ym cancel|stop|approve <id>
@@ -227,6 +233,8 @@ ${bold('Machines')}
 ${bold('Extend')}
   ym plugin new <name> [--kind adapter|notifier|provider] [--describe "..."] [--with claude]
   ym plugin test <name>   ym plugin list   ym presets   ym doctor   ym demo
+  ym local status|models [--json]         probe configured and well-known model servers
+  ym local configure --provider ollama --model NAME [--route] [--review]
   ym licenses                  licenses and notices for the third-party code and fonts in the dashboard
   ym providers list [--json]              configured service providers and routing
   ym providers plan <capability> [--input file.json] [--json]  explain selection without dispatch
@@ -295,10 +303,14 @@ async function cmdPlan(a: Args) {
   if (!goal) die('Describe the goal: ym plan "add CSV export to reports with tests"');
   const root = (await mainRepoRoot(process.cwd())) ?? die('Run inside a git repository.');
   const config = loadConfig(root);
-  const agent = flag(a, 'agent') ?? detectAgents(config)[0] ?? die('No coding agent installed to plan with.');
+  const installed = detectAgents(config);
+  const preferred = routingFor(config, 'strong');
+  const defaultAgent = preferred.includes('local') ? preferred.find(name => installed.includes(name)) : installed[0];
+  const agent = flag(a, 'agent') ?? defaultAgent ?? die('No coding agent available to plan with.');
   const client = await getClient(a);
   const project = await currentProject(client, root);
-  console.log(dim(`Asking ${getAdapter(agent, config)?.label ?? agent} to plan (read-only; admission and reactive budget limits apply)...`));
+  const costCoverage = agent === 'local' ? 'zero API cost' : 'admission and reactive budget limits apply';
+  console.log(dim(`Asking ${getAdapter(agent, config)?.label ?? agent} to plan (read-only; ${costCoverage})...`));
   const { planGoalManaged } = await import('./planner.ts');
   const plan = await planGoalManaged(goal, { hub: (flag(a, 'hub') ?? process.env.YARDMASTER_HUB) || `local:${resolve(paths.db())}`, cwd: root, agent, config, client, projectId: project.id, machineId: machineId() });
   const { tasks, costUsd } = plan;
@@ -1142,6 +1154,51 @@ async function cmdVerify(a: Args) {
   } finally { process.off('SIGINT', abort); process.off('SIGTERM', abort); }
 }
 
+function localServerLines(status: Awaited<ReturnType<typeof discoverLocalModels>>): string[] {
+  const lines = status.detectedServers.filter(server => server.reachable).map(server =>
+    `${server.provider} ${server.endpoint} — ${server.models.join(', ') || 'no models reported'}`);
+  if (status.configured && !status.reachable) lines.unshift(`Configured model server unavailable${status.endpoint ? ` at ${status.endpoint}` : ''}. ${status.error ?? ''}`.trim());
+  return lines;
+}
+
+async function cmdLocal(a: Args) {
+  const option = (name: string) => {
+    if (a.flags[name] === true) die(`Pass a value for --${name}.`);
+    return flag(a, name);
+  };
+  const source = () => ({
+    endpoint: option('endpoint'),
+    provider: LocalProviderSchema.optional().parse(option('provider')),
+    allowRemoteEndpoint: a.flags['allow-remote-endpoint'] ? true : undefined,
+  });
+  switch (a._[1]) {
+    case 'models': {
+      const status = await discoverLocalModels(loadConfig(), source());
+      if (a.flags.json) return console.log(JSON.stringify(status, null, 2));
+      return console.log(localServerLines(status).join('\n') || 'No local model servers responded.');
+    }
+    case 'status':
+    case 'configure': {
+      let config;
+      if (a._[1] === 'configure') {
+        if (a.flags.enable && a.flags.disable) die('Choose either --enable or --disable.');
+        const model = option('model');
+        const models = { cheap: option('cheap') ?? model, standard: option('standard') ?? model, strong: option('strong') ?? model };
+        const input = { ...source(), enabled: !a.flags.disable, models: Object.values(models).some(v => v !== undefined) ? models : undefined,
+          includeInRouting: a.flags.route ? true : undefined, includeInReviewers: a.flags.review ? true : undefined };
+        config = await updateLocalModelConfig(Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)));
+      } else config = loadConfig();
+      const status = await localModelStatus(config);
+      if (a.flags.json) return console.log(JSON.stringify(status, null, 2));
+      console.log(`Local model ${status.enabled ? 'enabled' : 'disabled'} (${status.configured ? 'configured' : 'unconfigured'}). Local inference has zero API cost.`);
+      console.log(`Routing ${status.routingTiers.join(', ') || 'disabled'} · Reviewers ${status.includeInReviewers ? 'enabled' : 'disabled'}`);
+      for (const line of localServerLines(status)) console.log(line);
+      return;
+    }
+    default: return die('Use ym local status, ym local models, or ym local configure.');
+  }
+}
+
 async function cmdDoctor(a: Args) {
   const checks: [string, boolean, string][] = [];
   const [major, minor] = process.versions.node.split('.').map(Number) as [number, number];
@@ -1156,7 +1213,12 @@ async function cmdDoctor(a: Args) {
   const services = providerInventory(config.services, servicePlugins.providers, root ?? process.cwd());
   console.log(`Service providers: ${services.providers.filter(p => p.enabled && p.installed).length} enabled/installed, ${services.routes.filter(r => r.selected).length} eligible routes; sign-in, entitlement and quota unverified. Run "ym providers list" for details.`);
   const agents = detectAgents(config);
-  checks.push(['at least one coding agent', agents.length > 0, agents.join(', ') || 'install Claude Code, Codex, OpenCode, Cursor CLI or Gemini CLI']);
+  checks.push(['at least one coding agent', agents.length > 0, agents.join(', ') || 'configure a local model or install Claude Code, Codex, OpenCode, Cursor CLI or Gemini CLI']);
+  const local = await discoverLocalModels(config);
+  const ready = local.enabled && local.reachable && Boolean(localModelFor(agentSettings(config, 'local')) || local.models.length);
+  const localStatus = ready ? 'ready' : !local.enabled ? 'disabled' : local.reachable ? 'no model selected or reported' : local.configured ? 'server unavailable' : 'unconfigured';
+  checks.push(['local model readiness', ready, localStatus]);
+  for (const line of localServerLines(local)) console.log(`Local model server: ${line}`);
   const remote = flag(a, 'hub') ?? process.env.YARDMASTER_HUB;
   const privateNetwork = a.flags['private-network'] === true || flag(a, 'private-network') === 'true';
   const url = remote ? normalizeHubUrl(remote, { privateNetwork }) : await runningHubUrl();
@@ -1178,7 +1240,7 @@ async function cmdDoctor(a: Args) {
       checks.push([`${agent} effort policy`, true, resolutions.map((r, i) => `${TIERS[i]}: ${describeEffort(r)}`).join('; ') + '; launch configuration, model behavior unmeasured']);
     } catch (err) { checks.push([`${agent} effort policy`, false, (err as Error).message]); }
   }
-  console.log(`Cost coverage: provider-reported / estimated / unknown; missing usage is not free. JEV classifier cost is excluded from task totals. Configured task/day budgets: ${config.budget.perTaskUsd ?? 'unset'} / ${config.budget.dailyUsd ?? 'unset'} USD; native hard caps only where supported, other limits use admission/reactive checks.`);
+  console.log(`Cost coverage: provider-reported / estimated / local (zero API cost) / unknown; missing usage is not free. JEV classifier cost is excluded from task totals. Configured task/day budgets: ${config.budget.perTaskUsd ?? 'unset'} / ${config.budget.dailyUsd ?? 'unset'} USD; native hard caps only where supported, other limits use admission/reactive checks.`);
   if (url) {
     try {
       let client: Client;
@@ -1221,7 +1283,41 @@ function cmdPresets() {
 }
 
 async function cmdDashboard(a: Args) {
+  const sub = a._[1];
+  if (sub) {
+    const usage = 'ym dashboard invite [--ttl-ms N] [--session-ttl-ms N] | devices [--json] | revoke ID [--invitation]';
+    if (sub !== 'invite' && sub !== 'devices' && sub !== 'revoke') die(usage);
+    const allowed = sub === 'invite' ? ['ttl-ms', 'session-ttl-ms'] : sub === 'devices' ? ['json'] : ['invitation'];
+    if (Object.keys(a.flags).some(name => !allowed.includes(name))) die(usage + '\nRun browser device management on the owner hub.');
+    if (a._.length !== (sub === 'revoke' ? 3 : 2)) die(usage);
+    const db = openDb();
+    try {
+      const sessions = new DashboardSessions(db);
+      if (sub === 'invite') {
+        const ttl = (name: string) => a.flags[name] === undefined ? undefined : Number(flag(a, name) ?? NaN);
+        const invite = sessions.invite({ ttlMs: ttl('ttl-ms'), sessionTtlMs: ttl('session-ttl-ms') });
+        console.log(`One-use dashboard code: ${invite.code}`);
+        console.log(`Invitation ${invite.id} expires ${new Date(invite.expiresAt).toISOString()}.`);
+        console.log('Open the private HTTPS dashboard on the second device and enter the code and a device name.');
+      } else if (sub === 'devices') {
+        const devices = sessions.list();
+        if (a.flags.json) return console.log(JSON.stringify(devices, null, 2));
+        const now = Date.now();
+        for (const d of devices.devices) console.log(`${d.deviceId}  ${d.label}  ${d.revokedAt !== null ? 'revoked' : d.expiresAt <= now ? 'expired' : 'active'}  expires ${new Date(d.expiresAt).toISOString()}`);
+        for (const i of devices.invitations) console.log(`${i.id}  invitation  ${i.revokedAt !== null ? 'revoked' : i.redeemedAt !== null ? 'used' : i.expiresAt <= now ? 'expired' : 'unused'}  expires ${new Date(i.expiresAt).toISOString()}`);
+        if (!devices.devices.length && !devices.invitations.length) console.log('No browser devices or invitations.');
+      } else {
+        const id = a._[2]!;
+        const changed = sessions.revoke(id, a.flags.invitation === true || flag(a, 'invitation') === 'true');
+        console.log(changed ? 'Revoked.' : 'No active matching device or invitation.');
+      }
+    } finally {
+      db.close();
+    }
+    return;
+  }
   const url = (await runningHubUrl()) ?? (await startHubInBackground());
+  if (!isLoopbackHub(url)) die('The local owner dashboard requires a loopback hub URL. Use ym dashboard invite for the private HTTPS dashboard.');
   const full = `${url}/#token=${hubToken()}`;
   console.log(`Dashboard: ${full}`);
   if (a.flags.open !== undefined || process.stdout.isTTY) {
@@ -1271,6 +1367,7 @@ async function cmdDemo(a: Args) {
 async function main() {
   if (process.argv[2] === '__mock-agent') return runMockAgent();
   if (process.argv[2] === '__portfolio-chats') return (await import('./portfolio/chat-child.ts')).runChatChild();
+  if (process.argv[2] === '__local-agent') return runLocalAgent();
   const a = parseArgs(process.argv.slice(2));
   const cmd = a._[0];
   if (a.flags.version && !cmd) return console.log(VERSION);
@@ -1311,6 +1408,7 @@ async function main() {
     case 'devices': return cmdDevices(a);
     case 'verify': return cmdVerify(a);
     case 'doctor': return cmdDoctor(a);
+    case 'local': return cmdLocal(a);
     case 'presets': return cmdPresets();
     case 'dashboard': return cmdDashboard(a);
     case 'demo': return cmdDemo(a);
@@ -1321,7 +1419,7 @@ async function main() {
   }
 }
 
-const QUIET_COMMANDS = new Set(['hook', 'mcp', '__mock-agent', 'version', '--version', 'licenses']);
+const QUIET_COMMANDS = new Set(['hook', 'mcp', '__mock-agent', '__local-agent', 'version', '--version', 'licenses']);
 
 /** Typos in config files are reported once per command, after its output, so they never go unnoticed. */
 function reportConfigWarnings(): void {

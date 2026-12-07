@@ -2,8 +2,9 @@ import * as z from 'zod/v4';
 import { GitHubError, type GitHub } from '../ci/github.ts';
 import type {
   BuildHealth, CheckState, Deployment, DeploymentSection, DiscoveredRepo, GitHubIssue, GitHubPullRequest, GitHubSection, RecentWorkflowRun,
-  ReviewDecision, Section, SectionError, WorkflowRunSummary,
+  ReviewDecision, Section, SectionError, StackScan, WorkflowRunSummary,
 } from '../portfolio-types.ts';
+import { detectStack } from './stack.ts';
 import {
   ENVIRONMENTS_CUT_OFF, environmentKey, fullEnvironment, isProduction, joinNotes, mapGitHubDeployment, mergeDeployments, OLDER_PRODUCTION_UNREAD,
   productionCounterpart, skippedByVercel, SOME_RECORDS_UNREAD, summarizeDeployments,
@@ -620,5 +621,48 @@ export async function readRecentRepos(github: GitHub | null, now = Date.now()): 
     return { state: 'ready', fetchedAt: now, repos: repos.map((r) => ({ repo: r.full_name, name: r.name, private: r.private, pushedAt: r.pushed_at ?? null })) };
   } catch (err) {
     return failed(err);
+  }
+}
+
+const GitHubContentSchema = z.object({
+  type: z.string().optional(),
+  encoding: z.string().optional(),
+  content: z.string().optional(),
+  size: z.number().int().nonnegative().optional(),
+});
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/**
+ * Best-effort stack detection from a GitHub repository's root `package.json` when the project has no local folder.
+ * Returns `{ stack }` for definitive results (including 404 or no recognized deps, so misses are cacheable) and
+ * `null` on transient errors.
+ */
+export async function readGitHubStack(github: GitHub | null, repo: string, now = Date.now()): Promise<{ stack: StackScan | null } | null> {
+  if (!github) return null;
+  const parts = repo.split('/');
+  if (parts.length !== 2) return null;
+  const [owner, name] = parts;
+  if (!owner || !name) return null;
+  try {
+    const raw = GitHubContentSchema.parse(
+      await github.get<unknown>(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/package.json`),
+    );
+    if (raw.type !== 'file' || raw.encoding !== 'base64' || !raw.content || (raw.size ?? 0) > 512_000 || raw.content.length > 700_000) {
+      return { stack: null };
+    }
+    const parsed = JSON.parse(Buffer.from(raw.content, 'base64').toString('utf8')) as unknown;
+    if (!isPlainObject(parsed)) return { stack: null };
+    const deps: Record<string, unknown> = {
+      ...(isPlainObject(parsed.dependencies) ? parsed.dependencies : {}),
+      ...(isPlainObject(parsed.devDependencies) ? parsed.devDependencies : {}),
+    };
+    const services = detectStack([{ source: 'package.json (GitHub)', dependencies: deps }]);
+    if (!services.length) return { stack: null };
+    return { stack: { services, files: ['package.json (GitHub)'], scannedAt: now, truncated: false, unreadable: [] } };
+  } catch (err) {
+    if (err instanceof GitHubError && err.status === 404) return { stack: null };
+    if (err instanceof SyntaxError) return { stack: null };
+    return null;
   }
 }

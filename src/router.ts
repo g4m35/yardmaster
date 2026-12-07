@@ -1,4 +1,5 @@
 import { agentSettings, routingFor, TIERS, type Config, type Tier } from './config.ts';
+import { localModelFor } from './local-models.ts';
 
 const CHEAP = /\b(typo|typos|readme|docs?|documentation|comment|comments|rename|lint|format|formatting|bump|changelog|copy ?edit|wording|spelling|license header)\b/i;
 const STRONG = /\b(architect(?:ure)?|design|security|vulnerabilit(?:y|ies)|migrat(?:e[ds]?|ing|ions?)|concurren(?:t|cy)|race conditions?|deadlocks?|performance|optimi[sz](?:e[ds]?|ing|ations?)|rewrite|refactor (the )?(whole|entire)|across the (codebase|repo)|auth(entication|orization)?|crypto|payments?|billing)\b/i;
@@ -72,15 +73,19 @@ export function chooseAgent(opts: {
     return true;
   });
   if (!available.length) return null;
+  const modelFor = (agent: string) => {
+    const settings = agentSettings(config, agent);
+    return agent === 'local' ? localModelFor(settings, settings.models[tier]) : settings.models[tier] ?? null;
+  };
   const pick = (agent: string, reason: string): RouteChoice => ({
     agent,
-    model: agentSettings(config, agent).models[tier] ?? null,
+    model: modelFor(agent),
     reason: skipped.length ? `${reason} (${skipped.join(', ')})` : reason,
   });
   if (forced) return pick(forced, 'requested');
   const learn = config.learning;
   const tierStats = (a: string) => {
-    const model = agentSettings(config, a).models[tier];
+    const model = modelFor(a);
     // An unknown native default is not evidence for a particular current model.
     return (model ? stats[a]?.byModel?.[JSON.stringify(model)]?.[tier] : undefined) ?? { runs: 0, verified: 0, cost: 0 };
   };

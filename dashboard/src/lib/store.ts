@@ -1,3 +1,7 @@
+import {
+  clearAllOfflineData, isIdempotentRetryable, isQueueableAction, makeQueueId, MAX_QUEUE, offlineScope, readLastDevice,
+  readOfflineSnapshot, readQueuedActions, saveLastDevice, saveOfflineSnapshot, saveQueuedActions, type OfflineStorage, type QueuedAction,
+} from './offline';
 import type { Board, Registry, TaskDetail, YardEvent } from './types';
 
 /**
@@ -12,8 +16,19 @@ import type { Board, Registry, TaskDetail, YardEvent } from './types';
 
 export type Link = 'connecting' | 'live' | 'stale' | 'offline';
 
+export interface DashboardDevice {
+  deviceId: string;
+  label: string;
+  expiresAt: number;
+}
+
 export interface HubState {
-  auth: 'ok' | 'missing' | 'expired';
+  auth: 'ok' | 'checking' | 'missing' | 'expired' | 'unavailable';
+  device: DashboardDevice | null;
+  /** True when a paired device booted from its scoped offline cache before the hub session was re-verified online. */
+  offlineCached: boolean;
+  queuedActions: QueuedAction[];
+  replayingQueue: boolean;
   board: Board | null;
   boardAt: number | null;
   boardError: string | null;
@@ -45,7 +60,7 @@ export function linkOf(s: Pick<HubState, 'streamAlive' | 'boardError' | 'boardAt
   return s.boardAt ? 'stale' : 'connecting';
 }
 
-interface Storage { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem(key: string): void }
+type Storage = OfflineStorage;
 
 export class HubStore {
   private state: HubState;
@@ -64,12 +79,21 @@ export class HubStore {
   private feedReading = false;
   private feedCatchUp = false;
   private stopped = false;
+  private deviceRequests: AbortController | null = null;
+  private replaying = false;
 
-  constructor(private readonly token: string | null, private readonly storage: Storage) {
+  constructor(private token: string | null, private readonly storage: Storage, readonly mode: 'local' | 'device' = 'local') {
+    const initialScope = mode === 'local' ? offlineScope('local') : null;
     this.state = {
-      auth: token ? 'ok' : 'missing', board: null, boardAt: null, boardError: null, registry: null, registryAt: null, registryError: null,
+      auth: mode === 'device' ? 'checking' : token ? 'ok' : 'missing', device: null,
+      offlineCached: false, queuedActions: initialScope ? readQueuedActions(storage, initialScope) : [], replayingQueue: false,
+      board: null, boardAt: null, boardError: null, registry: null, registryAt: null, registryError: null,
       streamAlive: false, feed: [], feedAt: null, feedError: null, choice: storage.getItem('ym-project') || '', detail: null,
     };
+  }
+
+  private get currentScope(): string | null {
+    return offlineScope(this.mode, this.state.device?.deviceId);
   }
 
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
@@ -82,27 +106,163 @@ export class HubStore {
 
   private get authed() { return this.state.auth === 'ok' && !this.stopped; }
 
+  private get authHeaders(): Record<string, string> {
+    if (this.state.device) return { 'x-yardmaster-device': this.state.device.deviceId };
+    return this.mode === 'local' && this.token ? { authorization: 'Bearer ' + this.token } : {};
+  }
+
   async rpc<T = unknown>(method: string, params: object = {}, signal?: AbortSignal): Promise<T> {
+    const session = this.deviceRequests?.signal;
+    if (this.mode === 'device' && !session) throw new HubError('Pair this device to open the dashboard.');
+    const requestSignal = session && signal ? AbortSignal.any([session, signal]) : session ?? signal;
     let res: Response;
     try {
-      res = await fetch('/api/rpc/' + method, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + this.token }, body: JSON.stringify(params), signal });
+      res = await fetch('/api/rpc/' + method, {
+        method: 'POST', headers: { 'content-type': 'application/json', ...this.authHeaders },
+        body: JSON.stringify(params), credentials: 'same-origin', redirect: 'error', signal: requestSignal,
+      });
     } catch {
       throw new HubError('Cannot reach your hub. Check that it is running with ym doctor.', true);
     }
-    if (res.status === 401) { this.loseAuth(); throw new HubError('Owner access required. Open a fresh link from ym dashboard.'); }
-    if (!res.ok) throw new HubError(`The hub did not answer (HTTP ${res.status}). Retry, or check it with ym doctor.`, res.status >= 500);
+    if (session?.aborted) throw new HubError('This device session ended.');
+    if (res.status === 401) {
+      this.loseAuth();
+      throw new HubError(this.mode === 'device' ? 'Pair this device again.' : 'Owner access required. Open a fresh link from ym dashboard.');
+    }
+    if (!res.ok && res.status !== 403) throw new HubError(`The hub did not answer (HTTP ${res.status}). Retry, or check it with ym doctor.`, res.status >= 500);
     const body = await res.json() as { ok: boolean; result?: T; error?: string };
+    if (session?.aborted) throw new HubError('This device session ended.');
     if (!body.ok) throw new HubError(body.error || 'The hub refused the request.');
     return body.result as T;
   }
 
-  private loseAuth() {
-    if (this.state.auth !== 'ok') return;
-    this.storage.removeItem('ym-token');
-    this.stream?.abort();
-    this.set({ auth: 'expired', detail: null });
-    this.updatePolling();
-    this.stopWatchdog();
+  private loseAuth(auth: 'expired' | 'missing' = 'expired') {
+    if (this.state.auth !== 'ok' && !this.state.offlineCached) return;
+    const prevScope = this.currentScope;
+    const last = this.mode === 'device' ? readLastDevice(this.storage) : null;
+    this.disconnect();
+    this.token = null;
+    if (this.mode === 'local') this.storage.removeItem('ym-token');
+    else {
+      this.storage.removeItem('ym-project');
+      this.storage.removeItem('ym-last-looked');
+      this.storage.removeItem('ym-left-at');
+    }
+    clearAllOfflineData(this.storage, prevScope ?? (last ? offlineScope('device', last.deviceId) : null));
+    this.lastEventId = this.feedCursor = 0;
+    this.feedSequence++;
+    this.detailSequence++;
+    this.feedReading = this.feedCatchUp = false;
+    this.set({
+      auth, device: null, offlineCached: false, queuedActions: [], replayingQueue: false,
+      board: null, boardAt: null, boardError: null, registry: null, registryAt: null, registryError: null,
+      streamAlive: false, feed: [], feedAt: null, feedError: null, choice: this.mode === 'device' ? '' : this.state.choice, detail: null,
+    });
+  }
+
+  private async deviceFetch(path: string, options: RequestInit = {}): Promise<Response> {
+    try {
+      return await fetch('/api/dashboard/' + path, {
+        ...options, credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10_000),
+      });
+    } catch {
+      throw new HubError('Cannot reach the private dashboard. Check your connection and try again.', true);
+    }
+  }
+
+  private acceptDevice(device: DashboardDevice) {
+    if (this.stopped || (this.authed && !this.state.offlineCached)) return;
+    const prevDeviceId = this.state.device?.deviceId ?? readLastDevice(this.storage)?.deviceId;
+    const switched = !!prevDeviceId && prevDeviceId !== device.deviceId;
+    if (switched) {
+      clearAllOfflineData(this.storage, offlineScope('device', prevDeviceId));
+      this.storage.removeItem('ym-project');
+      this.storage.removeItem('ym-last-looked');
+      this.storage.removeItem('ym-left-at');
+      this.lastEventId = this.feedCursor = 0;
+      this.feedSequence++;
+      this.detailSequence++;
+    }
+    saveLastDevice(this.storage, device);
+    const scope = offlineScope('device', device.deviceId)!;
+    const queuedActions = readQueuedActions(this.storage, scope);
+    this.deviceRequests = new AbortController();
+    this.set({
+      auth: 'ok', device, offlineCached: false, queuedActions,
+      ...(switched ? { board: null, boardAt: null, boardError: null, registry: null, registryAt: null, registryError: null, feed: [], feedAt: null, feedError: null, choice: '', detail: null } : {}),
+    });
+    this.connect();
+    if (queuedActions.some((q) => q.status === 'queued')) void this.flushQueue();
+  }
+
+  async restoreDeviceSession() {
+    if (this.mode !== 'device' || (this.authed && !this.state.offlineCached) || this.stopped) return;
+    if (!this.state.offlineCached) this.set({ auth: 'checking' });
+    try {
+      const res = await this.deviceFetch('session');
+      if (this.stopped || (this.authed && !this.state.offlineCached)) return;
+      if (res.status === 401) {
+        if (this.state.offlineCached) {
+          this.loseAuth('expired');
+          return;
+        }
+        const last = readLastDevice(this.storage);
+        clearAllOfflineData(this.storage, last ? offlineScope('device', last.deviceId) : this.currentScope);
+        this.storage.removeItem('ym-project');
+        this.set({ auth: 'missing', choice: '' });
+        return;
+      }
+      if (!res.ok) throw new HubError('The dashboard session could not be checked.');
+      const body = await res.json() as { ok?: boolean; result?: DashboardDevice };
+      if (!body.ok || !body.result?.deviceId || !Number.isSafeInteger(body.result.expiresAt)) {
+        throw new HubError('The dashboard session could not be checked.');
+      }
+      this.acceptDevice(body.result);
+    } catch (err) {
+      if (this.stopped || (this.authed && !this.state.offlineCached)) return;
+      if (err instanceof HubError && err.network) {
+        const last = readLastDevice(this.storage);
+        const scope = last ? offlineScope('device', last.deviceId) : null;
+        const snap = scope ? readOfflineSnapshot(this.storage, scope) : null;
+        if (last && scope && snap && snap.board) {
+          this.set({
+            auth: 'ok', device: last, offlineCached: true,
+            board: snap.board, boardAt: snap.boardAt, boardError: 'Cannot reach the private dashboard. Showing your last saved snapshot.',
+            registry: snap.registry, registryAt: snap.registryAt, registryError: null,
+            feed: snap.feed, feedAt: snap.feedAt, feedError: null,
+            choice: snap.choice, streamAlive: false, queuedActions: readQueuedActions(this.storage, scope),
+          });
+          this.listenOnline();
+          this.updatePolling();
+          return;
+        }
+      }
+      if (!this.state.offlineCached) this.set({ auth: 'unavailable' });
+    }
+  }
+
+  async pairDevice(code: string, label: string) {
+    const res = await this.deviceFetch('pair', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, label }),
+    });
+    if (res.status === 409) { await this.restoreDeviceSession(); return; }
+    const body = await res.json() as { ok: boolean; error?: string; result?: DashboardDevice };
+    if (!res.ok || !body.ok || !body.result) throw new HubError(body.error || 'This device could not be paired.');
+    this.acceptDevice(body.result);
+  }
+
+  async signOutDevice() {
+    const deviceId = this.state.device?.deviceId;
+    if (!deviceId) return;
+    const session = this.deviceRequests?.signal;
+    let res: Response;
+    try {
+      res = await this.deviceFetch('session', { method: 'DELETE', headers: { 'x-yardmaster-device': deviceId } });
+    } catch {
+      throw new HubError('Could not sign out. Try again when the private dashboard is reachable, or revoke this device on the hub with ym dashboard revoke.', true);
+    }
+    if (!res.ok && res.status !== 401) throw new HubError('Could not sign out. Try again when the private dashboard is reachable.');
+    if (!session?.aborted) this.loseAuth('missing');
   }
 
   /** The project id board and registry reads are scoped to; null asks for every project. */
@@ -119,11 +279,15 @@ export class HubStore {
 
   /** At most one snapshot pair in flight, with one trailing refresh however many events arrive meanwhile. */
   scheduleRefresh = () => {
-    if (!this.authed || document.hidden || this.refreshTimer !== null) return;
+    if (!this.authed || this.state.offlineCached || document.hidden || this.refreshTimer !== null) return;
     this.refreshTimer = setTimeout(() => { this.refreshTimer = null; void this.refresh(); }, 250);
   };
 
   refresh = async (): Promise<void> => {
+    if (this.state.offlineCached) {
+      await this.restoreDeviceSession();
+      return;
+    }
     if (!this.authed) return;
     if (this.refreshInFlight) { this.refreshAgain = true; return; }
     this.refreshInFlight = true;
@@ -142,8 +306,21 @@ export class HubStore {
       };
       if (registry.status === 'fulfilled') { patch.registry = registry.value; patch.registryAt = now; }
       if (board.status === 'fulfilled') { patch.board = board.value; patch.boardAt = now; }
+      if (board.status === 'rejected' && !this.state.board && this.mode === 'local') {
+        const saved = readOfflineSnapshot(this.storage, 'local');
+        if (saved?.board && saved.choice === this.state.choice) {
+          patch.board = saved.board;
+          patch.boardAt = saved.boardAt;
+          if (!this.state.registry && saved.registry) { patch.registry = saved.registry; patch.registryAt = saved.registryAt; }
+          if (!this.state.feed.length && saved.feed.length) { patch.feed = saved.feed; patch.feedAt = saved.feedAt; }
+        }
+      }
       this.set(patch);
+      this.persistSnapshot();
       this.updatePolling();
+      if (board.status === 'fulfilled' && this.state.queuedActions.some((q) => q.status === 'queued')) {
+        void this.flushQueue();
+      }
       const open = this.state.detail?.id;
       if (open) await this.loadDetail(open);
     } finally {
@@ -151,6 +328,20 @@ export class HubStore {
       if (this.refreshAgain) { this.refreshAgain = false; this.scheduleRefresh(); }
     }
   };
+
+  private persistSnapshot() {
+    const scope = this.currentScope;
+    if (!scope || !this.authed || this.state.offlineCached || !this.state.board) return;
+    saveOfflineSnapshot(this.storage, scope, {
+      choice: this.state.choice,
+      board: this.state.board,
+      boardAt: this.state.boardAt,
+      registry: this.state.registry,
+      registryAt: this.state.registryAt,
+      feed: this.state.feed,
+      feedAt: this.state.feedAt,
+    });
+  }
 
   // ---------- the task in view ----------
 
@@ -191,7 +382,7 @@ export class HubStore {
    * delivered while the read was out are newer than its answer, so they stay.
    */
   private async loadFeed(incremental = false) {
-    if (!this.authed) return;
+    if (!this.authed || this.state.offlineCached) return;
     if (incremental && this.feedReading) { this.feedCatchUp = true; return; }
     const scope = this.scope;
     const request = ++this.feedSequence;
@@ -248,12 +439,17 @@ export class HubStore {
   }
 
   async runStream() {
+    const session = this.deviceRequests?.signal;
+    const active = () => this.authed && !session?.aborted;
     await this.loadFeed();
-    while (this.authed) {
+    while (active()) {
       const controller = new AbortController();
       this.stream = controller;
       try {
-        const res = await fetch('/api/stream?after=' + this.lastEventId, { headers: { authorization: 'Bearer ' + this.token }, signal: controller.signal });
+        const res = await fetch('/api/stream?after=' + this.lastEventId, {
+          headers: this.authHeaders, credentials: 'same-origin', redirect: 'error', signal: controller.signal,
+        });
+        if (!active()) return;
         if (res.status === 401) { this.loseAuth(); return; }
         if (!res.ok || !res.body) throw new Error('Stream unavailable');
         this.lastByteAt = Date.now();
@@ -262,7 +458,7 @@ export class HubStore {
         let buffer = '';
         for (;;) {
           const { value, done } = await reader.read();
-          if (!this.authed) { await reader.cancel(); return; }
+          if (!active()) { await reader.cancel(); return; }
           if (done) break;
           // Headers alone prove nothing: only bytes, a keepalive included, count as a live connection.
           this.signal();
@@ -270,6 +466,7 @@ export class HubStore {
           let i: number;
           while ((i = buffer.indexOf('\n\n')) >= 0) {
             const chunk = buffer.slice(0, i); buffer = buffer.slice(i + 2);
+            if (chunk.startsWith('event: session-ended')) { this.loseAuth(); return; }
             if (chunk.startsWith('event: refresh')) { this.scheduleRefresh(); continue; }
             const data = chunk.split('\n').filter((l) => l.startsWith('data: ')).map((l) => l.slice(6)).join('');
             if (!data) continue;
@@ -284,7 +481,7 @@ export class HubStore {
           }
         }
       } catch { /* A dropped, refused or aborted stream is retried below. */ }
-      if (!this.authed) return;
+      if (!active()) return;
       // Losing a live stream is checked at once, so a stopped hub shows as unreachable within seconds.
       if (this.lose()) void this.refresh();
       await new Promise((resolve) => setTimeout(resolve, RECONNECT_MS));
@@ -321,9 +518,32 @@ export class HubStore {
     this.updatePolling();
   };
 
+  private onOnline = () => {
+    if (this.stopped) return;
+    if (this.state.offlineCached) { void this.restoreDeviceSession(); return; }
+    if (this.authed) {
+      void this.refresh();
+      if (!this.state.streamAlive) void this.loadFeed(true);
+    }
+  };
+
+  private listenOnline() {
+    if (typeof window !== 'undefined') window.addEventListener('online', this.onOnline);
+  }
+
+  private unlistenOnline() {
+    if (typeof window !== 'undefined') window.removeEventListener('online', this.onOnline);
+  }
+
   start() {
+    if (this.mode === 'device') { void this.restoreDeviceSession(); return; }
+    this.connect();
+  }
+
+  private connect() {
     if (!this.authed) return;
     document.addEventListener('visibilitychange', this.onVisibility);
+    this.listenOnline();
     this.startWatchdog();
     this.updatePolling();
     void this.refresh();
@@ -332,8 +552,16 @@ export class HubStore {
 
   stop() {
     this.stopped = true;
+    this.disconnect();
+  }
+
+  private disconnect() {
     document.removeEventListener('visibilitychange', this.onVisibility);
+    this.unlistenOnline();
+    this.deviceRequests?.abort();
+    this.deviceRequests = null;
     this.stream?.abort();
+    this.stream = null;
     this.stopWatchdog();
     if (this.pollTimer !== null) { clearInterval(this.pollTimer); this.pollTimer = null; }
     if (this.refreshTimer !== null) { clearTimeout(this.refreshTimer); this.refreshTimer = null; }
@@ -345,6 +573,96 @@ export class HubStore {
     void this.refresh();
     if (!this.state.streamAlive) void this.loadFeed(true);
     return result;
+  }
+
+  // ---------- offline queued actions ----------
+
+  private updateQueue(next: QueuedAction[]) {
+    const scope = this.currentScope;
+    if (scope) saveQueuedActions(this.storage, scope, next);
+    this.set({ queuedActions: next });
+  }
+
+  queueAction(method: string, params: Record<string, unknown>, label: string): QueuedAction {
+    if (!this.authed && !this.state.offlineCached) throw new HubError('Sign in to queue an action.');
+    if (!isQueueableAction(method, params)) throw new HubError('This action requires a live connection to the hub.');
+    if (this.state.queuedActions.length >= MAX_QUEUE) throw new HubError(`At most ${MAX_QUEUE} actions can be queued offline.`);
+    const item: QueuedAction = { id: makeQueueId(), method, params, label, queuedAt: Date.now(), status: 'queued' };
+    this.updateQueue([...this.state.queuedActions, item]);
+    return item;
+  }
+
+  /**
+   * Runs a safe action immediately when online, or queues it in device-scoped storage when offline so it replays
+   * automatically on reconnect. Non-idempotent creations are only queued when already offline before dispatch.
+   */
+  async queueOrAct<T>(method: string, params: Record<string, unknown>, label: string): Promise<{ queued: true; item: QueuedAction } | { queued: false; result: T }> {
+    const isOffline = this.state.offlineCached || linkOf(this.state) === 'offline' || (typeof navigator !== 'undefined' && navigator.onLine === false);
+    if (isOffline && isQueueableAction(method, params)) {
+      return { queued: true, item: this.queueAction(method, params, label) };
+    }
+    try {
+      const result = await this.act<T>(method, params);
+      return { queued: false, result };
+    } catch (err) {
+      if (err instanceof HubError && err.network && isIdempotentRetryable(method, params)) {
+        return { queued: true, item: this.queueAction(method, params, label) };
+      }
+      throw err;
+    }
+  }
+
+  discardQueuedAction(id: string) {
+    this.updateQueue(this.state.queuedActions.filter((item) => item.id !== id));
+  }
+
+  clearQueuedActions() {
+    this.updateQueue([]);
+  }
+
+  retryQueuedActions() {
+    const reset = this.state.queuedActions.map((item) => ({ ...item, status: 'queued' as const, error: undefined }));
+    this.updateQueue(reset);
+    if (this.state.offlineCached) void this.restoreDeviceSession();
+    else void this.flushQueue();
+  }
+
+  async flushQueue(): Promise<void> {
+    if (this.replaying || !this.authed || this.state.offlineCached) return;
+    if (!this.state.queuedActions.some((item) => item.status === 'queued')) return;
+    this.replaying = true;
+    this.set({ replayingQueue: true });
+    let replayedAny = false;
+    try {
+      while (this.authed && !this.state.offlineCached) {
+        const next = this.state.queuedActions.find((item) => item.status === 'queued');
+        if (!next) break;
+        if (!isQueueableAction(next.method, next.params)) {
+          this.updateQueue(this.state.queuedActions.filter((item) => item.id !== next.id));
+          continue;
+        }
+        try {
+          await this.rpc(next.method, next.params);
+          replayedAny = true;
+          if (!this.authed) break;
+          this.updateQueue(this.state.queuedActions.filter((item) => item.id !== next.id));
+        } catch (err) {
+          if (!this.authed) break;
+          if (err instanceof HubError && err.network && isIdempotentRetryable(next.method, next.params)) break;
+          const message = err instanceof Error ? err.message : 'The hub refused this queued action.';
+          this.updateQueue(this.state.queuedActions.map((item) =>
+            item.id === next.id ? { ...item, status: 'failed' as const, error: message } : item,
+          ));
+        }
+      }
+    } finally {
+      this.replaying = false;
+      this.set({ replayingQueue: false });
+      if (replayedAny && this.authed) {
+        void this.refresh();
+        if (!this.state.streamAlive) void this.loadFeed(true);
+      }
+    }
   }
 
   /** Stop is offered only while the hub reports it can be requested, and is checked again at the moment of the click. */

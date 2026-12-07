@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Db } from './db.ts';
 import { tx } from './transaction.ts';
 import { TERMINAL_STATUSES, type TaskStatus } from './types.ts';
+import { COST_PROVENANCES, type CostProvenance } from './usage.ts';
 
 /**
  * Budget reservations and the observed-spend ledger. See docs/BUDGETS.md for the parent call sequence.
@@ -67,11 +68,12 @@ export type BudgetPhase = 'implement' | 'review' | 'plan';
  * - native_cap: the amount is also passed to the CLI as its own dollar cap (enforced by the CLI, not verified here).
  * - reactive: Yardmaster stops the run after a usage report crosses the amount; spend between reports can overshoot.
  * - admission_only: the CLI reports no usage, so nothing can see or stop its spend once it starts.
+ * - local: local inference uses no API allowance, while the reservation still tracks process ownership.
  */
-export type Enforcement = 'native_cap' | 'reactive' | 'admission_only';
+export type Enforcement = 'native_cap' | 'reactive' | 'admission_only' | 'local';
 /** Which limit set the reserved amount. `legacy` holds come from the migration for runs live at upgrade. */
 export type ReservationBasis = 'phase' | 'task' | 'daily' | 'unlimited' | 'legacy';
-export type UsageProvenance = 'actual' | 'estimated' | 'mixed' | 'unknown';
+export type UsageProvenance = CostProvenance;
 
 export interface Reservation {
   id: string;
@@ -244,7 +246,7 @@ function getRow(db: Db, reservationId: string): ReservationRow {
 }
 
 interface Computed { allowance: Allowance; availableMicros: number | null }
-interface TodayTotals { spent: number; actual: number; estimated: number; mixed: number }
+interface TodayTotals { spent: number; actual: number; estimated: number; mixed: number; local: number }
 interface HeldTotal { task_id: string | null; amount_micros: number | null; consumed: number; measured: number }
 interface TaskTotals { spent: number; held: number; unbounded: number }
 interface ReadTotals {
@@ -257,12 +259,12 @@ interface ReadTotals {
 
 const TODAY_SQL = `SELECT COALESCE(SUM(day_cost_micros), 0) AS spent,
     COALESCE(SUM(provenance = 'actual'), 0) AS actual, COALESCE(SUM(provenance = 'estimated'), 0) AS estimated,
-    COALESCE(SUM(provenance = 'mixed'), 0) AS mixed
+    COALESCE(SUM(provenance = 'mixed'), 0) AS mixed, COALESCE(SUM(provenance = 'local'), 0) AS local
   FROM usage_ledger WHERE day = ?`;
 const HELD_SQL = `SELECT r.task_id, r.amount_micros,
     COALESCE((SELECT SUM(u.cost_delta_micros) FROM usage_ledger u WHERE u.run_id = r.run_id), 0) AS consumed,
     EXISTS (SELECT 1 FROM usage_ledger u WHERE u.run_id = r.run_id AND u.provenance <> 'unknown') AS measured
-  FROM budget_reservations r WHERE r.state = 'held'`;
+  FROM budget_reservations r WHERE r.state = 'held' AND r.enforcement <> 'local'`;
 
 /** One ephemeral display snapshot, using the same ledger and hold arithmetic as fresh admission reads. */
 function readTotals(db: Db, day: string, taskId?: string | null): ReadTotals {
@@ -321,8 +323,8 @@ function compute(db: Db, q: AllowanceQuery, display?: ReadTotals): Computed {
     if (v !== null && (available === null || v < available)) { available = v; basis = b; }
   }
 
-  const actual = Number(today.actual) > 0, estimated = Number(today.estimated) > 0;
-  const provenance: UsageProvenance = Number(today.mixed) > 0 || (actual && estimated) ? 'mixed' : actual ? 'actual' : estimated ? 'estimated' : 'unknown';
+  const categories = (['actual', 'estimated', 'local'] as const).filter(kind => Number(today[kind]) > 0);
+  const provenance: UsageProvenance = Number(today.mixed) > 0 || categories.length > 1 ? 'mixed' : categories[0] ?? 'unknown';
   return {
     availableMicros: available,
     allowance: {
@@ -383,7 +385,7 @@ export function describeBudgetHold(allowance: Allowance, minUsd = .01): string {
  */
 export function reserve(db: Db, req: ReserveRequest): ReserveResult {
   const phase = oneOf('phase', req.phase, ['implement', 'review', 'plan'] as const);
-  const enforcement = oneOf('enforcement', req.enforcement, ['native_cap', 'reactive', 'admission_only'] as const);
+  const enforcement = oneOf('enforcement', req.enforcement, ['native_cap', 'reactive', 'admission_only', 'local'] as const);
   const projectId = optId('projectId', req.projectId);
   const taskId = optId('taskId', req.taskId);
   if ((phase === 'plan') !== (taskId === null)) throw new BudgetError('Planning reserves without a task; implement and review reserve for one.');
@@ -397,10 +399,11 @@ export function reserve(db: Db, req: ReserveRequest): ReserveResult {
       if (TERMINAL_STATUSES.includes(task.status)) throw new BudgetError(`Task ${taskId} is ${task.status}; budget is not reserved for finished work.`);
     }
     const { allowance, availableMicros } = compute(db, { ...req, now });
-    if (availableMicros !== null && availableMicros < minMicros) return { ok: false, reason: holdReason(allowance, minMicros), allowance };
+    if (enforcement !== 'local' && availableMicros !== null && availableMicros < minMicros) return { ok: false, reason: holdReason(allowance, minMicros), allowance };
     const rid = `br-${randomUUID()}`;
     db.prepare(`INSERT INTO budget_reservations (id, phase, project_id, task_id, amount_micros, basis, enforcement, state, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'held', ?)`).run(rid, phase, projectId, taskId, availableMicros, allowance.basis, enforcement, now);
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'held', ?)`).run(rid, phase, projectId, taskId,
+        enforcement === 'local' ? 0 : availableMicros, enforcement === 'local' ? 'unlimited' : allowance.basis, enforcement, now);
     return { ok: true, reservation: toReservation(getRow(db, rid)), allowance };
   });
 }
@@ -483,7 +486,8 @@ export function recordUsageDelta(db: Db, obs: UsageObservation,
   const cost = usd('costUsd', obs.costUsd);
   const tokensIn = count('tokensIn', obs.tokensIn);
   const tokensOut = count('tokensOut', obs.tokensOut);
-  const provenance = oneOf('provenance', obs.provenance, ['actual', 'estimated', 'mixed', 'unknown'] as const);
+  const provenance = oneOf('provenance', obs.provenance, COST_PROVENANCES);
+  if (provenance === 'local' && cost !== 0) throw new BudgetError('Local inference must report zero API spend.');
   const at = clock(obs.at);
   return tx(db, () => {
     // The coordinator reads this run under the same write transaction; its persisted totals avoid a history scan.
@@ -530,6 +534,7 @@ const BASIS_TEXT: Record<ReservationBasis, string> = {
 
 /** One plain sentence for the dashboard/CLI about what limits this reservation's spend, without overstating it. */
 export function describeReservation(r: Reservation): string {
+  if (r.enforcement === 'local') return 'Local inference has zero API cost. Local compute and power are unmetered.';
   if (r.amountUsd === null) {
     return r.basis === 'legacy'
       ? 'Work already running at upgrade with no task cap. Nothing limits its spend; finite budgets admit no new work until it exits.'
@@ -547,7 +552,9 @@ export function describeReservation(r: Reservation): string {
 /** Status lines for an allowance read: limits, provenance and what is not counted. */
 export function describeAllowance(a: Allowance): string[] {
   const lines: string[] = [];
-  const spent = `${formatUsd(toMicros(a.observedTodayUsd))} observed today (${a.provenance === 'unknown' ? 'no measured usage' : a.provenance})`;
+  const provenance = a.provenance === 'unknown' ? 'no measured usage'
+    : a.provenance === 'local' ? 'local — zero API cost; local compute/power not metered' : a.provenance;
+  const spent = `${formatUsd(toMicros(a.observedTodayUsd))} observed today (${provenance})`;
   lines.push(a.dailyCapUsd === null
     ? `No daily cap. ${spent}.`
     : `Daily cap ${formatUsd(toMicros(a.dailyCapUsd))}: ${spent}, ${formatUsd(toMicros(a.heldUnspentUsd))} held for running work, ${formatUsd(toMicros(a.dailyRemainingUsd ?? 0))} left.`);
@@ -561,6 +568,7 @@ export function describeAllowance(a: Allowance): string[] {
 
 /** Conservative capability label: custom/text adapters have no declared telemetry contract. */
 export function enforcementFor(agent: string): Enforcement {
+  if (agent === 'local') return 'local';
   if (agent === 'claude') return 'native_cap';
   return ['codex', 'gemini', 'opencode', 'mock'].includes(agent) ? 'reactive' : 'admission_only';
 }

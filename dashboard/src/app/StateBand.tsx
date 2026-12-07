@@ -1,7 +1,7 @@
 import { Alert } from '@/components/arc/alert/alert';
 import { Button } from '@/components/arc/button/button';
 import type { PauseView } from '@/lib/derive';
-import { when } from '@/lib/format';
+import { plural, when } from '@/lib/format';
 import { linkOf } from '@/lib/store';
 import { useAction } from './action';
 import { Details } from './Details';
@@ -14,10 +14,12 @@ import styles from './StateBand.module.css';
  */
 export function StateBand({ paused, plain = false }: { paused: PauseView | null; plain?: boolean }) {
   const link = useHub(linkOf);
+  const queued = useHub((s) => s.queuedActions);
   const now = useNow(1000);
   return (
     <div className={styles.band}>
       {link === 'offline' && <Offline plain={plain} />}
+      {queued.length > 0 && <QueuedActionsBand offline={link === 'offline'} />}
       {paused && link !== 'offline' && <Paused paused={paused} now={now} />}
     </div>
   );
@@ -47,6 +49,42 @@ function Offline({ plain }: { plain: boolean }) {
     <Alert tone="danger" title={streaming ? 'The hub is not returning your work' : 'The hub stopped answering'}>
       <span className={styles.text}>{technical}</span>
       {retry}
+    </Alert>
+  );
+}
+
+function QueuedActionsBand({ offline }: { offline: boolean }) {
+  const store = useStore();
+  const queued = useHub((s) => s.queuedActions);
+  const replaying = useHub((s) => s.replayingQueue);
+  const tap = useTapSize();
+  const failed = queued.filter((q) => q.status === 'failed').length;
+  const title = replaying
+    ? 'Sending queued actions'
+    : failed > 0
+      ? `${plural(failed, 'queued action', 'queued actions')} could not be applied`
+      : offline
+        ? `${plural(queued.length, 'action', 'actions')} queued for reconnect`
+        : `${plural(queued.length, 'queued action', 'queued actions')} waiting to send`;
+  return (
+    <Alert tone={failed > 0 ? 'warning' : 'info'} title={title}>
+      <span className={styles.queueList} role="list">
+        {queued.map((item) => (
+          <span key={item.id} className={styles.queueItem} role="listitem">
+            <span className={styles.queueCopy}>
+              <span className={styles.queueLabel}>{item.label}</span>
+              <span className={styles.queueMeta}>
+                {item.status === 'failed' ? item.error ?? 'Refused by the hub.' : offline ? 'Will send automatically once reconnected.' : 'Waiting to send.'}
+              </span>
+            </span>
+            <Button size={tap} variant="ghost" disabled={replaying} onClick={() => store.discardQueuedAction(item.id)}>Discard</Button>
+          </span>
+        ))}
+      </span>
+      <span className={styles.queueActions}>
+        {!offline && <Button size={tap} variant="secondary" loading={replaying} onClick={() => store.retryQueuedActions()}>Send now</Button>}
+        {queued.length > 1 && <Button size={tap} variant="ghost" disabled={replaying} onClick={() => store.clearQueuedActions()}>Clear queue</Button>}
+      </span>
     </Alert>
   );
 }

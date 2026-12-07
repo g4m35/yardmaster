@@ -34,7 +34,7 @@ const NO_NEEDS: readonly NeedItem[] = [];
 
 export function App() {
   const auth = useHub((s) => s.auth);
-  if (auth !== 'ok') return <Gate expired={auth === 'expired'} />;
+  if (auth !== 'ok') return <Gate auth={auth} />;
   return <Shell />;
 }
 

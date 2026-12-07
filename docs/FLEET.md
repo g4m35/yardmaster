@@ -37,6 +37,31 @@ These commands never provision certificates, DNS, tunnels, firewall rules, overl
 
 Hub URLs must be absolute `http://` or `https://` endpoints with no user/password, query or fragment. Put credentials in neither URL nor dashboard sharing links. Canonical URLs normalize host case/default ports and trailing slashes; a different scheme, host, port or base path identifies a different saved credential. Pair redemption and fleet RPC reject redirects so secrets cannot follow a redirect to another endpoint.
 
+## Pair a second owner browser
+
+1. Connect the hub host and the second device to your tailnet. Enable MagicDNS and HTTPS certificates, and limit access to the hub host on TCP 443 with your tailnet grants. Find the hub's full MagicDNS name, for example `yardmaster.example-tailnet.ts.net`. [Tailscale Serve setup](https://tailscale.com/docs/features/tailscale-serve)
+2. On the hub host, merge this section into the global configuration at `$YARDMASTER_HOME/config.json` (default `~/.yardmaster/config.json`). Use your actual HTTPS origin. Restart Yardmaster with `ym hub restart`, or restart it through the service that already manages it.
+
+   ```json
+   {
+     "hub": {
+       "host": "127.0.0.1",
+       "port": 7777,
+       "dashboardOrigin": "https://yardmaster.example-tailnet.ts.net"
+     }
+   }
+   ```
+
+3. On the hub host, start the private HTTPS proxy with `tailscale serve --bg --https=443 http://127.0.0.1:7777` (use `sudo` if your Tailscale installation requires it). Run `tailscale serve status` and confirm the printed HTTPS origin matches the config and is available within your tailnet. Use Serve and keep Funnel disabled. [Tailscale Serve CLI](https://tailscale.com/docs/reference/tailscale-cli/serve)
+4. On the hub host, run `ym dashboard invite`. On the second device, open that HTTPS origin and enter a device name and the one-use code. Share the code privately. It expires in 10 minutes by default, and the device session lasts 30 days. The invitation accepts optional `--ttl-ms` and `--session-ttl-ms` flags.
+5. To end access, open **Paired device** in the dashboard and select **Sign out**. To revoke remotely, run `ym dashboard devices` on the hub host, then `ym dashboard revoke DEVICE_ID`. Use `ym dashboard revoke INVITATION_ID --invitation` to cancel an unused code. Revocation ends the device's live event stream on the next poll and blocks further requests.
+
+The browser sends the session cookie only to the private HTTPS host. Yardmaster stores hashes of codes and session credentials. The paired browser can view and manage work from the dashboard, including adding ordinary tasks, requesting changes, approving work, pausing the fleet and running a reviewed cleanup plan. The hub host retains invitation management, configuration, arbitrary task check overrides and worker administration. The existing `ym dashboard` owner link is for loopback on the hub host.
+
+An equivalent private HTTPS proxy must connect directly over loopback, serve the origin at its root, preserve its `Host`, and strip incoming forwarding headers before setting `X-Forwarded-Host` and `X-Forwarded-Proto: https` itself. Keep the Yardmaster listener on loopback and dedicate the configured HTTPS origin to Yardmaster. Forwarding is trusted only at that loopback boundary and exact origin. The TLS proxy should omit cookies and pairing bodies from its logs. The dashboard does not enable cross-origin requests.
+
+`GET /api/dashboard/session` returns `{ "ok": true, "result": { "deviceId": "...", "label": "...", "expiresAt": 0 } }` for a valid session. `expiresAt` is in Unix milliseconds. The device ID is nonsecret and unique to the enrollment. The dashboard sends it as `X-Yardmaster-Device` on RPCs, streams and logout so a tab cannot silently switch partitions when its cookie changes. A missing, revoked, expired or mismatched session returns HTTP 401. The event stream can also emit `session-ended` before closing. `DELETE /api/dashboard/session` revokes the current device and clears the cookie. Session and authenticated private HTTPS responses use `Cache-Control: no-store`.
+
 ## Pair one worker project
 
 1. On the owner hub machine, run `ym init` in the project, then `ym pair invite` (or `ym pair invite --project PROJECT_ID`). Optional `--ttl-ms N` changes invitation lifetime; `--credential-ttl-ms N` changes credential lifetime. The hub validates allowed ranges. Defaults are 10 minutes for the code and 90 days for the credential.

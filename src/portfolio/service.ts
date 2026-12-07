@@ -11,7 +11,7 @@ import { TtlCache } from './cache.ts';
 import { ChatService, type ChatServiceOptions } from './chats.ts';
 import type { PortfolioConfig } from './config.ts';
 import { chooseDeployments, noteReasons } from './deployments.ts';
-import { DeploymentMemory, GITHUB_OFF, githubLimitReset, githubRateLimited, readGitHub, readRecentRepos } from './github.ts';
+import { DeploymentMemory, GITHUB_OFF, githubLimitReset, githubRateLimited, readGitHub, readGitHubStack, readRecentRepos } from './github.ts';
 import { projectHealth, type HealthSignals } from './health.ts';
 import { ProjectRegistry, type ProjectPatch } from './registry.ts';
 import { localDate, RenewalStore, type RenewalInputParsed } from './renewals.ts';
@@ -66,6 +66,7 @@ export class Portfolio {
   private readonly opts: PortfolioOptions;
   private readonly now: () => number;
   private readonly githubCache: TtlCache<GitHubSection>;
+  private readonly githubStackCache: TtlCache<{ stack: PortfolioProject['stack'] } | null>;
   private readonly vercelCache: TtlCache<DeploymentSection>;
   private readonly deploymentMemory = new DeploymentMemory();
   /** Set when GitHub said its request limit is used up: every repository is answered with that until the pause ends. */
@@ -79,6 +80,7 @@ export class Portfolio {
     this.renewalStore = new RenewalStore(host.db);
     this.chats = new ChatService({ now: this.now, ...opts.chats });
     this.githubCache = new TtlCache(CACHE_MS, this.now);
+    this.githubStackCache = new TtlCache(10 * 60_000, this.now);
     this.vercelCache = new TtlCache(CACHE_MS, this.now);
   }
 
@@ -133,6 +135,7 @@ export class Portfolio {
     for (const repo of [before.repo, project.repo]) {
       if (!repo) continue;
       this.githubCache.delete(githubKey(repo));
+      this.githubStackCache.delete(githubKey(repo));
       this.deploymentMemory.forget(repo);
     }
     this.vercelCache.forget(`vc:${id}:`);
@@ -251,13 +254,18 @@ export class Portfolio {
       project.repo ? this.githubFor(project.repo, refresh) : Promise.resolve(null),
       link && get ? this.vercelFor(project.id, link, get, refresh) : Promise.resolve(null),
     ]);
+    const ghStackResult = !project.path && project.repo && !project.stack && read?.state === 'ready' && (!this.githubPause || this.now() >= this.githubPause.until)
+      ? await this.githubStackCache.get(githubKey(project.repo), async () => readGitHubStack(await this.github(), project.repo!, this.now()), { refresh, keep: (v) => v !== null })
+      : null;
+    const ghStack = ghStackResult?.stack ?? null;
+    const resolvedProject = ghStack ? { ...project, stack: ghStack } : project;
     const github: GitHubSection = read ?? { state: 'off', reason: NO_REPO };
     const deployments = chooseDeployments(read, vercel);
     const chats = this.chats.view(cfg.chats, this.registry.matchTargets(), id);
     const renewals = this.renewalStore.list(localDate(this.now()), id).renewals;
     const own = renewals.filter((r) => r.projectId === id);
-    const waiting = project.yardProjectId ? waitingFeatureCounts(this.host, this.now()) : new Map<string, number>();
-    return { project, github, deployments, chats, renewals, ...projectHealth(this.signals(project, github, deployments, chats, own, waiting)) };
+    const waiting = resolvedProject.yardProjectId ? waitingFeatureCounts(this.host, this.now()) : new Map<string, number>();
+    return { project: resolvedProject, github, deployments, chats, renewals, ...projectHealth(this.signals(resolvedProject, github, deployments, chats, own, waiting)) };
   }
 
   private row(p: PortfolioProject, gh: GitHubSection | null, vc: DeploymentSection | null, chats: ChatSection, renewals: readonly Renewal[],

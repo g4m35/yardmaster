@@ -70,7 +70,7 @@ try {
   // One self-contained document: the hub serves it offline, so it must load nothing from anywhere else.
   const dashboard = readFileSync(join(packageRoot, 'dist/dashboard/index.html'), 'utf8');
   assert.match(dashboard, /<div id="root"><\/div>/, 'the built dashboard, not a source page');
-  assert.doesNotMatch(dashboard.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/g, ''), /<(?:script|link|img)\b[^>]*\b(?:src|href)=(?!["']?(?:data:|#))/i, 'dashboard references no external file');
+  assert.doesNotMatch(dashboard.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/g, ''), /<(?:script|link|img)\b[^>]*\b(?:src|href)=(?!["']?(?:data:|#|\/manifest\.webmanifest\b))/i, 'dashboard references no external file');
   command(node, ['--input-type=module', '-e', "import assert from 'node:assert/strict';import {runService} from 'yardmaster/providers';import {ServicesConfigSchema} from 'yardmaster/provider-contract';import {verifyArtifact} from 'yardmaster/verification';assert.equal(typeof runService,'function');assert.equal(typeof verifyArtifact,'function');assert.deepEqual(ServicesConfigSchema.parse({}).verify,[]);"], install, env);
   const providers = JSON.parse(command(node, [cli, 'providers', 'list', '--json'], install, env));
   assert(providers.providers.some(provider => provider.name === 'browserbase' && provider.installed && !provider.enabled));
