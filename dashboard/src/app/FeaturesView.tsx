@@ -52,8 +52,15 @@ export function FeaturesView({ offline, needs, primaryNeed }: { offline: boolean
 
   if (!board) return <Loading />;
   if (!board.projects.length) {
-    return <EmptyState title="Add a repository" description="Run ym init in your repository."
-      action={<CopyButton value="ym init" label="Copy ym init" />} />;
+    return (
+      <EmptyState title="Add a repository" description="Run ym init in your repository to coordinate AI tasks and features."
+        action={
+          <span style={{ display: 'inline-flex', gap: '8px', flexWrap: 'wrap' }}>
+            <CopyButton value="ym init" label="Copy ym init" />
+            <Button variant="secondary" onClick={() => go({ view: 'projects', task: null, entry: null, feature: null, project: null })}>Open Projects</Button>
+          </span>
+        } />
+    );
   }
   if (oldHub) {
     return (
@@ -328,7 +335,10 @@ function AgentChats({ chats, names, now }: { chats: PortfolioChat[]; names: Map<
             <li key={`${chat.app}:${chat.id}`} className={styles.chat}>
               <span className={styles.chatHead}>
                 <span className={styles.name}>{chat.title}</span>
-                <Badge size="sm" tone={state.tone}>{state.label}</Badge>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <Badge size="sm" tone={state.tone}>{state.label}</Badge>
+                  <CopyButton value={chat.title} label="Copy chat title" iconOnly />
+                </span>
               </span>
               <span className={styles.chatFacts}>
                 {project && chat.projectId && <a className={styles.link} href={routeHash({ view: 'projects', project: chat.projectId, task: null, entry: null })}>{project}</a>}

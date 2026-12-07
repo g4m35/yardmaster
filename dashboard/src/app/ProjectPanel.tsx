@@ -4,6 +4,7 @@ import { Badge } from '@/components/arc/badge/badge';
 import { BottomSheet } from '@/components/arc/bottom-sheet/bottom-sheet';
 import { Button } from '@/components/arc/button/button';
 import { ConfirmMorph } from '@/components/arc/confirm-morph/confirm-morph';
+import { CopyButton } from '@/components/arc/copy-button/copy-button';
 import { Drawer, DrawerContent, useDrawerItem } from '@/components/arc/drawer/drawer';
 import { Input } from '@/components/arc/input/input';
 import { Select } from '@/components/arc/select/select';
@@ -15,7 +16,7 @@ import {
 } from '@/lib/portfolio';
 import { go, type Route } from '@/lib/route';
 import type {
-  ChatSection, Deployment, DeploymentData, DeploymentSection, GitHubSection, PortfolioChat, PortfolioProject, ProjectDetail, VercelProjectChoice,
+  ChatSection, Deployment, DeploymentData, DeploymentSection, GitHubSection, PortfolioChat, PortfolioProject, ProjectDetail, StackKind, VercelProjectChoice,
 } from '../../../src/portfolio-types';
 import { useAction } from './action';
 import { mainRegion, useReturnFocus } from './focus';
@@ -98,9 +99,16 @@ function Block({ id, title, count, children }: { id: string; title: ReactNode; c
 }
 
 function ProjectBody({ detail, error, pending, offline }: { detail: ProjectDetail; error: string | null; pending: boolean; offline: boolean }) {
+  const store = useStore();
+  const tap = useTapSize();
   const now = useNow(30_000);
   const { project, github, deployments, chats } = detail;
   const own = detail.renewals.filter((r) => r.projectId === project.id);
+  const jumpTo = (view: 'features' | 'work') => {
+    if (!project.yardProjectId) return;
+    store.setProject(project.yardProjectId);
+    go({ view, task: null, entry: null, feature: null, project: null });
+  };
   return (
     <div className={styles.detail} aria-busy={pending}>
       <div className={styles.status}>
@@ -110,6 +118,12 @@ function ProjectBody({ detail, error, pending, offline }: { detail: ProjectDetai
           {project.repo && REPO.test(project.repo) && <span><Term word="repository">Repository</Term>{' '}<ExternalLink url={`https://github.com/${project.repo}`}>{project.repo}</ExternalLink></span>}
           {project.pathLabel && <span className={styles.path}>Folder {project.pathLabel}</span>}
         </p>
+        {project.yardProjectId && (
+          <div className={styles.actions}>
+            <Button size={tap} variant="secondary" disabled={offline && project.yardProjectId !== store.getState().choice} onClick={() => jumpTo('features')}>Open Features</Button>
+            <Button size={tap} variant="ghost" disabled={offline && project.yardProjectId !== store.getState().choice} onClick={() => jumpTo('work')}>Open Work</Button>
+          </div>
+        )}
         {/* While the hub is not answering, the band at the top of the page says so once. */}
         {error && !offline && <p className={styles.problem}>{`This project could not be read again. ${error} Showing what was read last.`}</p>}
       </div>
@@ -324,7 +338,13 @@ function ChatItem({ chat, now }: { chat: PortfolioChat; now: number }) {
   const state = CHAT_STATE[chat.state];
   return (
     <li className={styles.item}>
-      <span className={styles.itemHead}><span className={styles.itemTitle}>{chat.title}</span><Badge size="sm" tone={state.tone}>{state.label}</Badge></span>
+      <span className={styles.itemHead}>
+        <span className={styles.itemTitle}>{chat.title}</span>
+        <span className={styles.actions}>
+          <Badge size="sm" tone={state.tone}>{state.label}</Badge>
+          <CopyButton value={chat.title} label="Copy chat title" iconOnly />
+        </span>
+      </span>
       <span className={styles.meta}>
         <span>{CHAT_APP[chat.app]}</span>
         {chat.updatedAt && <span>{`Active ${agoWords(chat.updatedAt, now)}`}</span>}
@@ -355,17 +375,45 @@ function ChatsBlock({ chats, now }: { chats: ChatSection; now: number }) {
 
 // ---------- stack ----------
 
+const STACK_LAYERS: readonly { kind: StackKind; label: string }[] = [
+  { kind: 'app', label: 'Apps' },
+  { kind: 'api', label: 'APIs' },
+  { kind: 'data', label: 'Data' },
+  { kind: 'service', label: 'Services' },
+  { kind: 'deploy', label: 'Hosting & CI' },
+  { kind: 'source', label: 'Source' },
+];
+
 /**
- * What the project is built with, read from its folder. A project added by its GitHub repository has no folder to
- * read; a folder not scanned yet, or with nothing recognized, says so and offers to scan again.
+ * What the project is built with, read from its folder or GitHub manifest. Services are grouped by layer (Apps, APIs,
+ * Data, Services) when multiple layers are detected.
  */
 function StackBlock({ project, offline }: { project: PortfolioProject; offline: boolean }) {
   const stack = project.stack;
   const services = stack?.services ?? [];
+  const grouped = STACK_LAYERS.map((layer) => ({ ...layer, items: services.filter((s) => s.kind === layer.kind) })).filter((g) => g.items.length > 0);
+  const showLayers = grouped.length > 1;
   return (
     <Block id="pp-stack-h" title={<Term word="stack" standalone>Stack</Term>} count={stack?.services.length}>
-      {!project.path ? <p className={styles.note}>The stack is read from a project folder. This project was added by its GitHub repository only.</p>
-        : !services.length ? <p className={styles.note}>{stack ? 'Nothing was detected in this folder.' : 'This folder has not been scanned yet.'}</p> : (
+      {!services.length && !project.path ? <p className={styles.note}>The stack is read from a project folder. This project was added by its GitHub repository only.</p>
+        : !services.length ? <p className={styles.note}>{stack ? 'Nothing was detected in this folder.' : 'This folder has not been scanned yet.'}</p>
+        : showLayers ? (
+          <div className={styles.deployments}>
+            {grouped.map((group) => (
+              <div key={group.kind} className={styles.subBlock}>
+                <h4 className={styles.subTitle}>{group.label}</h4>
+                <ul className={styles.list}>
+                  {group.items.map((s) => (
+                    <li key={`${s.name}:${s.role}`} className={styles.item}>
+                      <span className={styles.itemHead}><span className={styles.itemTitle}>{s.name}</span><span className={styles.note}>{s.role}</span></span>
+                      {s.evidence.length > 0 && <span className={styles.meta}>{`Found in ${s.evidence.join(', ')}`}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        ) : (
           <ul className={styles.list}>
             {services.map((s) => (
               <li key={`${s.name}:${s.role}`} className={styles.item}>

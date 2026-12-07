@@ -444,6 +444,24 @@ export class Hub {
         if (!browserOrigin) return json(res, 403, { ok: false, error: 'Open the dashboard on loopback or use a configured private HTTPS origin.' });
         return this.serveDashboard(res);
       }
+      if (req.method === 'GET' && url.pathname === '/manifest.webmanifest') {
+        if (!browserOrigin) return json(res, 403, { ok: false, error: 'Open the dashboard on loopback or use a configured private HTTPS origin.' });
+        const site = req.headers['sec-fetch-site'];
+        if (site !== undefined && site !== 'same-origin' && site !== 'none') return json(res, 403, { ok: false, error: 'Cross-origin requests are denied.' });
+        return this.serveManifest(res);
+      }
+      if (req.method === 'GET' && url.pathname === '/icon.svg') {
+        if (!browserOrigin) return json(res, 403, { ok: false, error: 'Open the dashboard on loopback or use a configured private HTTPS origin.' });
+        const site = req.headers['sec-fetch-site'];
+        if (site !== undefined && site !== 'same-origin' && site !== 'none') return json(res, 403, { ok: false, error: 'Cross-origin requests are denied.' });
+        return this.serveIcon(res);
+      }
+      if (req.method === 'GET' && url.pathname === '/sw.js') {
+        if (!browserOrigin) return json(res, 403, { ok: false, error: 'Open the dashboard on loopback or use a configured private HTTPS origin.' });
+        const site = req.headers['sec-fetch-site'];
+        if (site !== undefined && site !== 'same-origin' && site !== 'none') return json(res, 403, { ok: false, error: 'Cross-origin requests are denied.' });
+        return this.serveServiceWorker(res);
+      }
       // Public text, like the page itself: the dashboard links here so its bundled code's notices are one click away.
       if (req.method === 'GET' && url.pathname === '/licenses') {
         const text = readNotices();
@@ -485,7 +503,7 @@ export class Hub {
         }
         if (method.startsWith('portfolio.')) {
           res.setHeader('cache-control', 'no-store');
-          if (!isOwner) return json(res, 403, { ok: false, error: 'Projects need owner access.' });
+          if (!isOwner && !device) return json(res, 403, { ok: false, error: 'Projects need owner access.' });
         }
         const body = await readBody(req, method === 'owner.t3Overview' ? 1024 : 5 * 1024 * 1024);
         if (device && !this.dashboardSessions.active(device.deviceId)) return this.dashboardSessionRequired(res);
@@ -591,6 +609,79 @@ export class Hub {
       'referrer-policy': 'no-referrer',
     });
     res.end(html);
+  }
+
+  private serveManifest(res: ServerResponse) {
+    const manifest = JSON.stringify({
+      name: 'Yardmaster',
+      short_name: 'Yardmaster',
+      description: 'Private dashboard for projects, AI features, tasks, and renewals.',
+      start_url: '/',
+      scope: '/',
+      display: 'standalone',
+      background_color: '#f7f8fa',
+      theme_color: '#202124',
+      icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }],
+    });
+    res.writeHead(200, {
+      'content-type': 'application/manifest+json; charset=utf-8',
+      'cache-control': 'no-cache',
+      'cross-origin-resource-policy': 'same-origin',
+      'referrer-policy': 'no-referrer',
+    });
+    res.end(manifest);
+  }
+
+  private serveIcon(res: ServerResponse) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#202124"/><path d="M10 9l6 8 6-8M16 17v7" stroke="#fff" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    res.writeHead(200, {
+      'content-type': 'image/svg+xml; charset=utf-8',
+      'cache-control': 'no-cache',
+      'cross-origin-resource-policy': 'same-origin',
+      'referrer-policy': 'no-referrer',
+    });
+    res.end(svg);
+  }
+
+  /**
+   * Minimal offline app-shell Service Worker. Only static shell assets (/, /manifest.webmanifest, /icon.svg) are cached
+   * so the PWA boots cleanly when offline; /api/* requests NEVER touch the SW cache so authenticated data stays strictly
+   * inside device-scoped client storage and is wiped on sign-out or revocation.
+   */
+  private serveServiceWorker(res: ServerResponse) {
+    const sw = [
+      `const CACHE = 'yardmaster-shell-${VERSION}';`,
+      `const SHELL = ['/', '/manifest.webmanifest', '/icon.svg'];`,
+      `self.addEventListener('install', (event) => {`,
+      `  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));`,
+      `});`,
+      `self.addEventListener('activate', (event) => {`,
+      `  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith('yardmaster-shell-') && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));`,
+      `});`,
+      `self.addEventListener('fetch', (event) => {`,
+      `  const req = event.request;`,
+      `  if (req.method !== 'GET') return;`,
+      `  const url = new URL(req.url);`,
+      `  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;`,
+      `  if (req.mode === 'navigate' && (url.pathname === '/' || url.pathname === '/index.html')) {`,
+      `    event.respondWith(fetch(req).then((r) => { if (r.ok && (r.headers.get('content-type') || '').includes('text/html')) { const copy = r.clone(); void caches.open(CACHE).then((c) => c.put('/', copy)); } return r; }).catch(() => caches.match('/')));`,
+      `    return;`,
+      `  }`,
+      `  if (SHELL.includes(url.pathname)) {`,
+      `    event.respondWith(fetch(req).then((r) => { if (r.ok) { const copy = r.clone(); void caches.open(CACHE).then((c) => c.put(url.pathname, copy)); } return r; }).catch(() => caches.match(url.pathname)));`,
+      `  }`,
+      `});`,
+      '',
+    ].join('\n');
+    res.writeHead(200, {
+      'content-type': 'application/javascript; charset=utf-8',
+      'cache-control': 'no-cache',
+      'content-security-policy': "default-src 'none'; connect-src 'self'",
+      'cross-origin-resource-policy': 'same-origin',
+      'service-worker-allowed': '/',
+      'referrer-policy': 'no-referrer',
+    });
+    res.end(sw);
   }
 
   private async sendBaseBundle(res: ServerResponse, projectId: string, have: string | null, guard: () => void = () => {}, workerId?: string) {
@@ -749,6 +840,8 @@ export function dashboardPolicy(html: string): string {
     "font-src data:",
     "img-src 'self' data:",
     "connect-src 'self'",
+    "worker-src 'self'",
+    "manifest-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",

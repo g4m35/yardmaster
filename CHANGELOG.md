@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.0
+
+### Private remote dashboard, offline PWA, and local models
+- **Private HTTPS remote device pairing**: open your Yardmaster dashboard from a phone or another device behind a private HTTPS proxy (`hub.dashboardOrigin`) using one-use codes (`ym dashboard invite`, `ym dashboard devices`, `ym dashboard revoke`). The hub issues a revocable `__Host-yardmaster-device` `HttpOnly` cookie, validates origin and `Sec-Fetch-Site` headers, and grants paired devices full access to Features, Projects, Deployments, Chats, Renewals, Work, Activity, T3 overview, and read-only Local Models status while blocking worker and owner-CLI-only endpoints.
+- **Offline PWA startup, device-scoped storage, and queued actions**: serves `/manifest.webmanifest`, `/icon.svg`, and a shell-only `/sw.js` service worker (never caching `/api/*`). Snapshots and safe queued offline actions are scoped to each paired device identity in browser storage, replay automatically after session re-verification on reconnect, and are wiped immediately on sign-out, device switch, or HTTP 401 revocation.
+- **Local models**: opt-in local model routing, execution, and zero-dollar usage accounting for Ollama and OpenAI-compatible servers (`ym local configure`, `ym local status`), plus a live Local Models status card in the Hub tab.
+
+### Unified Project Hub + Yardmaster polish
+- **GitHub-only stack detection & layered stack view**: Projects added by GitHub repository detect their stack from root `package.json` (respecting rate-limit pauses and caching misses) and group detected stack services by architectural layer (`Apps`, `APIs`, `Data`, `Services`, `Hosting & CI`, `Source`).
+- **Cohesive navigation & quick actions**: one-click copy for Codex/T3 chat titles in Projects and Features, direct **Open Features** / **Open Work** jumps from managed Projects, and a Projects shortcut from the Features empty state.
+
 ## 0.10.1
 
 ### Projects: deployments from any host, with no extra token

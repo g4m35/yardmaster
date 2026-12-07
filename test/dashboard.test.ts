@@ -26,7 +26,7 @@ test('the built dashboard is one self-contained document that loads nothing from
   const html = page();
   assert.match(html, /<div id="root"><\/div>/);
   assert.equal([...html.matchAll(/<script\b[^>]*>/g)].filter((m) => /\bsrc\s*=/.test(m[0])).length, 0, 'no script is loaded from a file');
-  assert.doesNotMatch(markup(html), /\b(?:src|href)\s*=(?!\s*["']?(?:data:|#))/i, 'every src and href is inline');
+  assert.doesNotMatch(markup(html), /\b(?:src|href)\s*=(?!\s*["']?(?:data:|#|\/manifest\.webmanifest\b))/i, 'every src and href is inline or the same-origin PWA manifest');
   // Remote references in any context the browser would fetch from. Namespace URIs in strings (w3.org) are not fetched.
   const remote = [
     /\b(?:src|href)\s*=\s*["']?https?:/i,

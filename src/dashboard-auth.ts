@@ -72,9 +72,14 @@ const dashboardRpc = new Set<string>([
   'board.status', 'board.queue', 'board.dependencies', 'registry.list', 'events.since', 'owner.t3Overview',
   'task.get', 'task.diff', 'task.logs', 'task.pullRequest', 'task.requestChanges', 'task.setScope',
   'task.add', 'task.control', 'fleet.pause', 'fleet.resume', 'clean.plan', 'clean.run',
+  'features.list', 'features.rename', 'features.assign', 'features.scorecard', 'features.digest', 'features.screenshot',
+  'portfolio.projects', 'portfolio.addProject', 'portfolio.updateProject', 'portfolio.removeProject', 'portfolio.rescan',
+  'portfolio.discover', 'portfolio.vercelProjects', 'portfolio.chats', 'portfolio.renewals', 'portfolio.saveRenewal',
+  'portfolio.removeRenewal', 'portfolio.overview', 'portfolio.project', 'portfolio.connections',
+  'local.status',
 ] satisfies MethodName[]);
 
-const DashboardTask = NewTaskSchema.pick({ title: true, prompt: true, files: true, tier: true, after: true }).strict();
+const DashboardTask = NewTaskSchema.pick({ title: true, prompt: true, files: true, tier: true, after: true, feature: true, outcome: true }).strict();
 const DashboardAdd = z.strictObject({
   projectId: z.string().min(1),
   tasks: z.array(DashboardTask).length(1),

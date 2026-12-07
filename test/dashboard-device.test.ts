@@ -147,8 +147,34 @@ test('private dashboard HTTP and owner CLI pair, use and revoke independent devi
     const project = await hub.coord.registerProject(box.repo);
     assert.equal(JSON.parse((await post('fleet.pause', bound, { projectId: project.id, by: 'dashboard' })).body).ok, true);
     assert.equal(JSON.parse((await post('task.add', bound, {
-      projectId: project.id, createdBy: 'dashboard', tasks: [{ title: 'Valid dashboard work' }],
+      projectId: project.id, createdBy: 'dashboard', tasks: [{ title: 'Valid dashboard work', feature: 'Payments', outcome: 'Customers can pay' }],
     })).body).result.created.length, 1);
+
+    // Paired dashboard devices can use Features, Projects (portfolio), and read-only Local Models status.
+    for (const [method, params] of [
+      ['features.list', { project: project.id }],
+      ['portfolio.projects', {}],
+      ['portfolio.renewals', {}],
+      ['local.status', {}],
+    ] as const) {
+      const resp = await post(method, bound, params);
+      assert.equal(resp.status, 200, `${method}: ${resp.body}`);
+      assert.equal(JSON.parse(resp.body).ok, true, `${method}: ${resp.body}`);
+    }
+
+    // PWA shell endpoints (/manifest.webmanifest, /icon.svg, /sw.js) are served on the private origin and never cache /api/.
+    const manifest = await send('/manifest.webmanifest', 'GET');
+    assert.equal(manifest.status, 200);
+    assert.match(String(manifest.headers['content-type']), /application\/manifest\+json/);
+    assert.equal(JSON.parse(manifest.body).display, 'standalone');
+    const icon = await send('/icon.svg', 'GET');
+    assert.equal(icon.status, 200);
+    assert.match(String(icon.headers['content-type']), /image\/svg\+xml/);
+    const sw = await send('/sw.js', 'GET');
+    assert.equal(sw.status, 200);
+    assert.match(String(sw.headers['content-type']), /application\/javascript/);
+    assert.match(sw.body, /startsWith\('\/api\/'\)/);
+    assert.equal((await read(await http(hub.url, '/sw.js', 'GET', { host: 'evil.example', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'evil.example' }))).status, 403);
 
     const workerInvite = await hub.client['fleet.invite']({ projectId: project.id });
     const workerPair = await send('/api/pair', 'POST', {}, { code: workerInvite.code, machineId: 'm-fixture' });

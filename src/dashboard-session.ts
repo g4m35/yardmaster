@@ -9,11 +9,11 @@ const CODE = /^ymdi_[A-Za-z0-9_-]{32}$/;
 const TOKEN = /^ymds_[A-Za-z0-9_-]{43}$/;
 
 export const dashboardSessionMigrationDDL = `
-  CREATE TABLE dashboard_invitations (
+  CREATE TABLE IF NOT EXISTS dashboard_invitations (
     id TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL, session_ttl INTEGER NOT NULL, redeemed_at INTEGER, revoked_at INTEGER
   );
-  CREATE TABLE dashboard_devices (
+  CREATE TABLE IF NOT EXISTS dashboard_devices (
     id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL, created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL, revoked_at INTEGER
   );

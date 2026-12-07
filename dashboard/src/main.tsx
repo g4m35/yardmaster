@@ -8,6 +8,7 @@ import { disarm } from '@/app/approve';
 import { forgetChanges } from '@/app/ChangeView';
 import { HubContext } from '@/app/hub';
 import { clearDrafts } from '@/lib/drafts';
+import { forgetScreenshots } from '@/lib/features';
 import { trackInputModality } from '@/lib/modality';
 import { forgetPanels } from '@/lib/panels';
 import { HubStore } from '@/lib/store';
@@ -37,12 +38,17 @@ if (!local) {
       clearDrafts();
       forgetChanges();
       forgetPanels();
+      forgetScreenshots();
       history.replaceState(null, '', location.pathname + location.search);
     }
     deviceId = next;
   });
 }
 store.start();
+
+if ('serviceWorker' in navigator && typeof navigator.serviceWorker?.register === 'function') {
+  void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => undefined);
+}
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

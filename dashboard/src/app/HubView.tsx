@@ -23,6 +23,7 @@ export function HubView() {
     <div className={styles.hub}>
       <Spend />
       <Machines machines={board.machines} />
+      <LocalModels />
       <Connections />
       <Cleanup />
       <Licenses />
@@ -177,6 +178,54 @@ function EntryRow({ entry: e, task, now }: { entry: RegistryEntry; task: string 
         {stoppable && <Button size="sm" variant="secondary" loading={stop.status === 'pending'} onClick={() => runStop(() => store.requestStop(e.taskId!))}>{stop.status === 'done' ? 'Stop requested' : 'Request stop'}</Button>}
       </div>
     </li>
+  );
+}
+
+interface LocalModelStatusView {
+  enabled: boolean;
+  provider?: string;
+  endpoint?: string;
+  reachable?: boolean;
+  models?: string[];
+  settings?: { models?: { cheap?: string; standard?: string; strong?: string } };
+  error?: string | null;
+}
+
+function LocalModels() {
+  const store = useStore();
+  const offline = useHub((s) => linkOf(s) === 'offline');
+  const [status, setStatus] = useState<LocalModelStatusView | null>(null);
+  useEffect(() => {
+    if (offline) return;
+    let live = true;
+    store.rpc<LocalModelStatusView>('local.status', {}).then(
+      (res) => { if (live && res && typeof res === 'object') setStatus(res); },
+      () => { /* Older hubs or hubs without local.status simply omit this section. */ },
+    );
+    return () => { live = false; };
+  }, [store, offline]);
+  if (!status) return null;
+  const tone: BadgeTone = !status.enabled ? 'neutral' : status.reachable ? 'success' : 'warning';
+  const badgeText = !status.enabled ? 'Off' : status.reachable ? 'Ready' : 'Unreachable';
+  const configuredModel = status.settings?.models?.standard || status.settings?.models?.strong || status.settings?.models?.cheap || null;
+  return (
+    <Section id="local-models-h" title="Local models" description="Run tasks with zero API spend using a local OpenAI-compatible or Ollama server.">
+      <div className={styles.card}>
+        <div className={styles.itemHead}>
+          <span className={styles.name}>{configuredModel || (status.enabled ? 'Auto-detect model' : 'Not configured')}</span>
+          <Badge size="sm" dot tone={tone}>{badgeText}</Badge>
+          {status.provider && <span className={styles.meta}>{status.provider}</span>}
+        </div>
+        {status.enabled ? (
+          <p className={styles.note}>
+            {status.endpoint ? `Endpoint: ${status.endpoint}. ` : ''}
+            {status.error ? status.error : status.models?.length ? `${plural(status.models.length, 'model', 'models')} available.` : 'Configure with ym local configure.'}
+          </p>
+        ) : (
+          <p className={styles.note}>Opt-in. Run <code>ym local configure</code> on the hub to connect Ollama or a local OpenAI-compatible server.</p>
+        )}
+      </div>
+    </Section>
   );
 }
 
