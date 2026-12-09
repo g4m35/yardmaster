@@ -258,7 +258,7 @@ function PartOf({ taskId }: { taskId: string }) {
   return (
     <div className={styles.fact}>
       <dt>Part of</dt>
-      <dd><a className={styles.link} href={routeHash({ view: 'features', feature: feature.id, task: null, entry: null })}>{feature.name}</a></dd>
+      <dd><a className={styles.link} href={routeHash({ view: 'overview', feature: feature.id, task: null, entry: null })}>{feature.name}</a></dd>
     </div>
   );
 }

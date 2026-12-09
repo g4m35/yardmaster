@@ -49,10 +49,21 @@ export function portfolioMethods(portfolio: Portfolio) {
     'portfolio.vercelProjects': method(z.strictObject({}), () => portfolio.vercelProjects()),
     'portfolio.chats': method(z.strictObject({ projectId: ProjectId.optional() }), (p) => portfolio.chatsFor(p.projectId)),
     'portfolio.renewals': method(z.strictObject({ projectId: ProjectId.optional() }), (p) => portfolio.renewals(p.projectId)),
+    'portfolio.detectRenewals': method(z.strictObject({ projectId: ProjectId.optional() }), (p) => portfolio.detectRenewals(p.projectId)),
+    'portfolio.dismissDetected': method(z.strictObject({ vendorId: z.string().min(1).max(200) }), (p) => portfolio.dismissDetectedRenewal(p.vendorId)),
+    'portfolio.resetDismissed': method(z.strictObject({}), () => portfolio.resetDismissedRenewals()),
     'portfolio.saveRenewal': method(RenewalInputSchema, (p) => portfolio.saveRenewal(p)),
     'portfolio.removeRenewal': method(z.strictObject({ id: RenewalId }), (p) => portfolio.removeRenewal(p.id)),
     'portfolio.overview': method(z.strictObject({ refresh: z.boolean().optional() }), (p) => portfolio.overview(p.refresh ?? false)),
     'portfolio.project': method(z.strictObject({ id: ProjectId, refresh: z.boolean().optional() }), (p) => portfolio.project(p.id, p.refresh ?? false)),
     'portfolio.connections': method(z.strictObject({}), () => portfolio.connections()),
+    'portfolio.rerunWorkflow': method(z.strictObject({ projectId: ProjectId, runId: z.number().int().positive() }), (p) => portfolio.rerunWorkflow(p.projectId, p.runId)),
+    'portfolio.mergePullRequest': method(z.strictObject({
+      projectId: ProjectId,
+      number: z.number().int().positive(),
+      method: z.enum(['squash', 'merge', 'rebase']).optional(),
+    }), (p) => portfolio.mergePullRequest(p.projectId, p.number, p.method)),
+    'portfolio.uptime': method(z.strictObject({ projectId: ProjectId.optional(), refresh: z.boolean().optional() }), (p) => portfolio.uptime(p.projectId, p.refresh ?? false)),
+    'portfolio.capacity': method(z.strictObject({ refresh: z.boolean().optional() }), (p) => portfolio.capacity(p.refresh ?? false)),
   };
 }

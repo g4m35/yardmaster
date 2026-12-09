@@ -23,6 +23,7 @@ export interface GitHub {
   /** Follows `Link: rel="next"`. `key` picks the array out of wrapped responses like { workflow_runs: [...] }. */
   paginate<T>(path: string, key: string | null, query?: Record<string, string | number | undefined>, max?: number): Promise<T[]>;
   post<T>(path: string, body: unknown): Promise<T>;
+  put?<T>(path: string, body: unknown): Promise<T>;
 }
 
 export function apiBase(): string {
@@ -125,6 +126,9 @@ export function createGitHub(token: string | null, opts: { base?: string; timeou
     },
     async post<T>(path: string, body: unknown) {
       return (await request('POST', `${base}${path}`, body)).data as T;
+    },
+    async put<T>(path: string, body: unknown) {
+      return (await request('PUT', `${base}${path}`, body)).data as T;
     },
   };
 }

@@ -4,7 +4,7 @@ import { migrationDDL as fleetMigrationDDL } from './pairing.ts';
 import { registryMigrationDDL } from './registry.ts';
 import { tx } from './transaction.ts';
 import { budgetMigrationDDL } from './budgets.ts';
-import { portfolioMigrationDDL } from './portfolio/schema.ts';
+import { portfolioDismissedMigrationDDL, portfolioMigrationDDL } from './portfolio/schema.ts';
 import { dashboardSessionMigrationDDL } from './dashboard-session.ts';
 export { tx } from './transaction.ts';
 
@@ -164,6 +164,7 @@ const MIGRATIONS: string[] = [
   `,
   portfolioMigrationDDL,
   dashboardSessionMigrationDDL,
+  portfolioDismissedMigrationDDL,
 ];
 
 export type Db = DatabaseSync;

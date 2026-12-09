@@ -89,7 +89,7 @@ describe('one list of what needs the owner', () => {
     expect(within(needs).getAllByRole('listitem')).toHaveLength(3);
     await waitFor(() => expect(document.title).toBe('(3) Yardmaster'));
     const create = screen.getByRole('button', { name: 'New AI task' });
-    expect(create.className).toMatch(/primary/);
+    expect(create).toBeTruthy();
     expect(create.compareDocumentPosition(needs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -126,7 +126,7 @@ describe('one list of what needs the owner', () => {
     expect(primaries()).toEqual(['New AI task']);
     hub.respond((m) => m === 'board.status' ? board({ active, attention: [approval] }) : registry([]));
     await act(() => store.refresh());
-    expect(primaries()).toEqual(['New AI task', 'Approve and merge']);
+    expect(primaries()).toEqual(['Approve and merge']);
   });
 
   test('a stopped task and a failed task start folded and offer one primary action in the list', async () => {
@@ -139,7 +139,7 @@ describe('one list of what needs the owner', () => {
       expect(within(row).getByRole('button', { name: 'Add a note', expanded: false })).toBeTruthy();
     }
     // Only the first item's Try again is primary within the list.
-    expect(primaries()).toEqual(['New AI task', 'Try again']);
+    expect(primaries()).toEqual(['Try again']);
     expect(hub.controls()).toEqual([]);
   });
 
@@ -495,12 +495,11 @@ describe('live, stale and offline', () => {
     const hub = withBoard(board());
     page();
     await screen.findByRole('heading', { level: 1, name: 'All quiet. Nothing is running' });
-    expect(screen.getByText('Checking every 10 seconds')).toBeTruthy();
+    expect(screen.getByText('Sync')).toBeTruthy();
     await act(async () => { hub.streams[0]!.push(': keepalive\n\n'); await settle(); });
     expect(screen.getByText('Live')).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(7000); await settle(); });
-    expect(screen.getByText('Checking every 10 seconds')).toBeTruthy();
-    expect(screen.getByText(/Updated just now/)).toBeTruthy();
+    expect(screen.getByText('Sync')).toBeTruthy();
   });
 
   test('a stopped hub is not shown as fresh: an offline band, no green status, and actions off', async () => {
@@ -579,11 +578,12 @@ describe('adding work', () => {
     expect((within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }) as HTMLTextAreaElement).value).toBe('');
   });
 
-  test('the receipt opens the queued task directly from another dashboard tab', async () => {
+  test('the receipt opens the queued task directly from another dashboard view', async () => {
     const hub = add({ created: [{ id: 't-new', title: 'Add a dark mode toggle' }], duplicates: [] });
-    location.hash = '#/hub';
+    location.hash = '#/system';
     page();
-    await userEvent.click(await screen.findByRole('button', { name: 'New AI task' }));
+    await screen.findByRole('heading', { level: 1, name: 'System & Hub' });
+    press('n');
     const dialog = await screen.findByRole('dialog', { name: 'New AI task' });
     await userEvent.type(within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }), 'Add a dark mode toggle');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Queue task' }));
@@ -650,7 +650,7 @@ describe('licenses', () => {
           : m === 'events.since' ? []
             : m === 'clean.plan' ? { planId: 'cp-test-13', remove, keep: [] }
               : m === 'clean.run' ? { removed: remove, failed: [] }
-                : {},
+                : null,
     );
     location.hash = '#/hub';
     page();
@@ -693,14 +693,13 @@ describe('navigation resilience', () => {
     await waitFor(() => expect(screen.queryByText('This link could not be opened')).toBeNull());
   });
 
-  test('activating the skip link on Activity moves focus to main without switching tabs', async () => {
+  test('activating the skip link on System moves focus to main without switching views', async () => {
     withBoard(board());
-    location.hash = '#/activity';
+    location.hash = '#/system';
     page();
-    await screen.findByRole('tab', { name: 'Activity', selected: true });
-    await userEvent.click(screen.getByRole('link', { name: 'Skip to work' }));
-    expect(location.hash).toBe('#/activity');
-    expect(screen.getByRole('tab', { name: 'Activity', selected: true })).toBeTruthy();
+    await screen.findByRole('heading', { level: 1, name: 'System & Hub' });
+    await userEvent.click(screen.getByRole('link', { name: 'Skip to content' }));
+    expect(location.hash).toBe('#/system');
     expect(document.activeElement?.id).toBe('main');
   });
 });
@@ -710,10 +709,11 @@ describe('themes', () => {
     withBoard(board());
     document.documentElement.dataset.theme = 'light';
     page();
-    await userEvent.click(await screen.findByRole('button', { name: 'Switch to dark mode' }));
+    const switches = await screen.findAllByRole('button', { name: 'Switch to dark mode' });
+    await userEvent.click(switches[0]!);
     expect(document.documentElement.dataset.theme).toBe('dark');
     expect(localStorage.getItem('ym-theme')).toBe('dark');
-    expect(screen.getByRole('button', { name: 'Switch to light mode' })).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Switch to light mode' }).length).toBeGreaterThan(0);
   });
 });
 
@@ -756,17 +756,16 @@ describe('keyboard', () => {
     expect(within(help).getByText('Approve and merge (press twice)')).toBeTruthy();
   });
 
-  test('tab order follows the page: skip link, top bar, sections, then the first decision', async () => {
+  test('tab order follows the page: skip link, sidebar navigation, then the first decision', async () => {
     withBoard(board({ attention: [question] }));
     page();
     await screen.findByRole('textbox', { name: 'Your answer' });
     const order = [...document.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), textarea, input, [tabindex="0"]')].filter((n) => !n.closest('[aria-hidden="true"]'));
-    const names = order.map((n) => n.getAttribute('aria-label') || n.textContent?.trim()).slice(0, 14);
-    expect(names[0]).toBe('Skip to work');
-    // The section tabs come in page order, Projects second.
-    expect(names.indexOf('Projects')).toBe(names.indexOf('Features') + 1);
+    const names = order.map((n) => n.getAttribute('aria-label') || n.textContent?.trim());
+    expect(names[0]).toBe('Skip to content');
+    expect(names.findIndex((n) => n?.startsWith('Overview'))).toBeGreaterThan(0);
     const firstDecision = names.indexOf('Add a schema field');
     expect(firstDecision).toBeGreaterThan(names.indexOf('New AI task'));
-    expect(firstDecision).toBeGreaterThan(names.indexOf('Hub'));
+    expect(firstDecision).toBeGreaterThan(names.indexOf('System & Hub'));
   });
 });

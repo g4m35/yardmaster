@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { Coordinator } from '../src/coordinator.ts';
+import { openDb } from '../src/db.ts';
+import type { GitHub } from '../src/ci/github.ts';
+import { parseMacMemoryPressure, resolveRemoteCiHost } from '../src/portfolio/capacity.ts';
+import { Portfolio } from '../src/portfolio/service.ts';
+
+test('parseMacMemoryPressure computes used percentage from free percentage', () => {
+  assert.equal(parseMacMemoryPressure('The system has 17179869184 (4194304 pages with a page size of 4096).\nSystem-wide memory free percentage: 37%\n'), 63);
+  assert.equal(parseMacMemoryPressure('System-wide memory free percentage: 4%\n'), 96);
+  assert.equal(parseMacMemoryPressure('unexpected output'), null);
+});
+
+test('resolveRemoteCiHost reads DEV_CI_HOST or ~/.local/bin/dev-ci without hardcoded defaults', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ym-ci-host-'));
+  const prev = process.env.DEV_CI_HOST;
+  delete process.env.DEV_CI_HOST;
+  try {
+    assert.equal(resolveRemoteCiHost(dir), null);
+    mkdirSync(join(dir, '.local', 'bin'), { recursive: true });
+    writeFileSync(join(dir, '.local', 'bin', 'dev-ci'), "HOST = os.environ.get('DEV_CI_HOST', 'ci@example.internal')\n");
+    assert.equal(resolveRemoteCiHost(dir), 'ci@example.internal');
+    process.env.DEV_CI_HOST = 'runner@override.internal';
+    assert.equal(resolveRemoteCiHost(dir), 'runner@override.internal');
+  } finally {
+    if (prev === undefined) delete process.env.DEV_CI_HOST;
+    else process.env.DEV_CI_HOST = prev;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rerunWorkflow and mergePullRequest invoke the authenticated GitHub API and invalidate cache', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ym-ops-'));
+  const db = openDb(join(dir, 'ym.db'));
+  const calls: { method: string; path: string; body: unknown }[] = [];
+  const fakeGh: GitHub = {
+    base: 'https://api.github.com',
+    authenticated: true,
+    async get<T>() { return {} as T; },
+    async paginate<T>() { return [] as T[]; },
+    async post<T>(path: string, body: unknown) {
+      calls.push({ method: 'POST', path, body });
+      return {} as T;
+    },
+    async put<T>(path: string, body: unknown) {
+      calls.push({ method: 'PUT', path, body });
+      return { merged: true, message: 'Pull Request successfully merged' } as T;
+    },
+  };
+  try {
+    const coord = new Coordinator(db);
+    const portfolio = new Portfolio(coord, { github: async () => fakeGh });
+    const proj = await portfolio.addProject({ repo: 'owner/demo', name: 'Demo' });
+
+    const rerun = await portfolio.rerunWorkflow(proj.id, 12345);
+    assert.deepEqual(rerun, { rerun: true });
+
+    const merged = await portfolio.mergePullRequest(proj.id, 42, 'squash');
+    assert.equal(merged.merged, true);
+    assert.deepEqual(calls, [
+      { method: 'POST', path: '/repos/owner/demo/actions/runs/12345/rerun-failed-jobs', body: {} },
+      { method: 'PUT', path: '/repos/owner/demo/pulls/42/merge', body: { merge_method: 'squash' } },
+    ]);
+    portfolio.stop();
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ProjectRegistry deduplicates projects sharing the same repo or folder path', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ym-dedupe-'));
+  const db = openDb(join(dir, 'ym.db'));
+  try {
+    const coord = new Coordinator(db);
+    const portfolio = new Portfolio(coord);
+    const now = Date.now();
+    // Simulate a friendly existing row plus a duplicate auto-synced row pointing to the same folder
+    db.prepare(`INSERT INTO portfolio_projects (id, name, path, repo, vercel, yard_project_id, hidden, stack, added_at, updated_at)
+      VALUES ('pp-111111111111', 'DemoApp', '/tmp/fake-demo', 'acme-org/demo-app', NULL, NULL, 0, NULL, ?, ?)`).run(now - 1000, now - 1000);
+    db.prepare(`INSERT INTO portfolio_projects (id, name, path, repo, vercel, yard_project_id, hidden, stack, added_at, updated_at)
+      VALUES ('pp-222222222222', 'demo-app', '/tmp/fake-demo', 'acme-org/demo-app', NULL, 'p-yard-1', 0, NULL, ?, ?)`).run(now, now);
+
+    const list = await portfolio.projects();
+    assert.equal(list.length, 1);
+    assert.equal(list[0]?.name, 'DemoApp');
+    assert.equal(list[0]?.yardProjectId, 'p-yard-1');
+    portfolio.stop();
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

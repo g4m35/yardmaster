@@ -11,3 +11,11 @@ CREATE TABLE portfolio_renewals (
 );
 CREATE INDEX portfolio_renewals_project ON portfolio_renewals(project_id);
 `;
+
+/** Migration 19: remember dismissed / free-tier detected subscriptions so they do not reappear on every scan. */
+export const portfolioDismissedMigrationDDL = `
+CREATE TABLE portfolio_dismissed_subscriptions (
+  vendor_id TEXT PRIMARY KEY,
+  dismissed_at INTEGER NOT NULL
+);
+`;

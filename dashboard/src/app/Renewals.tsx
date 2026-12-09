@@ -1,5 +1,7 @@
-import { useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
+import { ArrowUpRight, Sparkles, Upload } from 'lucide-react';
 import { Alert } from '@/components/arc/alert/alert';
+import { Badge } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
 import { ConfirmMorph } from '@/components/arc/confirm-morph/confirm-morph';
 import { DatePicker } from '@/components/arc/date-picker/date-picker';
@@ -11,8 +13,9 @@ import { RadioGroup } from '@/components/arc/radio-group/radio-group';
 import { Select } from '@/components/arc/select/select';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { Textarea } from '@/components/arc/textarea/textarea';
-import { dateWords, dayOf, dueWords, INTERVAL, isoDay, money, portfolioOf, refusal, type Refusal, type RenewalDraft } from '@/lib/portfolio';
-import { RENEWAL_CURRENCIES, type Renewal, type RenewalInterval } from '../../../src/portfolio-types';
+import { detectCsvSubscriptions } from '@/lib/csv-subscriptions';
+import { dateWords, dayOf, dueWords, INTERVAL, isoDay, money, portfolioOf, refusal, safeLink, type Refusal, type RenewalDraft } from '@/lib/portfolio';
+import { RENEWAL_CURRENCIES, type DetectedSubscription, type Renewal, type RenewalInterval } from '../../../src/portfolio-types';
 import { mainRegion, useReturnFocus } from './focus';
 import { useNow, usePortfolio, useStore, useTapSize } from './hub';
 import { Term } from './Term';
@@ -21,7 +24,7 @@ import styles from './Renewals.module.css';
 export interface ProjectName { id: string; name: string }
 
 /** Upcoming renewals in due order, with what they cost each month per currency. Added, changed and removed in a dialog. */
-export function Renewals({ offline, projects }: { offline: boolean; projects: ProjectName[] }) {
+export function Renewals({ offline, projects, filterProjectId }: { offline: boolean; projects: ProjectName[]; filterProjectId?: string }) {
   const store = useStore();
   const result = usePortfolio((s) => s.renewals);
   const error = usePortfolio((s) => s.renewalsError);
@@ -31,7 +34,168 @@ export function Renewals({ offline, projects }: { offline: boolean; projects: Pr
   const [dialog, setDialog] = useState<{ open: boolean; renewal: Renewal | null; session: number }>({ open: false, renewal: null, session: 0 });
   const edit = (renewal: Renewal | null) => setDialog((d) => ({ open: true, renewal, session: d.session + 1 }));
   const names = new Map(projects.map((p) => [p.id, p.name]));
-  const renewals = result ? [...result.renewals].sort((a, b) => a.nextDue.localeCompare(b.nextDue) || a.name.localeCompare(b.name)) : null;
+  const rawRenewals = result
+    ? (filterProjectId ? result.renewals.filter((r) => r.projectId === filterProjectId) : result.renewals)
+    : null;
+  const renewals = rawRenewals ? [...rawRenewals].sort((a, b) => a.nextDue.localeCompare(b.nextDue) || a.name.localeCompare(b.name)) : null;
+
+  const [detecting, setDetecting] = useState(false);
+  const [detectError, setDetectError] = useState<string | null>(null);
+  const [detected, setDetected] = useState<{
+    source: 'scan' | 'csv';
+    items: DetectedDraft[];
+    skippedCount: number;
+    dismissedCount: number;
+    subtitle: string;
+  } | null>(null);
+  const [savingBulk, setSavingBulk] = useState(false);
+  const [bulkMessage, setBulkMessage] = useState<string | null>(null);
+  const csvInputRef = useRef<HTMLInputElement>(null);
+
+  const runDetect = async () => {
+    if (offline || detecting) return;
+    setDetecting(true);
+    setDetectError(null);
+    setBulkMessage(null);
+    try {
+      const res = await portfolioOf(store).detectRenewals(filterProjectId);
+      setDetected({
+        source: 'scan',
+        skippedCount: res.skippedCount,
+        dismissedCount: res.dismissedCount ?? 0,
+        subtitle: 'Scanned project stacks, monorepos, env key names (never secret values), local tools, and public RDAP domain expiry dates.',
+        items: res.suggestions.map((s) => ({
+          ...s,
+          selected: s.suggestedAmount > 0,
+          amountText: String(s.suggestedAmount),
+        })),
+      });
+    } catch (e) {
+      setDetectError((e as Error).message);
+    } finally {
+      setDetecting(false);
+    }
+  };
+
+  const handleCsvFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setDetectError(null);
+    setBulkMessage(null);
+    try {
+      const text = await file.text();
+      const parsed = detectCsvSubscriptions(text, result?.renewals ?? []);
+      setDetected({
+        source: 'csv',
+        skippedCount: parsed.skippedTracked,
+        dismissedCount: 0,
+        subtitle: `Parsed ${parsed.transactionsRead} expenses from ${file.name} locally in your browser. Nothing was uploaded.`,
+        items: parsed.candidates.map((c) => ({
+          id: c.id,
+          name: c.name,
+          category: c.confidence === 'recurring' ? `Recurring (${c.occurrences}×)` : 'Known vendor',
+          suggestedAmount: c.amount,
+          currency: 'USD',
+          interval: c.interval,
+          nextDue: c.nextDue,
+          dateSource: 'rdap',
+          projectId: filterProjectId ?? null,
+          projectNames: [],
+          evidence: `Last charged ${c.lastCharged} · "${c.sampleDescription}"`,
+          pricingNote: 'Exact amount from statement',
+          billingUrl: '',
+          selected: true,
+          amountText: String(c.amount),
+        })),
+      });
+    } catch (e) {
+      setDetectError((e as Error).message);
+    }
+  };
+
+  const dismissOneDetected = async (id: string) => {
+    if (!detected || offline) return;
+    setDetectError(null);
+    try {
+      if (detected.source === 'scan') await portfolioOf(store).dismissDetected(id);
+      setDetected((cur) => cur ? {
+        ...cur,
+        items: cur.items.filter((x) => x.id !== id),
+        dismissedCount: cur.source === 'scan' ? cur.dismissedCount + 1 : cur.dismissedCount,
+      } : null);
+    } catch (e) {
+      setDetectError((e as Error).message);
+    }
+  };
+
+  const restoreDismissed = async () => {
+    if (offline) return;
+    setDetectError(null);
+    try {
+      await portfolioOf(store).resetDismissed();
+      await runDetect();
+    } catch (e) {
+      setDetectError((e as Error).message);
+    }
+  };
+
+  const saveSuggestion = async (item: DetectedDraft): Promise<boolean> => {
+    const amount = Number(item.amountText);
+    if (!Number.isFinite(amount) || amount < 0) return false;
+    await portfolioOf(store).saveRenewal({
+      name: item.name,
+      amount,
+      currency: item.currency,
+      nextDue: item.nextDue,
+      interval: item.interval,
+      projectId: filterProjectId ?? item.projectId,
+      notes: item.pricingNote,
+    });
+    return true;
+  };
+
+  const addOneDetected = async (id: string) => {
+    if (!detected || offline) return;
+    const item = detected.items.find((x) => x.id === id);
+    if (!item) return;
+    setDetectError(null);
+    try {
+      const ok = await saveSuggestion(item);
+      if (!ok) { setDetectError(`Enter a valid amount for ${item.name}.`); return; }
+      setDetected((cur) => cur ? { ...cur, items: cur.items.filter((x) => x.id !== id), skippedCount: cur.skippedCount + 1 } : null);
+      setBulkMessage(`Added ${item.name}.`);
+    } catch (e) {
+      setDetectError((e as Error).message);
+    }
+  };
+
+  const addSelectedDetected = async () => {
+    if (!detected || offline || savingBulk) return;
+    const picked = detected.items.filter((x) => x.selected);
+    if (!picked.length) return;
+    setSavingBulk(true);
+    setDetectError(null);
+    let added = 0;
+    const doneIds = new Set<string>();
+    try {
+      for (const item of picked) {
+        const ok = await saveSuggestion(item);
+        if (!ok) throw new Error(`Enter a valid amount for ${item.name}.`);
+        doneIds.add(item.id);
+        added++;
+      }
+      setDetected((cur) => cur ? { ...cur, items: cur.items.filter((x) => !doneIds.has(x.id)), skippedCount: cur.skippedCount + added } : null);
+      setBulkMessage(`Added ${added} ${added === 1 ? 'subscription' : 'subscriptions'}.`);
+    } catch (e) {
+      if (doneIds.size) {
+        setDetected((cur) => cur ? { ...cur, items: cur.items.filter((x) => !doneIds.has(x.id)), skippedCount: cur.skippedCount + doneIds.size } : null);
+      }
+      setDetectError((e as Error).message);
+    } finally {
+      setSavingBulk(false);
+    }
+  };
 
   const heading = (
     <h2 id="p-renewals-h" className={styles.heading}>
@@ -49,8 +213,25 @@ export function Renewals({ offline, projects }: { offline: boolean; projects: Pr
       </div>
     ) : <Skeleton lines={2} label="Loading renewals" className={styles.skeleton} />;
   } else if (!renewals.length) {
-    body = <EmptyState title="Add a subscription to see when it renews" description="Hosting, domains and other bills you enter here show their next date and what they cost each month."
-      action={<Button variant="secondary" disabled={offline} onClick={() => edit(null)}>Add a renewal</Button>} />;
+    body = !detected && (
+      <EmptyState
+        title="Add or auto-detect your subscriptions"
+        description="Scan your project stacks, custom domains (with live RDAP expiry dates), and local tools—or import a bank/card CSV statement locally for exact bills."
+        action={
+          <span className={styles.headActions}>
+            <Button disabled={offline} loading={detecting} onClick={() => { void runDetect(); }}>
+              <Sparkles size={15} aria-hidden="true" />
+              Detect subscriptions
+            </Button>
+            <Button variant="secondary" disabled={offline} onClick={() => csvInputRef.current?.click()}>
+              <Upload size={15} aria-hidden="true" />
+              Import statement CSV
+            </Button>
+            <Button variant="ghost" disabled={offline} onClick={() => edit(null)}>Add manually</Button>
+          </span>
+        }
+      />
+    );
   } else {
     body = (
       <>
@@ -74,7 +255,7 @@ export function Renewals({ offline, projects }: { offline: boolean; projects: Pr
             </li>
           ))}
         </ul>
-        {result && result.monthlyTotals.length > 0 && (
+        {!filterProjectId && result && result.monthlyTotals.length > 0 && (
           <p className={styles.totals}>
             Each month: {result.monthlyTotals.map((t) => money(Math.round(t.perMonth * 100) / 100, t.currency)).join(' and ')}.{' '}
             <span className={styles.note}>Yearly renewals count as a twelfth; one-time ones are left out. Currencies are not converted.</span>
@@ -83,18 +264,150 @@ export function Renewals({ offline, projects }: { offline: boolean; projects: Pr
       </>
     );
   }
+  const selectedCount = detected ? detected.items.filter((x) => x.selected).length : 0;
   return (
     <section className={styles.section} aria-labelledby="p-renewals-h">
+      <input
+        ref={csvInputRef}
+        type="file"
+        accept=".csv,text/csv"
+        hidden
+        aria-label="Import bank or credit card CSV statement"
+        onChange={(e) => { void handleCsvFile(e); }}
+      />
       <div className={styles.head}>
         {heading}
-        {renewals && renewals.length > 0 && <Button size={tap} variant="secondary" disabled={offline} onClick={() => edit(null)}>Add a renewal</Button>}
+        <div className={styles.headActions}>
+          <Button size={tap} variant="secondary" loading={detecting} disabled={offline || detecting} onClick={() => { void runDetect(); }}>
+            <Sparkles size={14} aria-hidden="true" />
+            Detect subscriptions
+          </Button>
+          <Button size={tap} variant="secondary" disabled={offline} onClick={() => csvInputRef.current?.click()}>
+            <Upload size={14} aria-hidden="true" />
+            Import CSV
+          </Button>
+          {renewals && renewals.length > 0 && <Button size={tap} variant="secondary" disabled={offline} onClick={() => edit(null)}>Add a renewal</Button>}
+        </div>
       </div>
+
+      {detectError && <p className={styles.problem} role="alert">{detectError}</p>}
+      {bulkMessage && <p className={styles.success} role="status">{bulkMessage}</p>}
+
+      {detected && (
+        <div className={styles.detectCard} role="region" aria-label="Detected subscriptions">
+          <div className={styles.detectHead}>
+            <div>
+              <h3 className={styles.detectTitle}>
+                {detected.items.length
+                  ? `${detected.source === 'csv' ? 'Found' : 'Detected'} ${detected.items.length} ${detected.items.length === 1 ? 'subscription' : 'subscriptions'}`
+                  : detected.source === 'csv' ? 'No untracked recurring subscriptions found in this CSV' : 'All detected services are already tracked'}
+              </h3>
+              <p className={styles.note}>
+                {detected.subtitle}
+                {detected.skippedCount > 0 ? ` (${detected.skippedCount} already tracked)` : ''}
+              </p>
+            </div>
+            <div className={styles.headActions}>
+              {detected.dismissedCount > 0 && (
+                <Button size="sm" variant="ghost" disabled={offline} onClick={() => { void restoreDismissed(); }}>
+                  Restore {detected.dismissedCount} ignored
+                </Button>
+              )}
+              {detected.items.length > 0 && (
+                <Button size="sm" loading={savingBulk} disabled={offline || savingBulk || selectedCount === 0} onClick={() => { void addSelectedDetected(); }}>
+                  Add selected ({selectedCount})
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" onClick={() => setDetected(null)}>Close</Button>
+            </div>
+          </div>
+
+          {detected.items.length > 0 && (
+            <ul className={styles.detectList}>
+              {detected.items.map((item) => {
+                const billingHref = safeLink(item.billingUrl);
+                const updateItem = (patch: Partial<DetectedDraft>) => setDetected((cur) => cur ? {
+                  ...cur,
+                  items: cur.items.map((x) => (x.id === item.id ? { ...x, ...patch } : x)),
+                } : null);
+                return (
+                  <li key={item.id} className={styles.detectRow}>
+                    <input
+                      type="checkbox"
+                      className={styles.detectCheck}
+                      aria-label={`Select ${item.name}`}
+                      checked={item.selected}
+                      onChange={(e) => updateItem({ selected: e.target.checked })}
+                    />
+                    <div className={styles.detectInfo}>
+                      <div className={styles.detectTop}>
+                        <span className={styles.name}>{item.name}</span>
+                        <Badge size="sm">{item.category}</Badge>
+                        {item.dateSource === 'rdap' && (
+                          <Badge size="sm" tone="success">{detected.source === 'csv' ? 'Exact bill' : 'Real expiry'}</Badge>
+                        )}
+                        <Badge size="sm" tone="neutral">
+                          {item.projectId ? names.get(item.projectId) ?? 'Project' : 'Shared'}
+                        </Badge>
+                        {billingHref && (
+                          <a className={styles.billingLink} href={billingHref} target="_blank" rel="noreferrer noopener">
+                            Billing
+                            <ArrowUpRight size={12} aria-hidden="true" />
+                          </a>
+                        )}
+                      </div>
+                      <span className={styles.detectMeta}>{item.evidence} · {item.pricingNote}</span>
+                    </div>
+                    <div className={styles.detectControls}>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        className={`${styles.miniInput} ${styles.amountInput}`}
+                        aria-label={`${item.name} amount in USD`}
+                        value={item.amountText}
+                        onChange={(e) => updateItem({ amountText: e.target.value })}
+                      />
+                      <select
+                        className={styles.intervalSelect}
+                        aria-label={`${item.name} billing interval`}
+                        value={item.interval}
+                        onChange={(e) => updateItem({ interval: e.target.value as RenewalInterval })}
+                      >
+                        <option value="monthly">Monthly</option>
+                        <option value="yearly">Yearly</option>
+                      </select>
+                      <input
+                        type="date"
+                        className={`${styles.miniInput} ${styles.dateInput}`}
+                        aria-label={`${item.name} next due date`}
+                        value={item.nextDue}
+                        onChange={(e) => updateItem({ nextDue: e.target.value })}
+                      />
+                      <Button size="sm" variant="secondary" disabled={offline || savingBulk} onClick={() => { void addOneDetected(item.id); }}>
+                        Add
+                      </Button>
+                      <Button size="sm" variant="ghost" disabled={offline || savingBulk} onClick={() => { void dismissOneDetected(item.id); }}>
+                        Ignore
+                      </Button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+
       {body}
       {dialog.session > 0 && <RenewalDialog key={dialog.session} open={dialog.open} renewal={dialog.renewal}
+        defaultProjectId={filterProjectId}
         projects={projects} offline={offline} onOpenChange={(open) => { if (!open) setDialog((d) => ({ ...d, open: false })); }} />}
     </section>
   );
 }
+
+type DetectedDraft = DetectedSubscription & { selected: boolean; amountText: string };
 
 const SHARED = '__shared';
 /** A removed project that Yardmaster manages is only hidden; its renewals keep it for when its folder is added again. */
@@ -113,8 +426,8 @@ function minorDigits(currency: string): number {
 
 type Outcome = { kind: 'idle' } | { kind: 'pending' } | { kind: 'saved'; renewal: Renewal } | { kind: 'removed'; name: string } | { kind: 'refused'; refusal: Refusal };
 
-function RenewalDialog({ open, renewal, projects, offline, onOpenChange }: {
-  open: boolean; renewal: Renewal | null; projects: ProjectName[]; offline: boolean; onOpenChange: (open: boolean) => void;
+function RenewalDialog({ open, renewal, defaultProjectId, projects, offline, onOpenChange }: {
+  open: boolean; renewal: Renewal | null; defaultProjectId?: string; projects: ProjectName[]; offline: boolean; onOpenChange: (open: boolean) => void;
 }) {
   const store = useStore();
   const now = useNow(60_000);
@@ -124,7 +437,7 @@ function RenewalDialog({ open, renewal, projects, offline, onOpenChange }: {
   const [currency, setCurrency] = useState<string>(renewal?.currency ?? 'USD');
   const [due, setDue] = useState(renewal?.nextDue ?? '');
   const [interval, setRenewInterval] = useState<RenewalInterval>(renewal?.interval ?? 'monthly');
-  const [project, setProject] = useState(renewal?.projectId ?? SHARED);
+  const [project, setProject] = useState(renewal?.projectId ?? defaultProjectId ?? SHARED);
   const [notes, setNotes] = useState(renewal?.notes ?? '');
   const [outcome, setOutcome] = useState<Outcome>({ kind: 'idle' });
   const [dueProblem, setDueProblem] = useState<string | null>(null);
@@ -136,7 +449,7 @@ function RenewalDialog({ open, renewal, projects, offline, onOpenChange }: {
   const formRef = useRef<HTMLFormElement>(null);
 
   const reset = () => {
-    setName(''); setAmount(null); setCurrency('USD'); setDue(''); setRenewInterval('monthly'); setProject(SHARED); setNotes('');
+    setName(''); setAmount(null); setCurrency('USD'); setDue(''); setRenewInterval('monthly'); setProject(defaultProjectId ?? SHARED); setNotes('');
     setOutcome({ kind: 'idle' }); setDueProblem(null);
   };
 

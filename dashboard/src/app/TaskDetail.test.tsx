@@ -447,7 +447,7 @@ describe('agent connections', () => {
     entry({ id: 'installed', source: 'machine-advertisement', agent: 'codex', state: 'unconnected', taskId: null, capabilities: { inspect: false, requestStop: false } })];
 
   async function hubView(list = entries) {
-    const hub = fakeHub((m) => m === 'board.status' ? board() : m === 'registry.list' ? registry(list) : m === 'events.since' ? [] : m === 'task.get' ? detail() : {});
+    const hub = fakeHub((m) => m === 'board.status' ? board() : m === 'registry.list' ? registry(list) : m === 'events.since' ? [] : m === 'task.get' ? detail() : m === 'task.control' ? {} : null);
     const r = renderApp(); cleanupApp = r.unmount;
     act(() => { location.hash = '#/hub'; window.dispatchEvent(new HashChangeEvent('hashchange')); });
     const region = await screen.findByRole('region', { name: 'Agent connections' });

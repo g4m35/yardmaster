@@ -174,7 +174,7 @@ function EntryRow({ entry: e, task, now }: { entry: RegistryEntry; task: string 
       {e.lastActivity && <p className={styles.meta}>{clip(tidyActivity(e.lastActivity), 150)}</p>}
       {stop.status === 'error' && <p className={styles.error} role="alert">{stop.error}</p>}
       <div className={styles.actions}>
-        <Button size="sm" variant="secondary" aria-label={`Inspect ${unknown(e.agent)} on ${unknown(e.machineName || e.machineId)}`} onClick={() => go({ view: 'hub', task: null, entry: e.id })}>Inspect</Button>
+        <Button size="sm" variant="secondary" aria-label={`Inspect ${unknown(e.agent)} on ${unknown(e.machineName || e.machineId)}`} onClick={() => go({ view: 'system', task: null, entry: e.id })}>Inspect</Button>
         {stoppable && <Button size="sm" variant="secondary" loading={stop.status === 'pending'} onClick={() => runStop(() => store.requestStop(e.taskId!))}>{stop.status === 'done' ? 'Stop requested' : 'Request stop'}</Button>}
       </div>
     </li>

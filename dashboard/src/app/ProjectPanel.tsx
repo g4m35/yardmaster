@@ -25,7 +25,7 @@ import { ExternalLink, HealthBadge, NotReady, OffReason } from './ProjectParts';
 import { Term } from './Term';
 import styles from './ProjectPanel.module.css';
 
-const close = () => go({ view: 'projects', project: null, task: null, entry: null, feature: null });
+const closeFrom = (view: 'overview' | 'projects') => go({ view, project: null, task: null, entry: null, feature: null });
 const time = (iso: string | null) => { const t = iso ? Date.parse(iso) : NaN; return Number.isFinite(t) ? t : null; };
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
@@ -37,7 +37,9 @@ export function ProjectPanel({ route, offline }: { route: Route; offline: boolea
   const detail = usePortfolio((s) => s.detail);
   const oldHub = usePortfolio((s) => s.oldHub);
   const overview = usePortfolio((s) => s.overview);
-  const open = route.view === 'projects' && !!route.project;
+  const open = (route.view === 'projects' || route.view === 'overview') && !!route.project;
+  const hostView: 'overview' | 'projects' = route.view === 'overview' ? 'overview' : 'projects';
+  const close = () => closeFrom(hostView);
   const shown = useDrawerItem(open ? route.project : null);
   useEffect(() => { portfolioOf(store).openProject(open ? route.project ?? null : null); }, [store, open, route.project]);
   const row = () => shown ? document.querySelector<HTMLElement>(`[data-project="${CSS.escape(shown)}"]`) : null;
@@ -49,7 +51,7 @@ export function ProjectPanel({ route, offline }: { route: Route; offline: boolea
   const title = mine?.data?.project.name ?? listed ?? 'Project';
   const body = !shown ? <Skeleton lines={4} />
     : oldHub ? <Alert tone="info" title="Update Yardmaster on the hub to see projects">This hub cannot list projects yet.</Alert>
-      : mine?.removed ? <Removed name={title} hidden={mine.removed === 'hidden'} />
+      : mine?.removed ? <Removed name={title} hidden={mine.removed === 'hidden'} onClose={close} />
         : mine?.data ? <ProjectBody key={shown} detail={mine.data} error={mine.error} pending={mine.pending} offline={offline} />
           : mine?.error && offline ? <p className={styles.note}>This project shows here once Yardmaster answers again.</p>
           : mine?.error ? (
@@ -77,14 +79,14 @@ export function ProjectPanel({ route, offline }: { route: Route; offline: boolea
 }
 
 /** A project Yardmaster manages is only hidden, and its renewals keep it; any other project is gone and its renewals become shared. */
-function Removed({ name, hidden }: { name: string; hidden: boolean }) {
+function Removed({ name, hidden, onClose }: { name: string; hidden: boolean; onClose: () => void }) {
   return (
     <div className={styles.detail}>
       <Alert tone="success" title={`${name} was removed from Projects`}>
         {hidden ? 'Hidden. Add its folder again to bring it back. Its renewals stay with it.'
           : 'Its renewals stay, marked as shared. Add its folder or repository again to bring it back.'}
       </Alert>
-      <div><Button variant="secondary" onClick={close}>Back to projects</Button></div>
+      <div><Button variant="secondary" onClick={onClose}>Back</Button></div>
     </div>
   );
 }
@@ -104,7 +106,7 @@ function ProjectBody({ detail, error, pending, offline }: { detail: ProjectDetai
   const now = useNow(30_000);
   const { project, github, deployments, chats } = detail;
   const own = detail.renewals.filter((r) => r.projectId === project.id);
-  const jumpTo = (view: 'features' | 'work') => {
+  const jumpTo = (view: 'work') => {
     if (!project.yardProjectId) return;
     store.setProject(project.yardProjectId);
     go({ view, task: null, entry: null, feature: null, project: null });
@@ -120,8 +122,7 @@ function ProjectBody({ detail, error, pending, offline }: { detail: ProjectDetai
         </p>
         {project.yardProjectId && (
           <div className={styles.actions}>
-            <Button size={tap} variant="secondary" disabled={offline && project.yardProjectId !== store.getState().choice} onClick={() => jumpTo('features')}>Open Features</Button>
-            <Button size={tap} variant="ghost" disabled={offline && project.yardProjectId !== store.getState().choice} onClick={() => jumpTo('work')}>Open Work</Button>
+            <Button size={tap} variant="secondary" disabled={offline && project.yardProjectId !== store.getState().choice} onClick={() => jumpTo('work')}>Open tasks</Button>
           </div>
         )}
         {/* While the hub is not answering, the band at the top of the page says so once. */}

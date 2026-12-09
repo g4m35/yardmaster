@@ -5,7 +5,7 @@ import { routeHash } from '@/lib/route';
 import styles from './StateBand.module.css';
 
 /** The plain Features address: the view a reload should land on, since the address that crashed may crash again. */
-export const SAFE_ADDRESS = routeHash({ view: 'features', task: null, entry: null });
+export const SAFE_ADDRESS = routeHash({ view: 'overview', task: null, entry: null });
 
 /** Reloads on Features. Changing the address first means the reload never opens the view that just failed. */
 export function reloadOnFeatures() {

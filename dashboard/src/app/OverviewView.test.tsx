@@ -1,0 +1,197 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { board, chat, chatSection, deployment, fakeHub, now, overview, overviewRow, portfolioAnswers, project, projectDetail } from '@/test/fixtures';
+import { renderApp } from '@/test/render';
+
+let cleanupApp: (() => void) | null = null;
+const page = (options?: Parameters<typeof renderApp>[0]) => {
+  const r = renderApp(options);
+  cleanupApp = r.unmount;
+  return r;
+};
+
+beforeEach(() => {
+  location.hash = '#/overview';
+});
+afterEach(() => {
+  cleanupApp?.();
+  cleanupApp = null;
+  vi.unstubAllGlobals();
+});
+
+describe('Overview command center', () => {
+  test('shows real live metrics, prioritized blockers, active chats, and hides unconnected folders by default', async () => {
+    const failedBuild = overviewRow('pp-000000000001', {
+      project: project('pp-000000000001', { name: 'AcmeApp', repo: 'acme-org/acme-app' }),
+      health: 'needs_you',
+      why: 'The latest build on the main branch failed.',
+      build: { state: 'ready', fetchedAt: now, tone: 'bad', label: 'Build needs attention', branch: 'main', url: 'https://github.com/acme-org/acme-app/actions/runs/99', runTitle: 'CI' },
+      github: { state: 'ready', fetchedAt: now, openIssues: 5, openPullRequests: 4, waitingForReview: 0 },
+      chats: { working: 1, needsYou: 0 },
+    });
+    const failedDeploy = overviewRow('pp-000000000002', {
+      project: project('pp-000000000002', { name: 'LearningApp', repo: 'acme-org/learning-app' }),
+      health: 'needs_you',
+      why: 'The latest deployment to Production failed.',
+      deployment: {
+        state: 'ready',
+        fetchedAt: now,
+        source: 'github',
+        latestProduction: deployment({ state: 'failed', providerState: 'FAILURE', title: 'Fix quiz sync', url: 'https://vercel.com/deploy/fail' }),
+        latest: deployment({ state: 'failed', providerState: 'FAILURE', title: 'Fix quiz sync' }),
+      },
+      github: { state: 'ready', fetchedAt: now, openIssues: 0, openPullRequests: 0, waitingForReview: 0 },
+    });
+    const healthy = overviewRow('pp-000000000003', {
+      project: project('pp-000000000003', { name: 'CopilotApp', repo: 'acme-org/copilot-app' }),
+      health: 'on_track',
+      github: { state: 'ready', fetchedAt: now, openIssues: 3, openPullRequests: 1, waitingForReview: 1 },
+    });
+    const unconnected = overviewRow('pp-000000000004', {
+      project: project('pp-000000000004', { name: 'School', repo: null }),
+      health: 'unknown',
+      build: { state: 'off', reason: 'No repo' },
+      github: { state: 'off', reason: 'No repo' },
+      deployment: { state: 'off', reason: 'No repo' },
+      why: 'Nothing is connected for this project yet.',
+    });
+
+    fakeHub(portfolioAnswers({
+      overview: overview([failedBuild, failedDeploy, healthy, unconnected]),
+      chats: chatSection([
+        chat('c-live', { app: 't3', title: 'Check AcmeApp database', state: 'working', projectId: 'pp-000000000001' }),
+      ]),
+      project: projectDetail('pp-000000000001', { project: project('pp-000000000001', { name: 'AcmeApp', repo: 'acme-org/acme-app' }) }),
+    }, (m) => m === 'board.status' ? board() : m === 'events.since' ? [] : null));
+
+    page();
+
+    // Honest H1 reflecting real blockers
+    expect(await screen.findByRole('heading', { level: 1, name: '2 projects need attention' })).toBeTruthy();
+
+    // Never shows bogus Yardmaster-only scorecard tiles
+    expect(screen.queryByText('How work is going')).toBeNull();
+    expect(screen.queryByText('Finished in the last 7 days')).toBeNull();
+    expect(screen.queryByText('Typical time to finish')).toBeNull();
+
+    // Live 4-stat summary strip
+    const summary = screen.getByRole('list', { name: 'Live summary' });
+    expect(within(summary).getByText('1 / 3')).toBeTruthy();
+    expect(within(summary).getByText('5')).toBeTruthy(); // 4 + 1 open PRs
+
+    // Attention queue lists deploy failure before build failure, with direct external links
+    const attention = screen.getByRole('region', { name: /Needs attention/ });
+    const links = within(attention).getAllByRole('link');
+    expect(links.map((l) => l.textContent)).toEqual(['View deploy', 'View build']);
+
+    // Running now shows live agent chat
+    const running = screen.getByRole('region', { name: /Running now/ });
+    expect(within(running).getByText('Check AcmeApp database')).toBeTruthy();
+
+    // Unconnected folder is collapsed by default and can be revealed
+    expect(screen.queryByText('School')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Show 1 unconnected folder' }));
+    expect(screen.getByText('School')).toBeTruthy();
+
+    // Clicking Inspect opens the full-screen Project Workspace with Stack map & tabs
+    await userEvent.click(within(attention).getAllByRole('button', { name: 'Inspect' })[1]!);
+    expect(await screen.findByRole('heading', { level: 1, name: 'AcmeApp' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: /Stack map/ })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: /Issues & PRs/ })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: /Deployments/ })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: /Chats & Tasks/ })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: /Subscriptions/ })).toBeTruthy();
+  });
+
+  test('filters connected projects by status', async () => {
+    const broken = overviewRow('pp-000000000001', {
+      project: project('pp-000000000001', { name: 'AcmeApp' }),
+      health: 'needs_you',
+      build: { state: 'ready', fetchedAt: now, tone: 'bad', label: 'Build needs attention', branch: 'main' },
+    });
+    const healthy = overviewRow('pp-000000000002', {
+      project: project('pp-000000000002', { name: 'StudioApp' }),
+      health: 'on_track',
+    });
+
+    fakeHub(portfolioAnswers({
+      overview: overview([broken, healthy]),
+      chats: chatSection([]),
+    }, (m) => m === 'board.status' ? board() : m === 'events.since' ? [] : null));
+
+    page();
+    const projectsRegion = await screen.findByRole('region', { name: /^Projects/ });
+    expect(within(projectsRegion).getByText('AcmeApp')).toBeTruthy();
+    expect(within(projectsRegion).getByText('StudioApp')).toBeTruthy();
+
+    await userEvent.click(within(projectsRegion).getByRole('button', { name: 'On track (1)' }));
+    expect(within(projectsRegion).queryByText('AcmeApp')).toBeNull();
+    expect(within(projectsRegion).getByText('StudioApp')).toBeTruthy();
+  });
+
+  test('supports 1-click Rerun, Fix with AI, live Uptime alerts, and Subscriptions auto-detect + ignore', async () => {
+    const failedBuild = overviewRow('pp-000000000001', {
+      project: project('pp-000000000001', { name: 'AcmeApp', repo: 'acme-org/acme-app', yardProjectId: 'p-one' }),
+      health: 'needs_you',
+      why: 'The latest build on the main branch failed.',
+      build: { state: 'ready', fetchedAt: now, tone: 'bad', label: 'Build needs attention', branch: 'main', url: 'https://github.com/acme-org/acme-app/actions/runs/55', runTitle: 'CI', runId: 55 },
+    });
+
+    const hub = fakeHub((method, params) => {
+      if (method === 'portfolio.uptime') {
+        return [{
+          projectId: 'pp-000000000001',
+          projectName: 'AcmeApp',
+          check: { host: 'acme.ai', url: 'https://acme.ai', ok: false, status: 502, latencyMs: 180, sslExpiresOn: '2027-07-17', sslDaysLeft: 200, error: 'HTTP 502', checkedAt: now },
+        }];
+      }
+      if (method === 'portfolio.rerunWorkflow') return { rerun: true };
+      if (method === 'portfolio.detectRenewals') {
+        return {
+          skippedCount: 0,
+          dismissedCount: 0,
+          suggestions: [{
+            id: 'domain:acme.ai',
+            name: 'Domain: acme.ai',
+            category: 'Domain',
+            suggestedAmount: 70,
+            currency: 'USD',
+            interval: 'yearly',
+            nextDue: '2029-07-17',
+            dateSource: 'rdap',
+            projectId: 'pp-000000000001',
+            projectNames: ['AcmeApp'],
+            evidence: 'Found in AcmeApp · Registrar: GoDaddy.com, LLC',
+            pricingNote: 'Real expiration date from public RDAP',
+            billingUrl: 'https://lookup.icann.org/en/lookup?name=acme.ai',
+          }],
+        };
+      }
+      if (method === 'portfolio.dismissDetected') return { dismissed: true };
+      return portfolioAnswers({ overview: overview([failedBuild]), chats: chatSection([]) }, (m) => m === 'board.status' ? board() : m === 'events.since' ? [] : null)(method, params);
+    });
+
+    page();
+    const attention = await screen.findByRole('region', { name: /Needs attention/ });
+    expect(await within(attention).findByText('Site down')).toBeTruthy();
+
+    await userEvent.click(within(attention).getByRole('button', { name: 'Rerun' }));
+    expect(hub.calls.find((c) => c.method === 'portfolio.rerunWorkflow')?.params).toEqual({ projectId: 'pp-000000000001', runId: 55 });
+
+    await userEvent.click(within(attention).getByRole('button', { name: 'Fix with AI' }));
+    const dialog = await screen.findByRole('dialog', { name: 'New AI task' });
+    const promptBox = within(dialog).getByRole<HTMLTextAreaElement>('textbox', { name: /What should the coding agent do/ });
+    expect(promptBox.value).toContain('Fix the failing "CI" workflow');
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await userEvent.click(screen.getByRole('button', { name: 'Subscriptions' }));
+    const detectButtons = await screen.findAllByRole('button', { name: 'Detect subscriptions' });
+    await userEvent.click(detectButtons[0]!);
+    expect(await screen.findByText('Domain: acme.ai')).toBeTruthy();
+    expect(screen.getByText('Real expiry')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+    expect(hub.calls.find((c) => c.method === 'portfolio.dismissDetected')?.params).toEqual({ vendorId: 'domain:acme.ai' });
+  });
+});

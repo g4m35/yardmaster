@@ -144,4 +144,19 @@ export class RenewalStore {
   detachProject(projectId: string): void {
     this.db.prepare('UPDATE portfolio_renewals SET project_id = NULL WHERE project_id = ?').run(projectId);
   }
+
+  /** Vendor/domain IDs the owner marked as free-tier or ignored. */
+  dismissedIds(): Set<string> {
+    const rows = this.db.prepare('SELECT vendor_id FROM portfolio_dismissed_subscriptions').all() as { vendor_id: string }[];
+    return new Set(rows.map((r) => r.vendor_id));
+  }
+
+  dismissDetected(vendorId: string, now = Date.now()): void {
+    this.db.prepare(`INSERT INTO portfolio_dismissed_subscriptions (vendor_id, dismissed_at)
+      VALUES (?, ?) ON CONFLICT(vendor_id) DO UPDATE SET dismissed_at = excluded.dismissed_at`).run(vendorId, now);
+  }
+
+  resetDismissed(): number {
+    return Number(this.db.prepare('DELETE FROM portfolio_dismissed_subscriptions').run().changes);
+  }
 }

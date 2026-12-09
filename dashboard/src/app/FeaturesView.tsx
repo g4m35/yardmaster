@@ -24,8 +24,8 @@ import styles from './FeaturesView.module.css';
 let nameOnOpen: string | null = null;
 export const takeNameOnOpen = (id: string) => { const match = nameOnOpen === id; nameOnOpen = null; return match; };
 
-export const openFeature = (id: string) => go({ view: 'features', feature: id, task: null, entry: null });
-export const openPiece = (taskId: string) => go({ view: 'features', task: taskId, entry: null, feature: null });
+export const openFeature = (id: string) => go({ view: 'overview', feature: id, task: null, entry: null });
+export const openPiece = (taskId: string) => go({ view: 'overview', task: taskId, entry: null, feature: null });
 
 /**
  * The home: what the owner will be able to do, grouped by what it needs from them. A feature is the outcome; its pieces
@@ -151,7 +151,7 @@ function SinceLastLooked({ lead, lines, tap, onRead }: { lead: string; lines: { 
         <ul className={styles.digestLines}>
           {lines.map((line) => (
             <li key={line.featureId}>
-              <a className={styles.link} href={routeHash({ view: 'features', feature: line.featureId, task: null, entry: null })}>{line.name}</a>{' '}{line.text}
+              <a className={styles.link} href={routeHash({ view: 'overview', feature: line.featureId, task: null, entry: null })}>{line.name}</a>{' '}{line.text}
             </li>
           ))}
         </ul>

@@ -1,6 +1,6 @@
 import type { BadgeTone } from '@/components/arc/badge/badge';
 import type {
-  ChatApp, ChatSection, ChatState, CheckState, Connections, Deployment, DeploymentData, DeploymentState, DiscoverResult, GitHubPullRequest, OverviewRow,
+  CapacitySnapshot, ChatApp, ChatSection, ChatState, CheckState, Connections, Deployment, DeploymentData, DeploymentState, DetectRenewalsResult, DiscoverResult, DomainUptime, GitHubPullRequest, OverviewRow,
   PortfolioChat, PortfolioOverview, PortfolioProject, ProjectDetail, ProjectHealth, Renewal, RenewalInput, RenewalInterval, RenewalsResult,
   VercelLink, VercelProjectsSection,
 } from '../../../src/portfolio-types';
@@ -288,6 +288,30 @@ export class PortfolioStore {
   }
 
   discover() { return this.hub.rpc<DiscoverResult>('portfolio.discover', {}); }
+  detectRenewals(projectId?: string) {
+    return this.hub.rpc<DetectRenewalsResult>('portfolio.detectRenewals', projectId ? { projectId } : {});
+  }
+  dismissDetected(vendorId: string) {
+    return this.hub.rpc<{ dismissed: true }>('portfolio.dismissDetected', { vendorId });
+  }
+  resetDismissed() {
+    return this.hub.rpc<{ cleared: number }>('portfolio.resetDismissed', {});
+  }
+  rerunWorkflow(projectId: string, runId: number) {
+    return this.change<{ rerun: true }>('portfolio.rerunWorkflow', { projectId, runId });
+  }
+  mergePullRequest(projectId: string, number: number, method: 'squash' | 'merge' | 'rebase' = 'squash') {
+    return this.change<{ merged: true; message: string }>('portfolio.mergePullRequest', { projectId, number, method });
+  }
+  uptime(projectId?: string, refresh = false) {
+    return this.hub.rpc<{ projectId: string; projectName: string; check: DomainUptime }[]>(
+      'portfolio.uptime',
+      { ...(projectId ? { projectId } : {}), ...(refresh ? { refresh: true } : {}) },
+    );
+  }
+  capacity(refresh = false) {
+    return this.hub.rpc<CapacitySnapshot>('portfolio.capacity', refresh ? { refresh: true } : {});
+  }
   vercelProjects() { return this.hub.rpc<VercelProjectsSection>('portfolio.vercelProjects', {}); }
 }
 

@@ -124,39 +124,37 @@ describe('the change', () => {
 });
 
 describe('routes', () => {
-  test('an empty or unknown address opens Features, the home', () => {
-    expect(parseRoute('')).toEqual({ view: 'features', task: null, entry: null, feature: null, project: null, invalidLink: null });
-    expect(parseRoute('#/')).toMatchObject({ view: 'features', task: null, feature: null });
-    expect(parseRoute('#/nowhere/else')).toMatchObject({ view: 'features', task: null, feature: null });
+  test('an empty or unknown address opens Overview, the home', () => {
+    expect(parseRoute('')).toEqual({ view: 'overview', task: null, entry: null, feature: null, project: null, invalidLink: null });
+    expect(parseRoute('#/')).toMatchObject({ view: 'overview', task: null, feature: null });
+    expect(parseRoute('#/nowhere/else')).toMatchObject({ view: 'overview', task: null, feature: null });
   });
-  test('existing links keep working', () => {
+  test('existing and legacy links keep working', () => {
     expect(parseRoute('#/work/task/t-one')).toMatchObject({ view: 'work', task: 't-one', feature: null });
-    expect(parseRoute('#/activity')).toMatchObject({ view: 'activity', task: null });
-    expect(parseRoute('#/hub/agent/run%3Ar-one')).toMatchObject({ view: 'hub', entry: 'run:r-one' });
-    expect(parseRoute('#/t3/task/x')).toMatchObject({ view: 't3', task: null });
+    expect(parseRoute('#/activity')).toMatchObject({ view: 'system', task: null });
+    expect(parseRoute('#/hub/agent/run%3Ar-one')).toMatchObject({ view: 'system', entry: 'run:r-one' });
+    expect(parseRoute('#/t3/task/x')).toMatchObject({ view: 'system', task: 'x' });
     expect(parseRoute('#/work/task/%ZZ')).toMatchObject({ view: 'work', task: null, invalidLink: '#/work/task/%ZZ' });
   });
-  test('a feature and a piece open on Features, and both survive a round trip through the address', () => {
+  test('legacy feature links map onto Overview and round-trip cleanly', () => {
     const open = parseRoute('#/features/feature/task%3At-lone');
-    expect(open).toMatchObject({ view: 'features', feature: 'task:t-lone', task: null });
-    expect(routeHash(open)).toBe('#/features/feature/task%3At-lone');
-    const pieceRoute = parseRoute('#/features/task/t-one');
-    expect(pieceRoute).toMatchObject({ view: 'features', task: 't-one', feature: null });
-    expect(routeHash(pieceRoute)).toBe('#/features/task/t-one');
-    // A feature belongs to Features only; elsewhere the segment is ignored.
+    expect(open).toMatchObject({ view: 'overview', feature: 'task:t-lone', task: null });
+    expect(routeHash(open)).toBe('#/overview/feature/task%3At-lone');
+    const pieceRoute = parseRoute('#/overview/task/t-one');
+    expect(pieceRoute).toMatchObject({ view: 'overview', task: 't-one', feature: null });
+    expect(routeHash(pieceRoute)).toBe('#/overview/task/t-one');
     expect(parseRoute('#/work/feature/x')).toMatchObject({ view: 'work', feature: null, invalidLink: null });
     expect(routeHash({ view: 'work', task: null, entry: null, feature: 'x' })).toBe('#/work');
-    expect(parseRoute('#/features/feature/')).toMatchObject({ view: 'features', feature: null, invalidLink: '#/features/feature/' });
+    expect(parseRoute('#/overview/feature/')).toMatchObject({ view: 'overview', feature: null, invalidLink: '#/overview/feature/' });
   });
-  test('Projects lists, and a project opens on Projects only, surviving a round trip through the address', () => {
+  test('Projects and Overview project links open the full project workspace', () => {
     expect(parseRoute('#/projects')).toEqual({ view: 'projects', task: null, entry: null, feature: null, project: null, invalidLink: null });
     const open = parseRoute('#/projects/project/pp-0123456789ab');
     expect(open).toMatchObject({ view: 'projects', project: 'pp-0123456789ab', task: null, feature: null });
     expect(routeHash(open)).toBe('#/projects/project/pp-0123456789ab');
     expect(routeHash({ view: 'projects', task: null, entry: null, project: 'a/b c' })).toBe('#/projects/project/a%2Fb%20c');
     expect(parseRoute('#/projects/project/a%2Fb%20c')).toMatchObject({ project: 'a/b c' });
-    // A project belongs to Projects only; elsewhere the segment is ignored.
-    expect(parseRoute('#/features/project/pp-0123456789ab')).toMatchObject({ view: 'features', project: null, invalidLink: null });
+    expect(parseRoute('#/overview/project/pp-0123456789ab')).toMatchObject({ view: 'projects', project: 'pp-0123456789ab', invalidLink: null });
     expect(routeHash({ view: 'work', task: null, entry: null, project: 'x' })).toBe('#/work');
     expect(parseRoute('#/projects/project/')).toMatchObject({ view: 'projects', project: null, invalidLink: '#/projects/project/' });
     expect(parseRoute('#/projects/project/%ZZ')).toMatchObject({ view: 'projects', project: null, invalidLink: '#/projects/project/%ZZ' });
