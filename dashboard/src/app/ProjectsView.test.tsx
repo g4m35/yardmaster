@@ -70,7 +70,7 @@ describe('Unified ProjectWorkspace, StackMap, Subscriptions, Connections, and Ca
           checkedAt: now,
           machines: [
             { id: 'local', name: 'MacBook (local)', online: true, cpuPct: 24, memPct: 61, load1: 2.1, cores: 10, atLimit: false, activeJobs: null, note: null },
-            { id: 'ci-01', name: 'ci-01 (remote CI)', online: true, cpuPct: 12, memPct: 40, load1: 0.2, cores: 2, atLimit: false, activeJobs: 1, note: '4.8 GB available of 8 GB' },
+            { id: 'remote-ci', name: 'build-box (remote CI)', online: true, cpuPct: 12, memPct: 40, load1: 0.2, cores: 2, atLimit: false, activeJobs: 1, note: '4.8 GB available of 8 GB' },
           ],
         };
       }
@@ -113,7 +113,7 @@ describe('Unified ProjectWorkspace, StackMap, Subscriptions, Connections, and Ca
 
     await userEvent.click(screen.getByRole('button', { name: 'System & Hub' }));
     expect(await screen.findByText('Machine capacity (95% limit)')).toBeTruthy();
-    expect(await screen.findByText('ci-01 (remote CI)')).toBeTruthy();
+    expect(await screen.findByText('build-box (remote CI)')).toBeTruthy();
   });
 
   test('sidebar project search filters projects live', async () => {

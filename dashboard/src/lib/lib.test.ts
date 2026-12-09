@@ -29,7 +29,7 @@ describe('plain words for a row', () => {
     expect(tidyActivity(`tool Bash cd ${wt}; PATH="/home/fixture/.nvm/v22/b…`)).toBe('Running a command');
     expect(tidyActivity(`edit Write ${wt}/src/chat/message-response.tsx`)).toBe('Editing src/chat/message-response.tsx');
     expect(tidyActivity(`tool Bash cd ${wt} && cd packages/web && npm test`)).toBe('Running: cd packages/web && npm test');
-    expect(tidyActivity('tool Bash cd "/Users/owner/real outreach/worktrees/t-0123456789ab" && cd \'my app\' && npm test')).toBe("Running: cd 'my app' && npm test");
+    expect(tidyActivity('tool Bash cd "/Users/owner/acme workspace/worktrees/t-0123456789ab" && cd \'my app\' && npm test')).toBe("Running: cd 'my app' && npm test");
     expect(tidyPaths(`16:24 tool Bash cd "${wt}"; npm test\n16:25 edit Write ${wt}/src/a.ts`, wt)).toBe('16:24 tool Bash npm test\n16:25 edit Write src/a.ts');
   });
   test('phases read as plain words, and a stopped task keeps none', () => {
@@ -45,8 +45,8 @@ describe('plain words for a row', () => {
     expect(elapsed(now - 95 * 60_000, now)).toBe('1h 35m');
   });
   test('the feed names a task in a few words and drops machine ids', () => {
-    const long = 'BestSpace issue #148: isolate the KaTeX stylesheet from plain assistant chat. Today src/components/ai-elements/message.tsx imports the stylesheet';
-    expect(feedText(`Merged "${long}" into yardmaster/trial`)).toBe('Merged "BestSpace issue #148: isolate the KaTeX stylesh…" into yardmaster/trial');
+    const long = 'Acme issue #148: isolate the KaTeX stylesheet from plain assistant chat. Today src/components/ai-elements/message.tsx imports the stylesheet';
+    expect(feedText(`Merged "${long}" into yardmaster/trial`)).toBe('Merged "Acme issue #148: isolate the KaTeX stylesheet f…" into yardmaster/trial');
     expect(feedText('Hub started on http://127.0.0.1:7777 (m-laptop-754067)')).toBe('Hub started on http://127.0.0.1:7777');
   });
 });

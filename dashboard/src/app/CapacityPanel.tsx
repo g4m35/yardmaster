@@ -106,7 +106,7 @@ export function SidebarCapacityPill({ offline, onClick }: { offline: boolean; on
     <button
       type="button"
       onClick={onClick}
-      title="View Mac & ci-01 capacity"
+      title="View machine capacity"
       style={{
         border: '1px solid var(--border)',
         borderRadius: 'var(--radius-pill)',

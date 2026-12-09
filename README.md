@@ -4,7 +4,7 @@ Yardmaster runs several coding agents at once (Claude Code, Codex, Cursor, OpenC
 
 It is for developers who already use a coding agent and want to give it parallel work. You drive it from inside your agent or from the terminal, and see everything on one local dashboard. One person runs one private hub; other machines can join it as workers with project-scoped credentials.
 
-**Try it in a few minutes:** [install](#install), then run `ym demo`. It starts a sandbox with a fake agent and spends no tokens. Yardmaster is early software (0.9.10); see [Status](#status) for what is and isn't tested.
+**Try it in a few minutes:** [install](#install), then run `ym demo`. It starts a sandbox with a fake agent and spends no tokens. Yardmaster is early software (0.12.0); see [Status](#status) for what is and isn't tested.
 
 - **Stay where you work.** Yardmaster adds a few tools to your agent over MCP. In Claude Code, Codex, Cursor, OpenCode, Gemini CLI, or T3 Code, say *"split this into parallel tasks with yardmaster"* and keep working.
 - **Coordinate file ownership.** Declared overlapping tasks wait; live checks pause conflicting managed work. Native edit hooks respect each session's reservations. Hooks fail open when the hub is unavailable, and unbridged clients are outside this coordination. Your own branch and checkout are preserved.
@@ -38,7 +38,7 @@ It installs `ym` to `~/.local/bin` and checks the download's SHA-256 checksum.
 npm install -g https://github.com/g4m35/yardmaster/releases/latest/download/yardmaster.tgz
 ```
 
-To pin a version, use that release's file, for example `npm install -g https://github.com/g4m35/yardmaster/releases/download/v0.9.7/yardmaster-0.9.7.tgz`. Each file has a `.sha256` checksum next to it on the release page.
+To pin a version, use that release's file, for example `npm install -g https://github.com/g4m35/yardmaster/releases/download/v0.12.0/yardmaster-0.12.0.tgz`. Each file has a `.sha256` checksum next to it on the release page.
 
 Yardmaster is not on the npm registry, so `npm install -g yardmaster` does not install it (and an unrelated package could take that name). To try a commit that isn't released yet, `npm install -g github:g4m35/yardmaster` builds from source on install, which is slower. See [docs/PUBLISHING.md](docs/PUBLISHING.md).
 
@@ -55,7 +55,7 @@ ym add "Add CSV export to the reports page with tests" --files "src/reports/**"
 ym dashboard            # live view in your browser
 ```
 
-The dashboard opens on **Features**: what is being built, what stage each feature is at, and what needs you, in plain words. **Projects** shows which project needs you (build health, issues, pull requests, deployments, chats and renewals); see [docs/PROJECTS.md](docs/PROJECTS.md).
+The dashboard opens on **Overview**: a unified command center with a persistent project sidebar, a prioritized **Needs attention** queue (broken builds with 1-click **Rerun** and **Fix with AI**, failed deployments, down domains or expiring SSL, waiting chats, and upcoming renewals), live **Running now** work, full-screen **Project Workspaces** with live **Stack Maps** and PR **Squash & merge**, automatic **Subscriptions** detection (with RDAP domain expiries and local-only CSV import), and live local/remote **Machine capacity** monitoring (`YARDMASTER_REMOTE_CI_HOST` for an optional SSH CI runner). See [docs/PROJECTS.md](docs/PROJECTS.md).
 
 In an interactive terminal, `ym setup` asks which client to connect. In a noninteractive shell without `--agent`, it only initializes the repo and prints the connect commands; it does not change native client settings. The choices are `claude`, `codex`, `cursor`, `opencode`, `gemini`, `all` and `none`. Restart the client afterwards so it loads the new tools. `ym init` and `ym connect AGENT` also work on their own.
 
@@ -293,7 +293,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). For the research behind it (Ga
 
 ## Status
 
-Early (0.9.10). Tested end to end with deterministic agents and real git repositories, including the CI gate, guard, budget and audit against a mock GitHub API and real git pushes, policies, cross-model review rounds, lessons, critical-path ordering, races, merge trains, import-graph coupling, hooks, the minimal MCP profile, parallel scheduling, scopes, dependencies, loops, budgets, retries, conflicts, edit-time overlap, approval, cleanup safety, two-machine execution (simulated on one host over real HTTP), the MCP server, pause/redirect, supervisor warnings, disk holds and artifact trimming. JEV tests cover routing, fallback, manual effort, retry escalation, shutdown/cancellation and worker-local configuration with fake subprocesses. Earlier releases were smoke-tested with real Claude Code and Codex; this JEV integration has no measured task-level savings claim.
+Early (0.12.0). Tested end to end with deterministic agents and real git repositories, including the CI gate, guard, budget and audit against a mock GitHub API and real git pushes, policies, cross-model review rounds, lessons, critical-path ordering, races, merge trains, import-graph coupling, hooks, the minimal MCP profile, parallel scheduling, scopes, dependencies, loops, budgets, retries, conflicts, edit-time overlap, approval, cleanup safety, two-machine execution (simulated on one host over real HTTP), the MCP server, pause/redirect, supervisor warnings, disk holds and artifact trimming. JEV tests cover routing, fallback, manual effort, retry escalation, shutdown/cancellation and worker-local configuration with fake subprocesses. Earlier releases were smoke-tested with real Claude Code and Codex; this JEV integration has no measured task-level savings claim.
 
 Known gaps:
 
@@ -304,7 +304,7 @@ Known gaps:
 
 ## Help
 
-Questions, bugs and ideas: open an issue at [github.com/g4m35/yardmaster/issues](https://github.com/g4m35/yardmaster/issues). Include the output of `ym --version` and `ym doctor`. Please report security problems privately, as described in [SECURITY.md](SECURITY.md). To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).
+Questions, bugs and ideas: open an issue at [github.com/g4m35/yardmaster/issues](https://github.com/g4m35/yardmaster/issues). Include the output of `ym --version` and `ym doctor`. Please report security problems privately, as described in [SECURITY.md](SECURITY.md). To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

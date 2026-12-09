@@ -275,7 +275,7 @@ export class Portfolio {
     return results;
   }
 
-  /** Live CPU/memory capacity for this Mac and (when configured) remote ci-01. */
+  /** Live CPU/memory capacity for this machine and (when configured) a remote CI host. */
   capacity(refresh = false): Promise<CapacitySnapshot> {
     return readCapacitySnapshot({ home: this.opts.home, refresh, now: this.now() });
   }

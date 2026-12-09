@@ -1,11 +1,14 @@
 # Projects
 
-The Projects view gives one row per project you care about: whether its build passes, what is open on GitHub, how its last
-deployment went, which chats are working on it, and what renews soon. It reads; it never changes anything on GitHub,
-Vercel, Codex or T3 Code.
+The **Overview** and **Project Workspace** views give one unified place for every project you care about: whether its build passes, what is open on GitHub, how its last deployment went, live production HTTPS uptime and SSL expiry, its interactive **Stack Map**, which chats and AI tasks are working on it, and what subscriptions renew soon.
 
-Everything is fetched by the hub. The dashboard only talks to the hub, over owner-only API calls (`portfolio.*`); paired
-worker machines are refused. Tokens stay on the hub and are never sent to the page or written to the log.
+Everything is fetched by the hub. The dashboard only talks to the hub, over owner-only API calls (`portfolio.*`); paired worker machines are refused. Tokens stay on the hub and are never sent to the page or written to the log. Background sync is read-only; explicit owner-initiated actions on GitHub are limited to **Rerun failed jobs** (`portfolio.rerunWorkflow`) and confirmed **Squash & merge** on pull requests (`portfolio.mergePullRequest`).
+
+### Subscription detection, uptime, and capacity
+- **Auto-detect subscriptions** (`portfolio.detectRenewals`) inspects detected project stacks, monorepo `package.json` files, `.env*` **key names only** (secret values are never read or returned), local MCP/shell config names, and custom domains. Custom domains query public RDAP (`rdap.org`) for real expiration dates and registrars. Dismissed suggestions are stored locally in SQLite (`portfolio.dismissDetected` / `portfolio.resetDismissed`).
+- **CSV recurring-charge import** parses exported bank/credit-card CSV files 100% locally inside the browser; raw statements are never uploaded to the hub or any external service.
+- **Uptime & SSL** (`portfolio.uptime`) probes detected custom domains over HTTPS for HTTP status, latency, and TLS certificate expiration (cached for 2 minutes).
+- **Machine capacity** (`portfolio.capacity`) reads local CPU load and memory usage (using `memory_pressure` on macOS) and optionally probes a remote Linux CI runner over SSH when `YARDMASTER_REMOTE_CI_HOST` (or `DEV_CI_HOST`) is configured.
 
 ## Which projects are listed
 

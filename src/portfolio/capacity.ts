@@ -45,8 +45,10 @@ async function readLocalCapacity(): Promise<MachineCapacity> {
   };
 }
 
-/** Extracts the configured remote host from DEV_CI_HOST or ~/.local/bin/dev-ci without hardcoding private hosts. */
+/** Extracts the configured remote SSH host from YARDMASTER_REMOTE_CI_HOST, DEV_CI_HOST, or ~/.local/bin/dev-ci. */
 export function resolveRemoteCiHost(home: string): string | null {
+  const fromYm = process.env.YARDMASTER_REMOTE_CI_HOST?.trim();
+  if (fromYm) return fromYm;
   const fromEnv = process.env.DEV_CI_HOST?.trim();
   if (fromEnv) return fromEnv;
   const devCi = join(home, '.local', 'bin', 'dev-ci');
@@ -60,27 +62,29 @@ export function resolveRemoteCiHost(home: string): string | null {
   }
 }
 
-/** Optional non-blocking probe of remote CI host when DEV_CI_HOST or ~/.local/bin/dev-ci is configured. */
+/** Optional non-blocking probe of a remote Linux CI host over SSH when configured. */
 async function readRemoteCiCapacity(home: string): Promise<MachineCapacity | null> {
   const host = resolveRemoteCiHost(home);
   if (!host) return null;
+  const fallbackLabel = process.env.YARDMASTER_REMOTE_CI_NAME?.trim() || host.replace(/^[^@]+@/, '');
   try {
-    const cmd = 'cat /proc/loadavg; nproc; free -m | awk \'/^Mem:/ {print $2, $7}\'; ls -1 /tmp/dev-ci-running 2>/dev/null | wc -l || echo 0';
+    const cmd = 'hostname -s 2>/dev/null || echo remote-ci; cat /proc/loadavg; nproc; free -m | awk \'/^Mem:/ {print $2, $7}\'; ls -1 /tmp/dev-ci-running 2>/dev/null | wc -l || echo 0';
     const { stdout } = await execFileAsync(
       'ssh',
       ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'StrictHostKeyChecking=accept-new', host, cmd],
       { timeout: 4_500 },
     );
     const lines = stdout.trim().split(/\r?\n/).map((l) => l.trim());
-    const load1 = Math.round(Number(lines[0]?.split(/\s+/)[0] ?? 0) * 100) / 100;
-    const cores = Math.max(1, Number(lines[1] ?? 1));
-    const [totalMb, availMb] = (lines[2] ?? '0 0').split(/\s+/).map(Number);
+    const remoteLabel = process.env.YARDMASTER_REMOTE_CI_NAME?.trim() || lines[0] || fallbackLabel;
+    const load1 = Math.round(Number(lines[1]?.split(/\s+/)[0] ?? 0) * 100) / 100;
+    const cores = Math.max(1, Number(lines[2] ?? 1));
+    const [totalMb, availMb] = (lines[3] ?? '0 0').split(/\s+/).map(Number);
     const cpuPct = Math.min(100, Math.round((load1 / cores) * 100));
     const memPct = totalMb && totalMb > 0 ? Math.min(100, Math.round(((totalMb - (availMb ?? 0)) / totalMb) * 100)) : 0;
-    const activeJobs = Number(lines[3] ?? 0);
+    const activeJobs = Number(lines[4] ?? 0);
     return {
-      id: 'ci-01',
-      name: 'ci-01 (remote CI)',
+      id: 'remote-ci',
+      name: `${remoteLabel} (remote CI)`,
       online: true,
       cpuPct,
       memPct,
@@ -92,8 +96,8 @@ async function readRemoteCiCapacity(home: string): Promise<MachineCapacity | nul
     };
   } catch {
     return {
-      id: 'ci-01',
-      name: 'ci-01 (remote CI)',
+      id: 'remote-ci',
+      name: `${fallbackLabel} (remote CI)`,
       online: false,
       cpuPct: null,
       memPct: null,

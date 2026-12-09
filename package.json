@@ -1,6 +1,6 @@
 {
   "name": "yardmaster",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Model-independent orchestration for the coding agents you already use (Claude Code, Codex, Cursor, OpenCode, Gemini, T3 Code). Parallel work without collisions, loops, or leftover mess.",
   "type": "module",
   "exports": {
@@ -49,7 +49,9 @@
     "codex",
     "mcp",
     "git-worktree",
-    "multi-agent"
+    "multi-agent",
+    "developer-tools",
+    "dashboard"
   ],
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",

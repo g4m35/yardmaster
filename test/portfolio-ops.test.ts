@@ -15,9 +15,11 @@ test('parseMacMemoryPressure computes used percentage from free percentage', () 
   assert.equal(parseMacMemoryPressure('unexpected output'), null);
 });
 
-test('resolveRemoteCiHost reads DEV_CI_HOST or ~/.local/bin/dev-ci without hardcoded defaults', () => {
+test('resolveRemoteCiHost reads YARDMASTER_REMOTE_CI_HOST, DEV_CI_HOST, or ~/.local/bin/dev-ci without hardcoded defaults', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ym-ci-host-'));
+  const prevYm = process.env.YARDMASTER_REMOTE_CI_HOST;
   const prev = process.env.DEV_CI_HOST;
+  delete process.env.YARDMASTER_REMOTE_CI_HOST;
   delete process.env.DEV_CI_HOST;
   try {
     assert.equal(resolveRemoteCiHost(dir), null);
@@ -26,7 +28,11 @@ test('resolveRemoteCiHost reads DEV_CI_HOST or ~/.local/bin/dev-ci without hardc
     assert.equal(resolveRemoteCiHost(dir), 'ci@example.internal');
     process.env.DEV_CI_HOST = 'runner@override.internal';
     assert.equal(resolveRemoteCiHost(dir), 'runner@override.internal');
+    process.env.YARDMASTER_REMOTE_CI_HOST = 'ops@primary.internal';
+    assert.equal(resolveRemoteCiHost(dir), 'ops@primary.internal');
   } finally {
+    if (prevYm === undefined) delete process.env.YARDMASTER_REMOTE_CI_HOST;
+    else process.env.YARDMASTER_REMOTE_CI_HOST = prevYm;
     if (prev === undefined) delete process.env.DEV_CI_HOST;
     else process.env.DEV_CI_HOST = prev;
     rmSync(dir, { recursive: true, force: true });
