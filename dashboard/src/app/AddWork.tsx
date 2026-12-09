@@ -33,11 +33,14 @@ type Result = { kind: 'idle' } | { kind: 'pending' } | { kind: 'queued'; id: str
   | { kind: 'duplicate'; id?: string; title: string } | { kind: 'error'; message: string };
 
 /** A short form in a dialog. The result shows in place; nothing relies on a toast. */
-export function AddWork({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; onOpenChange: (open: boolean) => void; prefillPrompt?: string | null }) {
   const store = useStore();
   const board = useHub((s) => s.board);
   const offline = useHub((s) => linkOf(s) === 'offline');
   const [text, setText] = useDraft(DRAFT);
+  useEffect(() => {
+    if (open && prefillPrompt) setText(prefillPrompt);
+  }, [open, prefillPrompt, setText]);
   const [files, setFiles] = useState('');
   const [tier, setTier] = useState('auto');
   const [after, setAfter] = useState(SOON);

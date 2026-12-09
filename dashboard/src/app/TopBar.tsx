@@ -1,55 +1,84 @@
 import { useEffect, useState } from 'react';
-import { Keyboard, Smartphone } from 'lucide-react';
+import { Keyboard, RefreshCw, Smartphone } from 'lucide-react';
 import { Badge } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/components/arc/popover/popover';
 import { Select } from '@/components/arc/select/select';
 import { ThemeSwitch } from '@/components/arc/theme-switch/theme-switch';
 import { roughAgo, when } from '@/lib/format';
+import { portfolioOf } from '@/lib/portfolio';
 import { linkOf, POLL_MS, type Link } from '@/lib/store';
 import { applyTheme, chooseTheme, followSystem, type Theme } from '@/lib/theme';
 import { useAction } from './action';
-import { useHub, useNow, useStore, useTapSize } from './hub';
+import { useHub, useNow, usePortfolio, useStore, useTapSize } from './hub';
 import styles from './TopBar.module.css';
 
 const ALL = 'all';
 
-export function TopBar({ showWork, paused, onHelp }: { showWork: boolean; paused: boolean; onHelp: () => void }) {
+export function TopBar({
+  showProjectFilter,
+  showRefresh,
+  paused,
+  onHelp,
+}: {
+  showProjectFilter: boolean;
+  showRefresh: boolean;
+  paused: boolean;
+  onHelp: () => void;
+}) {
   const store = useStore();
   const board = useHub((s) => s.board);
   const choice = useHub((s) => s.choice);
+  const offline = useHub((s) => linkOf(s) === 'offline');
+  const pending = usePortfolio((s) => s.pending);
   const projects = board?.projects ?? [];
   const project = store.actionProject;
   const name = projects.find((p) => p.id === project)?.name;
 
   return (
-    <header className={styles.bar} data-overview={!showWork || undefined}>
+    <header className={styles.bar}>
       <div className={styles.inner}>
         <div className={styles.identity}>
           <span className={styles.brand}>Yardmaster</span>
-          {showWork && (projects.length > 1
+          {showProjectFilter && (projects.length > 1
             ? <div className={styles.projectField}><Select className={styles.project} label="Project" value={choice || ALL} onValueChange={(v) => store.setProject(v === ALL ? '' : v)}
                 options={[{ value: ALL, label: 'All projects' }, ...projects.map((p) => ({ value: p.id, label: p.name }))]} /></div>
             : name ? <span className={styles.projectName} title={name}>{name}</span> : null)}
-          {showWork && <LiveStatus />}
+          <LiveStatus />
         </div>
         <div className={styles.tools}>
-          {showWork && board && board.projects.length > 0 && !paused && <PauseControl name={project ? name ?? 'this project' : 'every project'} projectId={project} />}
+          {showRefresh && !offline && (
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label="Refresh status"
+              loading={pending}
+              disabled={pending}
+              onClick={() => { void portfolioOf(store).readAll(true); }}
+            >
+              <RefreshCw size={15} aria-hidden="true" />
+              Refresh
+            </Button>
+          )}
+          {showProjectFilter && board && board.projects.length > 0 && !paused && (
+            <PauseControl name={project ? name ?? 'this project' : 'every project'} projectId={project} />
+          )}
           <ThemeControl />
           <DeviceControl />
-          {showWork && <Button variant="ghost" size="sm" className={styles.help} aria-label="Keyboard shortcuts" onClick={onHelp}><Keyboard size={16} strokeWidth={1.75} aria-hidden="true" /></Button>}
+          <Button variant="ghost" size="sm" className={styles.help} aria-label="Keyboard shortcuts" onClick={onHelp}>
+            <Keyboard size={16} strokeWidth={1.75} aria-hidden="true" />
+          </Button>
         </div>
       </div>
     </header>
   );
 }
 
-/** "Polling" is a programmer's word; the owner reads that the page looks again on its own. */
 const LINK_TEXT: Record<Link, string> = { connecting: 'Connecting', live: 'Live', stale: `Checking every ${POLL_MS / 1000} seconds`, offline: 'Offline' };
 
 function DeviceControl() {
   const store = useStore();
-  const device = useHub(s => s.device);
+  const device = useHub((s) => s.device);
   const [state, run] = useAction();
   if (!device) return null;
   return (
@@ -67,7 +96,6 @@ function DeviceControl() {
   );
 }
 
-/** Live only while bytes arrive. Otherwise the age of what is shown, counting up. */
 function LiveStatus() {
   const link = useHub(linkOf);
   const boardAt = useHub((s) => s.boardAt);
@@ -81,7 +109,6 @@ function LiveStatus() {
   );
 }
 
-/** The confirmation opens beside the button that asked for it. */
 function PauseControl({ name, projectId }: { name: string; projectId: string | null }) {
   const store = useStore();
   const offline = useHub((s) => linkOf(s) === 'offline');

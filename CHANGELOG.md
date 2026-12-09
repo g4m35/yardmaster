@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.12.0
+
+### Unified portfolio command center, live operations, and subscription detection
+- **Redesigned persistent sidebar & Overview command center**: replaces the old tab strip with a persistent project sidebar (live search, health dots, active-agent indicators, collapsed unconnected folders, and live machine capacity pill) and an **Overview** screen with four live summary metrics, a prioritized **Needs attention** queue, live **Running now** chats/tasks, and a filterable **Projects** table.
+- **Full-screen Project Workspace & live Stack Map**: clicking any project opens a dedicated workspace with tabs for **Stack map**, **Issues & PRs**, **Deployments**, **Chats & Tasks**, **Subscriptions**, and **Settings**. The native zero-dependency SVG/HTML Stack Map overlays live GitHub build/PR status, deployment state, production uptime/latency, and tracked monthly service cost directly on architecture nodes.
+- **1-click operational actions**: rerun failed GitHub Actions workflows (`portfolio.rerunWorkflow`), launch **Fix with AI** with a prefilled task prompt, and **Squash & merge** passing pull requests (`portfolio.mergePullRequest`) with confirmation.
+- **Subscription & domain auto-detection + local CSV import**: scans project stacks, monorepo `package.json` files, `.env*` key names only (never secret values), MCP/shell configs, and custom domains with live public RDAP expiration and registrar lookup (`portfolio.detectRenewals`). Dismissed items persist in SQLite (`portfolio.dismissDetected` / `portfolio.resetDismissed`), and an in-browser bank/card CSV importer detects recurring SaaS bills without uploading statements.
+- **Live production uptime, SSL expiry & machine capacity monitor**: checks custom domains for HTTPS status, latency, and TLS certificate expiration (`portfolio.uptime`), and monitors local CPU/memory (using macOS `memory_pressure` on Darwin) plus an optional SSH remote CI host configured via `YARDMASTER_REMOTE_CI_HOST` (`portfolio.capacity`).
+- **Registry deduplication**: links managed projects to existing portfolio rows by folder path or case-insensitive repository name instead of creating duplicate entries.
+
+### Upgrade notes
+- The database gains migration 19 (`portfolio_dismissed_subscriptions`). A database upgraded by this version cannot be opened by an older one.
+
 ## 0.11.0
 
 ### Private remote dashboard, offline PWA, and local models

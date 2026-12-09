@@ -1,6 +1,6 @@
 import type { BadgeTone } from '@/components/arc/badge/badge';
 import type {
-  ChatApp, ChatSection, ChatState, CheckState, Connections, Deployment, DeploymentData, DeploymentState, DiscoverResult, GitHubPullRequest, OverviewRow,
+  CapacitySnapshot, ChatApp, ChatSection, ChatState, CheckState, Connections, Deployment, DeploymentData, DeploymentState, DetectRenewalsResult, DiscoverResult, DomainUptime, GitHubPullRequest, OverviewRow,
   PortfolioChat, PortfolioOverview, PortfolioProject, ProjectDetail, ProjectHealth, Renewal, RenewalInput, RenewalInterval, RenewalsResult,
   VercelLink, VercelProjectsSection,
 } from '../../../src/portfolio-types';
@@ -176,7 +176,8 @@ export class PortfolioStore {
     this.readAt = Date.now();
     const reads: Promise<void>[] = [];
     if (this.users.page + this.users.home > 0) reads.push(this.readOverview(refresh));
-    if (this.users.page > 0) reads.push(this.readRenewals(), this.readConnections());
+    if (this.users.page > 0) reads.push(this.readConnections());
+    if (this.users.page > 0 || this.state.renewals !== null) reads.push(this.readRenewals());
     if (this.users.home > 0) reads.push(this.readChats());
     if (this.openId) reads.push(this.readDetail(this.openId, refresh));
     await Promise.all(reads);
@@ -277,8 +278,16 @@ export class PortfolioStore {
     return this.change<PortfolioProject>('portfolio.updateProject', { id, ...patch });
   }
   rescan(id: string) { return this.change<PortfolioProject>('portfolio.rescan', { id }); }
-  saveRenewal(input: RenewalDraft) { return this.change<Renewal>('portfolio.saveRenewal', input); }
-  removeRenewal(id: string) { return this.change<{ removed: true }>('portfolio.removeRenewal', { id }); }
+  async saveRenewal(input: RenewalDraft) {
+    const saved = await this.change<Renewal>('portfolio.saveRenewal', input);
+    await this.readRenewals();
+    return saved;
+  }
+  async removeRenewal(id: string) {
+    const removed = await this.change<{ removed: true }>('portfolio.removeRenewal', { id });
+    await this.readRenewals();
+    return removed;
+  }
 
   async removeProject(id: string): Promise<void> {
     const result = await this.hub.rpc<{ removed: true; hidden?: boolean }>('portfolio.removeProject', { id });
@@ -288,6 +297,30 @@ export class PortfolioStore {
   }
 
   discover() { return this.hub.rpc<DiscoverResult>('portfolio.discover', {}); }
+  detectRenewals(projectId?: string) {
+    return this.hub.rpc<DetectRenewalsResult>('portfolio.detectRenewals', projectId ? { projectId } : {});
+  }
+  dismissDetected(vendorId: string) {
+    return this.hub.rpc<{ dismissed: true }>('portfolio.dismissDetected', { vendorId });
+  }
+  resetDismissed() {
+    return this.hub.rpc<{ cleared: number }>('portfolio.resetDismissed', {});
+  }
+  rerunWorkflow(projectId: string, runId: number) {
+    return this.change<{ rerun: true }>('portfolio.rerunWorkflow', { projectId, runId });
+  }
+  mergePullRequest(projectId: string, number: number, method: 'squash' | 'merge' | 'rebase' = 'squash') {
+    return this.change<{ merged: true; message: string }>('portfolio.mergePullRequest', { projectId, number, method });
+  }
+  uptime(projectId?: string, refresh = false) {
+    return this.hub.rpc<{ projectId: string; projectName: string; check: DomainUptime }[]>(
+      'portfolio.uptime',
+      { ...(projectId ? { projectId } : {}), ...(refresh ? { refresh: true } : {}) },
+    );
+  }
+  capacity(refresh = false) {
+    return this.hub.rpc<CapacitySnapshot>('portfolio.capacity', refresh ? { refresh: true } : {});
+  }
   vercelProjects() { return this.hub.rpc<VercelProjectsSection>('portfolio.vercelProjects', {}); }
 }
 

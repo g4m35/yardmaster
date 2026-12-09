@@ -287,6 +287,8 @@ export interface Renewal {
   /** Null for a renewal shared by every project. */
   projectId: string | null;
   notes: string;
+  /** Optional https:// or http:// link to this subscription's billing or dashboard page. */
+  url?: string;
   updatedAt: number;
   /** Whole days from today to nextDue (negative for a one-time renewal that has passed). */
   dueInDays: number;
@@ -301,6 +303,7 @@ export interface RenewalInput {
   interval: RenewalInterval;
   projectId: string | null;
   notes?: string;
+  url?: string;
 }
 
 export interface MonthlyTotal {
@@ -314,17 +317,41 @@ export interface RenewalsResult {
   monthlyTotals: MonthlyTotal[];
 }
 
+export interface DetectedSubscription {
+  id: string;
+  name: string;
+  category: string;
+  suggestedAmount: number;
+  currency: RenewalCurrency;
+  interval: RenewalInterval;
+  nextDue: string;
+  /** 'rdap' when the expiration date came from live public domain registry data; 'estimated' otherwise. */
+  dateSource?: 'rdap' | 'estimated';
+  /** Specific project when only one project uses this service; null means Shared. */
+  projectId: string | null;
+  projectNames: string[];
+  evidence: string;
+  pricingNote: string;
+  billingUrl: string;
+}
+
+export interface DetectRenewalsResult {
+  suggestions: DetectedSubscription[];
+  skippedCount: number;
+  dismissedCount: number;
+}
+
 // ---------------- overview ----------------
 
 export type ProjectHealth = 'needs_you' | 'at_risk' | 'on_track' | 'unknown';
 
 export interface OverviewRow {
   project: PortfolioProject;
-  build: Section<{ tone: BuildTone; label: string; branch: string }>;
+  build: Section<{ tone: BuildTone; label: string; branch: string; url?: string | null; runTitle?: string | null; runId?: number | null }>;
   github: Section<{ openIssues: number; openPullRequests: number; waitingForReview: number }>;
   deployment: Section<Pick<DeploymentData, 'source' | 'latestProduction' | 'latest'>>;
   /** Null when chat reading is off or has not finished its first read. */
-  chats: { working: number; needsYou: number } | null;
+  chats: { working: number; needsYou: number; errors?: number } | null;
   /** The next renewal due within 14 days. */
   nextRenewal: Renewal | null;
   health: ProjectHealth;
@@ -334,6 +361,36 @@ export interface OverviewRow {
    * when such features decided `health`, so the home neither repeats them as a project line nor counts them twice.
    */
   withoutFeatures?: { health: ProjectHealth; why: string };
+}
+
+export interface DomainUptime {
+  host: string;
+  url: string;
+  ok: boolean;
+  status: number | null;
+  latencyMs: number | null;
+  sslExpiresOn: string | null;
+  sslDaysLeft: number | null;
+  error: string | null;
+  checkedAt: number;
+}
+
+export interface MachineCapacity {
+  id: string;
+  name: string;
+  online: boolean;
+  cpuPct: number | null;
+  memPct: number | null;
+  load1: number | null;
+  cores: number | null;
+  atLimit: boolean;
+  activeJobs: number | null;
+  note: string | null;
+}
+
+export interface CapacitySnapshot {
+  machines: MachineCapacity[];
+  checkedAt: number;
 }
 
 export interface PortfolioOverview {
@@ -356,6 +413,7 @@ export interface ProjectDetail {
   deployments: DeploymentSection;
   chats: ChatSection;
   renewals: Renewal[];
+  uptime?: DomainUptime[];
   health: ProjectHealth;
   why: string;
 }

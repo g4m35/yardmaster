@@ -75,7 +75,9 @@ const dashboardRpc = new Set<string>([
   'features.list', 'features.rename', 'features.assign', 'features.scorecard', 'features.digest', 'features.screenshot',
   'portfolio.projects', 'portfolio.addProject', 'portfolio.updateProject', 'portfolio.removeProject', 'portfolio.rescan',
   'portfolio.discover', 'portfolio.vercelProjects', 'portfolio.chats', 'portfolio.renewals', 'portfolio.saveRenewal',
-  'portfolio.removeRenewal', 'portfolio.overview', 'portfolio.project', 'portfolio.connections',
+  'portfolio.removeRenewal', 'portfolio.detectRenewals', 'portfolio.dismissDetected', 'portfolio.resetDismissed',
+  'portfolio.overview', 'portfolio.project', 'portfolio.connections', 'portfolio.uptime', 'portfolio.capacity',
+  'portfolio.rerunWorkflow', 'portfolio.mergePullRequest',
   'local.status',
 ] satisfies MethodName[]);
 

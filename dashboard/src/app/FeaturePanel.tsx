@@ -37,10 +37,10 @@ export function FeaturePanel({ route, offline, needs }: { route: Route; offline:
   const list = useFeatures((s) => s.list);
   const oldHub = useFeatures((s) => s.oldHub);
   const error = useFeatures((s) => s.error);
-  const open = route.view === 'features' && !!route.feature;
+  const open = route.view === 'overview' && !!route.feature;
   const shown = useDrawerItem(open ? route.feature : null);
   const feature = shown ? list?.features.find((f) => f.id === shown) ?? null : null;
-  const close = () => go({ view: 'features', task: null, entry: null, feature: null });
+  const close = () => go({ view: 'overview', task: null, entry: null, feature: null });
   const row = () => shown ? document.querySelector<HTMLElement>(`[data-feature="${CSS.escape(shown)}"]`) : null;
   // J and K change the feature shown while the panel stays open, so the shown feature's row wins over the opener.
   useReturnFocus(open, () => row() ?? mainRegion(), row);

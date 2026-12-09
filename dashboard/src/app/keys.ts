@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react';
 import type { WorkLists } from '@/lib/derive';
-import { featuresOf } from '@/lib/features';
 import { go, type Route } from '@/lib/route';
 import { armApproval, isArmed } from './approve';
 import { useStore } from './hub';
@@ -36,31 +35,8 @@ export function useShortcuts(o: { lists: WorkLists | null; route: Route; openAdd
       const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
       if (key === 'n') { event.preventDefault(); openAdd(); return; }
       if (key === '?') { event.preventDefault(); openHelp(); return; }
-      if ((key === 'j' || key === 'k') && route.view === 'features' && route.task) {
-        // Like Work with a task open: the open piece moves to the next or previous piece of its feature.
-        const pieces = featuresOf(store).getState().list?.features.find((f) => f.pieces.some((p) => p.taskId === route.task))?.pieces ?? [];
-        const at = pieces.findIndex((p) => p.taskId === route.task);
-        if (at < 0) return;
-        event.preventDefault();
-        const next = pieces[Math.max(0, Math.min(pieces.length - 1, at + (key === 'j' ? 1 : -1)))]!;
-        if (next.taskId !== route.task) go({ ...route, task: next.taskId, entry: null });
-        return;
-      }
-      if ((key === 'j' || key === 'k') && route.view === 'features') {
-        if (route.entry) return;
-        const rows = rowsInOrder('data-feature');
-        if (!rows.length) return;
-        event.preventDefault();
-        const current = (document.activeElement as HTMLElement | null)?.closest?.('[data-feature]')?.getAttribute('data-feature') ?? route.feature ?? null;
-        const at = rows.findIndex((node) => node.getAttribute('data-feature') === current);
-        const down = key === 'j';
-        const next = rows[at < 0 ? (down ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, at + (down ? 1 : -1)))]!;
-        // With a feature open, moving shows the next one there; otherwise focus moves and Enter opens it.
-        if (route.feature) go({ ...route, feature: next.getAttribute('data-feature'), task: null, entry: null });
-        else { next.focus(); next.scrollIntoView?.({ block: 'nearest' }); }
-        return;
-      }
-      if ((key === 'j' || key === 'k') && route.view === 'projects') {
+      if ((key === 'j' || key === 'k') && (route.view === 'projects' || route.view === 'overview')) {
+        if (route.entry || route.task) return;
         const rows = rowsInOrder('data-project');
         if (!rows.length) return;
         event.preventDefault();

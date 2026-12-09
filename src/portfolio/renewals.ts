@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import * as z from 'zod/v4';
 import type { Db } from '../db.ts';
 import { RENEWAL_CURRENCIES, type MonthlyTotal, type Renewal, type RenewalCurrency, type RenewalInterval, type RenewalsResult } from '../portfolio-types.ts';
+import { lookupVendorBillingUrl } from './detect-subscriptions.ts';
 
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -10,6 +11,16 @@ export function isCalendarDate(value: string): boolean {
   if (!m) return false;
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
   return mo >= 1 && mo <= 12 && d >= 1 && d <= daysInMonth(y, mo);
+}
+
+export function isSafeHttpUrl(value: string): boolean {
+  if (!value) return true;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
 }
 
 /** Ported from Project Hub's validateSubscription. "Shared" there is a null project here. */
@@ -22,6 +33,7 @@ export const RenewalInputSchema = z.strictObject({
   interval: z.enum(['monthly', 'yearly', 'one-time'], { error: 'Choose how often it renews.' }),
   projectId: z.string().min(1).nullable(),
   notes: z.string().max(1000, 'Keep notes under 1000 characters.').default(''),
+  url: z.string().trim().max(500, 'Keep the link under 500 characters.').refine(isSafeHttpUrl, 'Use an https:// or http:// link.').default(''),
 });
 export type RenewalInputParsed = z.infer<typeof RenewalInputSchema>;
 
@@ -78,15 +90,16 @@ export function rollForward(stored: string, interval: RenewalInterval, today: st
 
 interface Row {
   id: string; name: string; amount: number; currency: string; next_due: string; interval: string;
-  project_id: string | null; notes: string; updated_at: number;
+  project_id: string | null; notes: string; url?: string; updated_at: number;
 }
 
 function view(row: Row, today: string): Renewal {
   const interval = row.interval as RenewalInterval;
   const { nextDue, lastDue } = rollForward(row.next_due, interval, today);
+  const url = (row.url ?? '').trim() || lookupVendorBillingUrl(row.name);
   return {
     id: row.id, name: row.name, amount: row.amount, currency: row.currency as RenewalCurrency, nextDue, lastDue, interval,
-    projectId: row.project_id, notes: row.notes, updatedAt: row.updated_at, dueInDays: daysBetween(today, nextDue),
+    projectId: row.project_id, notes: row.notes, url, updatedAt: row.updated_at, dueInDays: daysBetween(today, nextDue),
   };
 }
 
@@ -128,11 +141,12 @@ export class RenewalStore {
     if (input.projectId !== null && !kept && !projectExists(input.projectId)) throw new Error('Choose a listed project, or none for a shared renewal.');
     if (input.id && !stored) throw new Error('That renewal no longer exists.');
     const id = input.id ?? `rn-${randomBytes(6).toString('hex')}`;
-    this.db.prepare(`INSERT INTO portfolio_renewals (id, name, amount, currency, next_due, interval, project_id, notes, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, amount = excluded.amount,
+    const url = input.url || lookupVendorBillingUrl(input.name);
+    this.db.prepare(`INSERT INTO portfolio_renewals (id, name, amount, currency, next_due, interval, project_id, notes, url, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, amount = excluded.amount,
       currency = excluded.currency, next_due = excluded.next_due, interval = excluded.interval, project_id = excluded.project_id,
-      notes = excluded.notes, updated_at = excluded.updated_at`)
-      .run(id, input.name, input.amount, input.currency, input.nextDue, input.interval, input.projectId, input.notes, now);
+      notes = excluded.notes, url = excluded.url, updated_at = excluded.updated_at`)
+      .run(id, input.name, input.amount, input.currency, input.nextDue, input.interval, input.projectId, input.notes, url, now);
     return this.get(id, today)!;
   }
 
@@ -143,5 +157,20 @@ export class RenewalStore {
   /** A removed project's renewals become shared instead of disappearing with it. */
   detachProject(projectId: string): void {
     this.db.prepare('UPDATE portfolio_renewals SET project_id = NULL WHERE project_id = ?').run(projectId);
+  }
+
+  /** Vendor/domain IDs the owner marked as free-tier or ignored. */
+  dismissedIds(): Set<string> {
+    const rows = this.db.prepare('SELECT vendor_id FROM portfolio_dismissed_subscriptions').all() as { vendor_id: string }[];
+    return new Set(rows.map((r) => r.vendor_id));
+  }
+
+  dismissDetected(vendorId: string, now = Date.now()): void {
+    this.db.prepare(`INSERT INTO portfolio_dismissed_subscriptions (vendor_id, dismissed_at)
+      VALUES (?, ?) ON CONFLICT(vendor_id) DO UPDATE SET dismissed_at = excluded.dismissed_at`).run(vendorId, now);
+  }
+
+  resetDismissed(): number {
+    return Number(this.db.prepare('DELETE FROM portfolio_dismissed_subscriptions').run().changes);
   }
 }

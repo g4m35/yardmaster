@@ -117,18 +117,65 @@ export class ProjectRegistry {
   }
 
   private async syncNow(): Promise<void> {
+    this.deduplicate();
     for (const p of this.yardProjects()) {
-      const row = this.db.prepare('SELECT path FROM portfolio_projects WHERE yard_project_id = ?').get(p.id) as { path: string | null } | undefined;
+      const row = this.db.prepare('SELECT id, path, repo FROM portfolio_projects WHERE yard_project_id = ?').get(p.id) as { id: string; path: string | null; repo: string | null } | undefined;
       if (row) {
-        if (row.path !== p.root) this.db.prepare('UPDATE portfolio_projects SET path = ?, updated_at = ? WHERE yard_project_id = ?').run(p.root, Date.now(), p.id);
+        if (row.path !== p.root) this.db.prepare('UPDATE portfolio_projects SET path = ?, updated_at = ? WHERE id = ?').run(p.root, Date.now(), row.id);
         continue;
       }
       const repo = existsSync(p.root) ? await repoOfFolder(p.root) : null;
       const now = Date.now();
+      // Link an existing portfolio row for the same folder or GitHub repo instead of creating a duplicate entry.
+      const match = (this.db.prepare(`SELECT id, path, repo FROM portfolio_projects
+        WHERE yard_project_id IS NULL AND (path = ? OR (? IS NOT NULL AND lower(repo) = lower(?)))
+        ORDER BY hidden ASC, added_at ASC LIMIT 1`).get(p.root, repo, repo) as { id: string; path: string | null; repo: string | null } | undefined);
+      if (match) {
+        this.db.prepare('UPDATE portfolio_projects SET yard_project_id = ?, path = COALESCE(path, ?), repo = COALESCE(repo, ?), updated_at = ? WHERE id = ?')
+          .run(p.id, p.root, repo, now, match.id);
+        continue;
+      }
       this.db.prepare(`INSERT INTO portfolio_projects (id, name, path, repo, vercel, yard_project_id, hidden, stack, added_at, updated_at)
         VALUES (?, ?, ?, ?, NULL, ?, 0, NULL, ?, ?) ON CONFLICT(yard_project_id) DO NOTHING`).run(newId(), p.name, p.root, repo, p.id, now, now);
     }
     this.queueFirstScans();
+  }
+
+  /** Merges duplicate visible rows that point at the same folder or GitHub repo (for example a friendly entry and a later auto-synced repo). */
+  private deduplicate(): void {
+    const rows = this.db.prepare('SELECT * FROM portfolio_projects WHERE hidden = 0 ORDER BY added_at ASC').all() as unknown as Row[];
+    const seenPath = new Map<string, Row>();
+    const seenRepo = new Map<string, Row>();
+    for (const row of rows) {
+      const existing = (row.path && seenPath.get(row.path)) || (row.repo && seenRepo.get(row.repo.toLowerCase())) || null;
+      if (!existing) {
+        if (row.path) seenPath.set(row.path, row);
+        if (row.repo) seenRepo.set(row.repo.toLowerCase(), row);
+        continue;
+      }
+      // Keep the earlier (typically user-named) row unless it lacks metadata the newer row has; never discard a yard_project_id or renewal.
+      const keep = existing;
+      const drop = row;
+      if (keep.yard_project_id && drop.yard_project_id) continue;
+      const now = Date.now();
+      this.db.exec('BEGIN');
+      try {
+        if (drop.yard_project_id && !keep.yard_project_id) {
+          this.db.prepare('UPDATE portfolio_projects SET yard_project_id = NULL WHERE id = ?').run(drop.id);
+          this.db.prepare('UPDATE portfolio_projects SET yard_project_id = ?, path = COALESCE(path, ?), repo = COALESCE(repo, ?), vercel = COALESCE(vercel, ?), stack = COALESCE(stack, ?), updated_at = ? WHERE id = ?')
+            .run(drop.yard_project_id, drop.path, drop.repo, drop.vercel, drop.stack, now, keep.id);
+          keep.yard_project_id = drop.yard_project_id;
+        } else {
+          this.db.prepare('UPDATE portfolio_projects SET path = COALESCE(path, ?), repo = COALESCE(repo, ?), vercel = COALESCE(vercel, ?), stack = COALESCE(stack, ?), updated_at = ? WHERE id = ?')
+            .run(drop.path, drop.repo, drop.vercel, drop.stack, now, keep.id);
+        }
+        this.db.prepare('UPDATE portfolio_renewals SET project_id = ? WHERE project_id = ?').run(keep.id, drop.id);
+        this.db.prepare('DELETE FROM portfolio_projects WHERE id = ?').run(drop.id);
+        this.db.exec('COMMIT');
+      } catch {
+        this.db.exec('ROLLBACK');
+      }
+    }
   }
 
   /**

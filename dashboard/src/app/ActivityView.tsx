@@ -24,7 +24,7 @@ export function ActivityView() {
     at: e.ts,
     title: feedText(e.message),
     tone: e.level === 'success' ? 'success' : e.level === 'error' ? 'danger' : 'neutral',
-    detail: e.task_id ? <Button size="sm" variant="secondary" onClick={() => go({ view: 'activity', task: e.task_id!, entry: null })}>Open task</Button> : undefined,
+    detail: e.task_id ? <Button size="sm" variant="secondary" onClick={() => go({ view: 'system', task: e.task_id!, entry: null })}>Open task</Button> : undefined,
   })), [feed]);
   if (!board && !feed.length) return <Skeleton lines={6} label="Loading activity" />;
   return <>

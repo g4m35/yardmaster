@@ -4,18 +4,21 @@ import { loadConfig } from '../config.ts';
 import type { Coordinator } from '../coordinator.ts';
 import { waitingFeatureCounts } from '../features.ts';
 import type {
-  ChatSection, Connections, DeploymentSection, DiscoverResult, GitHubSection, OverviewRow, PortfolioOverview, PortfolioProject,
+  CapacitySnapshot, ChatSection, Connections, DeploymentSection, DetectRenewalsResult, DiscoverResult, DomainUptime, GitHubSection, OverviewRow, PortfolioOverview, PortfolioProject,
   ProjectDetail, Renewal, RenewalsResult, SectionError, VercelLink, VercelProjectsSection,
 } from '../portfolio-types.ts';
 import { TtlCache } from './cache.ts';
+import { readCapacitySnapshot } from './capacity.ts';
 import { ChatService, type ChatServiceOptions } from './chats.ts';
 import type { PortfolioConfig } from './config.ts';
 import { chooseDeployments, noteReasons } from './deployments.ts';
+import { detectSubscriptions, extractProjectDomains } from './detect-subscriptions.ts';
 import { DeploymentMemory, GITHUB_OFF, githubLimitReset, githubRateLimited, readGitHub, readGitHubStack, readRecentRepos } from './github.ts';
 import { projectHealth, type HealthSignals } from './health.ts';
 import { ProjectRegistry, type ProjectPatch } from './registry.ts';
 import { localDate, RenewalStore, type RenewalInputParsed } from './renewals.ts';
 import { allowedRoots, folderLabel } from './roots.ts';
+import { checkDomainUptime } from './uptime.ts';
 import { readVercel, readVercelProjects, vercelClient, vercelToken, type FetchLike, type VercelGet } from './vercel.ts';
 
 /**
@@ -204,6 +207,79 @@ export class Portfolio {
     return this.renewalStore.list(localDate(this.now()), projectId);
   }
 
+  async detectRenewals(projectId?: string): Promise<DetectRenewalsResult> {
+    await this.registry.sync();
+    if (projectId !== undefined) this.registry.require(projectId);
+    const projects = this.registry.list();
+    const existing = this.renewalStore.list(localDate(this.now())).renewals;
+    const dismissed = this.renewalStore.dismissedIds();
+    return detectSubscriptions(projects, existing, { home: this.opts.home, now: this.now(), projectId, dismissed });
+  }
+
+  dismissDetectedRenewal(vendorId: string): { dismissed: true } {
+    this.renewalStore.dismissDetected(vendorId, this.now());
+    return { dismissed: true };
+  }
+
+  resetDismissedRenewals(): { cleared: number } {
+    return { cleared: this.renewalStore.resetDismissed() };
+  }
+
+  /** Reruns failed jobs (or full run) on a GitHub Actions workflow run for a linked project. */
+  async rerunWorkflow(projectId: string, runId: number): Promise<{ rerun: true }> {
+    const project = this.registry.require(projectId);
+    if (!project.repo) throw new Error('This project has no linked GitHub repository.');
+    const client = await this.github();
+    if (!client) throw new Error('GitHub is not connected.');
+    try {
+      await client.post(`/repos/${project.repo}/actions/runs/${runId}/rerun-failed-jobs`, {});
+    } catch {
+      await client.post(`/repos/${project.repo}/actions/runs/${runId}/rerun`, {});
+    }
+    this.githubCache.delete(githubKey(project.repo));
+    this.changed('project');
+    return { rerun: true };
+  }
+
+  /** Merges an open GitHub pull request on a linked project (default: squash). */
+  async mergePullRequest(projectId: string, number: number, method: 'squash' | 'merge' | 'rebase' = 'squash'): Promise<{ merged: true; message: string }> {
+    const project = this.registry.require(projectId);
+    if (!project.repo) throw new Error('This project has no linked GitHub repository.');
+    const client = await this.github();
+    if (!client || !client.put) throw new Error('GitHub is not connected.');
+    const res = await client.put<{ merged?: boolean; message?: string }>(`/repos/${project.repo}/pulls/${number}/merge`, { merge_method: method });
+    this.githubCache.delete(githubKey(project.repo));
+    this.changed('project');
+    return { merged: true, message: res?.message || `Merged PR #${number}.` };
+  }
+
+  /** Live HTTPS uptime & SSL certificate expiry for one project's (or all projects') detected custom domains. */
+  async uptime(projectId?: string, refresh = false): Promise<{ projectId: string; projectName: string; check: DomainUptime }[]> {
+    await this.registry.sync();
+    const list = projectId ? [this.registry.require(projectId)] : this.registry.list();
+    const targets: { projectId: string; projectName: string; host: string }[] = [];
+    const seen = new Set<string>();
+    for (const p of list) {
+      if (!p.path) continue;
+      for (const host of extractProjectDomains(p.path)) {
+        if (seen.has(host)) continue;
+        seen.add(host);
+        targets.push({ projectId: p.id, projectName: p.name, host });
+      }
+    }
+    const results = await mapLimit(targets.slice(0, 12), 4, async (t) => ({
+      projectId: t.projectId,
+      projectName: t.projectName,
+      check: await checkDomainUptime(t.host, { refresh, now: this.now() }),
+    }));
+    return results;
+  }
+
+  /** Live CPU/memory capacity for this machine and (when configured) a remote CI host. */
+  capacity(refresh = false): Promise<CapacitySnapshot> {
+    return readCapacitySnapshot({ home: this.opts.home, refresh, now: this.now() });
+  }
+
   saveRenewal(input: RenewalInputParsed): Renewal {
     const renewal = this.renewalStore.save(input, (id) => this.registry.get(id) !== null, localDate(this.now()), this.now());
     this.changed('renewal');
@@ -274,7 +350,20 @@ export class Portfolio {
     const github: GitHubSection = gh ?? { state: 'off', reason: NO_REPO };
     const deployments = chooseDeployments(gh, vc);
     const build: OverviewRow['build'] = github.state !== 'ready' ? github
-      : github.build.state === 'ready' ? { state: 'ready', fetchedAt: github.build.fetchedAt, tone: github.build.tone, label: github.build.label, branch: github.build.branch }
+      : github.build.state === 'ready' ? (() => {
+        const failedRun = github.build.runs.find((r) => ['failure', 'timed_out', 'startup_failure', 'action_required'].includes(r.state));
+        const leadRun = failedRun ?? github.build.runs[0] ?? null;
+        return {
+          state: 'ready' as const,
+          fetchedAt: github.build.fetchedAt,
+          tone: github.build.tone,
+          label: github.build.label,
+          branch: github.build.branch,
+          url: leadRun?.url ?? null,
+          runTitle: leadRun?.title ?? null,
+          runId: leadRun?.id ?? null,
+        };
+      })()
       : github.build;
     const counts: OverviewRow['github'] = github.state !== 'ready' ? github : {
       state: 'ready', fetchedAt: github.fetchedAt, openIssues: github.openIssueCount, openPullRequests: github.openPullRequestCount,
@@ -287,7 +376,11 @@ export class Portfolio {
     const signals = this.signals(p, github, deployments, chats, own, waiting);
     return {
       project: p, build, github: counts, deployment,
-      chats: mine && { working: mine.filter((c) => c.state === 'working').length, needsYou: mine.filter((c) => c.state === 'needs_you').length },
+      chats: mine && {
+        working: mine.filter((c) => c.state === 'working').length,
+        needsYou: mine.filter((c) => c.state === 'needs_you').length,
+        errors: mine.filter((c) => c.state === 'error').length,
+      },
       nextRenewal,
       ...projectHealth(signals),
       ...(signals.featuresWaiting > 0 ? { withoutFeatures: projectHealth({ ...signals, featuresWaiting: 0 }) } : {}),

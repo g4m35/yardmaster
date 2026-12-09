@@ -1,0 +1,52 @@
+import { describe, expect, test } from 'vitest';
+import { detectCsvSubscriptions } from './csv-subscriptions';
+
+describe('detectCsvSubscriptions', () => {
+  test('detects recurring monthly charges and known vendors from Chase-style negative CSV', () => {
+    const csv = [
+      'Transaction Date,Post Date,Description,Category,Type,Amount',
+      '2026-10-05,2026-10-06,VERCEL INC SAN FRANCISCO CA,Business,Sale,-20.00',
+      '2026-11-05,2026-11-06,VERCEL INC SAN FRANCISCO CA,Business,Sale,-20.00',
+      '2026-12-05,2026-12-06,VERCEL INC SAN FRANCISCO CA,Business,Sale,-20.00',
+      '2026-11-12,2026-11-13,ACME CLOUD HOSTING #91823,Business,Sale,-49.00',
+      '2026-12-12,2026-12-13,ACME CLOUD HOSTING #99411,Business,Sale,-49.00',
+      '2026-12-01,2026-12-02,CLAUDE.AI SUBSCRIPTION,Business,Sale,-100.00',
+      '2026-12-02,2026-12-03,COFFEE SHOP #123,Food,Sale,-6.50',
+      '2026-12-04,2026-12-04,PAYMENT THANK YOU - WEB,Payment,Payment,500.00',
+    ].join('\n');
+
+    const res = detectCsvSubscriptions(csv, [], Date.UTC(2026, 11, 9));
+    expect(res.transactionsRead).toBe(7);
+
+    const vercel = res.candidates.find((c) => c.name === 'Vercel');
+    expect(vercel).toMatchObject({ amount: 20, interval: 'monthly', nextDue: '2027-01-05', occurrences: 3, confidence: 'recurring' });
+
+    const acme = res.candidates.find((c) => c.name === 'Acme Cloud Hosting');
+    expect(acme).toMatchObject({ amount: 49, interval: 'monthly', nextDue: '2027-01-12', occurrences: 2, confidence: 'recurring' });
+
+    const claude = res.candidates.find((c) => c.name === 'Anthropic / Claude');
+    expect(claude).toMatchObject({ amount: 100, interval: 'monthly', nextDue: '2027-01-01', occurrences: 1, confidence: 'known-vendor' });
+
+    // One-off coffee shop is ignored
+    expect(res.candidates.some((c) => c.name.toLowerCase().includes('coffee'))).toBe(false);
+  });
+
+  test('detects positive-amount Amex/Apple Card CSV and skips already tracked renewals', () => {
+    const csv = [
+      'Date,Description,Amount',
+      '11/03/2026,OPENAI *CHATGPT SUBSCR,20.00',
+      '12/03/2026,OPENAI *CHATGPT SUBSCR,20.00',
+      '11/15/2026,HETZNER ONLINE GMBH,14.50',
+      '12/15/2026,HETZNER ONLINE GMBH,14.50',
+    ].join('\n');
+
+    const res = detectCsvSubscriptions(csv, [{
+      id: 'rn-000000000001', name: 'OpenAI / ChatGPT', amount: 20, currency: 'USD', nextDue: '2027-01-03',
+      lastDue: null, interval: 'monthly', projectId: null, notes: '', updatedAt: 0, dueInDays: 10,
+    }], Date.UTC(2026, 11, 9));
+
+    expect(res.skippedTracked).toBe(1);
+    expect(res.candidates.map((c) => c.name)).toEqual(['Hetzner Cloud']);
+    expect(res.candidates[0]?.amount).toBe(14.5);
+  });
+});

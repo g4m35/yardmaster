@@ -39,7 +39,7 @@ export function EntryDetail({ id }: { id: string }) {
   return (
     <div className={styles.detail}>
       <div className={styles.actions}>
-        {entry.taskId && entry.capabilities?.inspect && <Button variant="secondary" onClick={() => go({ view: 'hub', task: entry.taskId!, entry: null })}>Open exact task</Button>}
+        {entry.taskId && entry.capabilities?.inspect && <Button variant="secondary" onClick={() => go({ view: 'system', task: entry.taskId!, entry: null })}>Open exact task</Button>}
         {stoppable && <Button variant="secondary" loading={stop.status === 'pending'} onClick={() => runStop(() => store.requestStop(entry.taskId!))}>{stop.status === 'done' ? 'Stop requested' : 'Request task stop'}</Button>}
       </div>
       {stop.status === 'error' && <p className={styles.error} role="alert">{stop.error}</p>}

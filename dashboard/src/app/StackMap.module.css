@@ -1,0 +1,229 @@
+.wrap {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.canvas {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background-color: var(--surface);
+  background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
+  background-size: 20px 20px;
+  padding: var(--space-6) var(--space-5);
+  overflow-x: auto;
+}
+
+.toolbar {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.motionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--background);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
+}
+.motionBtn:hover { border-color: var(--border-strong); color: var(--foreground); }
+
+.stage {
+  position: relative;
+  margin-inline: auto;
+  min-width: 660px;
+}
+
+.edges {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.edge {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 5;
+  transition: stroke var(--duration-fast) var(--ease-standard), stroke-width var(--duration-fast) var(--ease-standard), opacity var(--duration-fast) var(--ease-standard);
+}
+.canvas[data-motion="on"] .edge {
+  animation: dashFlow 22s linear infinite;
+}
+.edge[data-active="true"] {
+  stroke: var(--info);
+  stroke-width: 2;
+}
+.edge[data-dim="true"] {
+  opacity: 0.3;
+}
+@keyframes dashFlow {
+  from { stroke-dashoffset: 200; }
+  to { stroke-dashoffset: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .canvas[data-motion="on"] .edge { animation: none; }
+}
+
+.node {
+  position: absolute;
+  width: 210px;
+  height: 86px;
+  display: grid;
+  align-content: center;
+  gap: 3px;
+  padding: 10px 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--background);
+  color: var(--foreground);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: var(--shadow-resting);
+  transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard), transform var(--duration-fast) var(--ease-standard);
+}
+.node[data-status="danger"] { border-color: color-mix(in oklab, var(--danger) 55%, var(--border)); }
+.node[data-status="success"] { border-color: color-mix(in oklab, var(--success) 45%, var(--border)); }
+.nodeStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-left: 24px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nodeStatus[data-tone="danger"] { color: var(--danger); font-weight: 500; }
+.nodeStatus[data-tone="success"] { color: var(--success); }
+.nodeStatus[data-tone="info"] { color: var(--info); }
+.nodeCost {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.node:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-raised);
+  transform: translateY(-1px);
+}
+.node[data-selected="true"] {
+  border-color: var(--info);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--info) 22%, transparent);
+}
+.nodeHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.nodeIcon {
+  color: var(--text-secondary);
+  flex: none;
+}
+.node[data-kind="app"] .nodeIcon,
+.node[data-kind="api"] .nodeIcon { color: var(--info); }
+.node[data-kind="data"] .nodeIcon { color: var(--tone-violet); }
+.node[data-kind="service"] .nodeIcon { color: var(--tone-teal); }
+.node[data-kind="deploy"] .nodeIcon { color: var(--success); }
+
+.nodeName {
+  font-weight: 500;
+  font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nodeRole {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-left: 24px;
+}
+
+.port {
+  position: absolute;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--border-strong);
+  transform: translateY(-50%);
+}
+.portLeft { left: -4px; }
+.portRight { right: -4px; }
+
+.caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.inspector {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  font-size: var(--text-sm);
+}
+.inspectorMain { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
+.evidence { color: var(--text-secondary); font-size: var(--text-xs); font-family: ui-monospace, "SF Mono", Menlo, monospace; overflow-wrap: anywhere; }
+
+.mobileList {
+  display: none;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  overflow: hidden;
+}
+.mobileList > li + li { border-top: 1px solid var(--border-subtle); }
+.mobileRow {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mobileCopy { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.mobileName { font-weight: 500; font-size: var(--text-sm); }
+.mobileMeta { font-size: var(--text-xs); color: var(--text-secondary); }
+
+@media (max-width: 719px) {
+  .canvas { display: none; }
+  .mobileList { display: block; }
+}

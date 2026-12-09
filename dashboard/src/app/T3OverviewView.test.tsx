@@ -30,7 +30,8 @@ test('T3 Overview shows settled work with an open gate as follow-up and preserve
   const page = renderApp();
   try {
     expect(hub.calls.some(c => c.method === 'owner.t3Overview')).toBe(false);
-    await userEvent.click(screen.getByRole('tab', { name: 'T3 overview' }));
+    await userEvent.click(screen.getByRole('button', { name: 'System & Hub' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'T3 snapshot file' }));
     const goal = await screen.findByRole('heading', { name: 'Ship the release' });
     const row = within(goal.closest('li')!);
     expect(row.getByText('Follow-up')).toBeTruthy();
@@ -47,9 +48,9 @@ test('T3 Overview shows settled work with an open gate as follow-up and preserve
     expect(complete.getByText(/Review annually/)).toBeTruthy();
     expect(complete.queryByText('Follow-up')).toBeNull();
     expect(screen.queryByRole('button', { name: 'New AI task' })).toBeNull();
-    await userEvent.click(screen.getByRole('link', { name: 'Skip to overview' }));
+    await userEvent.click(screen.getByRole('link', { name: 'Skip to content' }));
     expect(document.activeElement).toBe(screen.getByRole('main'));
-    expect(location.hash).toBe('#/t3');
+    expect(location.hash).toBe('#/system');
     const state = screen.getByRole('combobox', { name: 'State' });
     state.focus();
     await userEvent.keyboard('{Enter}');
@@ -68,6 +69,7 @@ test('a retained snapshot stays last known until a retry succeeds', async () => 
   const hub = fakeHub((method, params) => method === 'owner.t3Overview' ? result : defaults(method, params));
   const page = renderApp();
   try {
+    await userEvent.click(await screen.findByRole('button', { name: 'T3 snapshot file' }));
     const retry = await screen.findByRole('button', { name: 'Read snapshot' });
     result = new Error('read failed');
     await userEvent.click(retry);
@@ -106,6 +108,7 @@ test('a stalled first read can time out and be retried', async () => {
   });
   const page = renderApp();
   try {
+    await userEvent.click(await screen.findByRole('button', { name: 'T3 snapshot file' }));
     await waitFor(() => expect(timeout).toHaveBeenCalledWith(5000));
     deadline.abort();
     expect(await screen.findByText('Could not read the overview')).toBeTruthy();

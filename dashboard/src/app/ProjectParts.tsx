@@ -7,7 +7,7 @@ import type { ProjectHealth, SectionError, SectionOff } from '../../../src/portf
 import { Details } from './Details';
 import styles from './ProjectParts.module.css';
 
-export const openProject = (id: string) => go({ view: 'projects', project: id, task: null, entry: null, feature: null });
+export const openProject = (id: string, _view: 'overview' | 'projects' = 'projects') => go({ view: 'projects', project: id, task: null, entry: null, feature: null });
 
 export function HealthBadge({ health }: { health: ProjectHealth }) {
   const h = HEALTH[health];
