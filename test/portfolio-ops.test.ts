@@ -6,8 +6,11 @@ import test from 'node:test';
 import { Coordinator } from '../src/coordinator.ts';
 import { openDb } from '../src/db.ts';
 import type { GitHub } from '../src/ci/github.ts';
-import { parseMacMemoryPressure, resolveRemoteCiHost } from '../src/portfolio/capacity.ts';
+import { isValidSshTarget, parseMacMemoryPressure, resolveRemoteCiHost } from '../src/portfolio/capacity.ts';
+import { allowsDashboardRpc } from '../src/dashboard-auth.ts';
+import { RenewalInputSchema } from '../src/portfolio/renewals.ts';
 import { Portfolio } from '../src/portfolio/service.ts';
+import { isPublicIp, isSafePublicHost } from '../src/portfolio/uptime.ts';
 
 test('parseMacMemoryPressure computes used percentage from free percentage', () => {
   assert.equal(parseMacMemoryPressure('The system has 17179869184 (4194304 pages with a page size of 4096).\nSystem-wide memory free percentage: 37%\n'), 63);
@@ -30,12 +33,64 @@ test('resolveRemoteCiHost reads YARDMASTER_REMOTE_CI_HOST, DEV_CI_HOST, or ~/.lo
     assert.equal(resolveRemoteCiHost(dir), 'runner@override.internal');
     process.env.YARDMASTER_REMOTE_CI_HOST = 'ops@primary.internal';
     assert.equal(resolveRemoteCiHost(dir), 'ops@primary.internal');
+    process.env.YARDMASTER_REMOTE_CI_HOST = '-oProxyCommand=id';
+    assert.equal(resolveRemoteCiHost(dir), 'runner@override.internal');
   } finally {
     if (prevYm === undefined) delete process.env.YARDMASTER_REMOTE_CI_HOST;
     else process.env.YARDMASTER_REMOTE_CI_HOST = prevYm;
     if (prev === undefined) delete process.env.DEV_CI_HOST;
     else process.env.DEV_CI_HOST = prev;
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('SSRF and SSH injection guards reject private hosts, metadata IPs, and flag-like SSH targets', async () => {
+  assert.equal(isPublicIp('127.0.0.1'), false);
+  assert.equal(isPublicIp('169.254.169.254'), false);
+  assert.equal(isPublicIp('10.0.0.5'), false);
+  assert.equal(isPublicIp('192.168.1.10'), false);
+  assert.equal(isPublicIp('::1'), false);
+  assert.equal(isPublicIp('::ffff:127.0.0.1'), false);
+  assert.equal(isPublicIp('93.184.216.34'), true);
+
+  assert.equal(await isSafePublicHost('127.0.0.1'), false);
+  assert.equal(await isSafePublicHost('localhost'), false);
+  assert.equal(await isSafePublicHost('db.internal'), false);
+  assert.equal(await isSafePublicHost('rebind.example.com', async () => [{ address: '169.254.169.254' }]), false);
+  assert.equal(await isSafePublicHost('example.com', async () => [{ address: '93.184.216.34' }]), true);
+
+  assert.equal(isValidSshTarget('-oProxyCommand=sh'), false);
+  assert.equal(isValidSshTarget('dev@host;id'), false);
+  assert.equal(isValidSshTarget('dev@203.0.113.5'), true);
+});
+
+test('renewals validate safe URLs, persist dashboard links, and paired devices can use unified portfolio RPCs', () => {
+  assert.equal(RenewalInputSchema.safeParse({
+    name: 'Vercel', amount: 20, currency: 'USD', nextDue: '2027-01-01', interval: 'monthly', projectId: null, url: 'javascript:alert(1)',
+  }).success, false);
+  const ok = RenewalInputSchema.safeParse({
+    name: 'Vercel', amount: 20, currency: 'USD', nextDue: '2027-01-01', interval: 'monthly', projectId: null, url: 'https://vercel.com/account/billing',
+  });
+  assert.equal(ok.success, true);
+
+  const dir = mkdtempSync(join(tmpdir(), 'ym-ren-url-'));
+  const db = openDb(join(dir, 'ym.db'));
+  try {
+    const portfolio = new Portfolio(new Coordinator(db));
+    const saved = portfolio.saveRenewal(ok.data!);
+    assert.equal(saved.url, 'https://vercel.com/account/billing');
+    const autoUrl = portfolio.saveRenewal(RenewalInputSchema.parse({
+      name: 'Stripe', amount: 0, currency: 'USD', nextDue: '2027-01-01', interval: 'monthly', projectId: null,
+    }));
+    assert.equal(autoUrl.url, 'https://dashboard.stripe.com/settings/billing');
+    portfolio.stop();
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  for (const method of ['portfolio.detectRenewals', 'portfolio.uptime', 'portfolio.capacity', 'portfolio.rerunWorkflow', 'portfolio.mergePullRequest']) {
+    assert.equal(allowsDashboardRpc(method, {}), true, `${method} should be allowed for paired dashboard devices`);
   }
 });
 

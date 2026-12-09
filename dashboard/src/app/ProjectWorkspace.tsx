@@ -256,8 +256,8 @@ function WorkspaceBody({
                 Fix with AI
               </Button>
             )}
-            {calloutAction && (
-              <a className={styles.actionLink} href={calloutAction.url} target="_blank" rel="noreferrer noopener">
+            {calloutAction && safeLink(calloutAction.url) && (
+              <a className={styles.actionLink} href={safeLink(calloutAction.url)!} target="_blank" rel="noreferrer noopener">
                 {calloutAction.label}
                 <ArrowUpRight size={14} aria-hidden="true" />
               </a>

@@ -3,7 +3,7 @@ import { ArrowUpRight, Boxes, Database, GitBranch, Globe, Pause, Play, Plug, Ref
 import { Button } from '@/components/arc/button/button';
 import { EmptyState } from '@/components/arc/empty-state/empty-state';
 import { agoWords, plural } from '@/lib/format';
-import { deploymentWords, money, portfolioOf } from '@/lib/portfolio';
+import { deploymentWords, money, portfolioOf, safeLink } from '@/lib/portfolio';
 import type { DomainUptime, PortfolioProject, ProjectDetail, StackKind, StackService } from '../../../src/portfolio-types';
 import { useAction } from './action';
 import { useNow, useStore } from './hub';
@@ -301,9 +301,9 @@ export function StackMap({
                 Open {selectedNode.overlay.tab === 'issues' ? 'Issues & PRs' : selectedNode.overlay.tab === 'deployments' ? 'Deployments' : 'Subscriptions'}
               </Button>
             )}
-            {selectedNode.overlay?.url && (
+            {safeLink(selectedNode.overlay?.url) && (
               <a
-                href={selectedNode.overlay.url}
+                href={safeLink(selectedNode.overlay?.url)!}
                 target="_blank"
                 rel="noreferrer noopener"
                 className={styles.motionBtn}

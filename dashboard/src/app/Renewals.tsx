@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
 import { ArrowUpRight, Sparkles, Upload } from 'lucide-react';
 import { Alert } from '@/components/arc/alert/alert';
 import { Badge } from '@/components/arc/badge/badge';
@@ -51,6 +51,7 @@ export function Renewals({ offline, projects, filterProjectId }: { offline: bool
   const [savingBulk, setSavingBulk] = useState(false);
   const [bulkMessage, setBulkMessage] = useState<string | null>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
+  const autoScannedRef = useRef(false);
 
   const runDetect = async () => {
     if (offline || detecting) return;
@@ -76,6 +77,12 @@ export function Renewals({ offline, projects, filterProjectId }: { offline: bool
       setDetecting(false);
     }
   };
+
+  useEffect(() => {
+    if (offline || autoScannedRef.current || !renewals || renewals.length > 0 || detected) return;
+    autoScannedRef.current = true;
+    void runDetect();
+  }, [offline, renewals, detected]);
 
   const handleCsvFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -151,6 +158,7 @@ export function Renewals({ offline, projects, filterProjectId }: { offline: bool
       interval: item.interval,
       projectId: filterProjectId ?? item.projectId,
       notes: item.pricingNote,
+      url: item.billingUrl,
     });
     return true;
   };
@@ -237,23 +245,40 @@ export function Renewals({ offline, projects, filterProjectId }: { offline: bool
       <>
         {failed && <p className={styles.problem}>{`Renewals could not be read again. ${failed} Showing what was read last.`}</p>}
         <ul className={styles.list}>
-          {renewals.map((r) => (
-            <li key={r.id}>
-              <button type="button" className={styles.row} data-renewal={r.id} onClick={() => edit(r)} aria-label={`Change ${r.name}`}>
-                <span className={styles.main}>
-                  <span className={styles.name}>{r.name}</span>
-                  <span className={styles.facts}>
-                    <span>{INTERVAL[r.interval]}</span>
-                    <span>{r.projectId ? names.get(r.projectId) ?? HIDDEN_PROJECT : 'Shared'}</span>
+          {renewals.map((r) => {
+            const siteHref = safeLink(r.url);
+            return (
+              <li key={r.id} className={styles.trackedItem}>
+                <button type="button" className={styles.row} data-renewal={r.id} onClick={() => edit(r)} aria-label={`Change ${r.name}`}>
+                  <span className={styles.main}>
+                    <span className={styles.name}>{r.name}</span>
+                    <span className={styles.facts}>
+                      <span>{INTERVAL[r.interval]}</span>
+                      <span>{r.projectId ? names.get(r.projectId) ?? HIDDEN_PROJECT : 'Shared'}</span>
+                      {r.notes && <span className={styles.rowNote}>{r.notes}</span>}
+                    </span>
                   </span>
-                </span>
-                <span className={styles.side}>
-                  <span className={styles.amount}>{money(r.amount, r.currency)}</span>
-                  <span className={r.dueInDays < 0 ? styles.overdue : styles.due}>{`${dateWords(r.nextDue, now)}, ${dueWords(r.dueInDays)}`}</span>
-                </span>
-              </button>
-            </li>
-          ))}
+                  <span className={styles.side}>
+                    <span className={styles.amount}>{money(r.amount, r.currency)}</span>
+                    <span className={r.dueInDays < 0 ? styles.overdue : styles.due}>{`${dateWords(r.nextDue, now)}, ${dueWords(r.dueInDays)}`}</span>
+                  </span>
+                </button>
+                {siteHref && (
+                  <a
+                    className={styles.siteLink}
+                    href={siteHref}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    aria-label={`Open ${r.name} dashboard`}
+                    title={`Open ${r.name} dashboard`}
+                  >
+                    Dashboard
+                    <ArrowUpRight size={13} aria-hidden="true" />
+                  </a>
+                )}
+              </li>
+            );
+          })}
         </ul>
         {!filterProjectId && result && result.monthlyTotals.length > 0 && (
           <p className={styles.totals}>
@@ -293,6 +318,8 @@ export function Renewals({ offline, projects, filterProjectId }: { offline: bool
       {detectError && <p className={styles.problem} role="alert">{detectError}</p>}
       {bulkMessage && <p className={styles.success} role="status">{bulkMessage}</p>}
 
+      {body}
+
       {detected && (
         <div className={styles.detectCard} role="region" aria-label="Detected subscriptions">
           <div className={styles.detectHead}>
@@ -315,7 +342,7 @@ export function Renewals({ offline, projects, filterProjectId }: { offline: bool
               )}
               {detected.items.length > 0 && (
                 <Button size="sm" loading={savingBulk} disabled={offline || savingBulk || selectedCount === 0} onClick={() => { void addSelectedDetected(); }}>
-                  Add selected ({selectedCount})
+                  Track selected ({selectedCount})
                 </Button>
               )}
               <Button size="sm" variant="ghost" onClick={() => setDetected(null)}>Close</Button>
@@ -385,7 +412,7 @@ export function Renewals({ offline, projects, filterProjectId }: { offline: bool
                         onChange={(e) => updateItem({ nextDue: e.target.value })}
                       />
                       <Button size="sm" variant="secondary" disabled={offline || savingBulk} onClick={() => { void addOneDetected(item.id); }}>
-                        Add
+                        Track
                       </Button>
                       <Button size="sm" variant="ghost" disabled={offline || savingBulk} onClick={() => { void dismissOneDetected(item.id); }}>
                         Ignore
@@ -399,7 +426,6 @@ export function Renewals({ offline, projects, filterProjectId }: { offline: bool
         </div>
       )}
 
-      {body}
       {dialog.session > 0 && <RenewalDialog key={dialog.session} open={dialog.open} renewal={dialog.renewal}
         defaultProjectId={filterProjectId}
         projects={projects} offline={offline} onOpenChange={(open) => { if (!open) setDialog((d) => ({ ...d, open: false })); }} />}
@@ -438,6 +464,7 @@ function RenewalDialog({ open, renewal, defaultProjectId, projects, offline, onO
   const [due, setDue] = useState(renewal?.nextDue ?? '');
   const [interval, setRenewInterval] = useState<RenewalInterval>(renewal?.interval ?? 'monthly');
   const [project, setProject] = useState(renewal?.projectId ?? defaultProjectId ?? SHARED);
+  const [url, setUrl] = useState(renewal?.url ?? '');
   const [notes, setNotes] = useState(renewal?.notes ?? '');
   const [outcome, setOutcome] = useState<Outcome>({ kind: 'idle' });
   const [dueProblem, setDueProblem] = useState<string | null>(null);
@@ -449,7 +476,7 @@ function RenewalDialog({ open, renewal, defaultProjectId, projects, offline, onO
   const formRef = useRef<HTMLFormElement>(null);
 
   const reset = () => {
-    setName(''); setAmount(null); setCurrency('USD'); setDue(''); setRenewInterval('monthly'); setProject(defaultProjectId ?? SHARED); setNotes('');
+    setName(''); setAmount(null); setCurrency('USD'); setDue(''); setRenewInterval('monthly'); setProject(defaultProjectId ?? SHARED); setUrl(''); setNotes('');
     setOutcome({ kind: 'idle' }); setDueProblem(null);
   };
 
@@ -459,7 +486,7 @@ function RenewalDialog({ open, renewal, defaultProjectId, projects, offline, onO
     if (!dayOf(due)) { setDueProblem('Choose the next due date.'); return; }
     setDueProblem(null);
     // An empty amount is sent as missing, so the hub says what it needs in its own words.
-    const input: RenewalDraft = { name, currency, nextDue: due, interval, projectId: project === SHARED ? null : project, notes };
+    const input: RenewalDraft = { name, currency, nextDue: due, interval, projectId: project === SHARED ? null : project, url, notes };
     if (amount !== null) input.amount = amount;
     if (renewal) input.id = renewal.id;
     setOutcome({ kind: 'pending' });
@@ -512,6 +539,8 @@ function RenewalDialog({ open, renewal, defaultProjectId, projects, offline, onO
           options={[{ value: SHARED, label: 'Shared by every project' }, ...projects.map((p) => ({ value: p.id, label: p.name })),
             ...(hiddenProject ? [{ value: project, label: HIDDEN_PROJECT }] : [])]} />
         {fields.projectId && <p className={styles.problem}>{fields.projectId}</p>}
+        <Input label="Dashboard / billing URL" value={url} maxLength={500} autoComplete="off" placeholder="https://vercel.com/account/billing"
+          error={fields.url} onChange={(e) => setUrl(e.target.value)} />
         <Textarea label="Notes" description="Optional." value={notes} rows={2} maxLength={1000} error={fields.notes} onChange={(e) => setNotes(e.target.value)} />
         {general && <p className={styles.problem} role="alert">{`The renewal was not saved. ${general}`}</p>}
         {outcome.kind === 'refused' && !general && <p className="sr-only" role="alert">{`The renewal was not saved. ${outcome.refusal.text}`}</p>}

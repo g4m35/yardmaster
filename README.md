@@ -300,7 +300,7 @@ Known gaps:
 - The Cursor and Gemini adapters follow their documented stream formats but haven't been run against live sessions yet.
 - Yardmaster is not on the npm registry. Install the standalone binary, or the npm package from the GitHub release with Node (see [Install](#install)).
 - CI runs on macOS and Linux only. Windows is not tested.
-- Physical-device checks (`apple-device`) are tested against a stand-in `devicectl` in CI and were run by hand on one iPhone (iOS 27, Xcode 27.2); CI has no iPhone. XCTest UI tests on a device need someone to enter the device passcode once after each restart. Only the Swift sample is exercised in CI; the Expo/React Native and Flutter recipes in docs/DEVICES.md are documented but not run.
+- Physical-device checks (`apple-device`) are tested against a stand-in `devicectl` in CI and were run by hand on a physical iPhone; CI has no iPhone. XCTest UI tests on a device need someone to enter the device passcode once after each restart. Only the Swift sample is exercised in CI; the Expo/React Native and Flutter recipes in docs/DEVICES.md are documented but not run.
 
 ## Help
 

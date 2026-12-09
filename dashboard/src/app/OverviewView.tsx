@@ -450,10 +450,12 @@ export function OverviewView({
                       <span className={styles.reason}>{entry.reason}</span>
                     </button>
                     <div className={styles.attentionActions}>
-                      <a className={styles.actionLink} href={entry.check.url} target="_blank" rel="noreferrer noopener">
-                        Open site
-                        <ArrowUpRight size={14} aria-hidden="true" />
-                      </a>
+                      {safeLink(entry.check.url) && (
+                        <a className={styles.actionLink} href={safeLink(entry.check.url)!} target="_blank" rel="noreferrer noopener">
+                          Open site
+                          <ArrowUpRight size={14} aria-hidden="true" />
+                        </a>
+                      )}
                       <Button size="sm" variant="secondary" onClick={() => openProject(entry.projectId, 'overview')}>
                         Inspect
                       </Button>
@@ -499,8 +501,8 @@ export function OverviewView({
                           Fix with AI
                         </Button>
                       )}
-                      {entry.actionUrl && entry.actionLabel && (
-                        <a className={styles.actionLink} href={entry.actionUrl} target="_blank" rel="noreferrer noopener">
+                      {safeLink(entry.actionUrl) && entry.actionLabel && (
+                        <a className={styles.actionLink} href={safeLink(entry.actionUrl)!} target="_blank" rel="noreferrer noopener">
                           {entry.actionLabel}
                           <ArrowUpRight size={14} aria-hidden="true" />
                         </a>

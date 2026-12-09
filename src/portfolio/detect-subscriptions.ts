@@ -53,7 +53,7 @@ const VENDORS: readonly VendorRule[] = [
   {
     id: 'hetzner', name: 'Hetzner Cloud', category: 'Infrastructure', suggestedAmount: 10, interval: 'monthly',
     pricingNote: 'VPS / dedicated CI server', billingUrl: 'https://console.hetzner.cloud/',
-    aliases: ['hetzner'], envPrefixes: ['HETZNER_', 'HCLOUD_'], homeDirs: ['dev/ci-control'],
+    aliases: ['hetzner'], envPrefixes: ['HETZNER_', 'HCLOUD_'], homeDirs: ['.config/hcloud'],
   },
   {
     id: 'fly', name: 'Fly.io', category: 'Hosting', suggestedAmount: 5, interval: 'monthly',
@@ -256,7 +256,7 @@ function readConfigText(projectRoot: string): string {
   return parts.join('\n');
 }
 
-/** Scans global shell env key names (NEVER values!) and MCP config server names on this Mac. */
+/** Scans global shell env key names (NEVER values!) and MCP config server names on this machine. */
 function readGlobalSignals(home: string): Set<string> {
   const signals = new Set<string>();
   for (const shellFile of ['.zshenv', '.zshrc', '.bash_profile']) {
@@ -386,7 +386,7 @@ export async function defaultRdapLookup(domain: string): Promise<{ expiresOn: st
     const res = await fetch(`https://rdap.org/domain/${encodeURIComponent(domain)}`, {
       signal: ctrl.signal,
       redirect: 'follow',
-      headers: { accept: 'application/rdap+json, application/json', 'user-agent': 'yardmaster/0.11' },
+      headers: { accept: 'application/rdap+json, application/json', 'user-agent': 'yardmaster/0.12' },
     });
     if (!res.ok) {
       rdapCache.set(domain, { expiresOn: null, registrar: null, fetchedAt: Date.now() });
@@ -425,6 +425,19 @@ function estimatedDomainCost(domain: string): number {
 // ---------------- core detector ----------------
 
 const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9.]+/g, ' ').trim();
+
+/** Resolves a service's dashboard/billing URL from its name when no explicit URL was saved. */
+export function lookupVendorBillingUrl(name: string): string {
+  const domainMatch = /^domain:\s*([a-z0-9.-]+\.[a-z]{2,12})$/i.exec(name.trim());
+  if (domainMatch?.[1]) return `https://lookup.icann.org/en/lookup?name=${encodeURIComponent(domainMatch[1].toLowerCase())}`;
+  const hay = normalize(name);
+  if (!hay) return '';
+  for (const v of VENDORS) {
+    const needles = [v.name, v.id, ...(v.aliases ?? [])].map(normalize).filter((s) => s.length >= 3);
+    if (needles.some((n) => hay === n || hay.includes(n) || n.includes(hay))) return v.billingUrl;
+  }
+  return '';
+}
 
 function isAlreadyTracked(needles: readonly string[], existingNames: readonly string[]): boolean {
   const clean = needles.map(normalize).filter((s) => s.length >= 3);

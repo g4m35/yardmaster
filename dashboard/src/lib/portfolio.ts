@@ -176,7 +176,8 @@ export class PortfolioStore {
     this.readAt = Date.now();
     const reads: Promise<void>[] = [];
     if (this.users.page + this.users.home > 0) reads.push(this.readOverview(refresh));
-    if (this.users.page > 0) reads.push(this.readRenewals(), this.readConnections());
+    if (this.users.page > 0) reads.push(this.readConnections());
+    if (this.users.page > 0 || this.state.renewals !== null) reads.push(this.readRenewals());
     if (this.users.home > 0) reads.push(this.readChats());
     if (this.openId) reads.push(this.readDetail(this.openId, refresh));
     await Promise.all(reads);
@@ -277,8 +278,16 @@ export class PortfolioStore {
     return this.change<PortfolioProject>('portfolio.updateProject', { id, ...patch });
   }
   rescan(id: string) { return this.change<PortfolioProject>('portfolio.rescan', { id }); }
-  saveRenewal(input: RenewalDraft) { return this.change<Renewal>('portfolio.saveRenewal', input); }
-  removeRenewal(id: string) { return this.change<{ removed: true }>('portfolio.removeRenewal', { id }); }
+  async saveRenewal(input: RenewalDraft) {
+    const saved = await this.change<Renewal>('portfolio.saveRenewal', input);
+    await this.readRenewals();
+    return saved;
+  }
+  async removeRenewal(id: string) {
+    const removed = await this.change<{ removed: true }>('portfolio.removeRenewal', { id });
+    await this.readRenewals();
+    return removed;
+  }
 
   async removeProject(id: string): Promise<void> {
     const result = await this.hub.rpc<{ removed: true; hidden?: boolean }>('portfolio.removeProject', { id });

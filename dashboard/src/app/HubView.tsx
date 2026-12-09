@@ -23,6 +23,7 @@ export function HubView() {
     <div className={styles.hub}>
       <Spend />
       <Machines machines={board.machines} />
+      <RemoteAccess />
       <LocalModels />
       <Connections />
       <Cleanup />
@@ -66,6 +67,34 @@ function Spend() {
           Your provider handles billing separately.
         </p>
         {out && <p className={styles.note}>At the current pace, the budget may run out around {when(out, now)}.</p>}
+      </div>
+    </Section>
+  );
+}
+
+function RemoteAccess() {
+  const isLocal = typeof window !== 'undefined' && (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
+  return (
+    <Section
+      id="remote-h"
+      title="Access from any device"
+      description="Keep the hub private on your machine and open it from a phone, tablet, or other laptop over private HTTPS (such as Tailscale Serve or Cloudflare Access) with a one-time pairing code."
+    >
+      <div className={styles.card}>
+        <p>
+          <strong>{isLocal ? 'Localhost mode' : 'Paired remote HTTPS session'}</strong>
+          {isLocal
+            ? ' · Only reachable on this machine until you configure a private HTTPS origin and pair a device.'
+            : ' · Authenticated with an HttpOnly device cookie.'}
+        </p>
+        <div className={styles.connect}>
+          <p>1. Set your private HTTPS address once, then create a one-time pairing code for each device:</p>
+          <span className={styles.command}><code>ym dashboard invite</code><CopyButton value="ym dashboard invite" label="Copy invite command" iconOnly /></span>
+        </div>
+        <div className={styles.connect}>
+          <p>2. List or revoke paired devices anytime:</p>
+          <span className={styles.command}><code>ym dashboard devices</code><CopyButton value="ym dashboard devices" label="Copy devices command" iconOnly /></span>
+        </div>
       </div>
     </Section>
   );

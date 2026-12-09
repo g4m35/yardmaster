@@ -138,6 +138,11 @@ describe('Overview command center', () => {
       build: { state: 'ready', fetchedAt: now, tone: 'bad', label: 'Build needs attention', branch: 'main', url: 'https://github.com/acme-org/acme-app/actions/runs/55', runTitle: 'CI', runId: 55 },
     });
 
+    let savedRenewals: {
+      id: string; name: string; amount: number; currency: 'USD'; nextDue: string; lastDue: null;
+      interval: 'monthly' | 'yearly' | 'one-time'; projectId: string | null; notes: string; url: string; updatedAt: number; dueInDays: number;
+    }[] = [];
+
     const hub = fakeHub((method, params) => {
       if (method === 'portfolio.uptime') {
         return [{
@@ -147,25 +152,64 @@ describe('Overview command center', () => {
         }];
       }
       if (method === 'portfolio.rerunWorkflow') return { rerun: true };
+      if (method === 'portfolio.renewals') {
+        return { renewals: savedRenewals, monthlyTotals: savedRenewals.length ? [{ currency: 'USD', perMonth: 20 }] : [] };
+      }
+      if (method === 'portfolio.saveRenewal') {
+        const p = params as { name: string; amount: number; nextDue: string; interval: 'monthly' | 'yearly' | 'one-time'; projectId: string | null; notes?: string; url?: string };
+        const rec = {
+          id: `rn-00000000000${savedRenewals.length + 1}`,
+          name: p.name,
+          amount: p.amount,
+          currency: 'USD' as const,
+          nextDue: p.nextDue,
+          lastDue: null,
+          interval: p.interval,
+          projectId: p.projectId,
+          notes: p.notes ?? '',
+          url: p.url ?? '',
+          updatedAt: now,
+          dueInDays: 30,
+        };
+        savedRenewals = [...savedRenewals, rec];
+        return rec;
+      }
       if (method === 'portfolio.detectRenewals') {
         return {
           skippedCount: 0,
           dismissedCount: 0,
-          suggestions: [{
-            id: 'domain:acme.ai',
-            name: 'Domain: acme.ai',
-            category: 'Domain',
-            suggestedAmount: 70,
-            currency: 'USD',
-            interval: 'yearly',
-            nextDue: '2029-07-17',
-            dateSource: 'rdap',
-            projectId: 'pp-000000000001',
-            projectNames: ['AcmeApp'],
-            evidence: 'Found in AcmeApp · Registrar: GoDaddy.com, LLC',
-            pricingNote: 'Real expiration date from public RDAP',
-            billingUrl: 'https://lookup.icann.org/en/lookup?name=acme.ai',
-          }],
+          suggestions: [
+            {
+              id: 'vercel',
+              name: 'Vercel',
+              category: 'Hosting',
+              suggestedAmount: 20,
+              currency: 'USD',
+              interval: 'monthly',
+              nextDue: '2027-01-01',
+              dateSource: 'estimated',
+              projectId: 'pp-000000000001',
+              projectNames: ['AcmeApp'],
+              evidence: 'Found in AcmeApp',
+              pricingNote: 'Pro $20/mo',
+              billingUrl: 'https://vercel.com/account/billing',
+            },
+            {
+              id: 'domain:acme.ai',
+              name: 'Domain: acme.ai',
+              category: 'Domain',
+              suggestedAmount: 70,
+              currency: 'USD',
+              interval: 'yearly',
+              nextDue: '2029-07-17',
+              dateSource: 'rdap',
+              projectId: 'pp-000000000001',
+              projectNames: ['AcmeApp'],
+              evidence: 'Found in AcmeApp · Registrar: GoDaddy.com, LLC',
+              pricingNote: 'Real expiration date from public RDAP',
+              billingUrl: 'https://lookup.icann.org/en/lookup?name=acme.ai',
+            },
+          ],
         };
       }
       if (method === 'portfolio.dismissDetected') return { dismissed: true };
@@ -187,10 +231,12 @@ describe('Overview command center', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     await userEvent.click(screen.getByRole('button', { name: 'Subscriptions' }));
-    const detectButtons = await screen.findAllByRole('button', { name: 'Detect subscriptions' });
-    await userEvent.click(detectButtons[0]!);
+    // Auto-detects on first open when empty, tracks immediately with saved dashboard link, and supports Ignore
     expect(await screen.findByText('Domain: acme.ai')).toBeTruthy();
     expect(screen.getByText('Real expiry')).toBeTruthy();
+    await userEvent.click(screen.getAllByRole('button', { name: 'Track' })[0]!);
+    const dashLink = await screen.findByRole('link', { name: 'Open Vercel dashboard' });
+    expect(dashLink.getAttribute('href')).toBe('https://vercel.com/account/billing');
     await userEvent.click(screen.getByRole('button', { name: 'Ignore' }));
     expect(hub.calls.find((c) => c.method === 'portfolio.dismissDetected')?.params).toEqual({ vendorId: 'domain:acme.ai' });
   });

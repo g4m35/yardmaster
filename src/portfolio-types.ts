@@ -287,6 +287,8 @@ export interface Renewal {
   /** Null for a renewal shared by every project. */
   projectId: string | null;
   notes: string;
+  /** Optional https:// or http:// link to this subscription's billing or dashboard page. */
+  url?: string;
   updatedAt: number;
   /** Whole days from today to nextDue (negative for a one-time renewal that has passed). */
   dueInDays: number;
@@ -301,6 +303,7 @@ export interface RenewalInput {
   interval: RenewalInterval;
   projectId: string | null;
   notes?: string;
+  url?: string;
 }
 
 export interface MonthlyTotal {

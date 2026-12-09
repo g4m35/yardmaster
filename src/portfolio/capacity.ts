@@ -45,18 +45,29 @@ async function readLocalCapacity(): Promise<MachineCapacity> {
   };
 }
 
+const SSH_TARGET_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}(?:@[a-zA-Z0-9][a-zA-Z0-9._:-]{0,253})?$/;
+
+/** Validates an SSH target string so leading dashes or shell characters cannot inject SSH options. */
+export function isValidSshTarget(host: string): boolean {
+  return SSH_TARGET_RE.test(host) && !host.startsWith('-');
+}
+
 /** Extracts the configured remote SSH host from YARDMASTER_REMOTE_CI_HOST, DEV_CI_HOST, or ~/.local/bin/dev-ci. */
 export function resolveRemoteCiHost(home: string): string | null {
-  const fromYm = process.env.YARDMASTER_REMOTE_CI_HOST?.trim();
+  const pick = (candidate: string | undefined): string | null => {
+    const clean = candidate?.trim() ?? '';
+    return clean && isValidSshTarget(clean) ? clean : null;
+  };
+  const fromYm = pick(process.env.YARDMASTER_REMOTE_CI_HOST);
   if (fromYm) return fromYm;
-  const fromEnv = process.env.DEV_CI_HOST?.trim();
+  const fromEnv = pick(process.env.DEV_CI_HOST);
   if (fromEnv) return fromEnv;
   const devCi = join(home, '.local', 'bin', 'dev-ci');
   if (!existsSync(devCi)) return null;
   try {
     const content = readFileSync(devCi, 'utf8').slice(0, 4_096);
     const match = /DEV_CI_HOST['"]\s*,\s*['"]([^'"]+)['"]/.exec(content);
-    return match?.[1]?.trim() || null;
+    return pick(match?.[1]);
   } catch {
     return null;
   }
@@ -71,7 +82,7 @@ async function readRemoteCiCapacity(home: string): Promise<MachineCapacity | nul
     const cmd = 'hostname -s 2>/dev/null || echo remote-ci; cat /proc/loadavg; nproc; free -m | awk \'/^Mem:/ {print $2, $7}\'; ls -1 /tmp/dev-ci-running 2>/dev/null | wc -l || echo 0';
     const { stdout } = await execFileAsync(
       'ssh',
-      ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'StrictHostKeyChecking=accept-new', host, cmd],
+      ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'StrictHostKeyChecking=accept-new', '--', host, cmd],
       { timeout: 4_500 },
     );
     const lines = stdout.trim().split(/\r?\n/).map((l) => l.trim());

@@ -4,11 +4,11 @@ import { migrationDDL as fleetMigrationDDL } from './pairing.ts';
 import { registryMigrationDDL } from './registry.ts';
 import { tx } from './transaction.ts';
 import { budgetMigrationDDL } from './budgets.ts';
-import { portfolioDismissedMigrationDDL, portfolioMigrationDDL } from './portfolio/schema.ts';
+import { ensureRenewalUrlColumn, portfolioDismissedMigrationDDL, portfolioMigrationDDL } from './portfolio/schema.ts';
 import { dashboardSessionMigrationDDL } from './dashboard-session.ts';
 export { tx } from './transaction.ts';
 
-const MIGRATIONS: string[] = [
+const MIGRATIONS: (string | ((db: Db) => void))[] = [
   `
   CREATE TABLE projects (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, root TEXT NOT NULL, base_branch TEXT NOT NULL,
@@ -165,6 +165,7 @@ const MIGRATIONS: string[] = [
   portfolioMigrationDDL,
   dashboardSessionMigrationDDL,
   portfolioDismissedMigrationDDL,
+  ensureRenewalUrlColumn,
 ];
 
 export type Db = DatabaseSync;
@@ -224,7 +225,9 @@ function migrate(db: Db): void {
     let version = schemaVersion(db);
     if (version > SCHEMA_VERSION) throw newerSchema(version);
     while (version < SCHEMA_VERSION) {
-      db.exec(MIGRATIONS[version]!);
+      const step = MIGRATIONS[version]!;
+      if (typeof step === 'function') step(db);
+      else db.exec(step);
       version++;
     }
     db.prepare("INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(version));
