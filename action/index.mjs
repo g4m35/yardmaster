@@ -107,6 +107,9 @@ function createGitHub(token, opts = {}) {
     },
     async post(path, body) {
       return (await request("POST", `${base}${path}`, body)).data;
+    },
+    async put(path, body) {
+      return (await request("PUT", `${base}${path}`, body)).data;
     }
   };
 }
