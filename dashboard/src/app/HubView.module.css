@@ -4,9 +4,9 @@
 .sectionHead { display: grid; gap: var(--space-1); }
 .heading { font-size: var(--text-lg); font-weight: 500; }
 .description { color: var(--text-secondary); max-width: 65ch; }
-.card { display: grid; gap: var(--space-3); padding: var(--space-5); border: 1px solid var(--border); border-radius: var(--radius-surface); background: var(--surface); }
+.card { display: grid; gap: var(--space-3); padding: var(--space-5); border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface); }
 .note { color: var(--text-secondary); font-size: var(--text-sm); }
-.group { margin: 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: var(--radius-surface); background: var(--surface); overflow: hidden; }
+.group { margin: 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface); overflow: hidden; }
 .group > li + li { border-top: 1px solid var(--border-subtle); }
 .item { display: grid; gap: var(--space-1); padding: var(--space-4) var(--space-5); min-width: 0; }
 .itemHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
@@ -22,8 +22,8 @@
 }
 .error { color: var(--danger); font-size: var(--text-sm); }
 .connect { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
-.command { display: inline-flex; align-items: center; gap: var(--space-2); padding: 0 0 0 var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-muted); }
-.command code { font-size: var(--text-sm); }
+.command { display: inline-flex; align-items: center; gap: var(--space-2); padding: 2px 4px 2px var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-muted); }
+.command code { font-size: var(--text-sm); background: transparent; border: 0; padding: 0; }
 .coverage { display: grid; gap: var(--space-2); color: var(--text-secondary); font-size: var(--text-sm); }
 .cleanup { display: grid; gap: var(--space-3); }
 .plan { display: grid; gap: var(--space-2); }

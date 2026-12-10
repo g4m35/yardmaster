@@ -24,7 +24,7 @@ import styles from './Renewals.module.css';
 export interface ProjectName { id: string; name: string }
 
 /** Upcoming renewals in due order, with what they cost each month per currency. Added, changed and removed in a dialog. */
-export function Renewals({ offline, projects, filterProjectId }: { offline: boolean; projects: ProjectName[]; filterProjectId?: string }) {
+export function Renewals({ offline, projects, filterProjectId, hideHeading = false }: { offline: boolean; projects: ProjectName[]; filterProjectId?: string; hideHeading?: boolean }) {
   const store = useStore();
   const result = usePortfolio((s) => s.renewals);
   const error = usePortfolio((s) => s.renewalsError);
@@ -205,7 +205,9 @@ export function Renewals({ offline, projects, filterProjectId }: { offline: bool
     }
   };
 
-  const heading = (
+  const heading = hideHeading ? (
+    <h2 id="p-renewals-h" className="sr-only">Renewals</h2>
+  ) : (
     <h2 id="p-renewals-h" className={styles.heading}>
       <Term word="renewal" standalone>Renewals</Term>{renewals && renewals.length > 0 && <span className={styles.count}>{' '}{renewals.length}</span>}
     </h2>

@@ -1,11 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { Plug } from 'lucide-react';
 import { Accordion } from '@/components/arc/accordion/accordion';
+import { Badge } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
 import { CopyButton } from '@/components/arc/copy-button/copy-button';
 import { EmptyState } from '@/components/arc/empty-state/empty-state';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { queueReason, warningGroups, type PauseView, type WorkLists } from '@/lib/derive';
-import { clip, costOf, elapsed, LABEL, phaseOf, roughAgo, shortQuoted, shortTitle, tidyActivity, usd } from '@/lib/format';
+import { clip, costOf, elapsed, LABEL, phaseOf, plural, roughAgo, shortQuoted, shortTitle, tidyActivity, usd } from '@/lib/format';
 import { go, useRoute } from '@/lib/route';
 import { linkOf } from '@/lib/store';
 import type { ActiveTask, Board, CanceledTask, DoneTask, QueuePage, Warning } from '@/lib/types';
@@ -20,8 +22,20 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
   const offline = useHub((s) => linkOf(s) === 'offline');
   if (!board || !lists) return <Loading />;
   if (!board.projects.length) {
-    return <EmptyState title="Add a repository" description="Run ym init in your repository."
-      action={<CopyButton value="ym init" label="Copy ym init" />} />;
+    return (
+      <EmptyState
+        title="Add a repository"
+        description="Run ym init in your repository."
+        action={
+          <>
+            <CopyButton value="ym init" label="Copy ym init" />
+            <Button variant="secondary" onClick={() => go({ view: 'connections', project: null, task: null, entry: null, feature: null })}>
+              Open setup guide
+            </Button>
+          </>
+        }
+      />
+    );
   }
   const { needs, working, queued } = lists;
   const groups = warningGroups(board.warnings);
@@ -29,9 +43,37 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
   const nothing = !needs.length && !working.length && !queued.length && !finished.length;
   // Connected sessions or agent runs the hub can see; an installed client alone does not take work.
   const connected = board.sessions.length > 0 || (registry?.entries ?? []).some((e) => e.state !== 'unconnected');
+  const onlineMachines = board.machines.filter((m) => m.online);
+  const runners = [...new Set(onlineMachines.flatMap((m) => m.agents))];
+  const busySlots = onlineMachines.reduce((sum, m) => sum + (m.running || 0), 0);
+  const totalSlots = onlineMachines.reduce((sum, m) => sum + (m.maxParallel || 0), 0);
 
   return (
     <div className={styles.work}>
+      {!offline && (
+        <div className={styles.readiness} role="region" aria-label="Task runner readiness">
+          <div className={styles.readinessMain}>
+            <Badge size="sm" dot tone={runners.length > 0 ? 'success' : 'warning'}>
+              {runners.length > 0 ? `${plural(runners.length, 'runner', 'runners')} ready` : 'No runners ready'}
+            </Badge>
+            <span className={styles.readinessMeta}>
+              {runners.length > 0
+                ? `${runners.join(', ')}${totalSlots > 0 ? ` · ${busySlots} of ${totalSlots} slots busy` : ''}`
+                : 'Install a CLI agent (Claude Code, Codex, Gemini) or configure a local model.'}
+            </span>
+          </div>
+          <div className={styles.readinessActions}>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => go({ view: 'connections', project: null, task: null, entry: null, feature: null })}
+            >
+              <Plug size={13} aria-hidden="true" />
+              Agent setup
+            </Button>
+          </div>
+        </div>
+      )}
       {needs.length > 0 && (
         <Section id="needs" title="Needs you" count={needs.length}>
           <ul className={styles.group}>
@@ -45,9 +87,18 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
         </Section>
       )}
       {nothing && !connected && !offline && (
-        <EmptyState title="Connect a coding agent"
-          description="Run ym connect all in your repository to set up your installed agents."
-          action={<CopyButton value="ym connect all" label="Copy ym connect all" />} />
+        <EmptyState
+          title="Connect a coding agent"
+          description="Run ym connect all in your repository to connect MCP tools and hooks, or open the setup guide for prompt and code onboarding."
+          action={
+            <>
+              <CopyButton value="ym connect all" label="Copy ym connect all" />
+              <Button variant="secondary" onClick={() => go({ view: 'connections', project: null, task: null, entry: null, feature: null })}>
+                Open setup guide
+              </Button>
+            </>
+          }
+        />
       )}
       {working.length > 0 && (
         <Section id="working" title="Working" count={working.length}>
@@ -59,6 +110,15 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
         <Section id="finished" title="Finished recently" count={finished.length}>
           <ul className={styles.group}>{finished.map((t) => <DoneRow key={t.id} task={t} />)}</ul>
         </Section>
+      )}
+      {board.recentDone.length > 0 && (
+        <div className={styles.shipStrip}>
+          <span>Merged tasks live on <code>yardmaster/integration</code>. Bring them to your branch or open one PR:</span>
+          <div className={styles.shipCommands}>
+            <span className={styles.cmdPill}><code>ym land</code><CopyButton value="ym land" label="Copy ym land" iconOnly /></span>
+            <span className={styles.cmdPill}><code>ym ci ship</code><CopyButton value="ym ci ship" label="Copy ym ci ship" iconOnly /></span>
+          </div>
+        </div>
       )}
     </div>
   );

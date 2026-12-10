@@ -295,7 +295,7 @@ export function StackMap({
               <span className={styles.evidence}>Found in: {selectedNode.service.evidence.join(', ')}</span>
             )}
           </div>
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+          <div className={styles.inspectorActions}>
             {selectedNode.overlay?.tab && onJumpTab && (
               <Button size="sm" variant="secondary" onClick={() => onJumpTab(selectedNode.overlay!.tab!)}>
                 Open {selectedNode.overlay.tab === 'issues' ? 'Issues & PRs' : selectedNode.overlay.tab === 'deployments' ? 'Deployments' : 'Subscriptions'}
@@ -306,8 +306,7 @@ export function StackMap({
                 href={safeLink(selectedNode.overlay?.url)!}
                 target="_blank"
                 rel="noreferrer noopener"
-                className={styles.motionBtn}
-                style={{ textDecoration: 'none' }}
+                className={styles.inspectorLink}
               >
                 Open <ArrowUpRight size={12} aria-hidden="true" />
               </a>

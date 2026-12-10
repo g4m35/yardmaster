@@ -1,4 +1,13 @@
-.need { display: grid; gap: var(--space-3); padding: var(--space-4) var(--space-5); min-width: 0; }
+.need {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-left: 3px solid var(--warning);
+  min-width: 0;
+}
+.need[data-kind="approval"] { border-left-color: var(--info); }
+.need[data-kind="failure"],
+.need[data-kind="stuck"] { border-left-color: var(--danger); }
 .head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
 .title {
   flex: 1 1 16rem;

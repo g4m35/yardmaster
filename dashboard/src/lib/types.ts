@@ -8,6 +8,7 @@ export interface Project { id: string; name: string; base?: string }
 
 export interface ActiveTask {
   id: string;
+  projectId?: string;
   title: string;
   status: TaskStatus;
   native?: boolean;
@@ -34,6 +35,7 @@ export interface ActiveTask {
 
 export interface AttentionItem {
   id: string;
+  projectId?: string;
   title: string;
   status: TaskStatus;
   native?: boolean;

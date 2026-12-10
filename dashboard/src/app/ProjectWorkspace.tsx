@@ -148,6 +148,7 @@ function WorkspaceBody({
   const board = useHub((s) => s.board);
   const choice = useHub((s) => s.choice);
   const [rerunState, runRerun] = useAction();
+  const [enableState, runEnable] = useAction();
   const { project, github, deployments, chats } = detail;
   const projectNames = useMemo(() => (overview?.rows ?? []).map((r) => ({ id: r.project.id, name: r.project.name })), [overview]);
 
@@ -171,20 +172,28 @@ function WorkspaceBody({
     return null;
   }, [deployments, failedBuildRun, project.repo]);
 
-  // Yardmaster tasks when board is scoped to this project (or single-project hub)
+  // Match tasks by explicit projectId when provided by the hub, falling back to current scope for older hubs.
   const projectTasks = useMemo(() => {
     if (!project.yardProjectId || !board) return [];
     const scoped = choice === project.yardProjectId || board.projects.length === 1;
-    if (!scoped) return [];
     const seen = new Set<string>();
     const out: { id: string; title: string; status: string }[] = [];
     for (const item of [...board.attention, ...board.active]) {
-      if (seen.has(item.id)) continue;
+      const belongs = item.projectId ? item.projectId === project.yardProjectId : scoped;
+      if (!belongs || seen.has(item.id)) continue;
       seen.add(item.id);
       out.push({ id: item.id, title: item.title, status: item.status });
     }
     return out;
   }, [board, choice, project.yardProjectId]);
+
+  const enableAiTasks = () => {
+    if (!project.path || offline) return;
+    void runEnable(async () => {
+      await store.rpc('onboarding.initProject', { path: project.path!, writeConfig: false });
+      await Promise.all([store.refresh(), portfolioOf(store).readAll(true), portfolioOf(store).readDetail(project.id, true)]);
+    });
+  };
 
   return (
     <div className={styles.workspace} aria-busy={pending}>
@@ -212,12 +221,17 @@ function WorkspaceBody({
             <RefreshCw size={14} aria-hidden="true" />
             Refresh
           </Button>
-          {project.yardProjectId && (
+          {project.yardProjectId ? (
             <Button size="sm" variant="primary" disabled={offline} onClick={() => onNewTask(project.yardProjectId!)}>
               <Plus size={15} aria-hidden="true" />
               New AI task
             </Button>
-          )}
+          ) : project.path ? (
+            <Button size="sm" variant="secondary" loading={enableState.status === 'pending'} disabled={offline} onClick={enableAiTasks}>
+              <Plus size={15} aria-hidden="true" />
+              Enable AI tasks
+            </Button>
+          ) : null}
         </div>
       </header>
 
@@ -375,7 +389,7 @@ function WorkspaceBody({
         </TabsContent>
 
         <TabsContent value="chats" className={styles.panel}>
-          {project.yardProjectId && (
+          {project.yardProjectId ? (
             <section className={styles.section}>
               <div className={styles.cardHead}>
                 <h2 className={styles.sectionTitle}>Yardmaster tasks <span className={styles.tabCount}>{projectTasks.length}</span></h2>
@@ -416,7 +430,19 @@ function WorkspaceBody({
                 </ul>
               )}
             </section>
-          )}
+          ) : project.path ? (
+            <div className={styles.card}>
+              <div className={styles.cardHead}>
+                <h2 className={styles.cardTitle}>AI tasks not enabled for {project.name}</h2>
+                <Button size="sm" variant="secondary" loading={enableState.status === 'pending'} disabled={offline} onClick={enableAiTasks}>
+                  <Plus size={14} aria-hidden="true" />
+                  Enable AI tasks
+                </Button>
+              </div>
+              <p className={styles.note}>Register this local repository with the hub so Yardmaster can run isolated worktree tasks here. Nothing in your repository files is modified.</p>
+              {enableState.status === 'error' && <p className={styles.problem} role="alert">{enableState.error}</p>}
+            </div>
+          ) : null}
           <ChatsSection chats={chats} now={now} />
         </TabsContent>
 
@@ -533,7 +559,7 @@ function PullRequestsSection({ projectId, offline, github, now }: { projectId: s
                     {review && <Badge size="sm" tone={review === 'Approved' ? 'success' : review === 'Changes requested' ? 'warning' : 'info'}>{review}</Badge>}
                     {checks && <Badge size="sm" tone={checks.tone}>{checks.text}</Badge>}
                     {at && <span>Opened {agoWords(at, now)}</span>}
-                    {canMerge && <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><GitMerge size={12} aria-hidden="true" />Ready to merge</span>}
+                    {canMerge && <span className={styles.readyLabel}><GitMerge size={12} aria-hidden="true" />Ready to merge</span>}
                   </span>
                 </li>
               );

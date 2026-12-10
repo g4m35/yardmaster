@@ -163,6 +163,9 @@ function Connections() {
       <div className={styles.connect}>
         <p>Connect Claude Code, Codex and other clients from your repository:</p>
         <span className={styles.command}><code>ym connect all</code><CopyButton value="ym connect all" label="Copy command" iconOnly /></span>
+        <Button size="sm" variant="secondary" onClick={() => go({ view: 'connections', project: null, task: null, entry: null, feature: null })}>
+          Open agent onboarding
+        </Button>
       </div>
       <Switch label="Include recent runs" checked={all} onCheckedChange={setAll} />
       {!registry && !registryError ? <Skeleton lines={3} label="Loading connections" />

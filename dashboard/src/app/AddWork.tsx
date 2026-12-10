@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Accordion } from '@/components/arc/accordion/accordion';
 import { Alert } from '@/components/arc/alert/alert';
 import { Button } from '@/components/arc/button/button';
@@ -24,7 +24,22 @@ const TIERS = [
   { value: 'standard', label: 'Balanced', description: 'Most features' },
   { value: 'strong', label: 'Best quality', description: 'Tricky or risky work' },
 ];
+const AGENT_LABELS: Record<string, string> = {
+  claude: 'Claude Code',
+  codex: 'Codex CLI',
+  cursor: 'Cursor Agent',
+  gemini: 'Gemini CLI',
+  opencode: 'OpenCode',
+  local: 'Local model',
+};
+const TEMPLATES = [
+  { label: 'Fix failing tests', prompt: 'Investigate the failing tests, fix the root cause, and verify the test suite passes.' },
+  { label: 'Add tests', prompt: 'Add focused unit tests covering the core edge cases and verify they pass.' },
+  { label: 'Fix UI bug', prompt: 'Inspect the layout and styling bug, fix the CSS/component cleanly, and verify no regressions.' },
+  { label: 'Refactor', prompt: 'Clean up and simplify the implementation while keeping behavior identical and all checks green.' },
+];
 const SOON = 'now';
+const AUTO_AGENT = '__auto';
 const DRAFT = 'add:text';
 const NO_FEATURE = '__none';
 const NEW_FEATURE = '__new';
@@ -43,6 +58,7 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
   }, [open, prefillPrompt, setText]);
   const [files, setFiles] = useState('');
   const [tier, setTier] = useState('auto');
+  const [agent, setAgent] = useState(AUTO_AGENT);
   const [after, setAfter] = useState(SOON);
   const [dependencies, setDependencies] = useState<{ scope: string | null; items: { id: string; title: string }[] }>();
   const [dependencyError, setDependencyError] = useState(false);
@@ -61,6 +77,11 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
   const target = projects.find((p) => p.id === (fixed ?? project));
   const paused = board && target ? !!pauseView(board, target.id) : false;
   const scope = store.scope;
+
+  const onlineMachines = useMemo(() => (board?.machines ?? []).filter((m) => m.online), [board?.machines]);
+  const availableAgents = useMemo(() => [...new Set(onlineMachines.flatMap((m) => m.agents))], [onlineMachines]);
+  const noRunners = Boolean(board && onlineMachines.length > 0 && availableAgents.length === 0);
+
   const loadDependencies = async (expanded: boolean) => {
     if (!expanded || !board?.queueAfter || dependencies?.scope === scope) return;
     setDependencyError(false);
@@ -79,7 +100,6 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
   const existing = known.map((f) => f.name);
   const chosenFeature = featureChoice === NEW_FEATURE || featureChoice === NO_FEATURE || existing.includes(featureChoice) ? featureChoice : NO_FEATURE;
   const typesName = !existing.length || chosenFeature === NEW_FEATURE;
-  // The hub keeps a feature's first outcome, so joining one that has an outcome shows it instead of asking again.
   const joinedOutcome = typesName || chosenFeature === NO_FEATURE ? null : known.find((f) => f.name === chosenFeature)?.outcome ?? null;
   useEffect(() => { if (open) featuresOf(store).ensureList(); }, [open, store]);
   useReturnFocus(open, mainRegion);
@@ -90,6 +110,7 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
     if (result.kind === 'queued') clearSent(result.sent);
     setFiles('');
     setTier('auto');
+    setAgent(AUTO_AGENT);
     setAfter(SOON);
     setFeatureChoice(NO_FEATURE);
     setFeatureName('');
@@ -117,6 +138,7 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
     const paths = files.split(',').map((s) => s.trim()).filter(Boolean);
     if (paths.length) task.files = paths;
     if (tier !== 'auto') task.tier = tier;
+    if (agent !== AUTO_AGENT) task.agent = agent;
     if (after !== SOON) task.after = [after];
     if (feature) task.feature = feature;
     if (outcome.trim() && !oldHub && !joinedOutcome) task.outcome = outcome.replace(/\s+/g, ' ').trim();
@@ -135,7 +157,7 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
   return (
     <Dialog open={open} onOpenChange={change}>
       <DialogContent className={styles.dialog} title="New AI task"
-        {...(result.kind === 'queued' ? { 'aria-describedby': undefined } : { description: 'Yardmaster assigns your request to a coding agent when it can start.' })}>
+        {...(result.kind === 'queued' ? { 'aria-describedby': undefined } : { description: 'Runs in an isolated git worktree, verifies with repo checks, and stages changes for your review.' })}>
         {result.kind === 'queued' ? (
           <div className={styles.done}>
             <Alert className={styles.notice} tone="success" title="Task queued">
@@ -149,52 +171,94 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
           </div>
         ) : (
           <form className={styles.form} onSubmit={submit} noValidate>
+            {noRunners && (
+              <Alert tone="warning" title="No coding agent CLI detected yet">
+                Install Claude Code, Codex, Gemini CLI, or a local model so tasks can execute.{' '}
+                <button
+                  type="button"
+                  className={styles.setupLink}
+                  onClick={() => {
+                    change(false);
+                    go({ view: 'connections', project: null, task: null, entry: null, feature: null });
+                  }}
+                >
+                  Open agent setup
+                </button>
+              </Alert>
+            )}
             <Textarea ref={requestField} label="What should the coding agent do?" value={text} rows={4} required autoFocus
               error={problem === 'request' ? 'Describe the change in a few words.' : undefined}
               placeholder="Add a dark mode toggle to Settings and test that it remembers the choice."
               onChange={(e) => { setText(e.target.value); if (problem === 'request') setProblem(null); }} />
-            {fixed && target && <p className={styles.project}>Project <strong>{target.name}</strong></p>}
-            {!fixed && projects.length > 1 && (
-              <div className={styles.projectField}>
-                <Select ref={projectField} label="Project" placeholder="Choose a project" value={target?.id ?? ''}
-                  onValueChange={(id) => { setProject(id); if (problem === 'project') setProblem(null); }}
-                  options={projects.map((p) => ({ value: p.id, label: p.name }))} />
-                {problem === 'project' && <p className={styles.problem} role="alert">Choose the project for this task.</p>}
+            {!text.trim() && (
+              <div className={styles.templates} aria-label="Quick task starters">
+                {TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.label}
+                    type="button"
+                    className={styles.templateChip}
+                    onClick={() => { setText(tpl.prompt); setProblem(null); requestField.current?.focus(); }}
+                  >
+                    {tpl.label}
+                  </button>
+                ))}
               </div>
             )}
-            {!oldHub && (
-              <div className={styles.featureFields}>
-                {existing.length > 0 && (
-                  <Select label="Feature" value={chosenFeature} onValueChange={setFeatureChoice}
-                    description="Optional. Group this work with the rest of what it is for."
-                    options={[{ value: NO_FEATURE, label: 'None yet' }, ...existing.map((name) => ({ value: name, label: name })), { value: NEW_FEATURE, label: 'A new feature' }]} />
-                )}
-                {typesName && (
-                  <Input ref={featureField} label={existing.length ? 'New feature name' : 'Feature'} value={featureName} maxLength={FEATURE_NAME_MAX} autoComplete="off"
-                    description={existing.length ? undefined : 'Optional. A few words for what this work is for, for example Dark mode.'}
-                    error={problem === 'feature' ? 'A feature name needs at least 3 characters.' : undefined}
-                    onChange={(e) => { setFeatureName(e.target.value); if (problem === 'feature') setProblem(null); }} />
-                )}
-                {joinedOutcome ? (
-                  <Input label="What you will be able to do" value={joinedOutcome} readOnly
-                    description="Set on this feature. You can change it from the feature." />
-                ) : (
-                  <Input label="What you will be able to do" value={outcome} maxLength={FEATURE_OUTCOME_MAX} autoComplete="off"
-                    description="Optional. One sentence, for example: Switch the app to dark mode from Settings."
-                    onChange={(e) => setOutcome(e.target.value)} />
-                )}
-              </div>
-            )}
-            {/* The request is the form; the rest has sensible defaults and folds away. */}
+            <div className={!fixed && projects.length > 1 && availableAgents.length > 0 ? styles.rowTwo : undefined}>
+              {fixed && target && <p className={styles.project}>Project <strong>{target.name}</strong></p>}
+              {!fixed && projects.length > 1 && (
+                <div className={styles.projectField}>
+                  <Select ref={projectField} label="Project" placeholder="Choose a project" value={target?.id ?? ''}
+                    onValueChange={(id) => { setProject(id); if (problem === 'project') setProblem(null); }}
+                    options={projects.map((p) => ({ value: p.id, label: p.name }))} />
+                  {problem === 'project' && <p className={styles.problem} role="alert">Choose the project for this task.</p>}
+                </div>
+              )}
+              {availableAgents.length > 0 && (
+                <Select
+                  label="Coding agent"
+                  value={agent}
+                  onValueChange={setAgent}
+                  options={[
+                    { value: AUTO_AGENT, label: `Auto (${availableAgents.map((a) => AGENT_LABELS[a] ?? a).join(', ')})` },
+                    ...availableAgents.map((a) => ({ value: a, label: AGENT_LABELS[a] ?? a })),
+                  ]}
+                />
+              )}
+            </div>
+            {/* Optional settings fold cleanly away so creating a task stays fast. */}
             <Accordion defaultOpen={-1} items={[{
               title: 'Task options',
               content: (
                 <div className={styles.options}>
-                <Input label="Files it will change" description="Optional. Separate with commas, for example src/settings/**, README.md" value={files} autoComplete="off" spellCheck={false} onChange={(e) => setFiles(e.target.value)} />
-                <RadioGroup label="Speed and cost" name="tier" options={TIERS} value={tier} onValueChange={setTier} />
-                <Select label="Do this after" value={after} onValueChange={setAfter} onOpenChange={loadDependencies}
-                  options={[{ value: SOON, label: 'Start as soon as possible' }, ...availableDependencies.map((t) => ({ value: t.id, label: shortTitle(t.title, 70) }))]}
-                  description={dependencyError ? 'Could not load all tasks. Open the list again to retry.' : 'Waits until the chosen task is merged.'} />
+                  <Input label="Files it will change" description="Optional. Separate with commas, for example src/settings/**, README.md" value={files} autoComplete="off" spellCheck={false} onChange={(e) => setFiles(e.target.value)} />
+                  <RadioGroup label="Speed and cost" name="tier" options={TIERS} value={tier} onValueChange={setTier} />
+                  <Select label="Do this after" value={after} onValueChange={setAfter} onOpenChange={loadDependencies}
+                    options={[{ value: SOON, label: 'Start as soon as possible' }, ...availableDependencies.map((t) => ({ value: t.id, label: shortTitle(t.title, 70) }))]}
+                    description={dependencyError ? 'Could not load all tasks. Open the list again to retry.' : 'Waits until the chosen task is merged.'} />
+                  {!oldHub && (
+                    <div className={styles.featureFields}>
+                      {existing.length > 0 && (
+                        <Select label="Feature" value={chosenFeature} onValueChange={setFeatureChoice}
+                          description="Optional. Group this work with the rest of what it is for."
+                          options={[{ value: NO_FEATURE, label: 'None yet' }, ...existing.map((name) => ({ value: name, label: name })), { value: NEW_FEATURE, label: 'A new feature' }]} />
+                      )}
+                      {typesName && (
+                        <Input ref={featureField} label={existing.length ? 'New feature name' : 'Feature'} value={featureName} maxLength={FEATURE_NAME_MAX} autoComplete="off"
+                          description={existing.length ? undefined : 'Optional. A few words for what this work is for, for example Dark mode.'}
+                          error={problem === 'feature' ? 'A feature name needs at least 3 characters.' : undefined}
+                          onChange={(e) => { setFeatureName(e.target.value); if (problem === 'feature') setProblem(null); }} />
+                      )}
+                      {joinedOutcome ? (
+                        <Input label="What you will be able to do" value={joinedOutcome} readOnly
+                          description="Set on this feature. You can change it from the feature." />
+                      ) : (
+                        <Input label="What you will be able to do" value={outcome} maxLength={FEATURE_OUTCOME_MAX} autoComplete="off"
+                          description="Optional. One sentence, for example: Switch the app to dark mode from Settings."
+                          onChange={(e) => setOutcome(e.target.value)} />
+                      )}
+                    </div>
+                  )}
                 </div>
               ),
             }]} />
