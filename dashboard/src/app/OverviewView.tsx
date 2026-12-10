@@ -681,9 +681,9 @@ export function OverviewView({
               <span>Deployment</span>
               <span>GitHub</span>
             </div>
-            <ul style={{ margin: 0, padding: 0, listStyle: 'none' }}>
+            <ul className={styles.projectList}>
               {visibleProjects.map((row) => (
-                <li key={row.project.id} style={{ borderTop: '1px solid var(--border-subtle)' }}>
+                <li key={row.project.id}>
                   <ProjectTableRow row={row} now={now} uptime={uptimeByProject.get(row.project.id)} />
                 </li>
               ))}
@@ -692,7 +692,7 @@ export function OverviewView({
         )}
 
         {unconnectedRows.length > 0 && (
-          <div>
+          <div className={styles.unconnectedBlock}>
             <button
               type="button"
               className={styles.unconnectedToggle}
@@ -702,7 +702,7 @@ export function OverviewView({
               {showUnconnected ? 'Hide' : 'Show'} {plural(unconnectedRows.length, 'unconnected folder', 'unconnected folders')}
             </button>
             {showUnconnected && (
-              <ul className={styles.group} style={{ marginTop: 'var(--space-2)' }}>
+              <ul className={styles.group}>
                 {unconnectedRows.map((row) => (
                   <li key={row.project.id}>
                     <ProjectTableRow row={row} now={now} />

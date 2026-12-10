@@ -5,14 +5,14 @@
 .note { color: var(--text-secondary); font-size: var(--text-sm); }
 .problem { color: var(--danger); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .failed { display: grid; justify-items: start; gap: var(--space-2); }
-.skeleton { padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-surface); background: var(--surface); }
+.skeleton { padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface); }
 
 .list {
   margin: 0;
   padding: 0;
   list-style: none;
   border: 1px solid var(--border);
-  border-radius: var(--radius-surface);
+  border-radius: var(--radius-panel);
   background: var(--surface);
   overflow: hidden;
 }

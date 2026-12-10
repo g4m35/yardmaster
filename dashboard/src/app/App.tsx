@@ -206,7 +206,7 @@ function Shell() {
               <Waypoints size={19} strokeWidth={1.85} aria-hidden="true" />
               Yardmaster
             </button>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <div className={styles.brandRight}>
               <Badge size="sm" dot tone={link === 'live' ? 'success' : link === 'stale' ? 'warning' : link === 'offline' ? 'danger' : 'neutral'}>
                 {link === 'live' ? 'Live' : link === 'offline' ? 'Offline' : 'Sync'}
               </Badge>
@@ -219,15 +219,17 @@ function Shell() {
           </div>
 
           <div className={styles.searchWrap}>
-            <Search size={14} className={styles.searchIcon} aria-hidden="true" />
-            <input
-              type="search"
-              className={styles.searchInput}
-              placeholder="Find a project..."
-              aria-label="Find a project"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
+            <div className={styles.searchField}>
+              <Search size={14} className={styles.searchIcon} aria-hidden="true" />
+              <input
+                type="search"
+                className={styles.searchInput}
+                placeholder="Find a project..."
+                aria-label="Find a project"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
           </div>
 
           <nav className={styles.navScroll}>
@@ -412,12 +414,15 @@ function Shell() {
                       {onWork && board && board.projects.length > 0 && (
                         <>
                           {board.projects.length > 1 && (
-                            <Select
-                              label="Project"
-                              value={choice || ALL}
-                              onValueChange={(v) => store.setProject(v === ALL ? '' : v)}
-                              options={[{ value: ALL, label: 'All repos' }, ...board.projects.map((p) => ({ value: p.id, label: p.name }))]}
-                            />
+                            <div className={styles.repoFilter}>
+                              <Select
+                                label="Project"
+                                labelHidden
+                                value={choice || ALL}
+                                onValueChange={(v) => store.setProject(v === ALL ? '' : v)}
+                                options={[{ value: ALL, label: 'All repos' }, ...board.projects.map((p) => ({ value: p.id, label: p.name }))]}
+                              />
+                            </div>
                           )}
                           {!paused && <PauseControl name={store.actionProject ? board.projects.find((p) => p.id === store.actionProject)?.name ?? 'this project' : 'every project'} projectId={store.actionProject} />}
                           <Button variant={primaryNeed ? 'secondary' : 'primary'} onClick={() => openAddTask()} disabled={offline} aria-haspopup="dialog" aria-keyshortcuts="N">
@@ -448,10 +453,10 @@ function Shell() {
                 )}
                 {onProjectsList && <ProjectsView offline={offline} onAdd={openAddProject} />}
                 {onWork && <WorkView lists={lists} paused={paused} primaryNeed={primaryNeed} />}
-                {onSubscriptions && <Renewals offline={offline} projects={projectNames} />}
-                {onConnections && <ConnectionsView offline={offline} />}
+                {onSubscriptions && <Renewals offline={offline} projects={projectNames} hideHeading />}
+                {onConnections && <ConnectionsView offline={offline} onAddProject={canAddProject ? openAddProject : undefined} />}
                 {onSystem && (
-                  <div style={{ display: 'grid', gap: 'var(--space-8)' }}>
+                  <div className={styles.systemStack}>
                     <CapacityPanel offline={offline} />
                     <HubView />
                     <Accordion

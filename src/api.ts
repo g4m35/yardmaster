@@ -5,15 +5,21 @@ import { RunPatchSchema, ScopePattern, LiteralPath, TouchedSchema } from './run-
 import { submitSessionHandoff } from './handoff.ts';
 import * as z from 'zod/v4';
 import { appendFileSync, existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileTail } from './file-tail.ts';
 import { checkLiveOverlap, type Coordinator, type TaskPatch } from './coordinator.ts';
 import { ACTIVE_STATUSES, NewTaskSchema, STATUS_LABEL, TASK_STATUSES, TERMINAL_STATUSES, type Machine, type Task, type TaskStatus } from './types.ts';
 import { paths } from './paths.ts';
 import { clip, formatUsd } from './text.ts';
-import { ArtifactDiffCache, changeSince, revParse } from './git.ts';
-import { loadConfig, routingFor, type Config } from './config.ts';
+import { ArtifactDiffCache, changeSince, mainRepoRoot, revParse } from './git.ts';
+import { loadConfig, PROJECT_CONFIG_FILE, routingFor, writeProjectConfig, type Config } from './config.ts';
 import { LocalConfigureSchema, localModelStatus, updateLocalModelConfig } from './local-models.ts';
+import { detectAgents } from './adapters/index.ts';
+import { connectAgents, inspectAgents } from './connect.ts';
+import { detectVerify } from './detect.ts';
+import { VERSION } from './version.ts';
+import type { OnboardingSnapshot } from './onboarding-types.ts';
 import { COST_PROVENANCES } from './usage.ts';
 import type { Supervisor } from './supervisor.ts';
 import { diskReport } from './janitor.ts';
@@ -91,7 +97,7 @@ function attentionItems(coord: Coordinator, tasks: Task[]) {
     .filter(waitsOnOwner)
     .map((t) => {
       const { why, question } = attentionReason(t);
-      return { id: t.id, title: t.title, status: t.status, native: Boolean(t.native_handoff), headSha: t.head_sha, why, kind: attentionKind(t), question };
+      return { id: t.id, projectId: t.project_id, title: t.title, status: t.status, native: Boolean(t.native_handoff), headSha: t.head_sha, why, kind: attentionKind(t), question };
     });
 }
 
@@ -144,7 +150,7 @@ function queueWaiting(coord: Coordinator, task: Task, now: number, machines: Mac
 function boardTask(coord: Coordinator, t: Task, now: number, machines?: Machine[]) {
   const run = t.status === 'queued' && !t.attempts ? null : coord.latestRun(t.id);
   return {
-    id: t.id, title: t.title, status: t.status, native: Boolean(t.native_handoff),
+    id: t.id, projectId: t.project_id, title: t.title, status: t.status, native: Boolean(t.native_handoff),
     label: STATUS_LABEL[t.status], agent: run?.agent ?? t.agent, model: run?.model ?? t.model,
     machine: t.machine_id, assignee: t.assignee, cost: t.cost_usd, budget: t.budget_usd,
     attempt: t.attempts, maxAttempts: t.max_attempts, phase: run?.phase ?? null,
@@ -738,6 +744,75 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
     'clean.run': method(z.object({ projectId: z.string().optional(), planId: z.string().min(1).optional() }), (p) => {
       if (!hooks.cleanRun) throw new Error('Cleanup runs on the hub machine.');
       return hooks.cleanRun(p.projectId, p.planId);
+    }),
+
+    // Owner-only onboarding & agent-connection helpers (denied to paired workers by default).
+    'onboarding.status': method(z.object({}), async (): Promise<OnboardingSnapshot> => {
+      const cfg = loadConfig();
+      const now = Date.now();
+      const machines = coord.listMachines();
+      const online = machines.filter((m) => now - m.last_seen < 60_000);
+      const localRunners = detectAgents(cfg);
+      const availableRunners = [...new Set([...localRunners, ...online.flatMap((m) => m.info.agents)])];
+      const inspected = inspectAgents({ availableRunners });
+      const local = await localModelStatus(cfg).catch(() => null);
+      const localModelName = local?.settings?.models?.standard || local?.settings?.models?.strong || local?.settings?.models?.cheap || local?.models?.[0] || null;
+      return {
+        version: VERSION,
+        skillInstalled: inspected.skillInstalled,
+        projectsCount: coord.listProjects().length,
+        machinesOnline: online.length,
+        availableRunners,
+        localModelReady: Boolean(local?.enabled && local?.reachable),
+        localModelName,
+        agents: inspected.agents,
+        snippets: inspected.snippets,
+      };
+    }),
+    'onboarding.connect': method(z.object({
+      agent: z.enum(['claude', 'codex', 'cursor', 'opencode', 'gemini', 'all']),
+      hooks: z.boolean().default(true),
+      skill: z.boolean().default(true),
+    }), async (p) => {
+      const results = await connectAgents(p.agent, { hooks: p.hooks, skill: p.skill });
+      const cfg = loadConfig();
+      const now = Date.now();
+      const machines = coord.listMachines();
+      const online = machines.filter((m) => now - m.last_seen < 60_000);
+      const localRunners = detectAgents(cfg);
+      const availableRunners = [...new Set([...localRunners, ...online.flatMap((m) => m.info.agents)])];
+      const inspected = inspectAgents({ availableRunners });
+      const local = await localModelStatus(cfg).catch(() => null);
+      const localModelName = local?.settings?.models?.standard || local?.settings?.models?.strong || local?.settings?.models?.cheap || local?.models?.[0] || null;
+      const snapshot: OnboardingSnapshot = {
+        version: VERSION,
+        skillInstalled: inspected.skillInstalled,
+        projectsCount: coord.listProjects().length,
+        machinesOnline: online.length,
+        availableRunners,
+        localModelReady: Boolean(local?.enabled && local?.reachable),
+        localModelName,
+        agents: inspected.agents,
+        snippets: inspected.snippets,
+      };
+      return { results, snapshot };
+    }),
+    'onboarding.initProject': method(z.object({
+      path: z.string().min(1).max(4096),
+      writeConfig: z.boolean().default(false),
+    }), async (p) => {
+      const expanded = p.path.startsWith('~/') ? join(homedir(), p.path.slice(2)) : p.path;
+      const root = await mainRepoRoot(expanded);
+      if (!root) throw new Error('That folder is not a git repository with a first commit.');
+      const project = await coord.registerProject(root);
+      let wroteConfig = false;
+      const cfgPath = join(root, PROJECT_CONFIG_FILE);
+      if (p.writeConfig && !existsSync(cfgPath)) {
+        const verify = detectVerify(root);
+        writeProjectConfig(root, { preset: 'balanced', verify });
+        wroteConfig = true;
+      }
+      return { project, wroteConfig };
     }),
     ...portfolioMethods(hooks.portfolio ?? new Portfolio(coord)),
   };

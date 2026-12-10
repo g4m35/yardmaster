@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { run, which } from './proc.ts';
 import { inSea, readAsset } from './assets.ts';
+import type { AgentConnectionState, ConnectActionResult, OnboardingAgentId, OnboardingSnippets } from './onboarding-types.ts';
 
 /** How agents should launch us: absolute paths, so it works regardless of the agent's PATH. */
 export function selfCommand(): string[] {
@@ -181,4 +182,249 @@ export function installSkill(): string[] {
     writeFileSync(join(dir, 'SKILL.md'), text);
   }
   return targets;
+}
+
+function readJsonSafe(file: string): Record<string, unknown> | null {
+  if (!existsSync(file)) return null;
+  try {
+    const raw = readFileSync(file, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasJsonMcp(file: string, rootKey: 'mcpServers' | 'mcp' = 'mcpServers'): boolean {
+  const cfg = readJsonSafe(file);
+  const group = cfg?.[rootKey];
+  return Boolean(group && typeof group === 'object' && !Array.isArray(group) && Object.hasOwn(group, 'yardmaster'));
+}
+
+function hasCodexMcp(home: string): boolean {
+  const toml = join(home, '.codex', 'config.toml');
+  if (!existsSync(toml)) return false;
+  try {
+    return /\[mcp_servers\.yardmaster\]/.test(readFileSync(toml, 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+function hasClaudeMcp(home: string): boolean {
+  const claudeJson = join(home, '.claude.json');
+  if (hasJsonMcp(claudeJson, 'mcpServers')) return true;
+  return hasJsonMcp(join(home, '.claude', 'settings.json'), 'mcpServers');
+}
+
+function hasOurHooks(file: string): boolean {
+  const cfg = readJsonSafe(file);
+  const hooks = cfg?.hooks;
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return false;
+  return Object.values(hooks).some((groups) => Array.isArray(groups) && groups.some((g) => isOurHookGroup(g)));
+}
+
+export function isSkillInstalled(home = homedir()): boolean {
+  return existsSync(join(home, '.claude', 'skills', 'yardmaster', 'SKILL.md'))
+    || existsSync(join(home, '.agents', 'skills', 'yardmaster', 'SKILL.md'));
+}
+
+/** Build a Cursor one-click MCP install deep link (`cursor://anysphere.cursor-deeplink/mcp/install`). */
+export function cursorMcpDeeplink(cmd: string[]): string {
+  const config = Buffer.from(JSON.stringify({ command: cmd[0], args: cmd.slice(1) }), 'utf8').toString('base64');
+  return `cursor://anysphere.cursor-deeplink/mcp/install?name=yardmaster&config=${encodeURIComponent(config)}`;
+}
+
+/**
+ * Inspect local coding-agent installation and Yardmaster connection status without modifying any files
+ * or returning credentials. Used by both CLI diagnostics and the dashboard's Onboarding & Code Setup UI.
+ */
+export function inspectAgents(opts: { home?: string; availableRunners?: string[] } = {}): {
+  agents: AgentConnectionState[];
+  skillInstalled: boolean;
+  snippets: OnboardingSnippets;
+} {
+  const home = opts.home ?? homedir();
+  const cmd = [...selfCommand(), 'mcp'];
+  const runnerSet = new Set(opts.availableRunners ?? []);
+  const mcpServerEntry = { command: cmd[0], args: cmd.slice(1) };
+  const standardMcpJson = JSON.stringify({ mcpServers: { yardmaster: mcpServerEntry } }, null, 2);
+  const opencodeMcpJson = JSON.stringify({
+    $schema: 'https://opencode.ai/config.json',
+    mcp: { yardmaster: { type: 'local', command: cmd, enabled: true } },
+  }, null, 2);
+  const deeplink = cursorMcpDeeplink(cmd);
+
+  const claudeInstalled = which('claude') !== null;
+  const codexInstalled = which('codex') !== null;
+  const cursorInstalled = which('cursor-agent') !== null || existsSync(join(home, '.cursor'));
+  const geminiInstalled = which('gemini') !== null;
+  const opencodeInstalled = which('opencode') !== null;
+
+  const agents: AgentConnectionState[] = [
+    {
+      id: 'claude',
+      name: 'Claude Code',
+      installed: claudeInstalled,
+      mcpConfigured: hasClaudeMcp(home),
+      hooksSupported: true,
+      hooksConfigured: hasOurHooks(join(home, '.claude', 'settings.json')),
+      canRunTasks: runnerSet.has('claude') || claudeInstalled,
+      configPath: '~/.claude.json & ~/.claude/settings.json',
+      cliCommand: 'ym connect claude',
+      setupHint: 'npm i -g @anthropic-ai/claude-code && claude',
+      mcpSnippet: `claude mcp add yardmaster -s user -- ${cmd.join(' ')}`,
+      mcpSnippetFile: 'Terminal (Claude Code)',
+    },
+    {
+      id: 'codex',
+      name: 'Codex CLI',
+      installed: codexInstalled,
+      mcpConfigured: hasCodexMcp(home),
+      hooksSupported: true,
+      hooksConfigured: hasOurHooks(join(home, '.codex', 'hooks.json')),
+      canRunTasks: runnerSet.has('codex') || codexInstalled,
+      configPath: '~/.codex/config.toml & ~/.codex/hooks.json',
+      cliCommand: 'ym connect codex',
+      setupHint: 'npm i -g @openai/codex && codex login',
+      mcpSnippet: `codex mcp add yardmaster -- ${cmd.join(' ')}`,
+      mcpSnippetFile: 'Terminal (Codex CLI)',
+    },
+    {
+      id: 'cursor',
+      name: 'Cursor',
+      installed: cursorInstalled,
+      mcpConfigured: hasJsonMcp(join(home, '.cursor', 'mcp.json'), 'mcpServers'),
+      hooksSupported: false,
+      hooksConfigured: false,
+      canRunTasks: runnerSet.has('cursor') || which('cursor-agent') !== null,
+      configPath: '~/.cursor/mcp.json',
+      cliCommand: 'ym connect cursor',
+      setupHint: 'curl https://cursor.com/install -fsS | bash && cursor-agent login',
+      mcpSnippet: standardMcpJson,
+      mcpSnippetFile: '~/.cursor/mcp.json',
+      cursorDeeplink: deeplink,
+    },
+    {
+      id: 'gemini',
+      name: 'Gemini CLI',
+      installed: geminiInstalled,
+      mcpConfigured: hasJsonMcp(join(home, '.gemini', 'settings.json'), 'mcpServers'),
+      hooksSupported: false,
+      hooksConfigured: false,
+      canRunTasks: runnerSet.has('gemini') || geminiInstalled,
+      configPath: '~/.gemini/settings.json',
+      cliCommand: 'ym connect gemini',
+      setupHint: 'npm i -g @google/gemini-cli && gemini',
+      mcpSnippet: standardMcpJson,
+      mcpSnippetFile: '~/.gemini/settings.json',
+    },
+    {
+      id: 'opencode',
+      name: 'OpenCode',
+      installed: opencodeInstalled,
+      mcpConfigured: hasJsonMcp(join(home, '.config', 'opencode', 'opencode.json'), 'mcp'),
+      hooksSupported: false,
+      hooksConfigured: false,
+      canRunTasks: runnerSet.has('opencode') || opencodeInstalled,
+      configPath: '~/.config/opencode/opencode.json',
+      cliCommand: 'ym connect opencode',
+      setupHint: 'Install from https://opencode.ai and run opencode auth login',
+      mcpSnippet: opencodeMcpJson,
+      mcpSnippetFile: '~/.config/opencode/opencode.json',
+    },
+  ];
+
+  const snippets: OnboardingSnippets = {
+    agentPrompt: [
+      'Set up Yardmaster (ym) for this repository and connect my coding agents:',
+      '1. Check `ym --version`. If missing, install it with: curl -fsSL https://raw.githubusercontent.com/g4m35/yardmaster/main/install.sh | sh',
+      '2. Ensure the local hub is running: `ym hub status || ym hub start`',
+      '3. Register this repository so AI tasks can run in isolated worktrees: `ym init`',
+      '4. Connect my installed coding agents (MCP tools, skill, and file-lock hooks): `ym connect all`',
+      '5. Run `ym doctor` and report back which agents are ready and whether any step failed.',
+    ].join('\n'),
+    quickCli: 'ym init && ym connect all && ym doctor',
+    installCli: 'curl -fsSL https://raw.githubusercontent.com/g4m35/yardmaster/main/install.sh | sh',
+    mcpJson: standardMcpJson,
+    repoConfigJson: JSON.stringify({
+      preset: 'balanced',
+      verify: ['npm test'],
+      routing: {
+        cheap: ['codex', 'claude', 'gemini', 'local'],
+        standard: ['claude', 'codex', 'cursor', 'opencode'],
+        strong: ['claude', 'codex'],
+      },
+      integration: {
+        requireApproval: true,
+      },
+    }, null, 2),
+    agentsMd: [
+      '## Yardmaster multi-agent coordination',
+      '- Use `yard_add_tasks` to fan out independent work across isolated worktrees (always pass specific `files` globs so agents never collide).',
+      '- Call `yard_wait` on returned task ids instead of polling `yard_status`.',
+      '- Before editing shared files directly, reserve them with `yard_claim_files` (automatic when Yardmaster hooks are installed).',
+      '- Save repo gotchas and required build steps with `yard_learn` so future tasks inherit them.',
+    ].join('\n'),
+    ciWorkflow: [
+      '# Run local checks once per tree before every git push:',
+      'ym ci init',
+      '',
+      '# Check CI gate health and recent GitHub Actions spend:',
+      'ym ci status',
+      'ym ci audit',
+    ].join('\n'),
+  };
+
+  return {
+    agents,
+    skillInstalled: isSkillInstalled(home),
+    snippets,
+  };
+}
+
+/** Connect one or all detected agents (MCP + skill + optional hooks) and return structured outcomes. */
+export async function connectAgents(
+  target: OnboardingAgentId | 'all',
+  opts: { hooks?: boolean; skill?: boolean } = {},
+): Promise<ConnectActionResult[]> {
+  const agents: OnboardingAgentId[] = target === 'all'
+    ? (['claude', 'codex', 'cursor', 'opencode', 'gemini'] as OnboardingAgentId[]).filter((x) => {
+        if (x === 'cursor') return which('cursor-agent') !== null || existsSync(join(homedir(), '.cursor'));
+        if (x === 'gemini') return which('gemini') !== null;
+        if (x === 'opencode') return which('opencode') !== null;
+        return true;
+      })
+    : [target];
+
+  const steps = connectPlan(agents);
+  const applied = await applyConnect(steps);
+  const results: ConnectActionResult[] = applied.map((r) => ({
+    agent: r.step.agent,
+    ok: r.ok,
+    detail: r.detail || (r.ok ? 'Connected' : 'Skipped'),
+  }));
+
+  if (opts.skill !== false) {
+    try {
+      const dirs = installSkill();
+      results.push({ agent: 'skill', ok: true, detail: `Installed in ${dirs.length} skill locations` });
+    } catch (err) {
+      results.push({ agent: 'skill', ok: false, detail: (err as Error).message });
+    }
+  }
+
+  if (opts.hooks !== false) {
+    const hookTargets = (['claude', 'codex'] as const).filter((x) => agents.includes(x) && which(x));
+    for (const t of hookTargets) {
+      try {
+        const file = installHooks(t);
+        results.push({ agent: `${t}-hooks`, ok: true, detail: `Hooks written to ${file}` });
+      } catch (err) {
+        results.push({ agent: `${t}-hooks`, ok: false, detail: (err as Error).message });
+      }
+    }
+  }
+
+  return results;
 }
