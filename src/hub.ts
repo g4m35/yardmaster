@@ -36,6 +36,7 @@ import { Portfolio } from './portfolio/service.ts';
 import { DashboardSessions } from './dashboard-session.ts';
 import { allowsDashboardRpc, dashboardCookie, dashboardOrigin, DashboardPairInput, dashboardToken, directDashboardOrigin,
   isLoopbackAddress, isPrivateDashboardRequest, sameDashboardOrigin } from './dashboard-auth.ts';
+import { CloudRelayClient } from './relay-client.ts';
 
 const BRANCH_RE = /^yardmaster\/t-[a-z0-9]+$/;
 const MAX_BUNDLE_BYTES = 2e9;
@@ -72,6 +73,7 @@ export class Hub {
   readonly machineId: string;
   private readonly pairing: PairingStore;
   private readonly dashboardSessions: DashboardSessions;
+  private readonly cloudRelay: CloudRelayClient;
   private readonly privateDashboardOrigin: string | undefined;
   private baseBundles = 0;
   private readonly workerBaseBundles = new Map<string, number>();
@@ -127,10 +129,33 @@ export class Hub {
       cleanPlan: (projectId) => cleanup.plan(projectId),
       cleanRun: (projectId, planId) => cleanup.run(projectId, planId),
       portfolio: this.portfolio,
+      cloud: {
+        status: () => this.cloudRelay.status(),
+        reload: () => this.cloudRelay.reload(),
+        setAccessCode: (code) => {
+          const res = this.dashboardSessions.setAccessCode(code);
+          this.cloudRelay.syncCodes();
+          return { updatedAt: res.updatedAt };
+        },
+        clearAccessCode: () => {
+          this.dashboardSessions.clearAccessCode();
+          this.cloudRelay.syncCodes();
+        },
+        invite: (ttlMs) => {
+          const inv = this.dashboardSessions.invite(ttlMs ? { ttlMs } : {});
+          this.cloudRelay.syncCodes();
+          return inv;
+        },
+      },
     };
     this.methods = buildMethods(this.coord, hooks);
     this.httpMethods = buildMethods(this.coord, { ...hooks, externalWorker: true });
     this.workerMethods = { ...this.httpMethods, 'events.since': workerEventsSince(this.coord) };
+    this.cloudRelay = new CloudRelayClient({
+      sessions: this.dashboardSessions,
+      methods: this.httpMethods,
+      onLog: (level, message) => this.coord.event(null, null, level, 'cloud.relay', message),
+    });
     this.client = localClient(this.methods);
     const includeMock = opts.includeMock ?? process.env.YARDMASTER_ENABLE_MOCK === '1';
     this.worker = new WorkerLoop({
@@ -224,6 +249,7 @@ export class Hub {
       }, tick),
     );
     if (!this.opts.quiet) this.coord.event(null, null, 'info', 'hub.started', `Hub started on ${this.url} (${this.worker.machineId})`);
+    this.cloudRelay.start();
     return this.url;
   }
 
@@ -246,6 +272,7 @@ export class Hub {
    * The timer loop stays as a safety net and for periodic jobs.
    */
   kick(): void {
+    this.cloudRelay.notifyChange();
     if (this.kickTimer || !this.server || this.captureAbort.signal.aborted) return;
     this.kickTimer = setTimeout(() => {
       this.kickTimer = null;
@@ -399,6 +426,7 @@ export class Hub {
 
   async stop(): Promise<void> {
     this.captureAbort.abort('The hub is shutting down.');
+    this.cloudRelay.stop();
     this.eventStream.close();
     this.portfolio.stop();
     for (const t of this.timers) clearInterval(t);

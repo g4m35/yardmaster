@@ -78,10 +78,12 @@ const dashboardRpc = new Set<string>([
   'portfolio.removeRenewal', 'portfolio.detectRenewals', 'portfolio.dismissDetected', 'portfolio.resetDismissed',
   'portfolio.overview', 'portfolio.project', 'portfolio.connections', 'portfolio.uptime', 'portfolio.capacity',
   'portfolio.rerunWorkflow', 'portfolio.mergePullRequest',
+  'onboarding.status', 'onboarding.connect', 'onboarding.initProject',
+  'cloud.status',
   'local.status',
 ] satisfies MethodName[]);
 
-const DashboardTask = NewTaskSchema.pick({ title: true, prompt: true, files: true, tier: true, after: true, feature: true, outcome: true }).strict();
+const DashboardTask = NewTaskSchema.pick({ title: true, prompt: true, files: true, tier: true, agent: true, after: true, feature: true, outcome: true }).strict();
 const DashboardAdd = z.strictObject({
   projectId: z.string().min(1),
   tasks: z.array(DashboardTask).length(1),

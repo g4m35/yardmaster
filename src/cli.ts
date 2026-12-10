@@ -13,6 +13,7 @@ import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, writeProjectC
 import { detectAgents, getAdapter } from './adapters/index.ts';
 import { clearHubInfo, Hub, readHubInfo, readNotices, writeHubInfo } from './hub.ts';
 import { DashboardSessions } from './dashboard-session.ts';
+import { DEFAULT_CLOUD_URL, disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
 import { createCleanupSession, type CleanPlan } from './janitor.ts';
 import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, revParse } from './git.ts';
 import { isAlive, run, which } from './proc.ts';
@@ -192,6 +193,10 @@ ${bold('Get started')}
   ym status                    what's happening (--watch, --all, --json)
   ym features [--project ID]   each feature, how far along it is, and what needs you (--json)
   ym dashboard                 open the live dashboard
+  ym cloud setup [--code "..."]  connect this hub to the always-on cloud dashboard (24/7 any-device access)
+  ym cloud code "<your-code>"    set or rotate your memorable access code for pairing any device
+  ym cloud invite                create a 10-minute one-time pairing code
+  ym cloud status | off          check or disconnect the always-on cloud relay
   ym dashboard invite          create a one-use code for a second browser (on the hub)
   ym dashboard devices         list browser devices and outstanding invitations
   ym dashboard revoke ID       revoke a browser device (add --invitation for a code)
@@ -1364,6 +1369,114 @@ async function cmdDemo(a: Args) {
   process.on('SIGTERM', stop);
 }
 
+async function cmdCloud(a: Args) {
+  const sub = a._[1] ?? 'status';
+  if (sub === 'setup' || sub === 'on') {
+    const url = flag(a, 'url') ?? DEFAULT_CLOUD_URL;
+    const cfg = ensureCloudConfig(url);
+    const code = flag(a, 'code');
+    const hubUrl = await runningHubUrl();
+    if (hubUrl) {
+      const client = remoteClient(hubUrl, hubToken(), { ownerLocal: true });
+      if (code) await client['cloud.setAccessCode']({ code });
+      await client['cloud.reload']({});
+    } else if (code) {
+      const db = openDb();
+      try { new DashboardSessions(db).setAccessCode(code); }
+      finally { db.close(); }
+    }
+    console.log(green(`✔ Always-on cloud relay enabled`) + dim(` (${cfg.hubId})`));
+    console.log(`Dashboard URL: ${cyan(cfg.url)}`);
+    if (code) {
+      console.log(green('✔ Custom access code saved.') + dim(' Open the Dashboard URL on any device and enter your code to pair.'));
+    } else {
+      console.log(dim(`Next: set your own access code with ${cyan('ym cloud code "your-secret-code"')} or create a one-time invite with ${cyan('ym cloud invite')}.`));
+    }
+    if (!hubUrl) {
+      console.log(dim(`Start the hub (or install as a 24/7 background service): ${cyan('ym hub start')} or ${cyan('ym service install')}`));
+    }
+    return;
+  }
+  if (sub === 'code') {
+    const code = a._.slice(2).join(' ').trim();
+    if (!code) die('Provide your access code (min 6 chars): ym cloud code "my-secret-code"');
+    const hubUrl = await runningHubUrl();
+    if (hubUrl) {
+      const client = remoteClient(hubUrl, hubToken(), { ownerLocal: true });
+      await client['cloud.setAccessCode']({ code });
+    } else {
+      const db = openDb();
+      try { new DashboardSessions(db).setAccessCode(code); }
+      finally { db.close(); }
+    }
+    const cfg = readCloudConfig();
+    console.log(green('✔ Access code saved (hashed with scrypt; plaintext is never stored).'));
+    if (cfg?.enabled) console.log(`Open ${cyan(cfg.url)} on any device and enter your code to pair.`);
+    return;
+  }
+  if (sub === 'clear-code') {
+    const hubUrl = await runningHubUrl();
+    if (hubUrl) {
+      const client = remoteClient(hubUrl, hubToken(), { ownerLocal: true });
+      await client['cloud.clearAccessCode']({});
+    } else {
+      const db = openDb();
+      try { new DashboardSessions(db).clearAccessCode(); }
+      finally { db.close(); }
+    }
+    console.log(green('✔ Access code cleared. Existing paired devices stay valid until revoked.'));
+    return;
+  }
+  if (sub === 'invite') {
+    const ttlMinutes = flag(a, 'ttl') ? Number(flag(a, 'ttl')) : 10;
+    const hubUrl = await runningHubUrl();
+    let inv: { id: string; code: string; expiresAt: number };
+    if (hubUrl) {
+      const client = remoteClient(hubUrl, hubToken(), { ownerLocal: true });
+      inv = await client['cloud.invite']({ ttlMinutes });
+    } else {
+      const db = openDb();
+      try { inv = new DashboardSessions(db).invite({ ttlMs: ttlMinutes * 60_000 }); }
+      finally { db.close(); }
+    }
+    const cfg = readCloudConfig();
+    if (cfg?.enabled) console.log(`Dashboard URL: ${cyan(cfg.url)}`);
+    console.log(`One-time pairing code (valid ${ttlMinutes}m): ${bold(inv.code)}`);
+    return;
+  }
+  if (sub === 'off' || sub === 'disable') {
+    disableCloudConfig();
+    const hubUrl = await runningHubUrl();
+    if (hubUrl) {
+      const client = remoteClient(hubUrl, hubToken(), { ownerLocal: true });
+      await client['cloud.reload']({});
+    }
+    console.log(green('✔ Always-on cloud relay disconnected.'));
+    return;
+  }
+  if (sub === 'status') {
+    const hubUrl = await runningHubUrl();
+    if (hubUrl) {
+      const client = remoteClient(hubUrl, hubToken(), { ownerLocal: true });
+      const st = await client['cloud.status']({});
+      if (a.flags.json) return console.log(JSON.stringify(st, null, 2));
+      if (!st.enabled) {
+        console.log(dim('Always-on cloud relay is off. Run `ym cloud setup` to enable 24/7 any-device access.'));
+        return;
+      }
+      console.log(`${st.connected ? green('● Connected') : yellow('○ Connecting/offline')}  ${cyan(st.url ?? '')}  ${dim(`(${st.hubId})`)}`);
+      console.log(`Access code: ${st.hasAccessCode ? green('configured') : dim('not set (run ym cloud code "...")')}`);
+      if (st.lastError) console.log(yellow(`Last error: ${st.lastError}`));
+      return;
+    }
+    const cfg = readCloudConfig();
+    if (a.flags.json) return console.log(JSON.stringify({ enabled: Boolean(cfg?.enabled), connected: false, url: cfg?.url ?? null, hubId: cfg?.hubId ?? null }, null, 2));
+    console.log(cfg?.enabled ? yellow(`○ Configured (${cfg.url}), hub is not running. Start with ym hub start.`) : dim('Always-on cloud relay is off.'));
+    return;
+  }
+  die(`Unknown cloud command "${sub}". Try: ym cloud setup | code | invite | status | off`);
+}
+
 async function main() {
   if (process.argv[2] === '__mock-agent') return runMockAgent();
   if (process.argv[2] === '__portfolio-chats') return (await import('./portfolio/chat-child.ts')).runChatChild();
@@ -1411,6 +1524,7 @@ async function main() {
     case 'local': return cmdLocal(a);
     case 'presets': return cmdPresets();
     case 'dashboard': return cmdDashboard(a);
+    case 'cloud': return cmdCloud(a);
     case 'demo': return cmdDemo(a);
     case 'ci': return (await import('./ci/cli.ts')).runCi(a._[1], { positional: a._.slice(2), flag: (k) => flag(a, k), has: (k) => a.flags[k] !== undefined }, { bold, dim, red, green, yellow, cyan });
     case 'licenses': return void process.stdout.write(readNotices());
