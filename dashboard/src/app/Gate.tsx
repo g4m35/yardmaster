@@ -46,14 +46,15 @@ function PairingGate({ auth }: { auth: HubState['auth'] }) {
           <p>The private dashboard is unreachable. Check your private network connection.</p>
           <Button onClick={() => void store.restoreDeviceSession()}>Try again</Button>
         </> : <>
-          {auth === 'expired' && <p role="status">Your device access ended. Create a new code to reconnect.</p>}
-          <p>On your hub, run <code>ym dashboard invite</code>. Enter the one-use code here.</p>
+          {auth === 'expired' && <p role="status">Your device access ended. Enter your access code or a new pairing code to reconnect.</p>}
+          <p>Enter your hub’s personal access code (<code>ym cloud code "..."</code>) or a one-time pairing code (<code>ym cloud invite</code>).</p>
           <form className={styles.form} autoComplete="off" onSubmit={submit}>
-            <Input ref={label} label="Device name" maxLength={80} placeholder="My phone" required />
-            <Input ref={code} label="Pairing code" type="password" autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={64} required />
+            <Input ref={label} label="Device name" maxLength={80} placeholder="My phone or laptop" required />
+            <Input ref={code} label="Pairing code" type="password" autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={64} placeholder="Your access code or ymdi_... invite" required />
             {state.status === 'error' && <p role="alert" className={styles.error}>{state.error}</p>}
             <Button type="submit" loading={pending}>Pair device</Button>
           </form>
+          <p className={styles.note}>New hub? Run <code>ym cloud setup --code "your-code"</code> on your server or computer to connect it 24/7.</p>
         </>}
     </main>
   );

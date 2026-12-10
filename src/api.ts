@@ -20,6 +20,7 @@ import { connectAgents, inspectAgents } from './connect.ts';
 import { detectVerify } from './detect.ts';
 import { VERSION } from './version.ts';
 import type { OnboardingSnapshot } from './onboarding-types.ts';
+import type { CloudStatus } from './cloud-config.ts';
 import { COST_PROVENANCES } from './usage.ts';
 import type { Supervisor } from './supervisor.ts';
 import { diskReport } from './janitor.ts';
@@ -62,6 +63,14 @@ export interface HubHooks {
   captureNative?: (params: Parameters<typeof submitSessionHandoff>[2]) => Promise<Task>;
   /** One Projects service per hub, shared by its local and HTTP method tables (its caches and chat poller live there). */
   portfolio?: Portfolio;
+  /** Always-on cloud relay controller on the hub. */
+  cloud?: {
+    status: () => CloudStatus;
+    reload: () => CloudStatus;
+    setAccessCode: (code: string) => { updatedAt: number };
+    clearAccessCode: () => void;
+    invite: (ttlMs?: number) => { id: string; code: string; expiresAt: number };
+  };
 }
 
 const Id = z.string().min(1);
@@ -813,6 +822,29 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
         wroteConfig = true;
       }
       return { project, wroteConfig };
+    }),
+    'cloud.status': method(z.object({}), (): CloudStatus => {
+      if (!hooks.cloud) {
+        return { enabled: false, connected: false, url: null, hubId: null, hasAccessCode: false, lastConnectedAt: null, lastError: null };
+      }
+      return hooks.cloud.status();
+    }),
+    'cloud.reload': method(z.object({}), (): CloudStatus => {
+      if (!hooks.cloud) throw new Error('Cloud relay runs on the hub machine.');
+      return hooks.cloud.reload();
+    }),
+    'cloud.setAccessCode': method(z.object({ code: z.string().min(6).max(64) }), (p) => {
+      if (!hooks.cloud) throw new Error('Cloud relay runs on the hub machine.');
+      return hooks.cloud.setAccessCode(p.code);
+    }),
+    'cloud.clearAccessCode': method(z.object({}), () => {
+      if (!hooks.cloud) throw new Error('Cloud relay runs on the hub machine.');
+      hooks.cloud.clearAccessCode();
+      return { cleared: true };
+    }),
+    'cloud.invite': method(z.object({ ttlMinutes: z.number().int().min(1).max(60).optional() }), (p) => {
+      if (!hooks.cloud) throw new Error('Cloud relay runs on the hub machine.');
+      return hooks.cloud.invite(p.ttlMinutes ? p.ttlMinutes * 60_000 : undefined);
     }),
     ...portfolioMethods(hooks.portfolio ?? new Portfolio(coord)),
   };

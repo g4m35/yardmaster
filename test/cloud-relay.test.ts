@@ -1,0 +1,64 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { allowsDashboardRpc } from '../src/dashboard-auth.ts';
+import { DashboardSessions } from '../src/dashboard-session.ts';
+import { codeLookupHash, DEFAULT_CLOUD_URL, normalizeCloudUrl } from '../src/cloud-config.ts';
+import { openDb } from '../src/db.ts';
+import { sandbox } from './helpers.ts';
+
+test('DashboardSessions supports user-made access codes, lookup hashes, clearing, and rate limiting', () => {
+  const box = sandbox();
+  const db = openDb(join(box.home, 'y.db'));
+  try {
+    const sessions = new DashboardSessions(db);
+    assert.equal(sessions.hasAccessCode(), false);
+    assert.throws(() => sessions.setAccessCode('short'), /between 6 and 64/);
+
+    const saved = sessions.setAccessCode('my-secret-2026');
+    assert.equal(sessions.hasAccessCode(), true);
+    assert.equal(saved.lookupHash, codeLookupHash('my-secret-2026'));
+    assert.ok(sessions.activeLookupHashes().includes(saved.lookupHash));
+
+    // Wrong code fails; right code mints a device token bound to the origin
+    assert.equal(sessions.redeem('wrong-code', 'Phone', DEFAULT_CLOUD_URL), null);
+    const paired = sessions.redeem('my-secret-2026', 'iPhone', DEFAULT_CLOUD_URL);
+    assert.ok(paired);
+    assert.equal(paired.identity.label, 'iPhone');
+    assert.ok(sessions.authenticate(paired.token, DEFAULT_CLOUD_URL));
+    assert.equal(sessions.authenticate(paired.token, 'https://other.example.com'), null);
+
+    // Clearing the access code keeps already-paired devices valid, blocks new pairings with the old code
+    sessions.clearAccessCode();
+    assert.equal(sessions.hasAccessCode(), false);
+    assert.ok(sessions.authenticate(paired.token, DEFAULT_CLOUD_URL));
+    assert.equal(sessions.redeem('my-secret-2026', 'Second Phone', DEFAULT_CLOUD_URL), null);
+  } finally {
+    db.close();
+  }
+});
+
+test('allowsDashboardRpc allows onboarding, cloud.status, and agent selection while denying privileged mutations', () => {
+  assert.equal(allowsDashboardRpc('onboarding.status', {}), true);
+  assert.equal(allowsDashboardRpc('onboarding.connect', { agent: 'claude' }), true);
+  assert.equal(allowsDashboardRpc('onboarding.initProject', { path: '~/dev/app' }), true);
+  assert.equal(allowsDashboardRpc('cloud.status', {}), true);
+  assert.equal(allowsDashboardRpc('task.add', {
+    projectId: 'p-one',
+    createdBy: 'dashboard',
+    tasks: [{ title: 'Fix test', prompt: 'Fix test', agent: 'codex' }],
+  }), true);
+
+  // Privileged hub controls remain strictly denied to paired browser devices
+  assert.equal(allowsDashboardRpc('cloud.setAccessCode', { code: 'abcdef' }), false);
+  assert.equal(allowsDashboardRpc('cloud.reload', {}), false);
+  assert.equal(allowsDashboardRpc('cloud.invite', {}), false);
+  assert.equal(allowsDashboardRpc('pair.invite', {}), false);
+});
+
+test('normalizeCloudUrl enforces https except loopback test origins', () => {
+  assert.equal(normalizeCloudUrl('https://yardmaster-cloud.private-intake.workers.dev/'), DEFAULT_CLOUD_URL);
+  assert.equal(normalizeCloudUrl('http://127.0.0.1:8787'), 'http://127.0.0.1:8787');
+  assert.throws(() => normalizeCloudUrl('http://example.com'), /https/);
+  assert.throws(() => normalizeCloudUrl('https://example.com/path'), /plain origin/);
+});

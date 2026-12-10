@@ -38,6 +38,8 @@
     "dev": "node src/cli.ts",
     "site:build": "node scripts/build-site.mjs",
     "site:deploy": "node scripts/build-site.mjs && vercel deploy site/dist --prod --yes --project yardmaster --create-if-missing",
+    "relay:build": "npm run build:dashboard && node scripts/build-relay.mjs",
+    "relay:deploy": "npm run relay:build && (cd relay && cf deploy --prebuilt)",
     "prepublishOnly": "npm run typecheck && npm test && npm run build",
     "prepare": "npm run build"
   },

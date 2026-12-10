@@ -7,3 +7,5 @@ outputs/
 
 # Built from dashboard/ by npm run build:dashboard; the hub, the binary and the package read it from here.
 src/dashboard/index.html
+relay/public/
+relay/.cloudflare/

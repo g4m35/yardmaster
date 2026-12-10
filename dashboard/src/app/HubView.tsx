@@ -72,28 +72,64 @@ function Spend() {
   );
 }
 
+interface CloudStatusView {
+  enabled: boolean;
+  connected: boolean;
+  url: string | null;
+  hubId: string | null;
+  hasAccessCode: boolean;
+  lastConnectedAt: number | null;
+  lastError: string | null;
+}
+
 function RemoteAccess() {
+  const store = useStore();
+  const offline = useHub((s) => linkOf(s) === 'offline');
+  const [cloud, setCloud] = useState<CloudStatusView | null>(null);
   const isLocal = typeof window !== 'undefined' && (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
+
+  useEffect(() => {
+    if (offline) return;
+    let live = true;
+    store.rpc<CloudStatusView>('cloud.status', {}).then(
+      (res) => { if (live && res && typeof res === 'object') setCloud(res); },
+      () => { /* Older hubs without cloud.status keep static guidance. */ },
+    );
+    return () => { live = false; };
+  }, [store, offline]);
+
   return (
     <Section
       id="remote-h"
-      title="Access from any device"
-      description="Keep the hub private on your machine and open it from a phone, tablet, or other laptop over private HTTPS (such as Tailscale Serve or Cloudflare Access) with a one-time pairing code."
+      title="Always-on remote access"
+      description="Connect this hub to the always-on Yardmaster Cloud dashboard so you can view projects, approve merges, and queue AI tasks from any phone or laptop with your own access code."
     >
       <div className={styles.card}>
-        <p>
-          <strong>{isLocal ? 'Localhost mode' : 'Paired remote HTTPS session'}</strong>
-          {isLocal
-            ? ' · Only reachable on this machine until you configure a private HTTPS origin and pair a device.'
-            : ' · Authenticated with an HttpOnly device cookie.'}
-        </p>
+        <div className={styles.itemHead}>
+          <span className={styles.name}>
+            {cloud?.enabled
+              ? (cloud.connected ? 'Connected to Always-On Cloud' : 'Always-On Cloud (connecting)')
+              : (isLocal ? 'Localhost mode' : 'Paired remote HTTPS session')}
+          </span>
+          <Badge size="sm" dot tone={cloud?.connected ? 'success' : cloud?.enabled ? 'warning' : isLocal ? 'neutral' : 'success'}>
+            {cloud?.connected ? '24/7 Live' : cloud?.enabled ? 'Reconnecting' : isLocal ? 'Local only' : 'Paired'}
+          </Badge>
+          {cloud?.hasAccessCode && <Badge size="sm" tone="info">Custom code active</Badge>}
+        </div>
+        {cloud?.url && (
+          <p className={styles.note}>
+            Always-on URL:{' '}
+            <a className={styles.link} href={cloud.url} target="_blank" rel="noreferrer noopener">{cloud.url}</a>
+            {cloud.lastError ? ` · ${cloud.lastError}` : ''}
+          </p>
+        )}
         <div className={styles.connect}>
-          <p>1. Set your private HTTPS address once, then create a one-time pairing code for each device:</p>
-          <span className={styles.command}><code>ym dashboard invite</code><CopyButton value="ym dashboard invite" label="Copy invite command" iconOnly /></span>
+          <p>1. Connect your hub to the always-on dashboard with your own access code:</p>
+          <span className={styles.command}><code>ym cloud setup --code "your-secret-code"</code><CopyButton value='ym cloud setup --code "your-secret-code"' label="Copy cloud setup command" iconOnly /></span>
         </div>
         <div className={styles.connect}>
-          <p>2. List or revoke paired devices anytime:</p>
-          <span className={styles.command}><code>ym dashboard devices</code><CopyButton value="ym dashboard devices" label="Copy devices command" iconOnly /></span>
+          <p>2. Rotate your personal code or mint a 10-minute one-time pairing code:</p>
+          <span className={styles.command}><code>ym cloud invite</code><CopyButton value="ym cloud invite" label="Copy invite command" iconOnly /></span>
         </div>
       </div>
     </Section>
