@@ -1,4 +1,5 @@
 import type { Renewal, RenewalInterval } from '../../../src/portfolio-types';
+import { classifySubscription, serviceInfo } from '../../../src/portfolio/renewal-identity';
 
 export interface CsvCandidate {
   id: string;
@@ -17,49 +18,6 @@ export interface CsvImportResult {
   transactionsRead: number;
   skippedTracked: number;
 }
-
-const KNOWN_MERCHANTS: readonly [RegExp, string, RenewalInterval?][] = [
-  [/\b(?:anthropic|claude\.ai|claude ai)\b/i, 'Anthropic / Claude', 'monthly'],
-  [/\b(?:openai|chatgpt)\b/i, 'OpenAI / ChatGPT', 'monthly'],
-  [/\bvercel\b/i, 'Vercel', 'monthly'],
-  [/\bgithub\b/i, 'GitHub', 'monthly'],
-  [/\bcloudflare\b/i, 'Cloudflare', 'monthly'],
-  [/\bhetzner\b/i, 'Hetzner Cloud', 'monthly'],
-  [/\bcursor\b/i, 'Cursor', 'monthly'],
-  [/\bbrowserbase\b/i, 'Browserbase', 'monthly'],
-  [/\bsentry\b/i, 'Sentry', 'monthly'],
-  [/\bsupabase\b/i, 'Supabase', 'monthly'],
-  [/\bneon(?:\.tech| db| database)?\b/i, 'Neon', 'monthly'],
-  [/\bresend\b/i, 'Resend', 'monthly'],
-  [/\bclerk(?:\.com|\.dev)?\b/i, 'Clerk', 'monthly'],
-  [/\bcircleci\b/i, 'CircleCI', 'monthly'],
-  [/\b(?:expo|eas\.dev)\b/i, 'Expo / EAS', 'monthly'],
-  [/\bapple\s*developer\b/i, 'Apple Developer Program', 'yearly'],
-  [/\bproton(?:\s*ag|\s*pass|\s*mail|\s*vpn)?\b/i, 'Proton', 'monthly'],
-  [/\bposthog\b/i, 'PostHog', 'monthly'],
-  [/\bmapbox\b/i, 'Mapbox', 'monthly'],
-  [/\bpusher\b/i, 'Pusher', 'monthly'],
-  [/\bdocumenso\b/i, 'Documenso', 'monthly'],
-  [/\belevenlabs\b/i, 'ElevenLabs', 'monthly'],
-  [/\bfly\.io\b/i, 'Fly.io', 'monthly'],
-  [/\brailway\b/i, 'Railway', 'monthly'],
-  [/\bnetlify\b/i, 'Netlify', 'monthly'],
-  [/\bupstash\b/i, 'Upstash', 'monthly'],
-  [/\blinear\b/i, 'Linear', 'monthly'],
-  [/\bfigma\b/i, 'Figma', 'monthly'],
-  [/\bnotion\b/i, 'Notion', 'monthly'],
-  [/\bnamecheap\b/i, 'Namecheap', 'yearly'],
-  [/\bporkbun\b/i, 'Porkbun', 'yearly'],
-  [/\bgodaddy\b/i, 'GoDaddy', 'yearly'],
-  [/\bgoogle\s*(?:one|workspace|cloud)\b/i, 'Google Workspace / Cloud', 'monthly'],
-  [/\bamazon\s*web\s*services|\baws\b/i, 'AWS', 'monthly'],
-  [/\barcade\.software\b/i, 'Arcade', 'monthly'],
-  [/\bmidjourney\b/i, 'Midjourney', 'monthly'],
-  [/\bperplexity\b/i, 'Perplexity', 'monthly'],
-  [/\bspotify\b/i, 'Spotify', 'monthly'],
-  [/\bnetflix\b/i, 'Netflix', 'monthly'],
-  [/\bicloud\b/i, 'iCloud+', 'monthly'],
-];
 
 const IGNORE_ROW = /\b(?:payment\s+thank\s+you|autopay|online\s+payment|ach\s+transfer|direct\s+deposit|wire\s+transfer|interest\s+charge|late\s+fee|cashback|reward\s+credit)\b/i;
 
@@ -143,11 +101,33 @@ function addPeriod(iso: string, interval: RenewalInterval, todayIso: string): st
 }
 
 function normalizeMerchant(description: string): { key: string; label: string; knownInterval?: RenewalInterval } {
-  for (const [re, label, interval] of KNOWN_MERCHANTS) {
-    if (re.test(description)) return { key: label.toLowerCase(), label, knownInterval: interval };
-  }
-  const cleaned = description
+  const merchant = description
     .replace(/^(?:sq\s*\*|sp\s*\*|tst\s*\*|stripe\s*\*|paypal\s*\*|google\s*\*|apple\.com\/bill\s*)/i, '')
+    // Remove statement references before classification. Keep domain prefixes
+    // and separators intact so a registration cannot turn into a service.
+    .replace(/(?:^|\s)#[a-z0-9-]+(?=\s|$)/gi, ' ')
+    .replace(/\s+\d{4,}\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const match = classifySubscription(merchant);
+  if (match?.kind === 'domain') return { key: match.id, label: match.explicit ? 'Domain: ' + match.host : match.host };
+  if (match?.kind === 'service') {
+    const info = serviceInfo(match.id);
+    if (info.statementInterval) {
+      const label = info.statementName ?? info.name;
+      return { key: match.id, label, knownInterval: info.statementInterval };
+    }
+  }
+  if (match?.kind === 'combined' && match.ids.length) {
+    // Do not send a statement reference or a truncated merchant name to the hub.
+    // Only suggest a period if all the services agree.
+    const periods = new Set(match.ids.map(id => serviceInfo(id).statementInterval));
+    const [period] = periods;
+    const label = match.ids.map(id => serviceInfo(id).statementName ?? serviceInfo(id).name).join(' + ');
+    return { key: combinedKey(match.ids), label, knownInterval: periods.size === 1 ? period : undefined };
+  }
+  if (match?.kind === 'combined') return { key: labelKey(merchant), label: merchant };
+  const cleaned = merchant
     .replace(/\b\d{4,}\b/g, ' ')
     .replace(/#[a-z0-9-]+/gi, ' ')
     .replace(/\b(?:san francisco|new york|mountain view|seattle|austin|wilmington|dublin|london|us|ca|ny|tx|de|wa|gb|ie)\b/gi, ' ')
@@ -158,13 +138,23 @@ function normalizeMerchant(description: string): { key: string; label: string; k
   const label = words
     ? words.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
     : description.slice(0, 40).trim();
-  return { key: label.toLowerCase(), label };
+  return { key: match?.id ?? labelKey(label), label };
 }
 
 interface ParsedTx {
   date: string;
   description: string;
   amount: number;
+}
+
+const combinedKey = (ids: string[]) => 'combined:' + [...ids].sort().join('+');
+const labelKey = (label: string) => 'label:' + label.trim().toLowerCase().replace(/\s+/g, ' ').replace(/\.$/, '');
+
+function trackingKey(label: string): string {
+  const match = classifySubscription(label);
+  if (match?.kind === 'combined' && match.ids.length) return combinedKey(match.ids);
+  if (match && match.kind !== 'combined') return match.id;
+  return labelKey(label);
 }
 
 /**
@@ -212,7 +202,7 @@ export function detectCsvSubscriptions(
   const groups = new Map<string, { label: string; knownInterval?: RenewalInterval; txs: ParsedTx[] }>();
   for (const tx of txs) {
     const norm = normalizeMerchant(tx.description);
-    if (!norm.key || norm.key.length < 2) continue;
+    if (norm.label.length < 2 || norm.label.length > 100) continue;
     const g = groups.get(norm.key);
     if (g) g.txs.push(tx);
     else groups.set(norm.key, { label: norm.label, knownInterval: norm.knownInterval, txs: [tx] });
@@ -220,11 +210,8 @@ export function detectCsvSubscriptions(
 
   const today = new Date(now);
   const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-  const tracked = existingRenewals.map((r) => r.name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim());
-  const isTracked = (label: string) => {
-    const clean = label.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-    return tracked.some((t) => t === clean || (clean.length >= 4 && (t.includes(clean) || clean.includes(t))));
-  };
+  // Unknown merchants still deduplicate by their full label, never a substring.
+  const tracked = new Set(existingRenewals.map(r => trackingKey(r.name)));
 
   const candidates: CsvCandidate[] = [];
   let skippedTracked = 0;
@@ -260,7 +247,7 @@ export function detectCsvSubscriptions(
     }
 
     if (!detectedInterval || !confidence) continue;
-    if (isTracked(group.label)) { skippedTracked++; continue; }
+    if (tracked.has(key)) { skippedTracked++; continue; }
 
     candidates.push({
       id: `csv:${key}`,

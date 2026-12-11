@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Project scans and CSV imports now distinguish subscription names, domains and project files. A renewal named Lawson no longer hides AWS. Combined bills do not get a guessed dashboard link. Suggested links follow a rename. Existing saved links stay intact, including links older versions filled in automatically. You can correct them in Subscriptions.
+
 ## 0.12.0
 
 ### Unified portfolio command center, live operations, and subscription detection

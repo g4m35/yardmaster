@@ -158,7 +158,8 @@ export function Renewals({ offline, projects, filterProjectId, hideHeading = fal
       interval: item.interval,
       projectId: filterProjectId ?? item.projectId,
       notes: item.pricingNote,
-      url: item.billingUrl,
+      // The scan supplies a suggested link. A later rename must not pin it as a manual URL.
+      url: '',
     });
     return true;
   };
@@ -466,7 +467,7 @@ function RenewalDialog({ open, renewal, defaultProjectId, projects, offline, onO
   const [due, setDue] = useState(renewal?.nextDue ?? '');
   const [interval, setRenewInterval] = useState<RenewalInterval>(renewal?.interval ?? 'monthly');
   const [project, setProject] = useState(renewal?.projectId ?? defaultProjectId ?? SHARED);
-  const [url, setUrl] = useState(renewal?.url ?? '');
+  const [url, setUrl] = useState(renewal?.urlInferred ? '' : renewal?.url ?? '');
   const [notes, setNotes] = useState(renewal?.notes ?? '');
   const [outcome, setOutcome] = useState<Outcome>({ kind: 'idle' });
   const [dueProblem, setDueProblem] = useState<string | null>(null);
@@ -541,7 +542,7 @@ function RenewalDialog({ open, renewal, defaultProjectId, projects, offline, onO
           options={[{ value: SHARED, label: 'Shared by every project' }, ...projects.map((p) => ({ value: p.id, label: p.name })),
             ...(hiddenProject ? [{ value: project, label: HIDDEN_PROJECT }] : [])]} />
         {fields.projectId && <p className={styles.problem}>{fields.projectId}</p>}
-        <Input label="Dashboard / billing URL" value={url} maxLength={500} autoComplete="off" placeholder="https://vercel.com/account/billing"
+        <Input label="Dashboard / billing URL" value={url} maxLength={500} autoComplete="off" placeholder="https://example.com/billing"
           error={fields.url} onChange={(e) => setUrl(e.target.value)} />
         <Textarea label="Notes" description="Optional." value={notes} rows={2} maxLength={1000} error={fields.notes} onChange={(e) => setNotes(e.target.value)} />
         {general && <p className={styles.problem} role="alert">{`The renewal was not saved. ${general}`}</p>}
