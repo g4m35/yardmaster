@@ -80,9 +80,23 @@ function afterICloudPlan(tokens: string[], start: number): number {
   let i = start;
   while (i < tokens.length && !separator.test(tokens[i]!)) {
     const word = tokens[i]!;
-    if (planWords.has(word) || /^\d+(?:gb|tb)$/.test(word)) i++;
-    else if (/^\d+$/.test(word) && /^(?:gb|tb)$/.test(tokens[i + 1] ?? '')) i += 2;
+    if (planWords.has(word)) {
+      i++;
+      continue;
+    }
+    // "with" must introduce a size, and "of" must complete its storage
+    // description. Neither word alone identifies an iCloud plan.
+    const size = word === 'with' ? i + 1 : i;
+    const amount = tokens[size] ?? '';
+    if (/^\d+(?:gb|tb)$/.test(amount)) i = size + 1;
+    else if (/^\d+$/.test(amount) && /^(?:gb|tb)$/.test(tokens[size + 1] ?? '')) i = size + 2;
     else break;
+    if (tokens[i] === 'of') {
+      const branded = tokens[i + 1] === 'icloud' || tokens[i + 1] === 'cloud';
+      const noun = i + (branded ? 2 : 1);
+      if (tokens[noun] !== 'storage') break;
+      i = noun + 1;
+    }
   }
   return i;
 }

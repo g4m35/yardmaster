@@ -11,11 +11,15 @@ describe('detectCsvSubscriptions', () => {
     for (const description of [
       'ICLOUD STORAGE', 'iCloud+', 'iCloud+ storage', 'iCloud+: 50 GB', 'iCloud+ (200GB)',
       'Apple iCloud+ 2 TB', 'APPLE.COM/BILL ICLOUD+ STORAGE 50GB', 'iCloud+ 2TB family plan (monthly)',
+      'iCloud+ with 50 GB', 'iCloud+ with 50GB of storage', 'iCloud+ with 50 GB of storage', 'iCloud+ (200 GB of storage)',
+      'Apple iCloud+ with 2 TB of iCloud storage', 'ICLOUD PLAN WITH 6TB OF CLOUD STORAGE',
     ]) {
       const scan = statement('Date,Description,Amount\n12/02/2026,' + description + ',2.99');
       expect(scan().candidates).toMatchObject([{ name: 'iCloud+', amount: 2.99, interval: 'monthly', confidence: 'known-vendor' }]);
       expect(scan('iCloud+').skippedTracked).toBe(1);
     }
+    const plain = statement('Date,Description,Amount\n12/02/2026,iCloud+,2.99');
+    expect(plain('iCloud+ with 50 GB of storage').skippedTracked).toBe(1);
   });
 
   test('keeps an unknown counterparty separate from an iCloud plan regardless of spacing', () => {
@@ -23,6 +27,8 @@ describe('detectCsvSubscriptions', () => {
       'iCloud + QuickBooks', 'QuickBooks + iCloud', 'iCloud+QuickBooks', 'iCloud+ + QuickBooks',
       'iCloud+ QuickBooks', 'iCloud +QuickBooks', 'QuickBooks + iCloud+', 'iCloud+: 50 GB + QuickBooks',
       'iCloud+ storage QuickBooks', 'iCloud+ (QuickBooks)', 'iCloud+ QuickBooks / iCloud+',
+      'iCloud+ with QuickBooks', 'iCloud+ with 50 GB of QuickBooks', 'iCloud+ with 50 GB of storage + QuickBooks',
+      'QuickBooks + iCloud+ with 2TB of storage', 'iCloud+ with 50 GB of storage and QuickBooks',
     ]) {
       const once = 'Date,Description,Amount\n11/02/2026,' + name + ',25.00';
       expect(statement(once)().candidates).toEqual([]);
