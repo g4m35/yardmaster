@@ -433,6 +433,10 @@ const vendorNames = VENDORS.flatMap(vendor =>
 
 function renewalMatch(name: string): Pick<VendorRule, 'id' | 'billingUrl'> | undefined {
   const raw = name.trim().toLowerCase();
+  // Check the entire label before treating a domain-shaped name as a vendor.
+  const hosts = raw.split(/[^a-z0-9.-]+/).map(part => part.replace(/\.$/, ''))
+    .filter(part => CNAME_RE.test(part) && VALID_TLD.test(part.slice(part.lastIndexOf('.') + 1)));
+  if (new Set(hosts).size > 1) return undefined;
   const domain = /^(domain:\s*)?([a-z0-9.-]+\.[a-z]{2,12})\.?(?=$|[\s(,])/.exec(raw);
   // A bare service such as Fly.io still needs the usual ambiguity check.
   if (domain?.[2] && (domain[1] || !VENDORS.some(v => v.name.toLowerCase() === domain[2]))) {
