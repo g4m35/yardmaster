@@ -2,6 +2,30 @@ import { describe, expect, test } from 'vitest';
 import { detectCsvSubscriptions } from './csv-subscriptions';
 
 describe('detectCsvSubscriptions', () => {
+  test('separates combined charges before merchant grouping and respects named services and registrations', () => {
+    const csv = [
+      'Date,Description,Amount',
+      '12/01/2026,OPENAI,20.00',
+      '12/02/2026,OPENAI + GITHUB #4958975,24.00',
+      '12/03/2026,FIGMA,12.00',
+      '12/04/2026,CLERK.COM,25.00',
+      '12/05/2026,VERCEL + FIGMA,30.00',
+      '12/06/2026,STRIPE *GITHUB,4.00',
+    ].join('\n');
+    const scan = (...names: string[]) => detectCsvSubscriptions(csv, names.map(name => ({
+      id: name, name, amount: 1, currency: 'USD', nextDue: '2027-01-01', interval: 'monthly',
+      lastDue: null, projectId: null, notes: '', updatedAt: 0, dueInDays: 10,
+    })), Date.UTC(2026, 11, 9));
+    const separated = scan('ChatGPT Plus', 'Figma.', 'Clerk.com');
+    expect(separated.skippedTracked).toBe(3);
+    expect(separated.candidates.map(c => [c.name, c.amount, c.occurrences])).toEqual([
+      ['Vercel + Figma', 30, 1], ['OpenAI / ChatGPT + GitHub', 24, 1], ['GitHub', 4, 1],
+    ]);
+    expect(scan('Domain: clerk.com').candidates.some(c => c.name === 'Clerk')).toBe(true);
+    expect(scan('OpenAI + GitHub').candidates.find(c => c.name === 'OpenAI / ChatGPT')).toMatchObject({ amount: 20 });
+    expect(scan('GitHub + ChatGPT').candidates.some(c => c.amount === 24)).toBe(false);
+  });
+
   test('uses the same service identity as project scans without swallowing unrelated bills', () => {
     const csv = [
       'Date,Description,Amount',

@@ -70,6 +70,14 @@ test('billing links require an unambiguous whole vendor name or alias', () => {
   assert.equal(lookupVendorBillingUrl('Vercel AI Gateway (Vercel AI Gateway)'), 'https://vercel.com/account/billing');
   assert.equal(lookupVendorBillingUrl('Domain: super-acme.ai'), 'https://lookup.icann.org/en/lookup?name=super-acme.ai');
   assert.equal(lookupVendorBillingUrl('Domain: vercel-labs.dev (annual)'), 'https://lookup.icann.org/en/lookup?name=vercel-labs.dev');
+  assert.equal(lookupVendorBillingUrl('Domain: acme.ai (annual).'), 'https://lookup.icann.org/en/lookup?name=acme.ai');
+  assert.equal(lookupVendorBillingUrl('Clerk.com'), 'https://dashboard.clerk.com/');
+  assert.equal(lookupVendorBillingUrl('Domain: clerk.com'), 'https://lookup.icann.org/en/lookup?name=clerk.com');
+  assert.equal(lookupVendorBillingUrl('Vercel + Figma'), '');
+  assert.equal(lookupVendorBillingUrl('FIGMA and Vercel'), '');
+  assert.equal(lookupVendorBillingUrl('Fly fishing equipment'), '');
+  assert.equal(lookupVendorBillingUrl('Mystery service + GitHub'), '');
+  assert.equal(lookupVendorBillingUrl('Vercel and another company'), '');
   for (const name of ['Domain: acme.ai, beta.ai', 'Domain: acme.ai (beta.ai)', 'acme.ai and beta.ai',
     'fly.io, acme.ai', 'acme.ai, fly.io', 'Fly.io + beta.ai', 'Domain: fly.io (acme.ai)',
     'Fly.io (config file: fly.toml) + acme.ai', 'Vercel + AI Gateway', 'AI Gateway + Vercel',
@@ -102,6 +110,8 @@ test('distinct renewals do not hide matching services or similarly named domains
     assert.deepEqual(await scan('Vercel AI Gateway (Vercel AI Gateway)'), ['aws', 'domain:acme.ai', 'vercel']);
     assert.deepEqual(await scan('Domain: vercel-labs.dev (annual)'), all);
     assert.deepEqual(await scan('Domain: acme.ai (annual)'), ['aws', 'vercel', 'vercel-ai-gateway']);
+    assert.deepEqual(await scan('Domain: acme.ai (annual).'), ['aws', 'vercel', 'vercel-ai-gateway']);
+    assert.deepEqual(await scan('Vercel + Figma'), all);
     assert.deepEqual(await scan('Domain: acme.ai, beta.ai'), all);
     assert.deepEqual(await scan('Domain: beta.ai, acme.ai'), all);
     assert.deepEqual(await scan('Domain: ACME.AI', 'AWS usage', 'Vercel Pro', 'AI Gateway'), []);
@@ -115,6 +125,9 @@ test('distinct renewals do not hide matching services or similarly named domains
     assert.deepEqual(await scan('fly.toml', 'vercel.json', 'Domain: fly.io', 'Vercel + AI Gateway'), withFly);
     assert.deepEqual(await scan('Fly.io (fly.toml) + acme.ai'), withFly);
     assert.deepEqual(await scan('Vercel (config file: vercel.json)'), withFly.filter(id => id !== 'vercel'));
+    writeFileSync(join(dir, '.env.example'), 'AWS_REGION=x\nAI_GATEWAY_API_KEY=x\nVERCEL_PROJECT_ID=x\nCLERK_SECRET_KEY=x\n');
+    assert.deepEqual(await scan('Clerk.com'), withFly);
+    assert.deepEqual(await scan('Domain: clerk.com'), [...withFly, 'clerk'].sort());
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
