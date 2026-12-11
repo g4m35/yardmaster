@@ -25,6 +25,7 @@ test('relay builds emit one v1 tree even after a previous v0 build', () => {
   mkdirSync(join(output, 'v0'), { recursive: true });
   writeFileSync(join(output, 'keep.txt'), 'unrelated');
   build();
+  assert.deepEqual(readdirSync(output).sort(), ['keep.txt', 'v1']);
   const worker = join(output, 'v1/workers/default');
   writeFileSync(join(worker, 'assets/old.html'), 'stale');
   build();
