@@ -53,7 +53,7 @@ const services = {
   perplexity: { name: 'Perplexity', statementInterval: 'monthly', aliases: ['perplexity.ai'] },
   spotify: { name: 'Spotify', statementInterval: 'monthly', aliases: ['spotify.com'] },
   netflix: { name: 'Netflix', statementInterval: 'monthly', aliases: ['netflix.com'] },
-  icloud: { name: 'iCloud+', statementInterval: 'monthly' },
+  icloud: { name: 'iCloud+', statementInterval: 'monthly', aliases: ['icloud', 'apple icloud', 'apple icloud+'] },
 } satisfies Record<string, Service>;
 
 export type ServiceId = keyof typeof services;
@@ -66,11 +66,25 @@ type RenewalIdentity =
 // Preserve a dotted token as a whole. In particular vercel-labs.dev is never
 // treated as a phrase containing Vercel. Hyphens between ordinary words are spaces.
 function words(value: string): string[] {
-  // Both "iCloud+ storage" and "iCloud storage" refer to the same service.
-  // Leave the separator in "iCloud + QuickBooks" and "iCloud+QuickBooks".
-  const label = value.toLowerCase().replace(/\bicloud\+(?=$|[\s+&,/;|()])/gu, 'icloud');
-  const parts = label.match(/[\p{L}\p{M}\p{N}_-]+(?:\.[\p{L}\p{M}\p{N}_-]+)*|[+&,/;|]/gu) ?? [];
+  const parts = value.toLowerCase().match(/[\p{L}\p{M}\p{N}_-]+(?:\.[\p{L}\p{M}\p{N}_-]+)*|[+&,/;|]/gu) ?? [];
   return parts.flatMap(part => part.includes('.') ? [part] : part.split(/[-_]+/)).filter(Boolean);
+}
+
+const separator = /^(?:[+&,/;|]|and)$/;
+const planWords = new Set(['storage', 'plan', 'family', 'sharing', 'monthly', 'subscription']);
+
+// Whitespace cannot distinguish the suffix in "iCloud+: 50 GB" from
+// the separator in "iCloud+ QuickBooks". Consume explicit plan details
+// only. Let the caller classify anything else as a separate bill item.
+function afterICloudPlan(tokens: string[], start: number): number {
+  let i = start;
+  while (i < tokens.length && !separator.test(tokens[i]!)) {
+    const word = tokens[i]!;
+    if (planWords.has(word) || /^\d+(?:gb|tb)$/.test(word)) i++;
+    else if (/^\d+$/.test(word) && /^(?:gb|tb)$/.test(tokens[i + 1] ?? '')) i += 2;
+    else break;
+  }
+  return i;
 }
 
 const ids = Object.keys(services) as ServiceId[];
@@ -141,11 +155,17 @@ export function classifySubscription(name: string): SubscriptionLabel | undefine
     const match = byFirstWord.get(token)?.find(p => p.tokens.every((word, offset) => tokens[i + offset] === word));
     if (match) {
       found.add(match.id);
-      item = 'known';
       i += match.tokens.length;
+      if (match.id === 'icloud') {
+        if (item === 'unknown') unknownItem = true;
+        i = afterICloudPlan(tokens, i);
+        item = 'empty';
+      } else {
+        item = 'known';
+      }
       continue;
     }
-    if (/^(?:[+&,/;|]|and)$/.test(token)) {
+    if (separator.test(token)) {
       if (item === 'unknown') unknownItem = true;
       item = 'empty';
     } else {

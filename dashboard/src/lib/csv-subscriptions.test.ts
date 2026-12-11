@@ -7,19 +7,43 @@ const statement = (csv: string) => (...names: string[]) => detectCsvSubscription
 })), Date.UTC(2026, 11, 9));
 
 describe('detectCsvSubscriptions', () => {
-  test('distinguishes an attached iCloud+ suffix from a second merchant', () => {
-    for (const description of ['ICLOUD STORAGE', 'iCloud+', 'iCloud+ storage']) {
+  test('recognizes iCloud storage plans with or without a brand suffix', () => {
+    for (const description of [
+      'ICLOUD STORAGE', 'iCloud+', 'iCloud+ storage', 'iCloud+: 50 GB', 'iCloud+ (200GB)',
+      'Apple iCloud+ 2 TB', 'APPLE.COM/BILL ICLOUD+ STORAGE 50GB', 'iCloud+ 2TB family plan (monthly)',
+    ]) {
       const scan = statement('Date,Description,Amount\n12/02/2026,' + description + ',2.99');
       expect(scan().candidates).toMatchObject([{ name: 'iCloud+', amount: 2.99, interval: 'monthly', confidence: 'known-vendor' }]);
       expect(scan('iCloud+').skippedTracked).toBe(1);
     }
-    for (const name of ['iCloud + QuickBooks', 'QuickBooks + iCloud', 'iCloud+QuickBooks', 'iCloud+ + QuickBooks']) {
+  });
+
+  test('keeps an unknown counterparty separate from an iCloud plan regardless of spacing', () => {
+    for (const name of [
+      'iCloud + QuickBooks', 'QuickBooks + iCloud', 'iCloud+QuickBooks', 'iCloud+ + QuickBooks',
+      'iCloud+ QuickBooks', 'iCloud +QuickBooks', 'QuickBooks + iCloud+', 'iCloud+: 50 GB + QuickBooks',
+      'iCloud+ storage QuickBooks', 'iCloud+ (QuickBooks)', 'iCloud+ QuickBooks / iCloud+',
+    ]) {
       const once = 'Date,Description,Amount\n11/02/2026,' + name + ',25.00';
       expect(statement(once)().candidates).toEqual([]);
       const repeated = statement(once + '\n12/02/2026,' + name + ',25.00')('iCloud+');
       expect(repeated.skippedTracked).toBe(0);
       expect(repeated.candidates).toMatchObject([{ name, amount: 25, occurrences: 2, confidence: 'recurring' }]);
     }
+  });
+
+  test('distinguishes two recognized merchants from a standalone storage plan in the same statement', () => {
+    const scan = statement([
+      'Date,Description,Amount',
+      '12/02/2026,iCloud+: 50 GB,2.99',
+      '12/03/2026,iCloud+ GitHub,25.00',
+      '12/04/2026,iCloud+ QuickBooks,35.00',
+      '11/04/2026,iCloud+ QuickBooks,35.00',
+    ].join('\n'));
+    const result = scan('iCloud+');
+    expect(result.skippedTracked).toBe(1);
+    expect(result.candidates.map(c => [c.name, c.amount])).toEqual([['iCloud+ QuickBooks', 35], ['iCloud+ + GitHub', 25]]);
+    expect(scan('iCloud+ QuickBooks', 'GitHub + iCloud+').candidates.map(c => c.name)).toEqual(['iCloud+']);
   });
 
   test('keeps domain references distinct from the service, including its www alias', () => {
