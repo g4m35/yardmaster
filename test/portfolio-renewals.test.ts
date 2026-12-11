@@ -80,7 +80,11 @@ test('blank links are inferred on read and existing links and amounts are preser
       (db.prepare('SELECT url FROM portfolio_renewals WHERE id = ?').get(id) as { url: string }).url;
     const stripe = save('Stripe');
     assert.equal(stripe.url, 'https://dashboard.stripe.com/settings/billing');
+    assert.equal(stripe.urlInferred, true);
     assert.equal(storedUrl(stripe.id), '');
+    const renamed = store.save(RenewalInputSchema.parse({ ...valid, id: stripe.id, name: 'Lawson', url: '' }), () => true, today);
+    assert.equal(renamed.url, '');
+    assert.equal(renamed.urlInferred, false);
     const unknown = save('Lawson');
     assert.equal(unknown.url, '');
 
@@ -91,6 +95,7 @@ test('blank links are inferred on read and existing links and amounts are preser
     for (const [id, url] of [[unknown.id, legacy], [explicit.id, 'https://billing.example.com/account']] as const) {
       const row = store.get(id, today)!;
       assert.equal(row.url, url);
+      assert.equal(row.urlInferred, false);
       assert.equal(row.amount, valid.amount);
       assert.equal(storedUrl(id), url);
     }

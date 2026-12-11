@@ -57,6 +57,9 @@ test('billing links require an unambiguous whole vendor name or alias', () => {
   assert.equal(lookupVendorBillingUrl('Vercel AI Gateway (Vercel AI Gateway)'), 'https://vercel.com/account/billing');
   assert.equal(lookupVendorBillingUrl('Domain: super-acme.ai'), 'https://lookup.icann.org/en/lookup?name=super-acme.ai');
   assert.equal(lookupVendorBillingUrl('Domain: vercel-labs.dev (annual)'), 'https://lookup.icann.org/en/lookup?name=vercel-labs.dev');
+  for (const name of ['Domain: acme.ai, beta.ai', 'Domain: acme.ai (beta.ai)', 'acme.ai and beta.ai']) {
+    assert.equal(lookupVendorBillingUrl(name), '', name);
+  }
 });
 
 test('distinct renewals do not hide matching services or similarly named domains', async () => {
@@ -81,6 +84,8 @@ test('distinct renewals do not hide matching services or similarly named domains
     assert.deepEqual(await scan('Vercel AI Gateway (Vercel AI Gateway)'), ['aws', 'domain:acme.ai', 'vercel']);
     assert.deepEqual(await scan('Domain: vercel-labs.dev (annual)'), all);
     assert.deepEqual(await scan('Domain: acme.ai (annual)'), ['aws', 'vercel', 'vercel-ai-gateway']);
+    assert.deepEqual(await scan('Domain: acme.ai, beta.ai'), all);
+    assert.deepEqual(await scan('Domain: beta.ai, acme.ai'), all);
     assert.deepEqual(await scan('Domain: ACME.AI', 'AWS usage', 'Vercel Pro', 'AI Gateway'), []);
     assert.deepEqual(await scan('acme.ai'), ['aws', 'vercel', 'vercel-ai-gateway']);
   } finally {

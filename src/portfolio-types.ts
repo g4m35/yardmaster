@@ -289,6 +289,8 @@ export interface Renewal {
   notes: string;
   /** Optional https:// or http:// link to this subscription's billing or dashboard page. */
   url?: string;
+  /** A suggested link may open the dashboard, but must not prefill the editable URL. */
+  urlInferred?: boolean;
   updatedAt: number;
   /** Whole days from today to nextDue (negative for a one-time renewal that has passed). */
   dueInDays: number;

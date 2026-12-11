@@ -96,10 +96,12 @@ interface Row {
 function view(row: Row, today: string): Renewal {
   const interval = row.interval as RenewalInterval;
   const { nextDue, lastDue } = rollForward(row.next_due, interval, today);
-  const url = (row.url ?? '').trim() || lookupVendorBillingUrl(row.name);
+  const savedUrl = (row.url ?? '').trim();
+  const url = savedUrl || lookupVendorBillingUrl(row.name);
   return {
     id: row.id, name: row.name, amount: row.amount, currency: row.currency as RenewalCurrency, nextDue, lastDue, interval,
-    projectId: row.project_id, notes: row.notes, url, updatedAt: row.updated_at, dueInDays: daysBetween(today, nextDue),
+    projectId: row.project_id, notes: row.notes, url, urlInferred: !savedUrl && !!url,
+    updatedAt: row.updated_at, dueInDays: daysBetween(today, nextDue),
   };
 }
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { board, chat, chatSection, deployment, fakeHub, now, overview, overviewRow, portfolioAnswers, project, projectDetail } from '@/test/fixtures';
+import { board, chat, chatSection, defaults, deployment, fakeHub, now, overview, overviewRow, portfolioAnswers, project, projectDetail, renewal } from '@/test/fixtures';
 import { renderApp } from '@/test/render';
 
 let cleanupApp: (() => void) | null = null;
@@ -128,6 +128,29 @@ describe('Overview command center', () => {
     await userEvent.click(within(projectsRegion).getByRole('button', { name: 'On track (1)' }));
     expect(within(projectsRegion).queryByText('AcmeApp')).toBeNull();
     expect(within(projectsRegion).getByText('StudioApp')).toBeTruthy();
+  });
+
+  test.each([true, false])('editing a service preserves only explicitly saved links (inferred %s)', async (urlInferred) => {
+    const url = 'https://dashboard.stripe.com/settings/billing';
+    const item = renewal('rn-000000000001', { name: 'Stripe', url, urlInferred });
+    const hub = fakeHub(portfolioAnswers({
+      overview: overview([overviewRow('pp-000000000001')]),
+      renewals: { renewals: [item], monthlyTotals: [] },
+    }, (m, p) => m === 'portfolio.saveRenewal' ? { ...item, ...p } : defaults(m, p)));
+    page();
+    await userEvent.click(await screen.findByRole('button', { name: 'Subscriptions' }));
+    const link = await screen.findByRole('link', { name: 'Open Stripe dashboard' });
+    expect(link.getAttribute('href')).toBe(url);
+    await userEvent.click(screen.getByRole('button', { name: 'Change Stripe' }));
+    const editor = within(await screen.findByRole('dialog', { name: 'Change Stripe' }));
+    const urlField = editor.getByRole<HTMLInputElement>('textbox', { name: 'Dashboard / billing URL' });
+    expect(urlField.value).toBe(urlInferred ? '' : url);
+    const name = editor.getByRole('textbox', { name: 'Service name' });
+    await userEvent.clear(name);
+    await userEvent.type(name, 'Lawson');
+    await userEvent.click(editor.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(hub.calls.find(c => c.method === 'portfolio.saveRenewal')?.params)
+      .toMatchObject({ id: item.id, name: 'Lawson', url: urlInferred ? '' : url, amount: item.amount }));
   });
 
   test('supports 1-click Rerun, Fix with AI, live Uptime alerts, and Subscriptions auto-detect + ignore', async () => {

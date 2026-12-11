@@ -436,6 +436,9 @@ function renewalMatch(name: string): Pick<VendorRule, 'id' | 'billingUrl'> | und
   const domain = /^(domain:\s*)?([a-z0-9.-]+\.[a-z]{2,12})\.?(?=$|[\s(,])/.exec(raw);
   // A bare service such as Fly.io still needs the usual ambiguity check.
   if (domain?.[2] && (domain[1] || !VENDORS.some(v => v.name.toLowerCase() === domain[2]))) {
+    const suffix = raw.slice(domain[0].length).trim();
+    // A billing period can qualify one domain. Do not choose one domain out of a list.
+    if (suffix && !/^\((monthly|quarterly|annual|annually|yearly|one[- ]time)\)$/.test(suffix)) return undefined;
     const host = domain[2];
     return { id: 'domain:' + host, billingUrl: domain[1] ? 'https://lookup.icann.org/en/lookup?name=' + host : '' };
   }
