@@ -424,24 +424,39 @@ function estimatedDomainCost(domain: string): number {
 
 // ---------------- core detector ----------------
 
-const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9.]+/g, ' ').trim();
+// Pad phrases so a short vendor like AWS never matches inside a word such as Lawson.
+const phrase = (value: string) => ' ' + value.toLowerCase().replace(/[^\p{L}\p{M}\p{N}.]+/gu, ' ').trim() + ' ';
+const vendorNames = VENDORS.flatMap(vendor =>
+  [...new Set([vendor.name, vendor.id, ...(vendor.aliases ?? [])].map(phrase))].map(label => ({ vendor, label })),
+).sort((a, b) => b.label.length - a.label.length);
+
+function renewalMatch(name: string): Pick<VendorRule, 'id' | 'billingUrl'> | undefined {
+  const raw = name.trim().toLowerCase();
+  const domain = /^(domain:\s*)?([a-z0-9.-]+\.[a-z]{2,12})$/.exec(raw);
+  if (domain?.[2]) {
+    // A bare service name such as Fly.io still points to the service.
+    const vendor = !domain[1] && VENDORS.find(v => v.name.toLowerCase() === raw);
+    if (vendor) return vendor;
+    const host = domain[2];
+    return { id: 'domain:' + host, billingUrl: domain[1] ? 'https://lookup.icann.org/en/lookup?name=' + host : '' };
+  }
+
+  // Consume the longest phrase first (Vercel AI Gateway before Vercel).
+  // Never guess which service a combined bill belongs to.
+  let remaining = phrase(raw);
+  let match: VendorRule | undefined;
+  for (const { vendor, label } of vendorNames) {
+    if (!remaining.includes(label)) continue;
+    if (match && match !== vendor) return undefined;
+    match = vendor;
+    remaining = remaining.replaceAll(label, ' ');
+  }
+  return match;
+}
 
 /** Resolves a service's dashboard/billing URL from its name when no explicit URL was saved. */
 export function lookupVendorBillingUrl(name: string): string {
-  const domainMatch = /^domain:\s*([a-z0-9.-]+\.[a-z]{2,12})$/i.exec(name.trim());
-  if (domainMatch?.[1]) return `https://lookup.icann.org/en/lookup?name=${encodeURIComponent(domainMatch[1].toLowerCase())}`;
-  const hay = normalize(name);
-  if (!hay) return '';
-  for (const v of VENDORS) {
-    const needles = [v.name, v.id, ...(v.aliases ?? [])].map(normalize).filter((s) => s.length >= 3);
-    if (needles.some((n) => hay === n || hay.includes(n) || n.includes(hay))) return v.billingUrl;
-  }
-  return '';
-}
-
-function isAlreadyTracked(needles: readonly string[], existingNames: readonly string[]): boolean {
-  const clean = needles.map(normalize).filter((s) => s.length >= 3);
-  return existingNames.some((existing) => clean.some((needle) => existing === needle || existing.includes(needle) || needle.includes(existing)));
+  return renewalMatch(name)?.billingUrl ?? '';
 }
 
 /** First day of next month in YYYY-MM-DD (a clean, editable default when exact billing date isn't public). */
@@ -490,7 +505,7 @@ export async function detectSubscriptions(
     return { project: p, stackSet, deps, envKeys, configText, domains };
   });
 
-  const existingNames = existingRenewals.map((r) => normalize(r.name));
+  const tracked = new Set(existingRenewals.map(r => renewalMatch(r.name)?.id));
   const suggestions: DetectedSubscription[] = [];
   let skippedCount = 0;
   let dismissedCount = 0;
@@ -519,7 +534,7 @@ export async function detectSubscriptions(
     }
 
     if (!matchedProjects.length && !localHit) continue;
-    if (isAlreadyTracked([rule.name, rule.id, ...(rule.aliases ?? [])], existingNames)) { skippedCount++; continue; }
+    if (tracked.has(rule.id)) { skippedCount++; continue; }
     if (dismissed.has(rule.id)) { dismissedCount++; continue; }
 
     const projectId = matchedProjects.length === 1 && !localHit ? matchedProjects[0]!.id : null;
@@ -558,7 +573,7 @@ export async function detectSubscriptions(
   const candidateDomains: [string, PortfolioProject[]][] = [];
   for (const [domain, owners] of domainMap) {
     const id = `domain:${domain}`;
-    if (isAlreadyTracked([domain, `Domain: ${domain}`], existingNames)) { skippedCount++; continue; }
+    if (tracked.has(id)) { skippedCount++; continue; }
     if (dismissed.has(id)) { dismissedCount++; continue; }
     candidateDomains.push([domain, owners]);
   }

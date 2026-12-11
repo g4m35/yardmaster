@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Subscription detection and dashboard links now match whole service names. A renewal like Lawson no longer hides AWS or opens its billing page.
+
 ## 0.12.0
 
 ### Unified portfolio command center, live operations, and subscription detection

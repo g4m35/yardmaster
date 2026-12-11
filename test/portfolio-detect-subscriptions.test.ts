@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { apexDomain, detectSubscriptions, extractProjectDomains, readEnvKeyNames } from '../src/portfolio/detect-subscriptions.ts';
+import { apexDomain, detectSubscriptions, extractProjectDomains, lookupVendorBillingUrl, readEnvKeyNames } from '../src/portfolio/detect-subscriptions.ts';
 import type { PortfolioProject, Renewal } from '../src/portfolio-types.ts';
 
 function makeProject(overrides: Partial<PortfolioProject> & { id: string; name: string }): PortfolioProject {
@@ -44,6 +44,42 @@ test('apexDomain normalizes subdomains and ignores third-party / hosting domains
   assert.equal(apexDomain('preview.vercel.app'), null);
   assert.equal(apexDomain('localhost'), null);
   assert.equal(apexDomain('api.stripe.com'), null);
+});
+
+test('billing links require an unambiguous whole vendor name or alias', () => {
+  for (const name of ['AI', 'Lawson', 'Neonatal care', 'Kitchen sink', 'Easy', 'GitHub + Stripe', '⚡', 'éAWS']) {
+    assert.equal(lookupVendorBillingUrl(name), '', name);
+  }
+  assert.equal(lookupVendorBillingUrl('  GITHUB — Actions '), 'https://github.com/settings/billing');
+  assert.equal(lookupVendorBillingUrl('Claude Max'), lookupVendorBillingUrl('Anthropic / Claude'));
+  assert.equal(lookupVendorBillingUrl('Fly.io'), 'https://fly.io/dashboard');
+  assert.equal(lookupVendorBillingUrl('Vercel AI Gateway credits'), 'https://vercel.com/account/billing');
+  assert.equal(lookupVendorBillingUrl('Domain: super-acme.ai'), 'https://lookup.icann.org/en/lookup?name=super-acme.ai');
+});
+
+test('distinct renewals do not hide matching services or similarly named domains', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ym-renewal-names-'));
+  try {
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ homepage: 'https://acme.ai' }));
+    writeFileSync(join(dir, '.env.example'), 'AWS_REGION=x\nAI_GATEWAY_API_KEY=x\nVERCEL_PROJECT_ID=x\n');
+    const project = makeProject({ id: 'pp-test', name: 'App', path: dir });
+    const scan = async (...names: string[]) => {
+      const tracked = names.map((name, i): Renewal => ({
+        id: String(i), name, amount: 10, currency: 'USD', interval: 'monthly', nextDue: '2027-01-01',
+        lastDue: null, projectId: null, notes: '', updatedAt: 0, dueInDays: 10,
+      }));
+      const result = await detectSubscriptions([project], tracked, { projectId: project.id, rdapLookup: false });
+      return result.suggestions.map(s => s.id).sort();
+    };
+    const all = ['aws', 'domain:acme.ai', 'vercel', 'vercel-ai-gateway'];
+    assert.deepEqual(await scan('AI', 'Lawson', '⚡', 'Domain: super-acme.ai', 'Domain: vercel-labs.dev'), all);
+    assert.deepEqual(await scan('Vercel'), ['aws', 'domain:acme.ai', 'vercel-ai-gateway']);
+    assert.deepEqual(await scan('Vercel AI Gateway credits'), ['aws', 'domain:acme.ai', 'vercel']);
+    assert.deepEqual(await scan('Domain: ACME.AI', 'AWS usage', 'Vercel Pro', 'AI Gateway'), []);
+    assert.deepEqual(await scan('acme.ai'), ['aws', 'vercel', 'vercel-ai-gateway']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('detectSubscriptions detects monorepo deps, config hosts, MCP/shell keys, domains with RDAP expiry, and respects dismissed/tracked items', async () => {
