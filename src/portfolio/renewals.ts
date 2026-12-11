@@ -141,7 +141,8 @@ export class RenewalStore {
     if (input.projectId !== null && !kept && !projectExists(input.projectId)) throw new Error('Choose a listed project, or none for a shared renewal.');
     if (input.id && !stored) throw new Error('That renewal no longer exists.');
     const id = input.id ?? `rn-${randomBytes(6).toString('hex')}`;
-    const url = input.url || lookupVendorBillingUrl(input.name);
+    // A blank field stays blank on disk. Only the read path suggests a billing page.
+    const url = input.url ?? '';
     this.db.prepare(`INSERT INTO portfolio_renewals (id, name, amount, currency, next_due, interval, project_id, notes, url, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, amount = excluded.amount,
       currency = excluded.currency, next_due = excluded.next_due, interval = excluded.interval, project_id = excluded.project_id,

@@ -69,6 +69,36 @@ test('the store returns rolled dates without rewriting rows, with per-month tota
   }
 });
 
+test('blank links are inferred on read and existing links and amounts are preserved', () => {
+  const db = openDb(join(tempDir('ym-renewal-links-'), 'y.db'));
+  try {
+    const store = new RenewalStore(db);
+    const today = '2026-12-05';
+    const save = (name: string, url = '') =>
+      store.save(RenewalInputSchema.parse({ ...valid, name, url }), () => true, today);
+    const storedUrl = (id: string) =>
+      (db.prepare('SELECT url FROM portfolio_renewals WHERE id = ?').get(id) as { url: string }).url;
+    const stripe = save('Stripe');
+    assert.equal(stripe.url, 'https://dashboard.stripe.com/settings/billing');
+    assert.equal(storedUrl(stripe.id), '');
+    const unknown = save('Lawson');
+    assert.equal(unknown.url, '');
+
+    // Older versions persisted an AWS guess for Lawson with no provenance.
+    const legacy = 'https://console.aws.amazon.com/billing/';
+    db.prepare('UPDATE portfolio_renewals SET url = ? WHERE id = ?').run(legacy, unknown.id);
+    const explicit = save('Lawson', 'https://billing.example.com/account');
+    for (const [id, url] of [[unknown.id, legacy], [explicit.id, 'https://billing.example.com/account']] as const) {
+      const row = store.get(id, today)!;
+      assert.equal(row.url, url);
+      assert.equal(row.amount, valid.amount);
+      assert.equal(storedUrl(id), url);
+    }
+  } finally {
+    db.close();
+  }
+});
+
 test('monthly totals leave out one-time renewals', () => {
   const base = { id: 'rn-1', name: 'n', nextDue: '2026-01-01', lastDue: null, projectId: null, notes: '', updatedAt: 0, dueInDays: 0 };
   assert.deepEqual(monthlyTotals([

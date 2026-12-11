@@ -425,21 +425,21 @@ function estimatedDomainCost(domain: string): number {
 // ---------------- core detector ----------------
 
 // Pad phrases so a short vendor like AWS never matches inside a word such as Lawson.
-const phrase = (value: string) => ' ' + value.toLowerCase().replace(/[^\p{L}\p{M}\p{N}.]+/gu, ' ').trim() + ' ';
+const phrase = (value: string) =>
+  ' ' + value.toLowerCase().replace(/\.(?![\p{L}\p{N}])/gu, ' ').replace(/[^\p{L}\p{M}\p{N}.]+/gu, ' ').trim() + ' ';
 const vendorNames = VENDORS.flatMap(vendor =>
   [...new Set([vendor.name, vendor.id, ...(vendor.aliases ?? [])].map(phrase))].map(label => ({ vendor, label })),
 ).sort((a, b) => b.label.length - a.label.length);
 
 function renewalMatch(name: string): Pick<VendorRule, 'id' | 'billingUrl'> | undefined {
   const raw = name.trim().toLowerCase();
-  const domain = /^(domain:\s*)?([a-z0-9.-]+\.[a-z]{2,12})$/.exec(raw);
-  if (domain?.[2]) {
-    // A bare service name such as Fly.io still points to the service.
-    const vendor = !domain[1] && VENDORS.find(v => v.name.toLowerCase() === raw);
-    if (vendor) return vendor;
+  const domain = /^(domain:\s*)?([a-z0-9.-]+\.[a-z]{2,12})\.?(?=$|[\s(,])/.exec(raw);
+  // A bare service such as Fly.io still needs the usual ambiguity check.
+  if (domain?.[2] && (domain[1] || !VENDORS.some(v => v.name.toLowerCase() === domain[2]))) {
     const host = domain[2];
     return { id: 'domain:' + host, billingUrl: domain[1] ? 'https://lookup.icann.org/en/lookup?name=' + host : '' };
   }
+  if (raw.startsWith('domain:')) return undefined;
 
   // Consume the longest phrase first (Vercel AI Gateway before Vercel).
   // Never guess which service a combined bill belongs to.
@@ -449,7 +449,8 @@ function renewalMatch(name: string): Pick<VendorRule, 'id' | 'billingUrl'> | und
     if (!remaining.includes(label)) continue;
     if (match && match !== vendor) return undefined;
     match = vendor;
-    remaining = remaining.replaceAll(label, ' ');
+    // Repeated labels can share a boundary. Keep that space for the next match.
+    while (remaining.includes(label)) remaining = remaining.replace(label, ' | ');
   }
   return match;
 }

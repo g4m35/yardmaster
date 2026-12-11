@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Subscription detection and dashboard links now match whole service names. A renewal like Lawson no longer hides AWS or opens its billing page.
+- Subscription detection and suggested dashboard links match whole service names. A renewal called Lawson no longer hides AWS. Existing saved links are preserved, including links older versions filled in automatically. Edit a renewal in Subscriptions to correct an old link.
 
 ## 0.12.0
 
