@@ -190,7 +190,9 @@ describe('Overview command center', () => {
           interval: p.interval,
           projectId: p.projectId,
           notes: p.notes ?? '',
-          url: p.url ?? '',
+          // Model the hub's read-time suggestion separately from the saved form.
+          url: p.url || (p.name === 'Vercel' ? 'https://vercel.com/account/billing' : ''),
+          urlInferred: !p.url && p.name === 'Vercel',
           updatedAt: now,
           dueInDays: 30,
         };
@@ -254,10 +256,12 @@ describe('Overview command center', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     await userEvent.click(screen.getByRole('button', { name: 'Subscriptions' }));
-    // Auto-detects on first open when empty, tracks immediately with saved dashboard link, and supports Ignore
+    // Auto-detects when empty, displays the suggested link and tracks without storing it.
     expect(await screen.findByText('Domain: acme.ai')).toBeTruthy();
     expect(screen.getByText('Real expiry')).toBeTruthy();
     await userEvent.click(screen.getAllByRole('button', { name: 'Track' })[0]!);
+    expect(hub.calls.find(c => c.method === 'portfolio.saveRenewal')?.params)
+      .toMatchObject({ name: 'Vercel', amount: 20, url: '' });
     const dashLink = await screen.findByRole('link', { name: 'Open Vercel dashboard' });
     expect(dashLink.getAttribute('href')).toBe('https://vercel.com/account/billing');
     await userEvent.click(screen.getByRole('button', { name: 'Ignore' }));

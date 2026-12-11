@@ -158,7 +158,8 @@ export function Renewals({ offline, projects, filterProjectId, hideHeading = fal
       interval: item.interval,
       projectId: filterProjectId ?? item.projectId,
       notes: item.pricingNote,
-      url: item.billingUrl,
+      // The scan supplies a suggested link. A later rename must not pin it as a manual URL.
+      url: '',
     });
     return true;
   };

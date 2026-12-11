@@ -2,6 +2,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { DetectedSubscription, PortfolioProject, Renewal, RenewalInterval } from '../portfolio-types.ts';
+import { renewalIdentity, serviceInfo, type ServiceId } from './renewal-identity.ts';
 import { readWatchedFile } from './stack.ts';
 
 const MAX_ENV_BYTES = 128 * 1024;
@@ -12,14 +13,12 @@ const RDAP_TIMEOUT_MS = 7_000;
 const RDAP_CACHE_MS = 6 * 60 * 60_000;
 
 interface VendorRule {
-  id: string;
-  name: string;
+  id: ServiceId;
   category: string;
   suggestedAmount: number;
   interval: RenewalInterval;
   pricingNote: string;
   billingUrl: string;
-  aliases?: readonly string[];
   stackNames?: readonly string[];
   packages?: readonly string[];
   envPrefixes?: readonly string[];
@@ -27,7 +26,6 @@ interface VendorRule {
   envContains?: readonly string[];
   /** Substring match inside next.config.* / vercel.json (e.g. pusher.com). */
   configHosts?: readonly string[];
-  files?: readonly string[];
   homeDirs?: readonly string[];
   /** Matches MCP server keys or global ~/.zshenv key names. */
   globalKeywords?: readonly string[];
@@ -35,169 +33,169 @@ interface VendorRule {
 
 const VENDORS: readonly VendorRule[] = [
   {
-    id: 'vercel', name: 'Vercel', category: 'Hosting', suggestedAmount: 20, interval: 'monthly',
+    id: 'vercel', category: 'Hosting', suggestedAmount: 20, interval: 'monthly',
     pricingNote: 'Pro $20/mo (or Hobby free)', billingUrl: 'https://vercel.com/account/billing',
-    stackNames: ['Vercel'], envPrefixes: ['VERCEL_'], files: ['vercel.json', '.vercel/project.json'], homeDirs: ['.vercel'],
+    stackNames: ['Vercel'], envPrefixes: ['VERCEL_'], homeDirs: ['.vercel'],
   },
   {
-    id: 'vercel-ai-gateway', name: 'Vercel AI Gateway', category: 'AI Infrastructure', suggestedAmount: 0, interval: 'monthly',
+    id: 'vercel-ai-gateway', category: 'AI Infrastructure', suggestedAmount: 0, interval: 'monthly',
     pricingNote: 'Usage-based AI routing credits', billingUrl: 'https://vercel.com/account/billing',
-    aliases: ['ai gateway'], envPrefixes: ['AI_GATEWAY_'],
+    envPrefixes: ['AI_GATEWAY_'],
   },
   {
-    id: 'cloudflare', name: 'Cloudflare', category: 'Hosting & DNS', suggestedAmount: 5, interval: 'monthly',
+    id: 'cloudflare', category: 'Hosting & DNS', suggestedAmount: 5, interval: 'monthly',
     pricingNote: 'Workers Paid $5/mo + domains', billingUrl: 'https://dash.cloudflare.com/?to=/:account/billing',
-    stackNames: ['Cloudflare'], envPrefixes: ['CLOUDFLARE_', 'CF_'], files: ['wrangler.toml', 'wrangler.json', 'wrangler.jsonc'],
+    stackNames: ['Cloudflare'], envPrefixes: ['CLOUDFLARE_', 'CF_'],
     homeDirs: ['.wrangler'],
   },
   {
-    id: 'hetzner', name: 'Hetzner Cloud', category: 'Infrastructure', suggestedAmount: 10, interval: 'monthly',
+    id: 'hetzner', category: 'Infrastructure', suggestedAmount: 10, interval: 'monthly',
     pricingNote: 'VPS / dedicated CI server', billingUrl: 'https://console.hetzner.cloud/',
-    aliases: ['hetzner'], envPrefixes: ['HETZNER_', 'HCLOUD_'], homeDirs: ['.config/hcloud'],
+    envPrefixes: ['HETZNER_', 'HCLOUD_'], homeDirs: ['.config/hcloud'],
   },
   {
-    id: 'fly', name: 'Fly.io', category: 'Hosting', suggestedAmount: 5, interval: 'monthly',
+    id: 'fly', category: 'Hosting', suggestedAmount: 5, interval: 'monthly',
     pricingNote: 'Usage-based containers', billingUrl: 'https://fly.io/dashboard',
-    aliases: ['fly.io', 'flyio'], envPrefixes: ['FLY_'], files: ['fly.toml'],
+    envPrefixes: ['FLY_'],
   },
   {
-    id: 'railway', name: 'Railway', category: 'Hosting', suggestedAmount: 5, interval: 'monthly',
+    id: 'railway', category: 'Hosting', suggestedAmount: 5, interval: 'monthly',
     pricingNote: 'Hobby $5/mo + usage', billingUrl: 'https://railway.com/account/billing',
-    envPrefixes: ['RAILWAY_'], files: ['railway.json', 'railway.toml'],
+    envPrefixes: ['RAILWAY_'],
   },
   {
-    id: 'netlify', name: 'Netlify', category: 'Hosting', suggestedAmount: 19, interval: 'monthly',
+    id: 'netlify', category: 'Hosting', suggestedAmount: 19, interval: 'monthly',
     pricingNote: 'Pro $19/mo (or Starter free)', billingUrl: 'https://app.netlify.com/teams/billing',
-    envPrefixes: ['NETLIFY_'], files: ['netlify.toml'],
+    envPrefixes: ['NETLIFY_'],
   },
   {
-    id: 'aws', name: 'AWS', category: 'Infrastructure', suggestedAmount: 0, interval: 'monthly',
+    id: 'aws', category: 'Infrastructure', suggestedAmount: 0, interval: 'monthly',
     pricingNote: 'Usage-based cloud services', billingUrl: 'https://console.aws.amazon.com/billing/',
-    aliases: ['amazon web services'], packages: ['@aws-sdk/client-s3', 'aws-sdk'], envPrefixes: ['AWS_ACCESS_KEY_ID', 'AWS_REGION', 'AWS_S3_'],
+    packages: ['@aws-sdk/client-s3', 'aws-sdk'], envPrefixes: ['AWS_ACCESS_KEY_ID', 'AWS_REGION', 'AWS_S3_'],
   },
   {
-    id: 'neon', name: 'Neon', category: 'Database', suggestedAmount: 19, interval: 'monthly',
+    id: 'neon', category: 'Database', suggestedAmount: 19, interval: 'monthly',
     pricingNote: 'Launch $19/mo (or Free tier)', billingUrl: 'https://console.neon.tech/app/billing',
     packages: ['@neondatabase/serverless'], envPrefixes: ['NEON_'],
   },
   {
-    id: 'supabase', name: 'Supabase', category: 'Database & Auth', suggestedAmount: 25, interval: 'monthly',
+    id: 'supabase', category: 'Database & Auth', suggestedAmount: 25, interval: 'monthly',
     pricingNote: 'Pro $25/mo (or Free tier)', billingUrl: 'https://supabase.com/dashboard/org/_/billing',
     stackNames: ['Supabase'], packages: ['@supabase/supabase-js'], envPrefixes: ['SUPABASE_', 'NEXT_PUBLIC_SUPABASE_'],
   },
   {
-    id: 'upstash', name: 'Upstash', category: 'Cache & Queue', suggestedAmount: 0, interval: 'monthly',
+    id: 'upstash', category: 'Cache & Queue', suggestedAmount: 0, interval: 'monthly',
     pricingNote: 'Pay-as-you-go Redis / QStash', billingUrl: 'https://console.upstash.com/billing',
     packages: ['@upstash/redis', '@upstash/ratelimit', '@upstash/qstash'], envPrefixes: ['UPSTASH_'],
   },
   {
-    id: 'firebase', name: 'Firebase', category: 'Backend', suggestedAmount: 0, interval: 'monthly',
+    id: 'firebase', category: 'Backend', suggestedAmount: 0, interval: 'monthly',
     pricingNote: 'Blaze usage-based (or Spark free)', billingUrl: 'https://console.firebase.google.com/',
     stackNames: ['Firebase'], packages: ['firebase', 'firebase-admin'], envPrefixes: ['FIREBASE_', 'NEXT_PUBLIC_FIREBASE_'],
   },
   {
-    id: 'anthropic', name: 'Anthropic / Claude', category: 'AI', suggestedAmount: 20, interval: 'monthly',
+    id: 'anthropic', category: 'AI', suggestedAmount: 20, interval: 'monthly',
     pricingNote: 'Claude Pro $20/mo, Max $100–200/mo, or API usage', billingUrl: 'https://claude.ai/settings/billing',
-    aliases: ['claude', 'anthropic'], packages: ['@anthropic-ai/sdk'], envPrefixes: ['ANTHROPIC_'], homeDirs: ['.claude'],
+    packages: ['@anthropic-ai/sdk'], envPrefixes: ['ANTHROPIC_'], homeDirs: ['.claude'],
   },
   {
-    id: 'openai', name: 'OpenAI / ChatGPT', category: 'AI', suggestedAmount: 20, interval: 'monthly',
+    id: 'openai', category: 'AI', suggestedAmount: 20, interval: 'monthly',
     pricingNote: 'Plus $20/mo, Pro $200/mo, or API usage', billingUrl: 'https://platform.openai.com/settings/organization/billing',
-    aliases: ['chatgpt', 'openai', 'codex'], stackNames: ['OpenAI'], packages: ['openai'], envPrefixes: ['OPENAI_'], homeDirs: ['.codex'],
+    stackNames: ['OpenAI'], packages: ['openai'], envPrefixes: ['OPENAI_'], homeDirs: ['.codex'],
   },
   {
-    id: 'gemini', name: 'Google Gemini API', category: 'AI', suggestedAmount: 0, interval: 'monthly',
+    id: 'gemini', category: 'AI', suggestedAmount: 0, interval: 'monthly',
     pricingNote: 'Usage-based API (or AI Pro)', billingUrl: 'https://aistudio.google.com/',
-    aliases: ['gemini', 'google ai'], packages: ['@google/genai', '@google/generative-ai'], envPrefixes: ['GEMINI_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'],
+    packages: ['@google/genai', '@google/generative-ai'], envPrefixes: ['GEMINI_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'],
   },
   {
-    id: 'browserbase', name: 'Browserbase', category: 'Browser Automation', suggestedAmount: 20, interval: 'monthly',
+    id: 'browserbase', category: 'Browser Automation', suggestedAmount: 20, interval: 'monthly',
     pricingNote: 'Developer plan $20/mo (or Startup $99/mo)', billingUrl: 'https://www.browserbase.com/settings',
     stackNames: ['Browserbase'], packages: ['@browserbasehq/sdk', '@browserbasehq/stagehand'], envPrefixes: ['BROWSERBASE_'],
     globalKeywords: ['browserbase', 'BROWSERBASE_API_KEY'],
   },
   {
-    id: 'elevenlabs', name: 'ElevenLabs', category: 'AI Audio', suggestedAmount: 5, interval: 'monthly',
+    id: 'elevenlabs', category: 'AI Audio', suggestedAmount: 5, interval: 'monthly',
     pricingNote: 'Starter $5/mo or Creator $22/mo', billingUrl: 'https://elevenlabs.io/app/subscription',
     packages: ['elevenlabs', '@elevenlabs/elevenlabs-js'], envPrefixes: ['ELEVENLABS_'], globalKeywords: ['ELEVENLABS_API_KEY'],
   },
   {
-    id: 'cursor', name: 'Cursor', category: 'AI Editor', suggestedAmount: 20, interval: 'monthly',
+    id: 'cursor', category: 'AI Editor', suggestedAmount: 20, interval: 'monthly',
     pricingNote: 'Pro $20/mo (dismiss if not paying)', billingUrl: 'https://www.cursor.com/settings',
     homeDirs: ['.cursor'],
   },
   {
-    id: 'proton-pass', name: 'Proton Pass', category: 'Security', suggestedAmount: 5, interval: 'monthly',
+    id: 'proton-pass', category: 'Security', suggestedAmount: 5, interval: 'monthly',
     pricingNote: 'Plus ~$3–5/mo (or Proton Unlimited)', billingUrl: 'https://account.proton.me/',
-    aliases: ['proton'], homeDirs: ['.config/proton-pass-cli'], globalKeywords: ['PROTON_PASS'],
+    homeDirs: ['.config/proton-pass-cli'], globalKeywords: ['PROTON_PASS'],
   },
   {
-    id: 'github', name: 'GitHub', category: 'Source & CI', suggestedAmount: 4, interval: 'monthly',
+    id: 'github', category: 'Source & CI', suggestedAmount: 4, interval: 'monthly',
     pricingNote: 'Pro $4/mo + Actions minutes', billingUrl: 'https://github.com/settings/billing',
     stackNames: ['GitHub'],
   },
   {
-    id: 'circleci', name: 'CircleCI', category: 'CI/CD', suggestedAmount: 15, interval: 'monthly',
+    id: 'circleci', category: 'CI/CD', suggestedAmount: 15, interval: 'monthly',
     pricingNote: 'Performance $15/mo (or Free tier)', billingUrl: 'https://app.circleci.com/settings/plan',
-    stackNames: ['CircleCI'], files: ['.circleci/config.yml'],
+    stackNames: ['CircleCI'],
   },
   {
-    id: 'expo', name: 'Expo / EAS', category: 'Mobile Builds', suggestedAmount: 19, interval: 'monthly',
+    id: 'expo', category: 'Mobile Builds', suggestedAmount: 19, interval: 'monthly',
     pricingNote: 'Starter $19/mo or Production $99/mo', billingUrl: 'https://expo.dev/accounts/billing',
-    aliases: ['expo', 'eas'], stackNames: ['Expo'], envPrefixes: ['EXPO_', 'EAS_'], files: ['eas.json', 'apps/mobile/eas.json'],
+    stackNames: ['Expo'], envPrefixes: ['EXPO_', 'EAS_'],
   },
   {
-    id: 'apple-dev', name: 'Apple Developer Program', category: 'Mobile Distribution', suggestedAmount: 99, interval: 'yearly',
+    id: 'apple-dev', category: 'Mobile Distribution', suggestedAmount: 99, interval: 'yearly',
     pricingNote: '$99/year for App Store & TestFlight', billingUrl: 'https://developer.apple.com/account',
-    aliases: ['apple developer'], envPrefixes: ['APP_STORE_CONNECT_'], files: ['apps/mobile/ios', 'ios', 'eas.json', 'apps/mobile/eas.json'],
+    envPrefixes: ['APP_STORE_CONNECT_'],
   },
   {
-    id: 'sentry', name: 'Sentry', category: 'Error Tracking', suggestedAmount: 26, interval: 'monthly',
+    id: 'sentry', category: 'Error Tracking', suggestedAmount: 26, interval: 'monthly',
     pricingNote: 'Team $26/mo (or Developer free)', billingUrl: 'https://sentry.io/settings/billing/',
     stackNames: ['Sentry'], envPrefixes: ['SENTRY_', 'NEXT_PUBLIC_SENTRY_'], configHosts: ['sentry.io'],
   },
   {
-    id: 'stripe', name: 'Stripe', category: 'Payments', suggestedAmount: 0, interval: 'monthly',
+    id: 'stripe', category: 'Payments', suggestedAmount: 0, interval: 'monthly',
     pricingNote: 'Per-transaction fees (no base fee)', billingUrl: 'https://dashboard.stripe.com/settings/billing',
     stackNames: ['Stripe'], envPrefixes: ['STRIPE_', 'NEXT_PUBLIC_STRIPE_'], envContains: ['_STRIPE_'],
   },
   {
-    id: 'documenso', name: 'Documenso', category: 'E-Signatures', suggestedAmount: 30, interval: 'monthly',
+    id: 'documenso', category: 'E-Signatures', suggestedAmount: 30, interval: 'monthly',
     pricingNote: 'Individuals $30/mo (or self-hosted)', billingUrl: 'https://app.documenso.com/settings/billing',
     envPrefixes: ['DOCUMENSO_'], envContains: ['_DOCUMENSO_'],
   },
   {
-    id: 'resend', name: 'Resend', category: 'Email', suggestedAmount: 20, interval: 'monthly',
+    id: 'resend', category: 'Email', suggestedAmount: 20, interval: 'monthly',
     pricingNote: 'Pro $20/mo (or Free up to 3k/mo)', billingUrl: 'https://resend.com/settings/billing',
     stackNames: ['Resend'], packages: ['resend'], envPrefixes: ['RESEND_'],
   },
   {
-    id: 'posthog', name: 'PostHog', category: 'Analytics', suggestedAmount: 0, interval: 'monthly',
+    id: 'posthog', category: 'Analytics', suggestedAmount: 0, interval: 'monthly',
     pricingNote: 'Free tier + usage-based', billingUrl: 'https://app.posthog.com/organization/billing',
     packages: ['posthog-js', 'posthog-node'], envPrefixes: ['POSTHOG_', 'NEXT_PUBLIC_POSTHOG_'],
   },
   {
-    id: 'clerk', name: 'Clerk', category: 'Authentication', suggestedAmount: 25, interval: 'monthly',
+    id: 'clerk', category: 'Authentication', suggestedAmount: 25, interval: 'monthly',
     pricingNote: 'Pro $25/mo (or Free up to 10k MAU)', billingUrl: 'https://dashboard.clerk.com/',
     stackNames: ['Clerk'], envPrefixes: ['CLERK_', 'NEXT_PUBLIC_CLERK_'],
   },
   {
-    id: 'mapbox', name: 'Mapbox', category: 'Maps', suggestedAmount: 0, interval: 'monthly',
+    id: 'mapbox', category: 'Maps', suggestedAmount: 0, interval: 'monthly',
     pricingNote: 'Free tier + usage-based loads', billingUrl: 'https://account.mapbox.com/billing/',
     packages: ['mapbox-gl', 'react-map-gl'], envPrefixes: ['MAPBOX_', 'NEXT_PUBLIC_MAPBOX_'], configHosts: ['mapbox.com'],
   },
   {
-    id: 'pusher', name: 'Pusher', category: 'Realtime', suggestedAmount: 49, interval: 'monthly',
+    id: 'pusher', category: 'Realtime', suggestedAmount: 49, interval: 'monthly',
     pricingNote: 'Startup $49/mo (or Sandbox free)', billingUrl: 'https://dashboard.pusher.com/accounts/billing',
     packages: ['pusher', 'pusher-js'], envPrefixes: ['PUSHER_', 'NEXT_PUBLIC_PUSHER_'], configHosts: ['pusher.com'],
   },
   {
-    id: 'twilio', name: 'Twilio', category: 'SMS & Voice', suggestedAmount: 0, interval: 'monthly',
+    id: 'twilio', category: 'SMS & Voice', suggestedAmount: 0, interval: 'monthly',
     pricingNote: 'Pay-as-you-go SMS / voice', billingUrl: 'https://console.twilio.com/us1/billing',
     packages: ['twilio'], envPrefixes: ['TWILIO_'],
   },
   {
-    id: 'arcade', name: 'Arcade', category: 'Product Demos', suggestedAmount: 32, interval: 'monthly',
+    id: 'arcade', category: 'Product Demos', suggestedAmount: 32, interval: 'monthly',
     pricingNote: 'Pro $32/mo (dismiss if not active)', billingUrl: 'https://app.arcade.software/settings/billing',
     globalKeywords: ['arcade.software', 'arcade-demo'],
   },
@@ -424,47 +422,14 @@ function estimatedDomainCost(domain: string): number {
 
 // ---------------- core detector ----------------
 
-// Pad phrases so a short vendor like AWS never matches inside a word such as Lawson.
-const phrase = (value: string) =>
-  ' ' + value.toLowerCase().replace(/\.(?![\p{L}\p{N}])/gu, ' ').replace(/[^\p{L}\p{M}\p{N}.]+/gu, ' ').trim() + ' ';
-const vendorNames = VENDORS.flatMap(vendor =>
-  [...new Set([vendor.name, vendor.id, ...(vendor.aliases ?? [])].map(phrase))].map(label => ({ vendor, label })),
-).sort((a, b) => b.label.length - a.label.length);
+const byId = new Map(VENDORS.map(rule => [rule.id, rule]));
 
-function renewalMatch(name: string): Pick<VendorRule, 'id' | 'billingUrl'> | undefined {
-  const raw = name.trim().toLowerCase();
-  // Check the entire label before treating a domain-shaped name as a vendor.
-  const hosts = raw.split(/[^a-z0-9.-]+/).map(part => part.replace(/\.$/, ''))
-    .filter(part => CNAME_RE.test(part) && VALID_TLD.test(part.slice(part.lastIndexOf('.') + 1)));
-  if (new Set(hosts).size > 1) return undefined;
-  const domain = /^(domain:\s*)?([a-z0-9.-]+\.[a-z]{2,12})\.?(?=$|[\s(,])/.exec(raw);
-  // A bare service such as Fly.io still needs the usual ambiguity check.
-  if (domain?.[2] && (domain[1] || !VENDORS.some(v => v.name.toLowerCase() === domain[2]))) {
-    const suffix = raw.slice(domain[0].length).trim();
-    // A billing period can qualify one domain. Do not choose one domain out of a list.
-    if (suffix && !/^\((monthly|quarterly|annual|annually|yearly|one[- ]time)\)$/.test(suffix)) return undefined;
-    const host = domain[2];
-    return { id: 'domain:' + host, billingUrl: domain[1] ? 'https://lookup.icann.org/en/lookup?name=' + host : '' };
-  }
-  if (raw.startsWith('domain:')) return undefined;
-
-  // Consume the longest phrase first (Vercel AI Gateway before Vercel).
-  // Never guess which service a combined bill belongs to.
-  let remaining = phrase(raw);
-  let match: VendorRule | undefined;
-  for (const { vendor, label } of vendorNames) {
-    if (!remaining.includes(label)) continue;
-    if (match && match !== vendor) return undefined;
-    match = vendor;
-    // Repeated labels can share a boundary. Keep that space for the next match.
-    while (remaining.includes(label)) remaining = remaining.replace(label, ' | ');
-  }
-  return match;
-}
-
-/** Resolves a service's dashboard/billing URL from its name when no explicit URL was saved. */
+/** Suggest a link on read. A bare host marks the domain tracked but does not imply a registrar. */
 export function lookupVendorBillingUrl(name: string): string {
-  return renewalMatch(name)?.billingUrl ?? '';
+  const match = renewalIdentity(name);
+  if (!match) return '';
+  if (match.kind === 'service') return byId.get(match.id)?.billingUrl ?? '';
+  return match.explicit ? `https://lookup.icann.org/en/lookup?name=${encodeURIComponent(match.host)}` : '';
 }
 
 /** First day of next month in YYYY-MM-DD (a clean, editable default when exact billing date isn't public). */
@@ -513,7 +478,7 @@ export async function detectSubscriptions(
     return { project: p, stackSet, deps, envKeys, configText, domains };
   });
 
-  const tracked = new Set(existingRenewals.map(r => renewalMatch(r.name)?.id));
+  const tracked = new Set(existingRenewals.map(r => renewalIdentity(r.name)?.id));
   const suggestions: DetectedSubscription[] = [];
   let skippedCount = 0;
   let dismissedCount = 0;
@@ -530,7 +495,7 @@ export async function detectSubscriptions(
       if (rule.envPrefixes?.some((prefix) => sig.envKeys.some((key) => key.startsWith(prefix)))) { hit = true; reasons.add('env keys'); }
       if (rule.envContains?.some((part) => sig.envKeys.some((key) => key.includes(part)))) { hit = true; reasons.add('env keys'); }
       if (rule.configHosts?.some((host) => sig.configText.includes(host))) { hit = true; reasons.add('app config'); }
-      if (sig.project.path && rule.files?.some((rel) => existsSync(join(sig.project.path!, rel)))) { hit = true; reasons.add('project config'); }
+      if (sig.project.path && serviceInfo(rule.id).files?.some((rel) => existsSync(join(sig.project.path!, rel)))) { hit = true; reasons.add('project config'); }
       if (rule.id === 'github' && sig.project.repo) { hit = true; reasons.add('GitHub repo'); }
       if (hit) matchedProjects.push(sig.project);
     }
@@ -553,7 +518,7 @@ export async function detectSubscriptions(
 
     suggestions.push({
       id: rule.id,
-      name: rule.name,
+      name: serviceInfo(rule.id).name,
       category: rule.category,
       suggestedAmount: rule.suggestedAmount,
       currency: 'USD',

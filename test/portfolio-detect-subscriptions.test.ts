@@ -53,12 +53,23 @@ test('billing links require an unambiguous whole vendor name or alias', () => {
   assert.equal(lookupVendorBillingUrl('  GITHUB — Actions '), 'https://github.com/settings/billing');
   assert.equal(lookupVendorBillingUrl('Claude Max'), 'https://claude.ai/settings/billing');
   assert.equal(lookupVendorBillingUrl('Fly.io'), 'https://fly.io/dashboard');
+  for (const name of ['Fly.io (config file: fly.toml)', 'fly.toml — Fly.io', 'Fly.io (fly.toml)']) {
+    assert.equal(lookupVendorBillingUrl(name), 'https://fly.io/dashboard', name);
+  }
+  assert.equal(lookupVendorBillingUrl('Domain: fly.io'), 'https://lookup.icann.org/en/lookup?name=fly.io');
+  assert.equal(lookupVendorBillingUrl('Vercel (vercel.json)'), 'https://vercel.com/account/billing');
+  assert.equal(lookupVendorBillingUrl('Railway (railway.toml)'), 'https://railway.com/account/billing');
+  assert.equal(lookupVendorBillingUrl('fly.toml'), '');
+  assert.equal(lookupVendorBillingUrl('Domain: vercel..dev'), '');
   assert.equal(lookupVendorBillingUrl('Vercel AI Gateway credits'), 'https://vercel.com/account/billing');
   assert.equal(lookupVendorBillingUrl('Vercel AI Gateway (Vercel AI Gateway)'), 'https://vercel.com/account/billing');
   assert.equal(lookupVendorBillingUrl('Domain: super-acme.ai'), 'https://lookup.icann.org/en/lookup?name=super-acme.ai');
   assert.equal(lookupVendorBillingUrl('Domain: vercel-labs.dev (annual)'), 'https://lookup.icann.org/en/lookup?name=vercel-labs.dev');
   for (const name of ['Domain: acme.ai, beta.ai', 'Domain: acme.ai (beta.ai)', 'acme.ai and beta.ai',
-    'fly.io, acme.ai', 'acme.ai, fly.io', 'Fly.io + beta.ai', 'Domain: fly.io (acme.ai)']) {
+    'fly.io, acme.ai', 'acme.ai, fly.io', 'Fly.io + beta.ai', 'Domain: fly.io (acme.ai)',
+    'Fly.io (config file: fly.toml) + acme.ai', 'Vercel + AI Gateway', 'AI Gateway + Vercel',
+    'vercel-labs.dev with Fly.io', 'AWS / acme.ai', 'acme.ai / AWS', 'Domain: acme.ai, Fly.io',
+    'Fly.io (fly.toml) / Stripe', 'Domain: -acme.ai', 'fly.io | piano.museum']) {
     assert.equal(lookupVendorBillingUrl(name), '', name);
   }
 });
@@ -94,6 +105,10 @@ test('distinct renewals do not hide matching services or similarly named domains
     assert.deepEqual(await scan('fly.io, acme.ai'), withFly);
     assert.deepEqual(await scan('acme.ai, fly.io'), withFly);
     assert.deepEqual(await scan('Fly.io Pro'), all);
+    assert.deepEqual(await scan('Fly.io (config file: fly.toml)'), all);
+    assert.deepEqual(await scan('fly.toml', 'vercel.json', 'Domain: fly.io', 'Vercel + AI Gateway'), withFly);
+    assert.deepEqual(await scan('Fly.io (fly.toml) + acme.ai'), withFly);
+    assert.deepEqual(await scan('Vercel (config file: vercel.json)'), withFly.filter(id => id !== 'vercel'));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

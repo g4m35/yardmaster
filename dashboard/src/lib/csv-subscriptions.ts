@@ -1,4 +1,5 @@
 import type { Renewal, RenewalInterval } from '../../../src/portfolio-types';
+import { renewalIdentity } from '../../../src/portfolio/renewal-identity';
 
 export interface CsvCandidate {
   id: string;
@@ -21,6 +22,7 @@ export interface CsvImportResult {
 const KNOWN_MERCHANTS: readonly [RegExp, string, RenewalInterval?][] = [
   [/\b(?:anthropic|claude\.ai|claude ai)\b/i, 'Anthropic / Claude', 'monthly'],
   [/\b(?:openai|chatgpt)\b/i, 'OpenAI / ChatGPT', 'monthly'],
+  [/\bvercel[\s-]+ai[\s-]+gateway\b/i, 'Vercel AI Gateway', 'monthly'],
   [/\bvercel\b/i, 'Vercel', 'monthly'],
   [/\bgithub\b/i, 'GitHub', 'monthly'],
   [/\bcloudflare\b/i, 'Cloudflare', 'monthly'],
@@ -220,11 +222,9 @@ export function detectCsvSubscriptions(
 
   const today = new Date(now);
   const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-  const tracked = existingRenewals.map((r) => r.name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim());
-  const isTracked = (label: string) => {
-    const clean = label.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-    return tracked.some((t) => t === clean || (clean.length >= 4 && (t.includes(clean) || clean.includes(t))));
-  };
+  // Unknown merchants still deduplicate by their full label, never a substring.
+  const keyFor = (label: string) => renewalIdentity(label)?.id ?? 'label:' + label.trim().toLowerCase().replace(/\s+/g, ' ');
+  const tracked = new Set(existingRenewals.map(r => keyFor(r.name)));
 
   const candidates: CsvCandidate[] = [];
   let skippedTracked = 0;
@@ -260,7 +260,7 @@ export function detectCsvSubscriptions(
     }
 
     if (!detectedInterval || !confidence) continue;
-    if (isTracked(group.label)) { skippedTracked++; continue; }
+    if (tracked.has(keyFor(group.label))) { skippedTracked++; continue; }
 
     candidates.push({
       id: `csv:${key}`,

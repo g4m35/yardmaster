@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Subscription detection and suggested dashboard links match whole service names. A renewal called Lawson no longer hides AWS. Existing saved links are preserved, including links older versions filled in automatically. Edit a renewal in Subscriptions to correct an old link.
+- Project scans and CSV imports now distinguish subscription names, domains and project files. A renewal named Lawson no longer hides AWS. Combined bills do not get a guessed dashboard link. Suggested links follow a rename. Existing saved links stay intact, including links older versions filled in automatically. You can correct them in Subscriptions.
 
 ## 0.12.0
 

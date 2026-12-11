@@ -2,6 +2,28 @@ import { describe, expect, test } from 'vitest';
 import { detectCsvSubscriptions } from './csv-subscriptions';
 
 describe('detectCsvSubscriptions', () => {
+  test('uses the same service identity as project scans without swallowing unrelated bills', () => {
+    const csv = [
+      'Date,Description,Amount',
+      '12/01/2026,OPENAI *CHATGPT SUBSCR,20.00',
+      '12/02/2026,VERCEL INC,19.00',
+      '12/03/2026,VERCEL AI GATEWAY,8.50',
+      '12/04/2026,FLY.IO,5.00',
+      '12/05/2026,AWS,4.00',
+      '11/06/2026,ACME CLOUD HOSTING,24.00',
+      '12/06/2026,ACME CLOUD HOSTING,24.00',
+    ].join('\n');
+    const scan = (...names: string[]) => detectCsvSubscriptions(csv, names.map(name => ({
+      id: name, name, amount: 1, currency: 'USD', nextDue: '2027-01-01', interval: 'monthly',
+      lastDue: null, projectId: null, notes: '', updatedAt: 0, dueInDays: 10,
+    })), Date.UTC(2026, 11, 9));
+    expect(scan('AI', '⚡', 'Lawson', 'Acme', 'fly.io, acme.ai', 'Domain: vercel-labs.dev')).toEqual(scan());
+    const { candidates, skippedTracked } = scan('ChatGPT Plus', 'Vercel AI Gateway.', 'Fly.io (config file: fly.toml)', 'Acme Cloud Hosting');
+    expect(skippedTracked).toBe(4);
+    expect(candidates.map(c => c.name).sort()).toEqual(['AWS', 'Vercel']);
+    expect(scan('Vercel').candidates.find(c => c.name === 'Vercel AI Gateway')).toMatchObject({ amount: 8.5, occurrences: 1 });
+  });
+
   test('detects recurring monthly charges and known vendors from Chase-style negative CSV', () => {
     const csv = [
       'Transaction Date,Post Date,Description,Category,Type,Amount',
