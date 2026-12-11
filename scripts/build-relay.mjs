@@ -1,7 +1,7 @@
 // Builds the Always-On Yardmaster Cloud Relay & Hosted Dashboard into Cloudflare Build Output v1
 // (`relay/.cloudflare/output/v1/`) so `cd relay && cf deploy --prebuilt` ships it with zero extra deps.
 import { build } from 'esbuild';
-import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -13,11 +13,22 @@ if (!existsSync(dashboardHtml)) {
   throw new Error('src/dashboard/index.html is missing. Run `npm run build:dashboard` first.');
 }
 
-const outRoot = join(root, 'relay', '.cloudflare', 'output', 'v0');
+const relay = join(root, 'relay');
+const cloudflare = join(relay, '.cloudflare');
+const output = join(cloudflare, 'output');
+const outRoot = join(output, 'v1');
 const workerDir = join(outRoot, 'workers', 'default');
 const bundleDir = join(workerDir, 'bundle');
 const assetsDir = join(workerDir, 'assets');
 
+// The CLI rejects multiple output versions. Only clear this builder's generated
+// directories, and never follow a linked parent when cleaning an older build.
+for (const dir of [relay, cloudflare, output]) {
+  if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error(`Refusing to build through a symlink: ${dir}`);
+  }
+}
+rmSync(join(output, 'v0'), { recursive: true, force: true });
 rmSync(outRoot, { recursive: true, force: true });
 mkdirSync(bundleDir, { recursive: true });
 mkdirSync(assetsDir, { recursive: true });
@@ -71,7 +82,7 @@ self.addEventListener('fetch', (e) => {
 `,
 );
 
-// 3. Emit Cloudflare Build Output v0 metadata & worker config.
+// 3. Emit Cloudflare Build Output v1 metadata & worker config.
 writeFileSync(
   join(outRoot, 'config.json'),
   JSON.stringify({
@@ -105,4 +116,4 @@ writeFileSync(
   }),
 );
 
-console.log('Built relay/.cloudflare/output/v0/ (Always-On Cloud Relay + Dashboard).');
+console.log('Built relay/.cloudflare/output/v1/ (Always-On Cloud Relay + Dashboard).');
