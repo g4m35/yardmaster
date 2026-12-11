@@ -7,6 +7,21 @@ const statement = (csv: string) => (...names: string[]) => detectCsvSubscription
 })), Date.UTC(2026, 11, 9));
 
 describe('detectCsvSubscriptions', () => {
+  test('distinguishes an attached iCloud+ suffix from a second merchant', () => {
+    for (const description of ['ICLOUD STORAGE', 'iCloud+', 'iCloud+ storage']) {
+      const scan = statement('Date,Description,Amount\n12/02/2026,' + description + ',2.99');
+      expect(scan().candidates).toMatchObject([{ name: 'iCloud+', amount: 2.99, interval: 'monthly', confidence: 'known-vendor' }]);
+      expect(scan('iCloud+').skippedTracked).toBe(1);
+    }
+    for (const name of ['iCloud + QuickBooks', 'QuickBooks + iCloud', 'iCloud+QuickBooks', 'iCloud+ + QuickBooks']) {
+      const once = 'Date,Description,Amount\n11/02/2026,' + name + ',25.00';
+      expect(statement(once)().candidates).toEqual([]);
+      const repeated = statement(once + '\n12/02/2026,' + name + ',25.00')('iCloud+');
+      expect(repeated.skippedTracked).toBe(0);
+      expect(repeated.candidates).toMatchObject([{ name, amount: 25, occurrences: 2, confidence: 'recurring' }]);
+    }
+  });
+
   test('keeps domain references distinct from the service, including its www alias', () => {
     const csv = [
       'Date,Description,Amount',

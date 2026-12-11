@@ -66,7 +66,10 @@ type RenewalIdentity =
 // Preserve a dotted token as a whole. In particular vercel-labs.dev is never
 // treated as a phrase containing Vercel. Hyphens between ordinary words are spaces.
 function words(value: string): string[] {
-  const parts = value.toLowerCase().match(/[\p{L}\p{M}\p{N}_-]+(?:\.[\p{L}\p{M}\p{N}_-]+)*|[+&,/;|]/gu) ?? [];
+  // Both "iCloud+ storage" and "iCloud storage" refer to the same service.
+  // Leave the separator in "iCloud + QuickBooks" and "iCloud+QuickBooks".
+  const label = value.toLowerCase().replace(/\bicloud\+(?=$|[\s+&,/;|()])/gu, 'icloud');
+  const parts = label.match(/[\p{L}\p{M}\p{N}_-]+(?:\.[\p{L}\p{M}\p{N}_-]+)*|[+&,/;|]/gu) ?? [];
   return parts.flatMap(part => part.includes('.') ? [part] : part.split(/[-_]+/)).filter(Boolean);
 }
 
