@@ -103,14 +103,19 @@ function addPeriod(iso: string, interval: RenewalInterval, todayIso: string): st
 function normalizeMerchant(description: string): { key: string; label: string; knownInterval?: RenewalInterval } {
   const merchant = description
     .replace(/^(?:sq\s*\*|sp\s*\*|tst\s*\*|stripe\s*\*|paypal\s*\*|google\s*\*|apple\.com\/bill\s*)/i, '')
+    // Remove statement references before classification. Keep domain prefixes
+    // and separators intact so a registration cannot turn into a service.
+    .replace(/(?:^|\s)#[a-z0-9-]+(?=\s|$)/gi, ' ')
+    .replace(/\s+\d{4,}\s*$/, '')
+    .replace(/\s+/g, ' ')
     .trim();
   const match = classifySubscription(merchant);
-  if (match?.kind === 'domain') return { key: match.id, label: merchant };
+  if (match?.kind === 'domain') return { key: match.id, label: match.explicit ? 'Domain: ' + match.host : match.host };
   if (match?.kind === 'service') {
     const info = serviceInfo(match.id);
     if (info.statementInterval) {
       const label = info.statementName ?? info.name;
-      return { key: label.toLowerCase(), label, knownInterval: info.statementInterval };
+      return { key: match.id, label, knownInterval: info.statementInterval };
     }
   }
   if (match?.kind === 'combined' && match.ids.length) {
@@ -121,6 +126,7 @@ function normalizeMerchant(description: string): { key: string; label: string; k
     const label = match.ids.map(id => serviceInfo(id).statementName ?? serviceInfo(id).name).join(' + ');
     return { key: combinedKey(match.ids), label, knownInterval: periods.size === 1 ? period : undefined };
   }
+  if (match?.kind === 'combined') return { key: labelKey(merchant), label: merchant };
   const cleaned = merchant
     .replace(/\b\d{4,}\b/g, ' ')
     .replace(/#[a-z0-9-]+/gi, ' ')
@@ -128,11 +134,11 @@ function normalizeMerchant(description: string): { key: string; label: string; k
     .replace(/[^a-z0-9.&+/\-\s]/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  const words = match?.kind === 'combined' ? cleaned : cleaned.split(' ').slice(0, 3).join(' ');
+  const words = cleaned.split(' ').slice(0, 3).join(' ');
   const label = words
     ? words.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
     : description.slice(0, 40).trim();
-  return { key: label.toLowerCase(), label };
+  return { key: match?.id ?? labelKey(label), label };
 }
 
 interface ParsedTx {
@@ -142,12 +148,13 @@ interface ParsedTx {
 }
 
 const combinedKey = (ids: string[]) => 'combined:' + [...ids].sort().join('+');
+const labelKey = (label: string) => 'label:' + label.trim().toLowerCase().replace(/\s+/g, ' ').replace(/\.$/, '');
 
 function trackingKey(label: string): string {
   const match = classifySubscription(label);
   if (match?.kind === 'combined' && match.ids.length) return combinedKey(match.ids);
   if (match && match.kind !== 'combined') return match.id;
-  return 'label:' + label.trim().toLowerCase().replace(/\s+/g, ' ').replace(/\.$/, '');
+  return labelKey(label);
 }
 
 /**
@@ -195,7 +202,7 @@ export function detectCsvSubscriptions(
   const groups = new Map<string, { label: string; knownInterval?: RenewalInterval; txs: ParsedTx[] }>();
   for (const tx of txs) {
     const norm = normalizeMerchant(tx.description);
-    if (!norm.key || norm.key.length < 2) continue;
+    if (norm.label.length < 2 || norm.label.length > 100) continue;
     const g = groups.get(norm.key);
     if (g) g.txs.push(tx);
     else groups.set(norm.key, { label: norm.label, knownInterval: norm.knownInterval, txs: [tx] });
@@ -240,7 +247,7 @@ export function detectCsvSubscriptions(
     }
 
     if (!detectedInterval || !confidence) continue;
-    if (tracked.has(trackingKey(group.label))) { skippedTracked++; continue; }
+    if (tracked.has(key)) { skippedTracked++; continue; }
 
     candidates.push({
       id: `csv:${key}`,

@@ -66,7 +66,7 @@ type RenewalIdentity =
 // Preserve a dotted token as a whole. In particular vercel-labs.dev is never
 // treated as a phrase containing Vercel. Hyphens between ordinary words are spaces.
 function words(value: string): string[] {
-  const parts = value.toLowerCase().match(/[\p{L}\p{M}\p{N}_-]+(?:\.[\p{L}\p{M}\p{N}_-]+)*/gu) ?? [];
+  const parts = value.toLowerCase().match(/[\p{L}\p{M}\p{N}_-]+(?:\.[\p{L}\p{M}\p{N}_-]+)*|[+&,/;|]/gu) ?? [];
   return parts.flatMap(part => part.includes('.') ? [part] : part.split(/[-_]+/)).filter(Boolean);
 }
 
@@ -80,6 +80,11 @@ const byFirstWord = new Map<string, typeof phrases>();
 for (const phrase of phrases) {
   const first = phrase.tokens[0]!;
   byFirstWord.set(first, [...(byFirstWord.get(first) ?? []), phrase]);
+}
+
+function merchantHost(host: string): string | undefined {
+  const plain = host.replace(/^www\./, '');
+  if (plain.includes('.') && byFirstWord.get(plain)?.some(p => p.tokens.length === 1)) return plain;
 }
 
 // A marker can be a path. Classify it before breaking a label into services,
@@ -114,7 +119,7 @@ export function classifySubscription(name: string): SubscriptionLabel | undefine
     .replace(/\s*\((?:monthly|quarterly|annual|annually|yearly|one[- ]time)\)$/, '').replace(/\.$/, '');
   // Domain labels describe one complete name. A service called Fly.io is
   // distinct from the registration "Domain: fly.io".
-  if (isHost(host) && (explicit || (!configFiles.has(host) && !byFirstWord.get(host)?.some(p => p.tokens.length === 1)))) {
+  if (isHost(host) && (explicit || (!configFiles.has(host) && !merchantHost(host)))) {
     return { kind: 'domain', id: 'domain:' + host, host, explicit };
   }
   if (/\bdomain\s*:/.test(raw)) return { kind: 'combined', ids: [] };
@@ -123,29 +128,30 @@ export function classifySubscription(name: string): SubscriptionLabel | undefine
   if (Object.hasOwn(services, raw)) return { kind: 'service', id: raw as ServiceId };
 
   const found = new Set<ServiceId>();
-  const parts = withoutConfigFiles(raw).split(/[+&]|\band\b/);
-  let unknownPart = false;
-  // A compound name cannot span a list separator. Consume each matched phrase
-  // once, longest first, so a gateway subscription never also counts as hosting.
-  for (const part of parts) {
-    const tokens = part.split(/[,/;|]/).flatMap(segment => [...words(segment), '']);
-    let recognized = false;
-    for (let i = 0; i < tokens.length;) {
-      const token = tokens[i]!;
-      const match = byFirstWord.get(token)?.find(p => p.tokens.every((word, offset) => tokens[i + offset] === word));
-      if (!match) {
-        // A separate host is another possible bill, even before a vendor name.
-        if (isHost(token)) return { kind: 'combined', ids: [] };
-        i++;
-        continue;
-      }
+  const tokens = words(withoutConfigFiles(raw)).map(token => merchantHost(token) ?? token);
+  // Consume an exact catalogue phrase first, including any separator in the
+  // name (OpenAI / ChatGPT). Every other separator starts a new bill item.
+  let item: 'empty' | 'unknown' | 'known' = 'empty';
+  let unknownItem = false;
+  for (let i = 0; i < tokens.length;) {
+    const token = tokens[i]!;
+    const match = byFirstWord.get(token)?.find(p => p.tokens.every((word, offset) => tokens[i + offset] === word));
+    if (match) {
       found.add(match.id);
-      recognized = true;
+      item = 'known';
       i += match.tokens.length;
+      continue;
     }
-    if (!recognized && tokens.some(Boolean)) unknownPart = true;
+    if (/^(?:[+&,/;|]|and)$/.test(token)) {
+      if (item === 'unknown') unknownItem = true;
+      item = 'empty';
+    } else {
+      if (isHost(token)) return { kind: 'combined', ids: [] };
+      if (item === 'empty') item = 'unknown';
+    }
+    i++;
   }
-  if (found.size && unknownPart) return { kind: 'combined', ids: [] };
+  if (found.size && (unknownItem || item === 'unknown')) return { kind: 'combined', ids: [] };
   if (found.size > 1) return { kind: 'combined', ids: [...found] };
   const [id] = found;
   return id ? { kind: 'service', id } : undefined;

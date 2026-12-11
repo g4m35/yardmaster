@@ -72,12 +72,21 @@ test('billing links require an unambiguous whole vendor name or alias', () => {
   assert.equal(lookupVendorBillingUrl('Domain: vercel-labs.dev (annual)'), 'https://lookup.icann.org/en/lookup?name=vercel-labs.dev');
   assert.equal(lookupVendorBillingUrl('Domain: acme.ai (annual).'), 'https://lookup.icann.org/en/lookup?name=acme.ai');
   assert.equal(lookupVendorBillingUrl('Clerk.com'), 'https://dashboard.clerk.com/');
+  assert.equal(lookupVendorBillingUrl('WWW.CLERK.COM'), 'https://dashboard.clerk.com/');
+  assert.equal(lookupVendorBillingUrl('WWW.CLERK.COM Pro'), 'https://dashboard.clerk.com/');
+  assert.equal(lookupVendorBillingUrl('www.clerk.com.example'), '');
+  assert.equal(lookupVendorBillingUrl('Domain: www.clerk.com'), 'https://lookup.icann.org/en/lookup?name=www.clerk.com');
   assert.equal(lookupVendorBillingUrl('Domain: clerk.com'), 'https://lookup.icann.org/en/lookup?name=clerk.com');
   assert.equal(lookupVendorBillingUrl('Vercel + Figma'), '');
   assert.equal(lookupVendorBillingUrl('FIGMA and Vercel'), '');
   assert.equal(lookupVendorBillingUrl('Fly fishing equipment'), '');
   assert.equal(lookupVendorBillingUrl('Mystery service + GitHub'), '');
   assert.equal(lookupVendorBillingUrl('Vercel and another company'), '');
+  for (const separator of [' / ', '/', ' + ', ', ', ' | ', '; ', ' & ', ' and ']) {
+    assert.equal(lookupVendorBillingUrl('Vercel' + separator + 'QuickBooks'), '');
+    assert.equal(lookupVendorBillingUrl('QuickBooks' + separator + 'Vercel'), '');
+  }
+  assert.equal(lookupVendorBillingUrl('OpenAI / ChatGPT'), 'https://platform.openai.com/settings/organization/billing');
   for (const name of ['Domain: acme.ai, beta.ai', 'Domain: acme.ai (beta.ai)', 'acme.ai and beta.ai',
     'fly.io, acme.ai', 'acme.ai, fly.io', 'Fly.io + beta.ai', 'Domain: fly.io (acme.ai)',
     'Fly.io (config file: fly.toml) + acme.ai', 'Vercel + AI Gateway', 'AI Gateway + Vercel',
@@ -127,6 +136,7 @@ test('distinct renewals do not hide matching services or similarly named domains
     assert.deepEqual(await scan('Vercel (config file: vercel.json)'), withFly.filter(id => id !== 'vercel'));
     writeFileSync(join(dir, '.env.example'), 'AWS_REGION=x\nAI_GATEWAY_API_KEY=x\nVERCEL_PROJECT_ID=x\nCLERK_SECRET_KEY=x\n');
     assert.deepEqual(await scan('Clerk.com'), withFly);
+    assert.deepEqual(await scan('WWW.CLERK.COM', 'Vercel / QuickBooks'), withFly);
     assert.deepEqual(await scan('Domain: clerk.com'), [...withFly, 'clerk'].sort());
   } finally {
     rmSync(dir, { recursive: true, force: true });

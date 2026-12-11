@@ -1,7 +1,32 @@
 import { describe, expect, test } from 'vitest';
 import { detectCsvSubscriptions } from './csv-subscriptions';
 
+const statement = (csv: string) => (...names: string[]) => detectCsvSubscriptions(csv, names.map(name => ({
+  id: name, name, amount: 1, currency: 'USD', nextDue: '2027-01-01', interval: 'monthly',
+  lastDue: null, projectId: null, notes: '', updatedAt: 0, dueInDays: 10,
+})), Date.UTC(2026, 11, 9));
+
 describe('detectCsvSubscriptions', () => {
+  test('keeps domain references distinct from the service, including its www alias', () => {
+    const csv = [
+      'Date,Description,Amount',
+      '11/02/2026,Domain: clerk.com #1001,25.00',
+      '12/02/2026,Domain: clerk.com #1002,25.00',
+      '12/03/2026,WWW.CLERK.COM,25.00',
+      '11/04/2026,Vercel / QuickBooks #1234,48.00',
+      '12/04/2026,Vercel / QuickBooks #5678,48.00',
+    ].join('\n');
+    const scan = statement(csv);
+    const result = scan('Clerk.com', 'Vercel');
+    expect(result.skippedTracked).toBe(1);
+    expect(result.candidates.map(c => [c.name, c.occurrences])).toEqual([['Vercel / QuickBooks', 2], ['Domain: clerk.com', 2]]);
+    const withoutRegistration = scan('Domain: clerk.com');
+    expect(withoutRegistration.skippedTracked).toBe(1);
+    expect(withoutRegistration.candidates.find(c => c.name === 'Clerk')).toMatchObject({
+      occurrences: 1, amount: 25, interval: 'monthly', confidence: 'known-vendor',
+    });
+  });
+
   test('separates combined charges before merchant grouping and respects named services and registrations', () => {
     const csv = [
       'Date,Description,Amount',
@@ -12,10 +37,7 @@ describe('detectCsvSubscriptions', () => {
       '12/05/2026,VERCEL + FIGMA,30.00',
       '12/06/2026,STRIPE *GITHUB,4.00',
     ].join('\n');
-    const scan = (...names: string[]) => detectCsvSubscriptions(csv, names.map(name => ({
-      id: name, name, amount: 1, currency: 'USD', nextDue: '2027-01-01', interval: 'monthly',
-      lastDue: null, projectId: null, notes: '', updatedAt: 0, dueInDays: 10,
-    })), Date.UTC(2026, 11, 9));
+    const scan = statement(csv);
     const separated = scan('ChatGPT Plus', 'Figma.', 'Clerk.com');
     expect(separated.skippedTracked).toBe(3);
     expect(separated.candidates.map(c => [c.name, c.amount, c.occurrences])).toEqual([
@@ -37,10 +59,7 @@ describe('detectCsvSubscriptions', () => {
       '11/06/2026,ACME CLOUD HOSTING,24.00',
       '12/06/2026,ACME CLOUD HOSTING,24.00',
     ].join('\n');
-    const scan = (...names: string[]) => detectCsvSubscriptions(csv, names.map(name => ({
-      id: name, name, amount: 1, currency: 'USD', nextDue: '2027-01-01', interval: 'monthly',
-      lastDue: null, projectId: null, notes: '', updatedAt: 0, dueInDays: 10,
-    })), Date.UTC(2026, 11, 9));
+    const scan = statement(csv);
     expect(scan('AI', '⚡', 'Lawson', 'Acme', 'fly.io, acme.ai', 'Domain: vercel-labs.dev')).toEqual(scan());
     const { candidates, skippedTracked } = scan('ChatGPT Plus', 'Vercel AI Gateway.', 'Fly.io (config file: fly.toml)', 'Acme Cloud Hosting');
     expect(skippedTracked).toBe(4);
