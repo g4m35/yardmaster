@@ -2,7 +2,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { DetectedSubscription, PortfolioProject, Renewal, RenewalInterval } from '../portfolio-types.ts';
-import { renewalIdentity, serviceInfo, type ServiceId } from './renewal-identity.ts';
+import { projectConfigs, renewalIdentity, serviceInfo, type ServiceId } from './renewal-identity.ts';
 import { readWatchedFile } from './stack.ts';
 
 const MAX_ENV_BYTES = 128 * 1024;
@@ -247,7 +247,7 @@ function readPackageDeps(projectRoot: string): Set<string> {
 /** Reads non-secret config files (next.config.*, vercel.json) for third-party service hosts. */
 function readConfigText(projectRoot: string): string {
   const parts: string[] = [];
-  for (const file of ['next.config.ts', 'next.config.mjs', 'next.config.js', 'vercel.json', 'app.json', 'apps/mobile/app.json']) {
+  for (const file of projectConfigs) {
     const res = readWatchedFile(join(projectRoot, file), MAX_CONFIG_BYTES);
     if (res.state === 'ok') parts.push(res.text);
   }

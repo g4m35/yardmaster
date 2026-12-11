@@ -60,6 +60,11 @@ test('billing links require an unambiguous whole vendor name or alias', () => {
   assert.equal(lookupVendorBillingUrl('Vercel (vercel.json)'), 'https://vercel.com/account/billing');
   assert.equal(lookupVendorBillingUrl('Railway (railway.toml)'), 'https://railway.com/account/billing');
   assert.equal(lookupVendorBillingUrl('fly.toml'), '');
+  assert.equal(lookupVendorBillingUrl('.vercel/project.json'), '');
+  assert.equal(lookupVendorBillingUrl('.circleci/config.yml'), '');
+  for (const marker of ['.vercel/project.json', './.circleci/config.yml', 'package.json', 'apps/mobile/eas.json', 'apps/billing/prod.toml']) {
+    assert.equal(lookupVendorBillingUrl(`Stripe (config file: ${marker})`), 'https://dashboard.stripe.com/settings/billing');
+  }
   assert.equal(lookupVendorBillingUrl('Domain: vercel..dev'), '');
   assert.equal(lookupVendorBillingUrl('Vercel AI Gateway credits'), 'https://vercel.com/account/billing');
   assert.equal(lookupVendorBillingUrl('Vercel AI Gateway (Vercel AI Gateway)'), 'https://vercel.com/account/billing');
@@ -69,7 +74,8 @@ test('billing links require an unambiguous whole vendor name or alias', () => {
     'fly.io, acme.ai', 'acme.ai, fly.io', 'Fly.io + beta.ai', 'Domain: fly.io (acme.ai)',
     'Fly.io (config file: fly.toml) + acme.ai', 'Vercel + AI Gateway', 'AI Gateway + Vercel',
     'vercel-labs.dev with Fly.io', 'AWS / acme.ai', 'acme.ai / AWS', 'Domain: acme.ai, Fly.io',
-    'Fly.io (fly.toml) / Stripe', 'Domain: -acme.ai', 'fly.io | piano.museum']) {
+    'Fly.io (fly.toml) / Stripe', 'Domain: -acme.ai', 'fly.io | piano.museum', 'Fly.io + Domain: fly.io',
+    'Fly.io (file: custom.toml, acme.ai)', 'Fly.io (acme.ai)']) {
     assert.equal(lookupVendorBillingUrl(name), '', name);
   }
 });

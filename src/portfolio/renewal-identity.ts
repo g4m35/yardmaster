@@ -61,8 +61,21 @@ const phrases = ids.flatMap(id => {
   return [service.name, id, ...(service.aliases ?? [])].map(name => ({ id, tokens: words(name) }));
 }).sort((a, b) => b.tokens.length - a.tokens.length);
 
-const configFiles = new Set(ids.flatMap(id => serviceInfo(id).files ?? [])
-  .map(path => path.split('/').at(-1)!).filter(file => file.includes('.')));
+// A marker can be a path. Classify it before breaking a label into services,
+// otherwise ".vercel/project.json" alone would look like the Vercel subscription.
+export const projectConfigs = ['next.config.ts', 'next.config.mjs', 'next.config.js', 'vercel.json', 'app.json', 'apps/mobile/app.json'];
+const configFiles = new Set(['package.json', ...projectConfigs, ...ids.flatMap(id => serviceInfo(id).files ?? [])]
+  .filter(path => path.includes('.')));
+
+function withoutConfigFiles(raw: string): string {
+  // An explicit file annotation may use a custom path. Never consume a list
+  // of names or an unlabelled parenthetical that could be another domain.
+  const unannotated = raw.replace(/\(\s*(?:config(?:uration)?\s+)?file\s*:\s*[\p{L}\p{M}\p{N}._/\\-]+\.[a-z0-9]+\s*\)/gu, '|');
+  return unannotated.replace(/[\p{L}\p{M}\p{N}._/\\-]+/gu, part => {
+    const path = part.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\.$/, '');
+    return configFiles.has(path) ? '|' : part;
+  });
+}
 
 function isHost(value: string): boolean {
   const labels = value.split('.');
@@ -78,19 +91,18 @@ export function renewalIdentity(name: string): RenewalIdentity | undefined {
     .replace(/\s*\((?:monthly|quarterly|annual|annually|yearly|one[- ]time)\)$/, '').replace(/\.$/, '');
   // Domain labels describe one complete name. A service called Fly.io is
   // distinct from the registration "Domain: fly.io".
-  if (isHost(host) && (explicit || (!configFiles.has(host) && !phrases.some(p => p.tokens[0] === host)))) {
+  if (isHost(host) && (explicit || (!configFiles.has(host) && !phrases.some(p => p.tokens.length === 1 && p.tokens[0] === host)))) {
     return { kind: 'domain', id: 'domain:' + host, host, explicit };
   }
-  if (explicit) return undefined;
+  if (/\bdomain\s*:/.test(raw)) return undefined;
 
   let found: ServiceId | undefined;
   // A compound name cannot span a list separator. Consume each matched phrase
   // once, longest first, so a gateway subscription never also counts as hosting.
-  for (const segment of raw.split(/[,+&/;|]/)) {
+  for (const segment of withoutConfigFiles(raw).split(/[,+&/;|]/)) {
     const tokens = words(segment);
     for (let i = 0; i < tokens.length;) {
       const token = tokens[i]!;
-      if (configFiles.has(token)) { i++; continue; }
       const match = phrases.find(p => p.tokens.every((word, offset) => tokens[i + offset] === word));
       if (!match) {
         // A separate host is another possible bill, even before a vendor name.
