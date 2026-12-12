@@ -128,7 +128,13 @@ test('redirecting a running agent restarts it with the guidance and keeps its wo
   assert.ok(s.hub.coord.runsFor(t!.id).some((r) => r.stop_reason === 'redirected'));
 });
 
-test('the supervisor explains stalls, frees abandoned reservations, flags slow agents and budget burn', async () => {
+test('the supervisor explains stalls, frees abandoned reservations, flags slow agents and budget burn', async (t) => {
+  // At this rate the budget runs out in 400 seconds. Near midnight that projection
+  // correctly disappears. Start at local noon but keep real elapsed time for the workers.
+  const now = Date.now;
+  const start = now();
+  const noon = new Date(start).setHours(12, 0, 0, 0);
+  t.mock.method(Date, 'now', () => noon + (now() - start));
   const s = await startHub({ supervision: { queueStallMinutes: 0.001, slowProgressMinutes: 0.01, idleLockMinutes: 0.001 }, budget: { perTaskUsd: 0.7, dailyUsd: 1 } });
   const [noAgent] = s.add([{ title: 'Port to the new framework', prompt: 'x', agent: 'aider' }]);
   // A session reserved a file and vanished; a task needs that file.
