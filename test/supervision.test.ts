@@ -14,12 +14,14 @@ import type { Task } from '../src/types.ts';
 /** Supervision, disk management, and regressions for the issues found in review. */
 
 let hub: Hub | null = null;
-after(async () => {
+async function stopHub() {
   await hub?.stop();
-});
+  hub = null;
+}
+after(stopHub);
 
 async function startHub(globalConfig: Record<string, unknown> = {}, projectConfig: Record<string, unknown> = {}, opts: { autostart?: boolean } = {}) {
-  await hub?.stop();
+  await stopHub();
   const box = sandbox(globalConfig);
   writeFileSync(join(box.repo, 'yardmaster.json'), JSON.stringify({ verify: ['node check.mjs'], ...projectConfig }));
   writeFileSync(join(box.repo, '.gitignore'), 'node_modules/\n');
@@ -129,6 +131,9 @@ test('redirecting a running agent restarts it with the guidance and keeps its wo
 });
 
 test('the supervisor explains stalls, frees abandoned reservations, flags slow agents and budget burn', async (t) => {
+  // Keep each worker on one clock through shutdown, including on assertion failures.
+  await stopHub();
+  t.after(stopHub);
   // At this rate the budget runs out in 400 seconds. Near midnight that projection
   // correctly disappears. Start at local noon but keep real elapsed time for the workers.
   const now = Date.now;
