@@ -14,12 +14,14 @@ import type { Task } from '../src/types.ts';
 /** Supervision, disk management, and regressions for the issues found in review. */
 
 let hub: Hub | null = null;
-after(async () => {
+async function stopHub() {
   await hub?.stop();
-});
+  hub = null;
+}
+after(stopHub);
 
 async function startHub(globalConfig: Record<string, unknown> = {}, projectConfig: Record<string, unknown> = {}, opts: { autostart?: boolean } = {}) {
-  await hub?.stop();
+  await stopHub();
   const box = sandbox(globalConfig);
   writeFileSync(join(box.repo, 'yardmaster.json'), JSON.stringify({ verify: ['node check.mjs'], ...projectConfig }));
   writeFileSync(join(box.repo, '.gitignore'), 'node_modules/\n');
@@ -128,7 +130,22 @@ test('redirecting a running agent restarts it with the guidance and keeps its wo
   assert.ok(s.hub.coord.runsFor(t!.id).some((r) => r.stop_reason === 'redirected'));
 });
 
-test('the supervisor explains stalls, frees abandoned reservations, flags slow agents and budget burn', async () => {
+test('the supervisor explains stalls, frees abandoned reservations, flags slow agents and budget burn', async (t) => {
+  // Keep the 400-second budget forecast clear of the local daily reset. Pick a
+  // fixed offset that puts this test between 06:00 and 18:00 without changing
+  // Date.now(), so real workers and their leases stay on the same timeline.
+  await stopHub();
+  const previousTZ = process.env.TZ;
+  t.after(async () => {
+    try {
+      await stopHub();
+    } finally {
+      if (previousTZ === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTZ;
+    }
+  });
+  // Etc/GMT names use the POSIX sign convention. GMT-6 is UTC+6.
+  process.env.TZ = new Date(Date.now()).getUTCHours() < 12 ? 'Etc/GMT-6' : 'Etc/GMT+6';
   const s = await startHub({ supervision: { queueStallMinutes: 0.001, slowProgressMinutes: 0.01, idleLockMinutes: 0.001 }, budget: { perTaskUsd: 0.7, dailyUsd: 1 } });
   const [noAgent] = s.add([{ title: 'Port to the new framework', prompt: 'x', agent: 'aider' }]);
   // A session reserved a file and vanished; a task needs that file.
