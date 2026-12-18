@@ -81,6 +81,12 @@ Explicit `--token` or `YARDMASTER_TOKEN` takes precedence over saved credentials
 
 ## Diagnose coverage and policy
 
+`ym doctor --strict --json` checks local prerequisites for code changes. For example, a newly initialized project with no agent or checks prints `{"scope":"local-setup","ready":false,"blockers":["agent","verification"]}` and exits 1. A pass returns `ready: true`, an empty blocker list and exit 0. Omit `--json` to see fixes. Without `--strict`, missing prerequisites are informational. Invalid configuration still exits 1.
+
+Strict mode checks Node, Git, a first commit, the presence of `yardmaster.json` (run `ym init`), an enabled executable or reachable configured local model routed to at least one tier, and a nonblank `verify` command or `services.verify` check. Each service check needs an eligible provider. Conflicting effort or required-review settings also block readiness.
+
+JSON skips hub diagnostics. Hub registration, worker availability, sign-in, quota, reviewer availability and actual test results remain unverified. An idle hub or unused local model is optional. Doctor leaves task admission, budgets and report-only workflows unchanged.
+
 `ym doctor` reports the configured verification commands, whether review is required, detected executables, and each enabled configured agent's effort policy. It uses the same resolver as launches to report explicit choices below the floor. It does not execute project checks, inspect native config files, call a model, infer current model effort, or certify native cache reuse.
 
 For a configured agent, `minimumEffort: "high"` raises generated/routed defaults but rejects an explicit lower `effort`/`extraArgs` setting. `effortOwnership: "native"` avoids generated effort flags. Native/custom/unsupported effort paths with a floor require `attestedEffort` from the operator; it is not measured telemetry. Configure each agent separately. See [JEV.md](JEV.md) for supported values and limitations.

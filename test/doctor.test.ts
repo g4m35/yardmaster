@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { which } from '../src/proc.ts';
+import { sh, tempDir } from './helpers.ts';
+
+function fixture() {
+  const home = tempDir('ym-doctor-');
+  const repo = join(home, 'repo'), bin = join(home, 'bin'), yard = join(home, 'yard');
+  mkdirSync(repo);
+  mkdirSync(bin);
+  symlinkSync(which('git')!, join(bin, 'git'));
+  const env = { HOME: home, PATH: bin, YARDMASTER_HOME: yard, NO_COLOR: '1' };
+  const cli = (expected: number, ...args: string[]) => {
+    const result = spawnSync(process.execPath, [join(import.meta.dirname, '../src/cli.ts'), ...args],
+      { cwd: repo, env, encoding: 'utf8', timeout: 15_000 });
+    assert.equal(result.status, expected, `${args.join(' ')}: ${result.error ?? result.stderr}\n${result.stdout}`);
+    return result.stdout;
+  };
+  const strict = (...blockers: string[]) => {
+    const output = cli(blockers.length ? 1 : 0, 'doctor', '--strict', '--json');
+    assert.deepEqual(JSON.parse(output), { scope: 'local-setup', ready: !blockers.length, blockers });
+  };
+  const init = () => sh(repo, 'git', ['init', '-q', '-b', 'main']);
+  const commit = () => sh(repo, 'git', ['commit', '--allow-empty', '-qm', 'first']);
+  const config = join(repo, 'yardmaster.json');
+  const configure = (settings: unknown) => writeFileSync(config, JSON.stringify(settings));
+  const agent = join(bin, 'codex');
+  const install = () => writeFileSync(agent, '#!/bin/sh\necho ran > agent-ran\n', { mode: 0o755 });
+  return { repo, yard, config, configure, cli, strict, init, commit, install, agent };
+}
+
+test('doctor distinguishes pre-init, registration and readiness without changing report access', () => {
+  const f = fixture();
+  f.strict('repository', 'agent');
+  f.init();
+  f.strict('commit', 'project_config', 'agent', 'verification');
+  f.commit();
+  const before = f.cli(0, 'doctor');
+  assert.match(before, /run ym init/);
+  assert.match(before, /Local setup is not ready/);
+  assert.match(before, /install and enable/);
+  assert.match(before, /add a test command/);
+  assert.match(before, /Cost coverage:/);
+  assert.match(before, /Registry coverage: unknown/);
+  f.strict('project_config', 'agent', 'verification');
+  assert.ok(!existsSync(f.config) && !existsSync(join(f.yard, 'yardmaster.db')));
+  const init = f.cli(0, 'init');
+  assert.match(init, /Registered repo/);
+  assert.doesNotMatch(init, /is ready/);
+  f.strict('agent', 'verification');
+  assert.deepEqual(JSON.parse(f.cli(0, 'doctor', '--json')).blockers, ['agent', 'verification']);
+  assert.equal(JSON.parse(f.cli(0, 'report', '--json')).tasks.done, 0);
+  assert.match(f.cli(0, 'report'), /No runs recorded/);
+});
+
+test('strict doctor requires an enabled executable, routing and meaningful checks without running them', () => {
+  const f = fixture();
+  f.init(); f.commit();
+  const verify = ['echo ran > check-ran'];
+  f.configure({ verify, agents: { codex: { command: 'missing' } } });
+  f.strict('agent');
+  f.configure({ verify, agents: { local: { enabled: true, endpoint: 'http://127.0.0.1:1' } }, routing: { standard: ['local'] } });
+  f.strict('agent');
+  f.install();
+  f.configure({ verify, agents: { codex: { enabled: false } } });
+  f.strict('agent');
+  f.configure({ verify });
+  chmodSync(f.agent, 0o644);
+  f.strict('agent');
+  chmodSync(f.agent, 0o755);
+  f.configure({ verify: ['  '] });
+  f.strict('verification');
+  assert.match(f.cli(1, 'doctor', '--strict'), /ym doctor --strict/);
+  f.configure({ verify, routing: { cheap: ['mock'], standard: ['mock'], strong: ['mock'] } });
+  f.strict('routing');
+  f.configure({ verify, agents: { codex: { minimumEffort: 'high', effort: { cheap: 'low' } } } });
+  f.strict('effort_policy');
+  f.configure({ verify, review: { required: true, mode: 'never' } });
+  f.strict('review_policy');
+  f.configure({ verify, agents: { codex: { command: 'codex' } } });
+  f.strict();
+  assert.match(f.cli(0, 'doctor'), /Local setup checks passed/);
+  assert.ok(!existsSync(join(f.repo, 'agent-ran')) && !existsSync(join(f.repo, 'check-ran')));
+});
+
+test('doctor plans service-only verification and rejects invalid configuration without echoing it in JSON', () => {
+  const f = fixture();
+  f.init(); f.commit(); f.install();
+  const verify = [{ capability: 'build.check' }];
+  f.configure({ services: { verify } });
+  f.strict('service_route');
+  const local = { 'build.check': { service: 'build', command: ['codex'], protocol: 'command', locality: 'local', cost: 'free' } };
+  f.configure({ services: { verify, local } });
+  f.strict();
+  assert.ok(!existsSync(join(f.repo, 'agent-ran')));
+  f.configure({ verify: 'private command' });
+  f.strict('invalid_config');
+});

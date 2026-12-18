@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildRevision } from '../scripts/build-revision.mjs';
 import { VERSION } from '../src/version.ts';
@@ -15,6 +15,11 @@ test('build revision requires a clean source root with history', () => {
   sh(repo, 'git', ['add', 'source.ts']);
   sh(repo, 'git', ['commit', '-qm', 'source']);
   assert.equal(buildRevision(repo), sh(repo, 'git', ['rev-parse', 'HEAD']));
+  mkdirSync(join(repo, 'package'));
+  const untracked = join(repo, 'package', 'source.ts');
+  writeFileSync(untracked, 'export {};');
+  assert.equal(buildRevision(repo), 'unknown', 'untracked files in package/ still invalidate the stamp');
+  unlinkSync(untracked);
   writeFileSync(file, 'export const dirty = true;');
   assert.equal(buildRevision(repo), 'unknown');
 });
