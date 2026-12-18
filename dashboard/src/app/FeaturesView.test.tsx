@@ -20,9 +20,12 @@ test('incomplete history, no finished features, and measured zero have distinct 
   const view = render(<CostTile card={card} />);
   expect(screen.getByText('Unknown')).toBeTruthy();
   expect(screen.getByText(/lack a full cost history/)).toBeTruthy();
-  expect(screen.queryByText(/\$/)).toBeNull();
+  expect(screen.getByText(/All work .*\$0\.80 \(16%\)/)).toBeTruthy();
+  expect(screen.queryByText('$1.25')).toBeNull();
   view.rerender(<CostTile card={{ ...card, firstTry: { rate: null, sample: 0 } }} />);
   expect(screen.getByText('Not enough finished work yet')).toBeTruthy();
+  expect(screen.getByText(/All work .*\$0\.80 \(16%\)/)).toBeTruthy();
+  expect(screen.queryByText(/lack a full cost history/)).toBeNull();
   view.rerender(<CostTile card={{ ...card, costPerFinished: 0, thrownAway: { usd: 0, share: null } }} />);
   expect(screen.getByText('$0')).toBeTruthy();
   expect(screen.queryByText(/Nothing spent/)).toBeNull();

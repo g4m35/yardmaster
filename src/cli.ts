@@ -10,7 +10,7 @@ import { Coordinator } from './coordinator.ts';
 import { openDb } from './db.ts';
 import { expandHome, hubToken, machineId, paths, yardHome } from './paths.ts';
 import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, writeProjectConfig, type Config, type Tier } from './config.ts';
-import { detectAgents, getAdapter } from './adapters/index.ts';
+import { agentExecutable, detectAgents, getAdapter } from './adapters/index.ts';
 import { clearHubInfo, Hub, readHubInfo, readNotices, writeHubInfo } from './hub.ts';
 import { DashboardSessions } from './dashboard-session.ts';
 import { DEFAULT_CLOUD_URL, disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
@@ -1283,10 +1283,10 @@ async function cmdDoctor(a: Args) {
   checks.push(['local model readiness', localReady, localStatus]);
   const available = agents.filter(agent => {
     if (agent === 'local') return localReady;
-    const command = agentSettings(config, agent).command?.split(/\s+/)[0] ?? getAdapter(agent, config)?.binary;
+    const command = agentExecutable(agent, config);
     return command && resolveProviderExecutable(command, root ?? process.cwd(), process.env);
   });
-  checks.push(['at least one coding agent', available.length > 0, available.join(', ') || 'install and enable a coding CLI on PATH (e.g. Codex) or configure a reachable model with ym local configure --route', 'agent']);
+  checks.push(['at least one coding agent', available.length > 0, available.join(', ') || 'install and enable a coding CLI on PATH or configure a reachable model with ym local configure --route. For built-in agents, put only the executable in command and flags in extraArgs', 'agent']);
   if (available.length) {
     const tiers = TIERS.filter(tier => routingFor(config, tier).some(agent => available.includes(agent)));
     checks.push(['agent routing', tiers.length > 0, tiers.join(', ') || `add an available agent to routing in ${PROJECT_CONFIG_FILE}`, 'routing']);

@@ -192,13 +192,17 @@ function boardUsage(coord: Coordinator, now: number) {
       SELECT run_id, provenance, MAX(sequence), SUM(day_cost_micros) AS micros
       FROM usage_ledger WHERE day = ? GROUP BY run_id
     ), daily AS (
-      SELECT provenance, micros FROM recorded
+      -- The old planner sent amounts without their source, even for estimated work.
+      SELECT CASE WHEN r.role = 'plan' AND r.generation = 0 THEN 'unknown' ELSE rec.provenance END AS provenance,
+        rec.micros FROM recorded rec LEFT JOIN runs r ON r.id = rec.run_id
       UNION ALL
-      SELECT 'unknown', 0 FROM runs r WHERE r.started_at BETWEEN ? AND ?
+      SELECT 'unknown', 0 FROM runs r WHERE r.started_at <= ?
+        AND (r.started_at >= ? OR r.ended_at >= ?
+          OR (r.ended_at IS NULL AND r.status IN ('running', 'lost', 'cleanup_failed')))
         AND NOT EXISTS (SELECT 1 FROM recorded WHERE run_id = r.id)
     )
     SELECT provenance, COUNT(*) AS runs, SUM(micros) AS micros FROM daily GROUP BY provenance`)
-    .all(dayKey(now), midnight, now);
+    .all(dayKey(now), now, midnight, midnight);
   const bucket = () => ({ runs: 0, usd: 0 });
   const usageToday: UsageCoverage['cost'] = {
     reported: bucket(), estimated: bucket(), mixed: bucket(), local: bucket(), unknown: bucket(),

@@ -86,6 +86,23 @@ test('strict doctor requires an enabled executable, routing and meaningful check
   assert.ok(!existsSync(join(f.repo, 'agent-ran')) && !existsSync(join(f.repo, 'check-ran')));
 });
 
+test('strict doctor checks literal built-in overrides and parsed custom commands', () => {
+  const f = fixture();
+  f.init(); f.commit(); f.install();
+  const verify = ['true'];
+  f.configure({ verify, agents: { codex: { command: 'codex --flag' } } });
+  f.strict('agent');
+  assert.match(f.cli(1, 'doctor', '--strict'), /extraArgs/);
+  const spaced = f.agent + ' cli';
+  symlinkSync(f.agent, spaced);
+  f.configure({ verify, agents: { codex: { command: spaced, extraArgs: ['--flag'] } } });
+  f.strict();
+  f.configure({ verify, routing: { standard: ['custom'] },
+    agents: { codex: { enabled: false }, custom: { command: '"' + spaced + '" --flag' } } });
+  f.strict();
+  assert.ok(!existsSync(join(f.repo, 'agent-ran')));
+});
+
 test('doctor plans service-only verification and rejects invalid configuration without echoing it in JSON', () => {
   const f = fixture();
   f.init(); f.commit(); f.install();

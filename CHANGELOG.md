@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reports distinguish confirmed merges from other completions and flag missing or estimated costs. Hub usage shows how much of today’s work has a recorded cost, including runs that cross midnight. Existing budget limits still apply.
+- Use `ym doctor --strict --json` to catch missing local prerequisites before starting work. The CLI and Hub also report the build revision when available.
+
 - Project scans and CSV imports now distinguish subscription names, domains and project files. A renewal named Lawson no longer hides AWS. Combined bills do not get a guessed dashboard link. Suggested links follow a rename. Existing saved links stay intact, including links older versions filled in automatically. You can correct them in Subscriptions.
 
 ## 0.12.0

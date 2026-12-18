@@ -21,6 +21,12 @@ export function allAdapterNames(config?: Config): string[] {
   return [...new Set([...registry.keys(), ...Object.keys(config?.agents ?? {})])];
 }
 
+// Built-ins pass the command literally to spawn. Custom commands are parsed by commandAdapter.
+export function agentExecutable(name: string, config: Config): string | undefined {
+  const adapter = getAdapter(name, config);
+  return registry.has(name) ? agentSettings(config, name).command ?? adapter?.binary : adapter?.binary;
+}
+
 /** Agents usable on this machine: installed, enabled, and not the test mock (unless asked for). */
 export function detectAgents(config: Config, includeMock = false): string[] {
   return allAdapterNames(config).filter((name) => {
@@ -29,8 +35,8 @@ export function detectAgents(config: Config, includeMock = false): string[] {
     const settings = agentSettings(config, name);
     if (!a || !settings.enabled) return false;
     if (name === 'local') return hasLocalConfiguration(settings);
-    const bin = settings.command?.split(/\s+/)[0] ?? a.binary;
-    return which(bin) !== null;
+    const bin = agentExecutable(name, config);
+    return !!bin && which(bin) !== null;
   });
 }
 

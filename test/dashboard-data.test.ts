@@ -40,12 +40,19 @@ test('board costs follow the hub ledger day across projects and count runs once'
     VALUES (?, 'fixture', 1, 'm', 'native', 'succeeded', ?)`);
   run.run('missing', today);
   run.run('old', yesterday);
+  run.run('still-active', yesterday);
+  run.run('finished-today', yesterday);
+  run.run('future', today + 1);
+  coord.db.exec("UPDATE runs SET status = 'running' WHERE id = 'still-active'");
+  coord.db.prepare("UPDATE runs SET ended_at = ? WHERE id = 'finished-today'").run(today);
+  coord.db.prepare("UPDATE runs SET ended_at = ? WHERE id = 'old'").run(yesterday + 1);
   run.run('overnight', yesterday);
   run.run('corrected', today);
   const record = (runId: string, sequence: number, costUsd: number,
     provenance: Parameters<typeof recordUsageDelta>[1]['provenance'], at = today) =>
     recordUsageDelta(coord.db, { runId, sequence, costUsd, provenance, at, tokensIn: 0, tokensOut: 0,
       taskId: null, projectId: 'another' });
+  record('still-active', 1, 4, 'actual', yesterday);
   record('overnight', 1, 7, 'estimated', yesterday);
   record('overnight', 2, 8, 'estimated');
   record('corrected', 1, 5, 'estimated');
@@ -58,8 +65,8 @@ test('board costs follow the hub ledger day across projects and count runs once'
   assert.equal(board.spentToday, coord.spentToday());
   assert.equal(board.spentToday, 3.75);
   assert.deepEqual(board.usageToday, {
-    reported: { runs: 2, usd: 2.25 }, estimated: { runs: 1, usd: 1 }, mixed: { runs: 1, usd: .5 },
-    local: { runs: 1, usd: 0 }, unknown: { runs: 2, usd: 0 },
+    reported: { runs: 1, usd: 2 }, estimated: { runs: 1, usd: 1 }, mixed: { runs: 1, usd: .5 },
+    local: { runs: 1, usd: 0 }, unknown: { runs: 5, usd: .25 },
   });
 });
 

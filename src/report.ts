@@ -112,11 +112,11 @@ export function reportWithCosts(db: Db, opts: ReportOptions) {
   const since = until - opts.days * 86_400_000;
   const scope = opts.projectId ? ' AND t.project_id = ?' : '';
   const scopeArgs = opts.projectId ? [opts.projectId] : [];
-  // Legacy spend.record plans left the run provenance at its default but recorded it in the ledger.
+  // Legacy planners discarded the cost source. Even an 'actual' ledger label cannot recover it.
   const runs = db.prepare(`SELECT r.task_id, r.agent, r.model, r.role, r.status, r.cost_usd, r.tokens_in, r.tokens_out,
       r.attempt, r.phases, r.resumed, r.ended_at,
-      CASE WHEN r.role = 'plan' AND r.generation = 0 AND r.usage_provenance = 'unknown'
-        THEN COALESCE(u.provenance, 'unknown') ELSE r.usage_provenance END AS usage_provenance,
+      CASE WHEN r.role = 'plan' AND r.generation = 0
+        THEN 'unknown' ELSE r.usage_provenance END AS usage_provenance,
       u.recorded_at > ? AS late_usage
     FROM runs r LEFT JOIN tasks t ON t.id = r.task_id
     LEFT JOIN usage_ledger u ON u.rowid = (

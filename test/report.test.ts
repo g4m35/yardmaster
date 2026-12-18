@@ -27,7 +27,7 @@ function fixture(t: TestContext, path = ':memory:') {
   const run = (id: string, provenance: CostProvenance, usd: number, opts: {
     start?: number; end?: number; role?: string; input?: number; output?: number; attempt?: number; status?: string;
   } = {}) => db.prepare(`INSERT INTO runs (id, task_id, attempt, machine_id, agent, status, cost_usd, usage_provenance,
-      tokens_in, tokens_out, started_at, ended_at, role) VALUES (?, ?, ?, 'm', 'mock', ?, ?, ?, ?, ?, ?, ?, ?)`)
+      tokens_in, tokens_out, started_at, ended_at, role, generation) VALUES (?, ?, ?, 'm', 'mock', ?, ?, ?, ?, ?, ?, ?, ?, 1)`)
     .run(`run-${++sequence}`, id, opts.attempt ?? 1, opts.status ?? 'succeeded', usd, provenance, opts.input ?? 0,
       opts.output ?? 0, opts.start ?? now, opts.end ?? opts.start ?? now, opts.role ?? 'implement');
   const report = () => buildReport(db, { projectId: 'p-one', days: 1, now });
@@ -62,18 +62,20 @@ test('all roles share coverage, project scope and totals, including retained usa
   assert.equal(buildReport(db, { now, days: 1 }).spend.total, 25);
 });
 
-test('legacy recorded plans recover provenance from the ledger and modern unknown plans stay unknown', t => {
+test('legacy plans cannot recover their source from a ledger label and modern unknown plans stay unknown', t => {
   const { db, run, now } = fixture(t);
   new Coordinator(db).recordSpend({ projectId: 'p-one', agent: 'mock', model: null, costUsd: 2,
     tokensIn: 5, tokensOut: 8, role: 'plan', machineId: 'm' });
   run('plan:p-one', 'unknown', 3, { role: 'plan', attempt: 0 });
-  db.exec("UPDATE runs SET generation = 1 WHERE id = 'run-1'");
+  // Migrated legacy rows can have 'actual' on the run and in the ledger alike.
+  db.exec("UPDATE runs SET usage_provenance = 'actual' WHERE generation = 0");
+  assert.equal(db.prepare('SELECT generation FROM runs WHERE id = ?').get('run-1')?.generation, 1);
   db.prepare(`INSERT INTO usage_ledger (run_id, sequence, day, cost_delta_micros, day_cost_micros,
     tokens_in_delta, tokens_out_delta, provenance, recorded_at)
     VALUES ('run-1', 1, '2026-01-01', 3000000, 3000000, 0, 0, 'actual', ?)`).run(now);
   const r = buildReport(db, { days: 1 });
-  assert.equal(r.coverage.cost.reported.usd, 2);
-  assert.deepEqual(r.coverage.cost.unknown, { runs: 1, usd: 3 });
+  assert.deepEqual(r.coverage.cost.reported, { runs: 0, usd: 0 });
+  assert.deepEqual(r.coverage.cost.unknown, { runs: 2, usd: 5 });
   assert.equal(r.spend.partial, true);
   assert.equal(r.spend.total, 5);
   assert.equal(r.spend.estimated, false);

@@ -113,7 +113,7 @@ timestamps and coverage counts. Use `--project ID` to select a project or `--all
 The daily budget uses its own ledger dates.
 
 Recorded dollars and tokens are subtotals. Reported dollars come from the agent, estimates use configured prices,
-and mixed runs have no stored breakdown. Unknown runs may retain earlier amounts. Local runs have zero API spend
+and mixed runs have no stored breakdown. Unknown runs may retain earlier amounts. Legacy planning amounts keep their value with the source marked unknown because the old planner discarded that detail. A run spanning midnight without a new ledger entry counts as unmeasured today. Only entries from today contribute to today’s dollars. Local runs have zero API spend
 and unmetered compute. Unknown costs or unfinished runs mark recorded spend as partial. A completion with work
 outside the window affects its cost comparison separately. Only positive token counts establish coverage in each direction. A stored zero can also mean
 the agent omitted the count. Resumed sessions may repeat earlier tokens.
