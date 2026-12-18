@@ -620,7 +620,7 @@ describe('adding work', () => {
   });
 });
 
-describe('licenses', () => {
+describe('Hub usage', () => {
   test('Hub explains tracked usage across the hub and names the project whose budget is shown', async () => {
     withBoard(board({
       projects: [{ id: 'p-one', name: 'Fixture' }, { id: 'p-rep', name: 'Reporting' }],
@@ -632,11 +632,42 @@ describe('licenses', () => {
     page();
     const usage = within(await screen.findByRole('region', { name: 'AI usage today' }));
     expect(usage.getByText('$1.62 tracked')).toBeTruthy();
+    expect(usage.getByText('This hub does not provide a cost breakdown.')).toBeTruthy();
     expect(usage.getByText(/across the hub/)).toBeTruthy();
     expect(usage.getByText(/\$0 daily budget for Reporting/)).toBeTruthy();
     expect(usage.getByText(/Your provider handles billing separately/)).toBeTruthy();
   });
 
+  const empty = { runs: 0, usd: 0 };
+  const missing = { reported: empty, estimated: empty, mixed: empty, local: empty, unknown: { runs: 1, usd: 0 } };
+  test('separates reported costs, estimates, mixed sources and gaps on the Hub route', async () => {
+    withBoard(board({ spentToday: 3.75, usageToday: {
+      reported: { runs: 2, usd: 2.25 }, estimated: { runs: 1, usd: 1 }, mixed: { runs: 1, usd: .5 },
+      local: { runs: 1, usd: 0 }, unknown: { runs: 2, usd: 0 },
+    } }));
+    location.hash = '#/hub';
+    page();
+    const usage = within(await screen.findByRole('region', { name: 'AI usage today' }));
+    expect(usage.getByText('$3.75 tracked')).toBeTruthy();
+    expect(usage.getByText('$2.25 reported · $1.00 estimated · $0.50 from mixed sources · 1 local run (compute unmetered) · 2 unmeasured runs')).toBeTruthy();
+  });
+
+  test.each([
+    [missing, '1 unmeasured run'],
+    [{ ...missing, unknown: empty }, 'No runs or usage recorded today.'],
+    [undefined, 'This hub does not provide a cost breakdown.'],
+  ] as const)('does not imply zero cost when no spend is recorded (%s)', async (usageToday, message) => {
+    withBoard(board({ usageToday, dailyBudget: null }));
+    location.hash = '#/hub';
+    page();
+    const usage = within(await screen.findByRole('region', { name: 'AI usage today' }));
+    expect(usage.getByText('No spend recorded')).toBeTruthy();
+    expect(usage.getByText(message)).toBeTruthy();
+    expect(usage.queryByText(/\$0|free|savings/i)).toBeNull();
+  });
+});
+
+describe('licenses', () => {
   test('Cleanup shows every target to be removed and confirms with the reviewed planId', async () => {
     const remove = Array.from({ length: 13 }, (_, i) => ({
       kind: 'worktree',

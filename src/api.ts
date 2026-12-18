@@ -24,6 +24,8 @@ import type { CloudStatus } from './cloud-config.ts';
 import { COST_PROVENANCES } from './usage.ts';
 import type { Supervisor } from './supervisor.ts';
 import { diskReport } from './janitor.ts';
+import { dayKey } from './budgets.ts';
+import type { UsageCoverage } from './features-types.ts';
 import { buildReport } from './report.ts';
 import { addLesson, creditLessons, lessonFromFix, lessonsFor, listLessons, markUsed, renderLessons } from './lessons.ts';
 import { coupling, filesIn } from './imports.ts';
@@ -182,6 +184,37 @@ function boardQueue(coord: Coordinator, projectId: string | null, limit: number,
   return { items: tasks.slice(0, limit).map(t => boardTask(coord, t, now, machines)), next };
 }
 
+// Keep the total and breakdown on one ledger snapshot, including today's corrections to older runs.
+// SQLite takes provenance from the unique max sequence per run (the latest cumulative snapshot).
+function boardUsage(coord: Coordinator, now: number) {
+  const midnight = new Date(now).setHours(0, 0, 0, 0);
+  const rows = coord.db.prepare(`WITH recorded AS (
+      SELECT run_id, provenance, MAX(sequence), SUM(day_cost_micros) AS micros
+      FROM usage_ledger WHERE day = ? GROUP BY run_id
+    ), daily AS (
+      SELECT provenance, micros FROM recorded
+      UNION ALL
+      SELECT 'unknown', 0 FROM runs r WHERE r.started_at BETWEEN ? AND ?
+        AND NOT EXISTS (SELECT 1 FROM recorded WHERE run_id = r.id)
+    )
+    SELECT provenance, COUNT(*) AS runs, SUM(micros) AS micros FROM daily GROUP BY provenance`)
+    .all(dayKey(now), midnight, now);
+  const bucket = () => ({ runs: 0, usd: 0 });
+  const usageToday: UsageCoverage['cost'] = {
+    reported: bucket(), estimated: bucket(), mixed: bucket(), local: bucket(), unknown: bucket(),
+  };
+  let micros = 0;
+  for (const row of rows) {
+    const source = row.provenance;
+    const key = source === 'actual' ? 'reported'
+      : source === 'estimated' || source === 'mixed' || source === 'local' ? source : 'unknown';
+    usageToday[key].runs += Number(row.runs);
+    usageToday[key].usd += Number(row.micros) / 1_000_000;
+    micros += Number(row.micros);
+  }
+  return { spentToday: micros / 1_000_000, usageToday };
+}
+
 export function boardSummary(coord: Coordinator, projectId?: string | null, supervisor?: Supervisor, queueLimit?: number) {
   return coord.pass(() => boardSummaryInPass(coord, projectId, supervisor, queueLimit));
 }
@@ -210,7 +243,7 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
     recentDone: coord.recentlyFinished(projectId, 'done', 8).map((t) => ({ id: t.id, title: t.title, summary: clip(t.summary, 160), cost: t.cost_usd, finishedAt: t.finished_at })),
     // Its own field, so pages from before 0.9.10 never show a canceled task as finished work.
     recentCanceled: coord.recentlyFinished(projectId, 'canceled', 8).map((t) => ({ id: t.id, title: t.title, cost: t.cost_usd, finishedAt: t.finished_at })),
-    spentToday: coord.spentToday(),
+    ...boardUsage(coord, now),
     dailyBudget: budgetProject ? coord.configFor(budgetProject.id).budget.dailyUsd : null,
     dailyBudgetProject: budgetProject ? { id: budgetProject.id, name: budgetProject.name } : null,
     totalSpent: totals.spent,

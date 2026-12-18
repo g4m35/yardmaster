@@ -10,7 +10,7 @@ import { Switch } from '@/components/arc/switch/switch';
 import { ago, clip, plural, shortTitle, tidyActivity, unknown, usd, when } from '@/lib/format';
 import { go } from '@/lib/route';
 import { canStop, HubError, linkOf } from '@/lib/store';
-import type { CleanItem, CleanPlan, Machine, RegistryEntry } from '@/lib/types';
+import type { Board, CleanItem, CleanPlan, Machine, RegistryEntry } from '@/lib/types';
 import { useAction } from './action';
 import { useHub, useNow, useStore } from './hub';
 import styles from './HubView.module.css';
@@ -45,6 +45,21 @@ function Section({ id, title, children, description }: { id: string; title: stri
   );
 }
 
+function usageBreakdown(cost: Board['usageToday']) {
+  if (!cost) return 'This hub does not provide a cost breakdown.';
+  const { reported, estimated, mixed, local, unknown } = cost;
+  const parts = [
+    reported.runs && `${usd(reported.usd)} reported`,
+    estimated.runs && `${usd(estimated.usd)} estimated`,
+    mixed.runs && `${usd(mixed.usd)} from mixed sources`,
+    local.runs && `${plural(local.runs, 'local run', 'local runs')} (compute unmetered)`,
+    unknown.runs && (unknown.usd
+      ? `${plural(unknown.runs, 'run', 'runs')} with incomplete data (${usd(unknown.usd)} tracked)`
+      : plural(unknown.runs, 'unmeasured run', 'unmeasured runs')),
+  ];
+  return parts.filter(Boolean).join(' · ') || 'No runs or usage recorded today.';
+}
+
 function Spend() {
   const board = useHub((s) => s.board)!;
   const choice = useHub((s) => s.choice);
@@ -57,12 +72,12 @@ function Spend() {
     <Section id="spend-h" title="AI usage today">
       <div className={styles.card}>
         <p>
-          <strong>{usd(board.spentToday)} tracked</strong>
+          <strong>{board.spentToday ? `${usd(board.spentToday)} tracked` : 'No spend recorded'}</strong>
           {' across the hub'}
           {board.dailyBudget != null && ` · ${usd(board.dailyBudget)} daily budget${budgetProject ? ` for ${budgetProject}` : ''}`}
         </p>
+        <p className={styles.note}>{usageBreakdown(board.usageToday)}</p>
         <p className={styles.note}>
-          Yardmaster tracks reported and estimated model costs across all projects on this hub.{' '}
           {board.dailyBudget != null && `The daily budget shown applies to ${budgetProject ?? 'this project'} and controls when new tasks can start. `}
           Your provider handles billing separately.
         </p>
