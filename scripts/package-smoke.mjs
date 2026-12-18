@@ -50,7 +50,7 @@ try {
   assert.equal(filename, `yardmaster-${version}.tgz`);
   assert.equal(installed.scripts.prepare, undefined, 'released tarball has no prepare script');
   assert.equal(command(node, [cli, '--version'], install, env).trim(), version);
-  const { revision } = await import('../dist/revision.js');
+  const { REVISION: revision } = await import('../dist/revision.js');
   const source = buildRevision();
   if (source !== 'unknown') assert.equal(revision, source, 'clean build matches Git HEAD');
   assert.deepEqual(JSON.parse(command(node, [cli, '--version', '--json'], install, env)), { version, revision });
