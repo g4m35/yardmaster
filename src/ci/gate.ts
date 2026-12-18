@@ -1,17 +1,18 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadConfig, type Config } from '../config.ts';
 import { selfCommand } from '../connect.ts';
 import { detectVerify } from '../detect.ts';
 import { git, isClean, mainRepoRoot, repoRoot, revParse } from '../git.ts';
-import { paths, yardHome } from '../paths.ts';
+import { paths } from '../paths.ts';
 import { spawnDetached } from '../proc.ts';
 import { runVerify } from '../runner.ts';
 import { tail } from '../text.ts';
 import { warmStart } from '../warmstart.ts';
 import { budgetForNow, budgetIsStale, claimRefresh, readBudget, verdict } from './budget.ts';
-import { repoSlugFromUrl, type GitHub } from './github.ts';
-import { githubClient } from './token.ts';
+import { createGitHub, repoSlugFromUrl } from './github.ts';
+import { gateApiBase, repoVisibility } from './repo-visibility.ts';
+import { findToken } from './token.ts';
 import { isVerified, recordVerified, treeOf } from './verified.ts';
 
 /**
@@ -45,33 +46,6 @@ export function gateCommands(config: Config, root: string): string[] {
   return detectVerify(root);
 }
 
-interface RepoMeta {
-  private: boolean;
-  at: number;
-}
-
-async function repoVisibility(gh: GitHub, slug: string, revalidate: boolean): Promise<{ isPrivate: boolean | null; current: boolean }> {
-  const file = join(yardHome(), 'ci', 'repos.json');
-  let cache: Record<string, RepoMeta> = {};
-  try {
-    const saved = JSON.parse(readFileSync(file, 'utf8')) as Record<string, RepoMeta> | null;
-    if (saved && typeof saved === 'object' && !Array.isArray(saved)) cache = saved;
-  } catch {
-    // first use
-  }
-  const hit = typeof cache[slug]?.private === 'boolean' ? cache[slug] : undefined;
-  if (!revalidate && hit && Date.now() - hit.at < 7 * 86_400_000) return { isPrivate: hit.private, current: false };
-  const meta = await gh.get<{ private?: unknown }>(`/repos/${slug}`).catch(() => null);
-  if (typeof meta?.private !== 'boolean') {
-    // A failed recheck retains private protection; an old public flag leaves visibility unknown.
-    return { isPrivate: revalidate && hit?.private === false ? null : hit?.private ?? null, current: false };
-  }
-  cache[slug] = { private: meta.private, at: Date.now() };
-  mkdirSync(join(yardHome(), 'ci'), { recursive: true });
-  writeFileSync(file, JSON.stringify(cache));
-  return { isPrivate: meta.private, current: true };
-}
-
 function spawnSelf(args: string[]): void {
   const [cmd, ...pre] = selfCommand();
   const log = openSync(join(paths.logs(), 'ci-background.log'), 'a');
@@ -101,23 +75,26 @@ export async function runGate(opts: { cwd: string; remoteUrl: string; stdin: str
   const here = (await repoRoot(opts.cwd)) ?? root;
   const config = loadConfig(root);
   if (config.ci.gate === 'off') return { code: 0, lines };
-  const slug = repoSlugFromUrl(opts.remoteUrl);
-  const gh = slug ? await githubClient({ timeoutMs: 3000, retries: 0 }) : null;
+  const remoteSlug = repoSlugFromUrl(opts.remoteUrl);
+  const slug = remoteSlug && /^[a-z0-9][a-z0-9_-]*\/(?!\.{1,2}$)[a-z0-9_.-]+$/i.test(remoteSlug) ? remoteSlug : null;
+  const base = slug ? gateApiBase() : null;
+  const token = base ? await findToken() : null;
+  const gh = base ? createGitHub(token, { base, timeoutMs: 3000, retries: 0 }) : null;
 
   // ---- budget: cached numbers only, refreshed in the background so a push never waits on it ----
-  if (slug && gh) {
+  if (slug) {
     const owner = slug.split('/')[0]!;
     // Last month's numbers say nothing about this month's allowance; treat them as missing (and refresh).
     const state = budgetForNow(readBudget(owner));
-    if (budgetIsStale(state, config.ci.budget) && gh.authenticated && !env.YM_CI_NO_BACKGROUND && claimRefresh(owner)) spawnSelf(['ci', 'budget', owner, '--quiet']);
+    if (budgetIsStale(state, config.ci.budget) && gh?.authenticated && !env.YM_CI_NO_BACKGROUND && claimRefresh(owner)) spawnSelf(['ci', 'budget', owner, '--quiet']);
     if (state) {
       const v = verdict(state, config.ci.budget);
       const wouldHold = v.level === 'over' && config.ci.budget.blockPushes && !force;
-      const visibility = await repoVisibility(gh, slug, wouldHold);
+      const visibility = await repoVisibility(base, token, slug, wouldHold);
       if (wouldHold && visibility.isPrivate === true) {
         say(v.message);
         if (!visibility.current) say('GitHub visibility could not be confirmed. Using the last known private visibility.');
-        say('Push held by the Actions budget policy. If you are an agent, stop and ask the user. Run `ym ci budget` to refresh usage. With user approval, run `YM_CI_FORCE=1 git push` for this push or set `ci.budget.extraUsd` in yardmaster.json to allow extra usage.');
+        say(`Push held by the Actions budget policy. If you are an agent, stop and ask the user. Run \`ym ci budget ${owner}\` to refresh usage. With user approval, run \`YM_CI_FORCE=1 git push\` for this push or set \`ci.budget.extraUsd\` in yardmaster.json to allow extra usage.`);
         return { code: 1, lines };
       }
       if (visibility.isPrivate !== false && v.level !== 'ok') say(v.message);

@@ -173,10 +173,16 @@ organization you own) and uses its allowance: Free $12, Pro and Team $18, Enterp
 assumes $12. Copilot cloud sessions draw from the same pool, so leave room for them. `extraUsd` is paid usage you
 accept on top.
 When this month's cached usage reaches the configured limit, the gate makes one short request to check the
-repository's current visibility. A confirmed public repository clears the budget hold. If that request fails,
-the last known private visibility still triggers a hold, and unknown visibility produces a warning. The CLI
-shows whether the usage came from GitHub's billing API or a list-price estimate, along with the age of stale
-data. Agents need your approval to override a hold. Run `ym ci budget` to refresh usage before deciding.
+repository's current visibility on `api.github.com`. A confirmed public repository clears the budget hold
+and the configured checks still run, even if the visibility cache cannot be written. The gate treats a
+redirect or an API override for another GitHub installation as an unavailable lookup. In that case, or if
+the request fails, the last known private visibility still triggers a hold, and unknown visibility produces
+a warning. Visibility is cached separately for each repository, including GitHub's case-insensitive owner
+and repo names. Existing cached private entries can still protect pushes until a fresh result replaces them.
+
+The CLI shows whether usage came from GitHub's billing API or a list-price estimate, along with the age of
+stale data. Agents need your approval to override a hold. Run the `ym ci budget OWNER` command printed in
+the hold message to refresh usage for the push destination's owner before deciding.
 
 GitHub also has budgets of its own that stop usage at a dollar limit (Settings, Billing, Budgets and alerts). That
 stops CI outright; Yardmaster's hold prevents pushes that could start runs beyond your configured allowance.

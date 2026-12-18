@@ -1,7 +1,7 @@
-import { test, after } from 'node:test';
+import { test, after, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { sandbox, sh, tempDir } from './helpers.ts';
@@ -11,9 +11,9 @@ import type { RepoHistory, RunRec, JobRec } from '../src/ci/history.ts';
 import { lintWorkflow } from '../src/ci/workflows.ts';
 import { createGitHub } from '../src/ci/github.ts';
 import { decide, record, testedContext, type GuardContext } from '../src/ci/guard.ts';
-import { budgetIsStale, computeBudget, currentMonth, verdict, writeBudget } from '../src/ci/budget.ts';
+import { budgetIsStale, computeBudget, currentMonth, verdict, writeBudget, type BudgetState } from '../src/ci/budget.ts';
 import { loadJobs } from '../src/ci/history.ts';
-import { parsePushInput, runGate } from '../src/ci/gate.ts';
+import { parsePushInput, runGate, type GateResult } from '../src/ci/gate.ts';
 import { installGateHook, uninstallGateHook } from '../src/ci/hookfile.ts';
 import { rememberChecked } from '../src/ci/verified.ts';
 import { ship } from '../src/ci/ship.ts';
@@ -33,7 +33,7 @@ after(() => {
   for (const s of servers) s.close();
 });
 
-async function mockGitHub(routes: Record<string, Handler>) {
+async function mockGitHub(routes: Record<string, Handler>, authorization: string | null = 'Bearer test-token') {
   const calls: string[] = [];
   const posts: { path: string; body: unknown }[] = [];
   const server = createServer((req, res) => {
@@ -45,7 +45,7 @@ async function mockGitHub(routes: Record<string, Handler>) {
       calls.push(key);
       const body = raw ? JSON.parse(raw) : undefined;
       if (req.method === 'POST') posts.push({ path: url.pathname, body });
-      assert.equal(req.headers.authorization, 'Bearer test-token');
+      assert.equal(req.headers.authorization, authorization ?? undefined);
       const h = routes[key];
       const r = h ? h(req, body, url) : undefined;
       if (!r) {
@@ -511,6 +511,33 @@ function commitFile(repo: string, file: string, text: string, msg: string) {
   sh(repo, 'git', ['commit', '-q', '-m', msg]);
 }
 
+function overLimitPush() {
+  const box = sandbox({ ci: { coalesce: 'off' } });
+  const state = { owner: 'acme', at: Date.now(), month: currentMonth(), source: 'estimate', spentUsd: 12.4, overageUsd: null, includedUsd: 12, extraUsd: 0, projectedUsd: 30, minutes: 2000, repos: [] } satisfies BudgetState;
+  writeBudget(state);
+  const ci = join(box.home, 'ci');
+  const push = (remoteUrl = 'https://github.com/acme/app.git') => {
+    const sha = sh(box.repo, 'git', ['rev-parse', 'HEAD']);
+    return runGate({ cwd: box.repo, remoteUrl, stdin: `refs/heads/main ${sha} refs/heads/main ${'0'.repeat(40)}\n` });
+  };
+  return { ...box, ci, state, push };
+}
+
+function assertFallbackHold(result: GateResult) {
+  assert.equal(result.code, 1, result.lines.join('\n'));
+  assert.match(result.lines.join('\n'), /last known private visibility/);
+}
+
+function useGateApi(t: TestContext, key: 'YM_GITHUB_API' | 'GITHUB_API_URL', value?: string) {
+  const prior = process.env[key];
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
+  t.after(() => {
+    if (prior === undefined) delete process.env[key];
+    else process.env[key] = prior;
+  });
+}
+
 test('push gate: failing checks stop the push, a passing tree is checked once, and it cleans up after itself', () => {
   const box = sandbox();
   const bare = tempDir('ym-remote-');
@@ -579,27 +606,160 @@ test('push gate keeps an existing pre-push hook and restores it on uninstall', a
 
 for (const [cachedPrivate, currentPrivate] of [[false, true], [true, false]]) {
   test(`push gate rechecks cached ${cachedPrivate ? 'private' : 'public'} visibility when the repo is now ${currentPrivate ? 'private' : 'public'}`, async (t) => {
-    const box = sandbox({ ci: { coalesce: 'off' } });
-    const m = await mockGitHub({ 'GET /repos/acme/app': () => ({ body: { private: currentPrivate } }) });
-    const priorApi = process.env.YM_GITHUB_API;
-    process.env.YM_GITHUB_API = m.base;
-    t.after(() => {
-      if (priorApi === undefined) delete process.env.YM_GITHUB_API;
-      else process.env.YM_GITHUB_API = priorApi;
-    });
-    const sha = sh(box.repo, 'git', ['rev-parse', 'HEAD']);
-    const stdin = `refs/heads/main ${sha} refs/heads/main ${'0'.repeat(40)}\n`;
-    writeBudget({ owner: 'acme', at: Date.now(), month: currentMonth(), source: 'estimate', spentUsd: 12.4, overageUsd: null, includedUsd: 12, extraUsd: 0, projectedUsd: 30, minutes: 2000, repos: [] });
-    const cache = join(box.home, 'ci', 'repos.json');
+    const box = overLimitPush();
+    let available = true;
+    const m = await mockGitHub({ 'GET /repos/acme/app': () => available ? { body: { private: currentPrivate } } : { status: 503 } });
+    useGateApi(t, 'YM_GITHUB_API', m.base);
+    const cache = join(box.ci, 'repos.json');
     writeFileSync(cache, JSON.stringify({ 'acme/app': { private: cachedPrivate, at: Date.now() - 60_000 } }));
 
-    const result = await runGate({ cwd: box.repo, remoteUrl: 'https://github.com/acme/app.git', stdin });
+    const result = await box.push();
     assert.equal(result.code, currentPrivate ? 1 : 0, result.lines.join('\n'));
     assert.deepEqual(m.calls, ['GET /repos/acme/app']);
-    assert.equal(JSON.parse(readFileSync(cache, 'utf8'))['acme/app'].private, currentPrivate);
     if (!currentPrivate) assert.match(result.lines.join('\n'), /checks passed/, 'clearing the budget hold still requires verification');
+    available = false;
+    const failedRecheck = await box.push();
+    if (currentPrivate) assertFallbackHold(failedRecheck);
+    else {
+      assert.equal(failedRecheck.code, 0);
+      assert.match(failedRecheck.lines.join('\n'), /visibility is unknown/, 'a fresh public result supersedes the legacy private flag');
+    }
+    assert.equal(JSON.parse(readFileSync(cache, 'utf8'))['acme/app'].private, cachedPrivate, 'legacy cache remains read-only');
   });
 }
+
+test('push gate keeps a github.com private hold when the API points at another host', async (t) => {
+  const box = overLimitPush();
+  sh(box.repo, 'git', ['remote', 'add', 'origin', 'https://github.com/elsewhere/app.git']);
+  sh(box.repo, 'git', ['remote', 'set-url', '--push', 'origin', 'https://github.com/acme/app.git']);
+  const cache = join(box.ci, 'repos.json');
+  const legacy = JSON.stringify({ 'ACME/App': { private: true, at: Date.now() } });
+  writeFileSync(cache, legacy);
+  useGateApi(t, 'YM_GITHUB_API');
+  useGateApi(t, 'GITHUB_API_URL', 'https://github.enterprise.invalid/api/v3');
+  const fetch = t.mock.method(globalThis, 'fetch', async (..._args: Parameters<typeof globalThis.fetch>) => Response.json({ private: false }));
+  const held = await box.push(sh(box.repo, 'git', ['remote', 'get-url', '--push', 'origin']));
+  assertFallbackHold(held);
+  assert.match(held.lines.join('\n'), /Run `ym ci budget acme` to refresh usage/);
+  assert.equal(fetch.mock.callCount(), 0, 'the gate sends no token to an unrelated API');
+  assert.equal(readFileSync(cache, 'utf8'), legacy);
+  assert.equal(existsSync(join(box.ci, 'repos')), false);
+});
+
+test('push gate only trusts the dotcom API or the explicit loopback mock', async (t) => {
+  const box = overLimitPush();
+  writeFileSync(join(box.ci, 'repos.json'), JSON.stringify({ 'acme/app': { private: true, at: Date.now() } }));
+  useGateApi(t, 'YM_GITHUB_API');
+  useGateApi(t, 'GITHUB_API_URL');
+  const fetch = t.mock.method(globalThis, 'fetch', async (..._args: Parameters<typeof globalThis.fetch>) => Response.json({ private: false }));
+  for (const base of ['http://127.0.0.1:8000', 'https://api.github.com.other.invalid', 'https://api.github.com@other.invalid', 'http://api.github.com']) {
+    process.env.GITHUB_API_URL = base;
+    assertFallbackHold(await box.push());
+  }
+  process.env.YM_GITHUB_API = 'https://other.invalid';
+  assertFallbackHold(await box.push());
+  assert.equal(fetch.mock.callCount(), 0);
+
+  delete process.env.YM_GITHUB_API;
+  process.env.GITHUB_API_URL = 'https://api.github.com/';
+  const publicPush = await box.push();
+  assert.equal(publicPush.code, 0);
+  assert.match(publicPush.lines.join('\n'), /checks passed/);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(fetch.mock.calls[0]?.arguments[0], 'https://api.github.com/repos/acme/app');
+});
+
+test('push gate rejects redirected visibility metadata', async (t) => {
+  const box = overLimitPush();
+  writeFileSync(join(box.ci, 'repos.json'), JSON.stringify({ 'acme/app': { private: true, at: Date.now() } }));
+  const target = await mockGitHub({ 'GET /repos/acme/app': () => ({ body: { private: false } }) }, null);
+  const source = await mockGitHub({ 'GET /repos/acme/app': () => ({ status: 302, headers: { location: `${target.base}/repos/acme/app` } }) });
+  useGateApi(t, 'YM_GITHUB_API', source.base);
+  assertFallbackHold(await box.push());
+  assert.deepEqual(source.calls, ['GET /repos/acme/app']);
+  assert.deepEqual(target.calls, []);
+});
+
+test('push gate preserves concurrent private visibility results by canonical repository', { timeout: 10_000 }, async (t) => {
+  const box = overLimitPush();
+  const otherRemote = 'git@github.com:acme/other.git';
+  let available = true;
+  const response = () => available ? { body: { private: true } } : { status: 503 };
+  const m = await mockGitHub({
+    'GET /repos/acme/app': response,
+    'GET /repos/acme/other': response,
+    'GET /repos/ACME/APP': response,
+  });
+  useGateApi(t, 'YM_GITHUB_API', m.base);
+  const start = Promise.withResolvers<void>();
+  const fetch = globalThis.fetch;
+  let attempts = 0;
+  t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof fetch>) => {
+    if (++attempts === 2) start.resolve();
+    await start.promise;
+    return fetch(...args);
+  });
+  const pushes = await Promise.all([box.push(), box.push(otherRemote)]);
+  assert.deepEqual(pushes.map(({ code }) => code), [1, 1]);
+  assert.equal(readdirSync(join(box.ci, 'repos')).length, 2);
+  available = false;
+  assertFallbackHold(await box.push('ssh://git@github.com/ACME/APP.git'));
+  assertFallbackHold(await box.push(otherRemote));
+});
+
+test('push gate reads the latest cached visibility after an overlapping lookup fails', { timeout: 10_000 }, async (t) => {
+  const box = overLimitPush();
+  writeFileSync(join(box.ci, 'repos.json'), JSON.stringify({ 'acme/app': { private: true, at: Date.now() } }));
+  const m = await mockGitHub({ 'GET /repos/acme/app': () => ({ body: { private: false } }) });
+  useGateApi(t, 'YM_GITHUB_API', m.base);
+  const failureStarted = Promise.withResolvers<void>();
+  const releaseFailure = Promise.withResolvers<void>();
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof fetch>) => {
+    if (String(args[0]).endsWith('/repos/ACME/APP')) {
+      failureStarted.resolve();
+      await releaseFailure.promise;
+      return new Response(null, { status: 503 });
+    }
+    return fetch(...args);
+  });
+  const failing = box.push('ssh://git@github.com/ACME/APP.git');
+  try {
+    await failureStarted.promise;
+    assert.equal((await box.push()).code, 0);
+  } finally {
+    releaseFailure.resolve();
+  }
+  const fallback = await failing;
+  assert.equal(fallback.code, 0);
+  assert.match(fallback.lines.join('\n'), /visibility is unknown/);
+});
+
+test('push gate uses a live public result when the visibility cache cannot be written', async (t) => {
+  const box = overLimitPush();
+  const cache = join(box.ci, 'repos.json');
+  const legacy = JSON.stringify({ 'acme/app': { private: true, at: Date.now() } });
+  writeFileSync(cache, legacy, { mode: 0o444 });
+  writeFileSync(join(box.ci, 'repos'), 'unavailable cache directory');
+  chmodSync(box.ci, 0o555);
+  t.after(() => chmodSync(box.ci, 0o755));
+  let available = true;
+  const m = await mockGitHub({ 'GET /repos/acme/app': () => available ? { body: { private: false } } : { status: 503 } });
+  useGateApi(t, 'YM_GITHUB_API', m.base);
+
+  const passing = await box.push();
+  assert.equal(passing.code, 0, passing.lines.join('\n'));
+  assert.match(passing.lines.join('\n'), /checks passed/);
+  commitFile(box.repo, 'broken.txt', 'BROKEN\n', 'fail verification');
+  const failing = await box.push();
+  assert.equal(failing.code, 1);
+  assert.match(failing.lines.join('\n'), /checks failed/);
+  assert.doesNotMatch(failing.lines.join('\n'), /Push held by the Actions budget policy/);
+  available = false;
+  assertFallbackHold(await box.push());
+  assert.deepEqual(m.calls, Array(3).fill('GET /repos/acme/app'));
+  assert.equal(readFileSync(cache, 'utf8'), legacy);
+});
 
 test('push gate holds on an old estimate and cached private visibility when the recheck fails', async (t) => {
   const box = sandbox({ ci: { coalesce: 'off' } });
@@ -607,12 +767,7 @@ test('push gate holds on an old estimate and cached private visibility when the 
   const secret = 'synthetic-credential';
   let response: ReturnType<Handler>;
   const m = await mockGitHub({ 'GET /repos/acme/app': () => response });
-  const priorApi = process.env.YM_GITHUB_API;
-  process.env.YM_GITHUB_API = m.base;
-  t.after(() => {
-    if (priorApi === undefined) delete process.env.YM_GITHUB_API;
-    else process.env.YM_GITHUB_API = priorApi;
-  });
+  useGateApi(t, 'YM_GITHUB_API', m.base);
   const sha = sh(box.repo, 'git', ['rev-parse', 'HEAD']);
   const stdin = `refs/heads/main ${sha} refs/heads/main ${'0'.repeat(40)}\n`;
   const remoteUrl = `https://user:${secret}@github.com/acme/app.git`;
