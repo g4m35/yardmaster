@@ -1,7 +1,7 @@
 import { test, after, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
-import { chmodSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { sandbox, sh, tempDir } from './helpers.ts';
@@ -12,6 +12,7 @@ import { lintWorkflow } from '../src/ci/workflows.ts';
 import { createGitHub } from '../src/ci/github.ts';
 import { decide, record, testedContext, type GuardContext } from '../src/ci/guard.ts';
 import { budgetIsStale, computeBudget, currentMonth, verdict, writeBudget, type BudgetState } from '../src/ci/budget.ts';
+import { runCi } from '../src/ci/cli.ts';
 import { loadJobs } from '../src/ci/history.ts';
 import { parsePushInput, runGate, type GateResult } from '../src/ci/gate.ts';
 import { installGateHook, uninstallGateHook } from '../src/ci/hookfile.ts';
@@ -644,6 +645,51 @@ test('push gate keeps a github.com private hold when the API points at another h
   assert.equal(fetch.mock.callCount(), 0, 'the gate sends no token to an unrelated API');
   assert.equal(readFileSync(cache, 'utf8'), legacy);
   assert.equal(existsSync(join(box.ci, 'repos')), false);
+});
+
+test('following the budget refresh instruction cannot replace a github.com hold with Enterprise usage', async (t) => {
+  const box = overLimitPush();
+  writeFileSync(join(box.ci, 'repos.json'), JSON.stringify({ 'acme/app': { private: true, at: Date.now() } }));
+  useGateApi(t, 'YM_GITHUB_API');
+  useGateApi(t, 'GITHUB_API_URL', 'https://enterprise.invalid/api/v3');
+  const fetch = t.mock.method(globalThis, 'fetch', async (url: string | URL | Request) =>
+    Response.json(String(url).includes('/usage/summary') ? { usageItems: [] } : { login: 'acme', type: 'Organization' }));
+  const before = readFileSync(join(box.ci, 'budget-acme.json'), 'utf8');
+  assertFallbackHold(await box.push());
+  const plain = (s: string) => s;
+  const ui = { red: plain, green: plain, yellow: plain, cyan: plain, bold: plain, dim: plain };
+  for (const quiet of [false, true]) {
+    await assert.rejects(runCi('budget', {
+      positional: ['acme'], flag: () => undefined, has: (k) => quiet && k === 'quiet',
+    }, ui), /github\.com/i);
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(readFileSync(join(box.ci, 'budget-acme.json'), 'utf8'), before);
+  assertFallbackHold(await box.push());
+});
+
+test('unavailable refresh lock leaves public verification and private holds intact', async (t) => {
+  const box = overLimitPush();
+  const old = Date.now() - 2 * 60 * 60_000;
+  writeBudget({ ...box.state, at: old });
+  // Simulate a failed lock write even under test runners that ignore file modes.
+  const lock = join(box.ci, 'budget-acme.lock');
+  mkdirSync(lock);
+  utimesSync(lock, new Date(old), new Date(old));
+  let isPrivate = false;
+  const server = await mockGitHub({ 'GET /repos/acme/app': () => ({ body: { private: isPrivate } }) });
+  useGateApi(t, 'YM_GITHUB_API', server.base);
+  delete process.env.YM_CI_NO_BACKGROUND;
+  t.after(() => { process.env.YM_CI_NO_BACKGROUND = '1'; });
+  const publicPush = await box.push();
+  assert.equal(publicPush.code, 0, publicPush.lines.join('\n'));
+  assert.match(publicPush.lines.join('\n'), /checks passed/);
+  assert.match(publicPush.lines.join('\n'), /refresh could not start/);
+  isPrivate = true;
+  const privatePush = await box.push();
+  assert.equal(privatePush.code, 1);
+  assert.match(privatePush.lines.join('\n'), /Push held by the Actions budget policy/);
+  assert.deepEqual(server.calls, ['GET /repos/acme/app', 'GET /repos/acme/app']);
 });
 
 test('push gate only trusts the dotcom API or the explicit loopback mock', async (t) => {
