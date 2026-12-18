@@ -683,6 +683,8 @@ export function featureScorecard(coord: Coordinator, p: { project?: string | nul
   // Spend and thrown-away work use the report's own definitions, over the same 28 days.
   const report = buildReport(coord.db, { projectId: p.project ?? null, days: 28, now, until: now });
   const spent = report.spend.total;
+  const { coverage } = report;
+  const complete = coverage.runs > 0 && !coverage.cost.unknown.runs && !coverage.unfinished && !coverage.incompleteTasks;
   return {
     generatedAt: now,
     weeks,
@@ -694,9 +696,10 @@ export function featureScorecard(coord: Coordinator, p: { project?: string | nul
     },
     waitingOnYou: { count: waiting.length, oldestSince: waitStarts.length ? Math.min(...waitStarts) : null },
     firstTry: { rate: finished.length ? firstTries / finished.length : null, sample: finished.length },
-    costPerFinished: finished.length ? spent / finished.length : null,
-    thrownAway: { usd: report.wasted, share: spent > 0 ? report.wasted / spent : null },
+    costPerFinished: complete && finished.length ? spent / finished.length : null,
+    thrownAway: { usd: report.wasted, share: complete && spent > 0 ? report.wasted / spent : null },
     spent,
+    coverage,
     estimated: report.spend.estimated,
   };
 }

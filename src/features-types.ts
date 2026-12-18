@@ -157,7 +157,9 @@ export interface Scorecard {
   costPerFinished: number | null;
   /** Spend in the last 28 days on work that was canceled, failed or redone. */
   thrownAway: { usd: number; share: number | null };
+  /** Recorded subtotal. Older hubs omit coverage. */
   spent: number;
+  coverage?: import('./report-coverage.ts').UsageCoverage;
   /** True when any cost in the window is an estimate rather than a metered amount. */
   estimated: boolean;
 }

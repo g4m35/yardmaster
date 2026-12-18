@@ -186,6 +186,7 @@ export function firstTryCount(firstTry: Scorecard['firstTry']): { worked: number
 
 function ScorecardView({ card, now }: { card: Scorecard | null; now: number }) {
   const pending = useFeatures((s) => s.pending);
+  const missingCost = card?.coverage && card.firstTry.sample > 0 && card.costPerFinished === null;
   return (
     <Section id="f-score" title="How work is going">
       {!card ? (pending ? <Skeleton lines={2} label="Loading the numbers" className={styles.tilesSkeleton} /> : <p className={styles.note}>These numbers could not be read.</p>) : (
@@ -198,8 +199,8 @@ function ScorecardView({ card, now }: { card: Scorecard | null; now: number }) {
             context={!card.waitingOnYou.count ? 'Nothing is waiting' : card.waitingOnYou.oldestSince ? `Oldest for ${duration(now - card.waitingOnYou.oldestSince)}` : undefined} />
           <FirstTryTile card={card} />
           <Tile label="Cost per finished feature"
-            value={card.costPerFinished === null ? null : <><span className={styles.num}>{usd(card.costPerFinished)}</span>{card.estimated && <span className={styles.estimated}> estimated</span>}</>}
-            context={card.thrownAway.usd > 0
+            value={card.costPerFinished === null ? (missingCost ? 'Unknown' : null) : <><span className={styles.num}>{usd(card.costPerFinished)}</span>{card.estimated && <span className={styles.estimated}> estimated</span>}</>}
+            context={missingCost ? 'Incomplete cost records for the last 28 days' : card.thrownAway.usd > 0
               ? `${usd(card.thrownAway.usd)} spent on work that was thrown away${card.thrownAway.share !== null ? ` (${Math.round(card.thrownAway.share * 100)}%)` : ''}`
               : 'Nothing spent on work that was thrown away'} />
         </ul>

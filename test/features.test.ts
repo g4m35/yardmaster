@@ -32,8 +32,8 @@ async function fixture() {
   const set = (id: string, cols: Record<string, string | number | null>) =>
     db.prepare(`UPDATE tasks SET ${Object.keys(cols).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...Object.values(cols), id);
   const run = (taskId: string, fields: { phase?: string | null; cost?: number; status?: string; startedAt?: number } = {}) =>
-    db.prepare(`INSERT INTO runs (id, task_id, attempt, machine_id, agent, status, cost_usd, started_at, role, phase) VALUES (?, ?, 1, ?, 'mock', ?, ?, ?, 'implement', ?)`)
-      .run(`r-${randomUUID().replaceAll('-', '').slice(0, 16)}`, taskId, HUB, fields.status ?? 'running', fields.cost ?? 0, fields.startedAt ?? Date.now(), fields.phase ?? null);
+    db.prepare(`INSERT INTO runs (id, task_id, attempt, machine_id, agent, status, cost_usd, started_at, role, phase, usage_provenance) VALUES (?, ?, 1, ?, 'mock', ?, ?, ?, 'implement', ?, ?)`)
+      .run(`r-${randomUUID().replaceAll('-', '').slice(0, 16)}`, taskId, HUB, fields.status ?? 'running', fields.cost ?? 0, fields.startedAt ?? Date.now(), fields.phase ?? null, fields.cost === undefined ? 'unknown' : 'actual');
   const close = () => { db.close(); rmSync(box.root, { recursive: true, force: true }); };
   return { box, db, coord, project, api, add, one, set, run, close };
 }
@@ -598,6 +598,7 @@ test('features.scorecard counts finished features per week, start to finish, fir
     const g = f.one('Canceled G');
     f.coord.control(g.id, 'cancel', 'you');
 
+    f.run(e1.id, { status: 'succeeded', cost: 0, startedAt: now - 2 * DAY });
     for (const id of [a1.id, a2.id, c.id]) f.run(id, { status: 'succeeded', cost: 1, startedAt: now - 5 * DAY });
     f.run(b.id, { status: 'failed', cost: 0.5, startedAt: now - 2 * DAY });
     f.run(b.id, { status: 'succeeded', cost: 1, startedAt: now - 2 * DAY });
@@ -618,6 +619,13 @@ test('features.scorecard counts finished features per week, start to finish, fir
     assert.equal(s.thrownAway.share, 2.5 / 6.5);
     assert.equal(s.costPerFinished, 6.5 / 3);
     assert.equal(s.estimated, false);
+    assert.equal(s.coverage?.cost.reported.runs, 7);
+    f.run(e2.id, { status: 'succeeded' });
+    const partial = await f.api['features.scorecard']({ project: f.project.id });
+    assert.equal(partial.spent, 6.5);
+    assert.equal(partial.coverage?.cost.unknown.runs, 1);
+    assert.equal(partial.costPerFinished, null);
+    assert.equal(partial.thrownAway.share, null);
   } finally { f.close(); }
 });
 
@@ -633,6 +641,8 @@ test('features.scorecard leaves percentiles empty with too few samples', async (
     f.coord.updateTask(t.id, { status: 'done', attempts: 1, finished_at: Date.now() });
     const one = await f.api['features.scorecard']({});
     assert.equal(one.startToFinish.sample, 1);
+    assert.equal(one.costPerFinished, null);
+    assert.equal(one.coverage?.incompleteTasks, 1);
     assert.ok(one.startToFinish.median !== null);
     assert.equal(one.startToFinish.low, null);
     assert.equal(one.startToFinish.high, null);

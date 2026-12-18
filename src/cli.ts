@@ -212,7 +212,7 @@ ${bold('Manage work')}
   ym pause [--now] [--all]     stop new work from starting (--now parks coding; checks/review finish)
   ym resume                    start queued work again
   ym disk                      what uses disk space and what can be freed (--scan: duplicate dependencies anywhere)
-  ym report [--days 7]         spend per merged task, waste, retries, and where the time goes
+  ym report [--days 7]         recorded costs, token coverage, completions, and retries
   ym learn "..." [--files g]   teach every future agent something about this repo
   ym lessons [--all]           what agents have learned here (forget <id> to retire one)
   ym land                      bring finished work into your branch (fast-forward only)
@@ -564,19 +564,46 @@ async function cmdReport(a: Args) {
   const usd = (n: number | null) => (n === null ? 'n/a' : formatUsd(n));
   const secs = (n: number | null | undefined) => (n === null || n === undefined ? 'n/a' : n < 90 ? `${Math.round(n)}s` : `${(n / 60).toFixed(1)} min`);
   console.log(bold(`Last ${days} day${days === 1 ? '' : 's'}${projectId ? '' : ', all projects'}`));
-  console.log(`  Tasks: ${green(`${r.tasks.done} merged`)}, ${r.tasks.open} open, ${r.tasks.needsYou ? yellow(`${r.tasks.needsYou} need you`) : '0 need you'}, ${r.tasks.failed} failed, ${r.tasks.canceled} canceled`);
-  console.log(`  Spend: ${bold(usd(r.spend.total))}${r.spend.estimated ? dim(' (partly estimated)') : ''}  (agents ${usd(r.spend.implement)}, reviews ${usd(r.spend.review)}${r.spend.plan ? `, planning ${usd(r.spend.plan)}` : ''})`);
-  console.log(`  Per merged task: ${bold(usd(r.perMergedTask))}   Wasted on work that never merged: ${r.wasted > 0 ? yellow(usd(r.wasted)) : usd(0)}`);
+  const c = r.coverage;
+  const t = r.tasks;
+  console.log(`  Tasks: ${t.done} completed, ${t.open} open, ${t.needsYou} need you, ${t.failed} failed, ${t.canceled} canceled`);
+  if (!c) {
+    console.log('  This hub does not report usage coverage or distinguish merges from other completions.');
+    console.log(`  Recorded spend: ${usd(r.spend.total)}. Savings unknown.`);
+    return;
+  }
+  if (t.done) console.log(`  Completed: ${green(`${t.merged} merged`)}, ${t.reports} report-only, ${t.branchOnly} branch-only, ${t.unknown} unknown`);
+  if (c.runs) {
+    const partial = c.cost.unknown.runs || c.unfinished || c.incompleteTasks;
+    const total = partial && !r.spend.total ? 'unknown' : usd(r.spend.total);
+    const breakdown = partial ? '' : `  (agents ${usd(r.spend.implement)}, reviews ${usd(r.spend.review)}, planning ${usd(r.spend.plan)})`;
+    console.log(`  Recorded spend${partial ? ' (partial)' : ''}: ${bold(total)}${breakdown}`);
+    const costs = Object.entries(c.cost).filter(([, b]) => b.runs).map(([kind, b]) =>
+      `${b.runs} ${kind}${kind === 'unknown' && !b.usd ? '' : ` (${usd(b.usd)})`}`);
+    console.log(`  Costs across ${c.runs} run${c.runs === 1 ? '' : 's'}: ${costs.join(', ')}${c.unfinished ? `, ${c.unfinished} unfinished` : ''}`);
+    const tokens = (n: number, covered: number) => `${covered ? n : 'unknown'} (${covered}/${c.runs} runs)`;
+    console.log(`  Recorded tokens: input ${tokens(r.tokens.in, c.tokens.withInput)}, output ${tokens(r.tokens.out, c.tokens.withOutput)}`);
+    if (c.cost.local.runs) console.log('  Local runs have zero API spend. Compute and power are unmetered.');
+    if (r.wasted) console.log(`  Recorded on failed or canceled work and failed attempts: ${yellow(usd(r.wasted))}`);
+  } else console.log('  No runs recorded.');
+  if (c.incompleteTasks) console.log(`  Completed tasks without a full run history in this window: ${c.incompleteTasks}`);
+  if (t.merged) console.log(`  Per merged task: ${r.perMergedTask === null ? 'unknown' : bold(usd(r.perMergedTask)) + (r.perMergedTaskEstimated ? ' estimated' : '')}`);
+  console.log(`  Savings unknown. ${r.savings.reason}`);
   if (r.retries.runs) {
-    const saved = r.retries.avgFresh && r.retries.avgResumed !== null ? dim(` (a resumed retry cost ${usd(r.retries.avgResumed)} on average vs ${usd(r.retries.avgFresh)} fresh)`) : '';
-    console.log(`  Retries: ${r.retries.runs}, of which ${r.retries.resumed} continued the earlier session${saved}`);
+    const { runs, resumed, avgFresh, avgResumed } = r.retries;
+    console.log(`  Retries: ${runs}, ${resumed} resumed. Average cost: ${usd(avgResumed)} resumed, ${usd(avgFresh)} fresh.`);
   }
   const ph = r.phases;
   if (Object.keys(ph).length) console.log(`  Typical attempt: prepare ${secs(ph.prepare)}, agent ${secs(ph.agent)}, checks ${secs(ph.verify)}${ph.review !== undefined ? `, review ${secs(ph.review)}` : ''}, other ${secs(ph.collect)}`);
-  console.log(`  Waits: ${secs(r.waits.toStart)} from added to started, ${secs(r.waits.toMerge)} from checks passing to merged`);
+  if (r.waits.toStart !== null || r.waits.toMerge !== null) console.log(`  Waits: ${secs(r.waits.toStart)} from added to started, ${secs(r.waits.toMerge)} from checks passing to merged`);
   if (r.byAgent.length) {
-    console.log('  By agent:');
-    for (const x of r.byAgent.slice(0, 8)) console.log(`    ${`${x.agent}${x.model ? ` (${x.model})` : ''}`.padEnd(28)} ${String(x.runs).padStart(4)} runs  ${usd(x.cost).padStart(8)}  ${dim(`${x.runs ? Math.round((x.success / x.runs) * 100) : 0}% succeeded`)}`);
+    console.log('  Recorded by agent:');
+    for (const x of r.byAgent.slice(0, 8)) {
+      const name = x.model ? `${x.agent} (${x.model})` : x.agent;
+      const cost = x.incomplete && !x.cost ? 'unknown' : usd(x.cost);
+      const label = x.incomplete ? ' partial' : x.estimated ? ' est.' : '';
+      console.log(`    ${name.padEnd(28)} ${String(x.runs).padStart(4)} runs  ${cost.padStart(8)}${label}  ${dim(`${Math.round((x.success / x.runs) * 100)}% succeeded`)}`);
+    }
   }
 }
 

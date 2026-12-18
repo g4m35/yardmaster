@@ -283,7 +283,7 @@ Yardmaster stays out of your agents' way and cuts what each task costs:
 - A retry continues the agent's own session (measured on Claude Code: 71% cheaper and almost twice as fast as starting over).
 - A 79k-file `node_modules` reaches a new worktree in 1.9 s instead of 17.4 s, and is deleted in milliseconds when the task merges.
 - Hooks cost 3 to 5 ms when there's nothing to do; dependent tasks start the moment the previous one merges.
-- `ym report` shows spend per merged task, waste, and where the time goes; `ym disk --scan` finds duplicate `node_modules` installs in common project folders under your home directory, or in folders you name (20 GB on the machine we measured), and the experimental `--dedupe` shares them, recoverably.
+- `ym report` shows [recorded costs, token coverage and confirmed merges](docs/PERFORMANCE.md#reading-ym-report). `ym disk --scan` finds duplicate `node_modules` installs in common project folders under your home directory, or in folders you name (20 GB on the machine we measured), and the experimental `--dedupe` shares them, recoverably.
 
 The measurements are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
