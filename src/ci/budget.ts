@@ -186,15 +186,29 @@ export function budgetForNow(state: BudgetState | null, now = new Date()): Budge
   return state && state.month === currentMonth(now) ? state : null;
 }
 
+export function budgetIsStale(state: BudgetState | null, cfg: BudgetCfg, now = Date.now()): boolean {
+  // Estimates read runs across the owner's private repos, so refresh them at most hourly.
+  const maxAgeMin = state?.source === 'estimate' ? Math.max(60, cfg.refreshMinutes) : cfg.refreshMinutes;
+  return !state || now - state.at > maxAgeMin * 60_000;
+}
+
 /** Judged against the current settings, not the ones in force when the numbers were cached. */
 export function verdict(state: BudgetState, cfg: BudgetCfg): Verdict {
   const limit = includedFor(cfg, state) + cfg.extraUsd;
   const pct = limit > 0 ? Math.round((state.spentUsd / limit) * 100) : 100;
   const money = (n: number) => `$${n.toFixed(2)}`;
-  const head = `${state.owner}: ${money(state.spentUsd)} of ${money(limit)} Actions allowance used this month (${pct}%${state.source === 'estimate' ? ', estimated' : ''})`;
+  const source = state.source === 'estimate' ? 'list-price estimate' : 'GitHub billing API';
+  const now = Date.now();
+  const age = budgetIsStale(state, cfg, now) ? `, stale cache (${Math.floor((now - state.at) / 60_000)} min old)` : '';
+  const head = `${state.owner}: ${money(state.spentUsd)} of ${money(limit)} Actions allowance used this month (${pct}%, ${source}${age})`;
   // GitHub's own overage figure beats our arithmetic: past the allowance means past it.
-  const billedOver = state.source === 'billing' && (state.overageUsd ?? 0) > cfg.extraUsd;
-  if (billedOver || state.spentUsd >= limit) return { level: 'over', message: `${head}. More CI runs are paid or will be refused by GitHub.` };
+  const overage = state.source === 'billing' ? state.overageUsd ?? 0 : 0;
+  if (overage > cfg.extraUsd || state.spentUsd >= limit) {
+    const reason = overage > cfg.extraUsd
+      ? `The API reports ${money(overage)} in net Actions usage against ${money(cfg.extraUsd)} in approved extra usage.`
+      : 'Usage reached the configured limit.';
+    return { level: 'over', message: `${head}. ${reason} Further Actions runs may incur charges or be refused by GitHub.` };
+  }
   if (state.projectedUsd >= limit * cfg.warnAt) return { level: 'warn', message: `${head}; on pace for ${money(state.projectedUsd)} by month end.` };
   return { level: 'ok', message: `${head}; on pace for ${money(state.projectedUsd)}.` };
 }

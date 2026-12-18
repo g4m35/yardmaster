@@ -172,11 +172,22 @@ never waits on it.
 organization you own) and uses its allowance: Free $12, Pro and Team $18, Enterprise Cloud $300; otherwise it
 assumes $12. Copilot cloud sessions draw from the same pool, so leave room for them. `extraUsd` is paid usage you
 accept on top.
-When the allowance plus `extraUsd` is used up, pushes to private repos are held with a clear message (agents are
-told to stop and ask you). Public repos are free on standard runners and are never held.
+When this month's cached usage reaches the configured limit, the gate makes one short request to check the
+repository's current visibility on `api.github.com`. A confirmed public repository clears the budget hold
+and the configured checks still run, even if the visibility cache cannot be written. The gate treats a
+redirect or an API override for another GitHub installation as an unavailable lookup. In that case, or if
+the request fails, the last known private visibility still triggers a hold, and unknown visibility produces
+a warning. Visibility is cached separately for each repository, including GitHub's case-insensitive owner
+and repo names. Existing cached private entries can still protect pushes until a fresh result replaces them.
+
+The CLI shows whether usage came from GitHub's billing API or a list-price estimate, along with the age of
+stale data. Agents need your approval to override a hold. Run the `ym ci budget OWNER` command printed in
+the hold message from a GitHub.com environment to refresh usage for the push destination's owner. A different
+GitHub installation cannot update this cache. If a background refresh cannot start, Yardmaster still applies
+the available budget evidence and runs the usual checks on any push that passes the budget gate.
 
 GitHub also has budgets of its own that stop usage at a dollar limit (Settings, Billing, Budgets and alerts). That
-stops CI outright; Yardmaster's hold stops the pushes that would have spent it, and says why.
+stops CI outright; Yardmaster's hold prevents pushes that could start runs beyond your configured allowance.
 
 ## 4. One pull request per batch
 

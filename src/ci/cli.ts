@@ -6,6 +6,7 @@ import { gateCommands, recentPushes, runGate } from './gate.ts';
 import { repoSlugFromUrl, type GitHub } from './github.ts';
 import { repoHistory } from './history.ts';
 import { gateHookInstalled, installGateHook, uninstallGateHook } from './hookfile.ts';
+import { gateApiBase } from './repo-visibility.ts';
 import { ship } from './ship.ts';
 import { signoff } from './signoff.ts';
 import { githubClient, NO_TOKEN_HELP } from './token.ts';
@@ -209,6 +210,11 @@ async function cmdAudit(a: CiArgs, ui: Ui): Promise<void> {
 }
 
 async function cmdBudget(a: CiArgs, ui: Ui): Promise<void> {
+  // The budget cache is keyed by owner on github.com, just like the pre-push gate.
+  // Never let a matching organization name on another installation replace its usage.
+  if (!gateApiBase()) {
+    throw new Error('Run ym ci budget from a GitHub.com environment. The configured API belongs to a different installation. Cached usage is unchanged.');
+  }
   const gh = await needToken();
   const root = await mainRepoRoot(process.cwd());
   const config = loadConfig(root ?? undefined);
