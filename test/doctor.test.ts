@@ -3,6 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { agentExecutable, detectAgents, registerAdapter } from '../src/adapters/index.ts';
+import { commandAdapter } from '../src/adapters/builtin.ts';
+import { resolveConfig } from '../src/config.ts';
 import { which } from '../src/proc.ts';
 import { sh, tempDir } from './helpers.ts';
 
@@ -84,6 +87,15 @@ test('strict doctor requires an enabled executable, routing and meaningful check
   f.strict();
   assert.match(f.cli(0, 'doctor'), /Local setup checks passed/);
   assert.ok(!existsSync(join(f.repo, 'agent-ran')) && !existsSync(join(f.repo, 'check-ran')));
+});
+
+test('registered plugins keep command-line discovery for their own parser', () => {
+  const name = 'doctor-plugin';
+  const command = 'git --version';
+  registerAdapter(commandAdapter(name, command));
+  const config = resolveConfig([{ agents: { [name]: { command } } }]);
+  assert.equal(agentExecutable(name, config), 'git');
+  assert.ok(detectAgents(config).includes(name));
 });
 
 test('strict doctor checks literal built-in overrides and parsed custom commands', () => {

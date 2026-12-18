@@ -32,7 +32,7 @@ async function fixture() {
   const set = (id: string, cols: Record<string, string | number | null>) =>
     db.prepare(`UPDATE tasks SET ${Object.keys(cols).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...Object.values(cols), id);
   const run = (taskId: string, fields: { phase?: string | null; cost?: number; status?: string; startedAt?: number; attempt?: number; role?: string; provenance?: string } = {}) =>
-    db.prepare(`INSERT INTO runs (id, task_id, attempt, machine_id, agent, status, cost_usd, started_at, role, phase, usage_provenance) VALUES (?, ?, ?, ?, 'mock', ?, ?, ?, ?, ?, ?)`)
+    db.prepare(`INSERT INTO runs (id, task_id, attempt, machine_id, agent, status, cost_usd, started_at, role, phase, usage_provenance, generation) VALUES (?, ?, ?, ?, 'mock', ?, ?, ?, ?, ?, ?, 1)`)
       .run(`r-${randomUUID().replaceAll('-', '').slice(0, 16)}`, taskId, fields.attempt ?? 1, HUB, fields.status ?? 'running', fields.cost ?? 0, fields.startedAt ?? Date.now(),
         fields.role ?? 'implement', fields.phase ?? null, fields.provenance ?? (fields.cost === undefined ? 'unknown' : 'actual'));
   const close = () => { db.close(); rmSync(box.root, { recursive: true, force: true }); };

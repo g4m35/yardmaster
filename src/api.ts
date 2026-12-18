@@ -198,7 +198,8 @@ function boardUsage(coord: Coordinator, now: number) {
       UNION ALL
       SELECT 'unknown', 0 FROM runs r WHERE r.started_at <= ?
         AND (r.started_at >= ? OR r.ended_at >= ?
-          OR (r.ended_at IS NULL AND r.status IN ('running', 'lost', 'cleanup_failed')))
+          -- A cleanup failure can have an end timestamp before exit has been confirmed.
+          OR r.status IN ('running', 'lost', 'cleanup_failed'))
         AND NOT EXISTS (SELECT 1 FROM recorded WHERE run_id = r.id)
     )
     SELECT provenance, COUNT(*) AS runs, SUM(micros) AS micros FROM daily GROUP BY provenance`)

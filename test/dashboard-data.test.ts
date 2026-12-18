@@ -42,6 +42,8 @@ test('board costs follow the hub ledger day across projects and count runs once'
   run.run('old', yesterday);
   run.run('still-active', yesterday);
   run.run('finished-today', yesterday);
+  run.run('needs-cleanup', yesterday);
+  coord.db.prepare("UPDATE runs SET status = 'cleanup_failed', ended_at = ? WHERE id = 'needs-cleanup'").run(yesterday + 1);
   run.run('future', today + 1);
   coord.db.exec("UPDATE runs SET status = 'running' WHERE id = 'still-active'");
   coord.db.prepare("UPDATE runs SET ended_at = ? WHERE id = 'finished-today'").run(today);
@@ -66,8 +68,10 @@ test('board costs follow the hub ledger day across projects and count runs once'
   assert.equal(board.spentToday, 3.75);
   assert.deepEqual(board.usageToday, {
     reported: { runs: 1, usd: 2 }, estimated: { runs: 1, usd: 1 }, mixed: { runs: 1, usd: .5 },
-    local: { runs: 1, usd: 0 }, unknown: { runs: 5, usd: .25 },
+    local: { runs: 1, usd: 0 }, unknown: { runs: 6, usd: .25 },
   });
+  coord.db.exec("UPDATE runs SET status = 'stopped' WHERE id = 'needs-cleanup'");
+  assert.deepEqual(boardSummary(coord, project.id).usageToday.unknown, { runs: 5, usd: .25 });
 });
 
 test('the all-projects view reports which projects are paused, by whom and since when', async () => {
