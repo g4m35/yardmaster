@@ -89,6 +89,10 @@ for (const allowNoChanges of [false, true]) {
       assert.equal((await invoke()).status, 'done');
       assert.equal(listHeld(db).length, 0);
       assert.equal(hub.coord.eventsSince(0, project.id, 100, task.id).filter(e => e.kind === 'task.done').length, 1);
+      const report = await hub.client['report.summary']({ projectId: project.id, days: 1 });
+      assert.equal(report.tasks.reports, 1);
+      assert.equal(report.tasks.merged, 0);
+      assert.equal(report.perMergedTask, null);
     } finally { await hub.stop(); db.close(); rmSync(box.root, { recursive: true, force: true }); }
   });
 }
@@ -123,6 +127,10 @@ test('native report winner cancels queued race rivals and satisfies the primary 
     const dependent = created.find(t => !t.race_group)!;
     const owned = hub.coord.claimForSession('session:race-winner', project.id, alternate.id)!;
     hub.coord.finishForSession(owned.assignee!, owned.id, 'Research complete', 'done', undefined, owned.generation);
+    const report = await hub.client['report.summary']({ projectId: project.id, days: 1 });
+    assert.equal(report.tasks.reports, 1);
+    assert.equal(report.tasks.merged, 0);
+    assert.equal(report.coverage.incompleteTasks, 1);
     assert.equal(hub.coord.getTask(primary.id)!.status, 'canceled');
     assert.equal(hub.coord.depState(hub.coord.depsOf(dependent.id)[0]!), 'done');
     assert.equal(hub.coord.eventsSince(0, project.id, 100, primary.id).filter(e => e.kind === 'race.lost').length, 1);

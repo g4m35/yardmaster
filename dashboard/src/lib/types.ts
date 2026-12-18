@@ -1,3 +1,5 @@
+import type { UsageCoverage } from '../../../src/features-types';
+
 // The hub's answers, as the dashboard reads them. Fields added in 0.9.9 are optional so an older hub still renders.
 
 export type TaskStatus = 'queued' | 'running' | 'verifying' | 'ready' | 'merging' | 'done' | 'needs_human' | 'failed' | 'canceled';
@@ -75,6 +77,7 @@ export interface Board {
   /** Sent by hubs from 0.9.10 on. */
   recentCanceled?: CanceledTask[];
   spentToday: number;
+  usageToday?: UsageCoverage['cost'];
   dailyBudget: number | null;
   dailyBudgetProject?: { id: string; name: string } | null;
   machines: Machine[];

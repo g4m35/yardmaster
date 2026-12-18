@@ -31,9 +31,10 @@ async function fixture() {
   /** Stored columns written directly, the way old rows or the passage of time would leave them. */
   const set = (id: string, cols: Record<string, string | number | null>) =>
     db.prepare(`UPDATE tasks SET ${Object.keys(cols).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...Object.values(cols), id);
-  const run = (taskId: string, fields: { phase?: string | null; cost?: number; status?: string; startedAt?: number } = {}) =>
-    db.prepare(`INSERT INTO runs (id, task_id, attempt, machine_id, agent, status, cost_usd, started_at, role, phase) VALUES (?, ?, 1, ?, 'mock', ?, ?, ?, 'implement', ?)`)
-      .run(`r-${randomUUID().replaceAll('-', '').slice(0, 16)}`, taskId, HUB, fields.status ?? 'running', fields.cost ?? 0, fields.startedAt ?? Date.now(), fields.phase ?? null);
+  const run = (taskId: string, fields: { phase?: string | null; cost?: number; status?: string; startedAt?: number; attempt?: number; role?: string; provenance?: string } = {}) =>
+    db.prepare(`INSERT INTO runs (id, task_id, attempt, machine_id, agent, status, cost_usd, started_at, role, phase, usage_provenance, generation) VALUES (?, ?, ?, ?, 'mock', ?, ?, ?, ?, ?, ?, 1)`)
+      .run(`r-${randomUUID().replaceAll('-', '').slice(0, 16)}`, taskId, fields.attempt ?? 1, HUB, fields.status ?? 'running', fields.cost ?? 0, fields.startedAt ?? Date.now(),
+        fields.role ?? 'implement', fields.phase ?? null, fields.provenance ?? (fields.cost === undefined ? 'unknown' : 'actual'));
   const close = () => { db.close(); rmSync(box.root, { recursive: true, force: true }); };
   return { box, db, coord, project, api, add, one, set, run, close };
 }
@@ -598,9 +599,10 @@ test('features.scorecard counts finished features per week, start to finish, fir
     const g = f.one('Canceled G');
     f.coord.control(g.id, 'cancel', 'you');
 
+    f.run(e1.id, { status: 'succeeded', cost: 0, startedAt: now - 2 * DAY });
     for (const id of [a1.id, a2.id, c.id]) f.run(id, { status: 'succeeded', cost: 1, startedAt: now - 5 * DAY });
     f.run(b.id, { status: 'failed', cost: 0.5, startedAt: now - 2 * DAY });
-    f.run(b.id, { status: 'succeeded', cost: 1, startedAt: now - 2 * DAY });
+    f.run(b.id, { status: 'succeeded', attempt: 2, cost: 1, startedAt: now - 2 * DAY });
     f.run(g.id, { status: 'stopped', cost: 2, startedAt: now - DAY });
 
     const s = await f.api['features.scorecard']({ project: f.project.id });
@@ -616,8 +618,74 @@ test('features.scorecard counts finished features per week, start to finish, fir
     assert.equal(s.spent, 6.5);
     assert.equal(s.thrownAway.usd, 2.5, 'canceled work and the failed attempt of finished work');
     assert.equal(s.thrownAway.share, 2.5 / 6.5);
-    assert.equal(s.costPerFinished, 6.5 / 3);
+    assert.equal(s.costPerFinished, 4.5 / 3);
     assert.equal(s.estimated, false);
+    assert.equal(s.coverage?.cost.reported.runs, 7);
+    f.run(e2.id, { status: 'succeeded' });
+    const partial = await f.api['features.scorecard']({ project: f.project.id });
+    assert.equal(partial.spent, 6.5);
+    assert.equal(partial.coverage?.cost.unknown.runs, 1);
+    assert.equal(partial.costPerFinished, 4.5 / 3);
+    assert.equal(partial.thrownAway.share, null);
+  } finally { f.close(); }
+});
+
+test('feature cost isolates finished pieces from planning, active work, race losers and unrelated gaps', async () => {
+  const f = await fixture();
+  try {
+    const [winner, rival] = f.add([{ title: 'Race', bestOf: 2 }]);
+    const active = f.one('Active');
+    const done = f.one('Done piece', { feature: 'Still open' });
+    f.one('Queued piece', { feature: 'Still open' });
+    for (const task of [winner!, done]) f.coord.updateTask(task.id, { status: 'done', attempts: 1, finished_at: Date.now() });
+    f.coord.control(rival!.id, 'cancel', 'you');
+    f.coord.updateTask(active.id, { status: 'running', attempts: 1 });
+    f.run(winner!.id, { status: 'succeeded', cost: 3 });
+    f.run(winner!.id, { status: 'succeeded', role: 'review', cost: 2 });
+    f.run(rival!.id, { status: 'stopped', cost: 7 });
+    f.run(active.id, { cost: 11 });
+    f.run(`plan:${f.project.id}`, { status: 'succeeded', role: 'plan', cost: 13, provenance: 'estimated' });
+    const card = await f.api['features.scorecard']({});
+    assert.equal(card.firstTry.sample, 1);
+    assert.equal(card.spent, 36);
+    assert.equal(card.estimated, true);
+    assert.equal(card.coverage?.incompleteTasks, 1);
+    assert.equal(card.coverage?.unfinished, 1);
+    assert.equal(card.thrownAway.share, null);
+    assert.equal(card.costPerFinished, 5);
+    assert.equal(card.costPerFinishedEstimated, false);
+    f.run(winner!.id, { status: 'succeeded', role: 'review', cost: 1, provenance: 'mixed' });
+    const estimated = await f.api['features.scorecard']({});
+    assert.equal(estimated.costPerFinished, 6);
+    assert.equal(estimated.costPerFinishedEstimated, true);
+    f.run(winner!.id, { status: 'succeeded', role: 'review' });
+    const missing = await f.api['features.scorecard']({});
+    assert.equal(missing.costPerFinished, null);
+    assert.equal(missing.costPerFinishedEstimated, false);
+  } finally { f.close(); }
+});
+
+test('feature cost needs every piece, even beyond the display limit or across the window boundary', async () => {
+  const f = await fixture();
+  try {
+    const now = Date.now();
+    const pieces = f.add(Array.from({ length: 21 }, (_, i) => ({ title: `Piece ${i}`, feature: 'All pieces' })));
+    const oldest = pieces[0]!;
+    for (const [i, piece] of pieces.entries()) {
+      f.set(piece.id, { status: 'done', created_at: now - 31 * DAY, finished_at: now - (21 - i) * DAY, attempts: 1 });
+      if (i) f.run(piece.id, { status: 'succeeded', startedAt: now - (22 - i) * DAY, cost: 1 });
+    }
+    const card = () => f.api['features.scorecard']({ project: f.project.id });
+    assert.equal((await card()).costPerFinished, null, 'missing oldest attempt');
+    f.run(oldest.id, { status: 'succeeded', startedAt: now - 22 * DAY, cost: 2 });
+    assert.equal((await card()).costPerFinished, 22);
+    f.set(oldest.id, { finished_at: now - 29 * DAY });
+    f.db.prepare('UPDATE runs SET started_at = ? WHERE task_id = ?').run(now - 30 * DAY, oldest.id);
+    const split = await card();
+    assert.equal(split.firstTry.sample, 1);
+    assert.equal(split.coverage?.incompleteTasks, 0, 'every task that finished in this window has its run');
+    assert.equal(split.spent, 20);
+    assert.equal(split.costPerFinished, null, 'the feature also contains a piece from before this window');
   } finally { f.close(); }
 });
 
@@ -633,6 +701,8 @@ test('features.scorecard leaves percentiles empty with too few samples', async (
     f.coord.updateTask(t.id, { status: 'done', attempts: 1, finished_at: Date.now() });
     const one = await f.api['features.scorecard']({});
     assert.equal(one.startToFinish.sample, 1);
+    assert.equal(one.costPerFinished, null);
+    assert.equal(one.coverage?.incompleteTasks, 1);
     assert.ok(one.startToFinish.median !== null);
     assert.equal(one.startToFinish.low, null);
     assert.equal(one.startToFinish.high, null);

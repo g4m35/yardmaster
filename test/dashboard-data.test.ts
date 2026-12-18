@@ -6,6 +6,7 @@ import { sandbox, sh, until } from './helpers.ts';
 import { Hub } from '../src/hub.ts';
 import { openDb } from '../src/db.ts';
 import { boardSummary, buildMethods, localClient } from '../src/api.ts';
+import { recordUsageDelta } from '../src/budgets.ts';
 import { Supervisor } from '../src/supervisor.ts';
 import { runAttempt, Semaphore, worktreePathFor } from '../src/runner.ts';
 
@@ -29,6 +30,49 @@ async function startHub(globalConfig: Record<string, unknown> = {}, opts: { auto
   const add = (tasks: Parameters<Hub['coord']['addTasks']>[1]) => h.coord.addTasks(project.id, tasks, 'test').created;
   return { ...box, hub: h, coord: h.coord, project, add };
 }
+
+test('board costs follow the hub ledger day across projects and count runs once', async (t) => {
+  const { coord, project } = await startHub({}, { autostart: false });
+  const today = new Date(2026, 10, 7, 12).getTime();
+  const yesterday = today - 86_400_000;
+  t.mock.method(Date, 'now', () => today);
+  const run = coord.db.prepare(`INSERT INTO runs (id,task_id,attempt,machine_id,agent,status,started_at)
+    VALUES (?, 'fixture', 1, 'm', 'native', 'succeeded', ?)`);
+  run.run('missing', today);
+  run.run('old', yesterday);
+  run.run('still-active', yesterday);
+  run.run('finished-today', yesterday);
+  run.run('needs-cleanup', yesterday);
+  coord.db.prepare("UPDATE runs SET status = 'cleanup_failed', ended_at = ? WHERE id = 'needs-cleanup'").run(yesterday + 1);
+  run.run('future', today + 1);
+  coord.db.exec("UPDATE runs SET status = 'running' WHERE id = 'still-active'");
+  coord.db.prepare("UPDATE runs SET ended_at = ? WHERE id = 'finished-today'").run(today);
+  coord.db.prepare("UPDATE runs SET ended_at = ? WHERE id = 'old'").run(yesterday + 1);
+  run.run('overnight', yesterday);
+  run.run('corrected', today);
+  const record = (runId: string, sequence: number, costUsd: number,
+    provenance: Parameters<typeof recordUsageDelta>[1]['provenance'], at = today) =>
+    recordUsageDelta(coord.db, { runId, sequence, costUsd, provenance, at, tokensIn: 0, tokensOut: 0,
+      taskId: null, projectId: 'another' });
+  record('still-active', 1, 4, 'actual', yesterday);
+  record('overnight', 1, 7, 'estimated', yesterday);
+  record('overnight', 2, 8, 'estimated');
+  record('corrected', 1, 5, 'estimated');
+  record('corrected', 2, 2, 'actual');
+  record('mixed', 1, .5, 'mixed');
+  record('local', 1, 0, 'local');
+  record('unknown', 1, 0, 'unknown');
+  coord.recordSpend({ projectId: project.id, agent: 'mock', model: null, costUsd: .25, tokensIn: 1, tokensOut: 1, role: 'plan', machineId: 'm' });
+  const board = boardSummary(coord, project.id);
+  assert.equal(board.spentToday, coord.spentToday());
+  assert.equal(board.spentToday, 3.75);
+  assert.deepEqual(board.usageToday, {
+    reported: { runs: 1, usd: 2 }, estimated: { runs: 1, usd: 1 }, mixed: { runs: 1, usd: .5 },
+    local: { runs: 1, usd: 0 }, unknown: { runs: 6, usd: .25 },
+  });
+  coord.db.exec("UPDATE runs SET status = 'stopped' WHERE id = 'needs-cleanup'");
+  assert.deepEqual(boardSummary(coord, project.id).usageToday.unknown, { runs: 5, usd: .25 });
+});
 
 test('the all-projects view reports which projects are paused, by whom and since when', async () => {
   const s = await startHub({}, { autostart: false });

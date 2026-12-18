@@ -9,8 +9,8 @@ import { buildMethods, localClient, remoteClient, type Client } from './api.ts';
 import { Coordinator } from './coordinator.ts';
 import { openDb } from './db.ts';
 import { expandHome, hubToken, machineId, paths, yardHome } from './paths.ts';
-import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, writeProjectConfig, type Tier } from './config.ts';
-import { detectAgents, getAdapter } from './adapters/index.ts';
+import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, writeProjectConfig, type Config, type Tier } from './config.ts';
+import { agentExecutable, detectAgents, getAdapter } from './adapters/index.ts';
 import { clearHubInfo, Hub, readHubInfo, readNotices, writeHubInfo } from './hub.ts';
 import { DashboardSessions } from './dashboard-session.ts';
 import { DEFAULT_CLOUD_URL, disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
@@ -31,7 +31,7 @@ import { HOOK_EVENTS, runHook } from './hook.ts';
 import { hookClient, hubCredential } from './hookclient.ts';
 import { creatorPrompt, loadPlugins, scaffoldPlugin, testPlugin } from './plugins.ts';
 import { PlanError, planGoal } from './planner.ts';
-import { VERSION } from './version.ts';
+import { BUILD, VERSION } from './version.ts';
 import { serviceFiles, installService, uninstallService } from './service.ts';
 import { inSea } from './assets.ts';
 import { runMockAgent } from './mockagent.ts';
@@ -78,7 +78,7 @@ function parseArgs(argv: string[]): Args {
 }
 
 const SHORT: Record<string, string> = { f: 'follow', n: 'lines', y: 'yes', j: 'json', h: 'help' };
-const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'experimental', 'no-skill', 'now', 'version', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network', 'invitation', 'enable', 'disable', 'route', 'allow-remote-endpoint']);
+const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'experimental', 'no-skill', 'now', 'version', 'strict', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network', 'invitation', 'enable', 'disable', 'route', 'allow-remote-endpoint']);
 
 // Only these flags take prose, which may begin with a dash. Every other flag keeps the rule that a dash-leading
 // argument is never its value, so a switch missing from BOOLEAN_FLAGS cannot swallow the option after it.
@@ -183,6 +183,7 @@ const HELP = `${bold('Yardmaster')} ${VERSION}: run many coding agents at once w
 ${bold('Get started')}
   ym setup [--agent codex]     guided repo setup; --dry-run previews without changing configs
   ym init                      set up this repo (detects your agents and test command)
+  ym doctor [--strict] [--json]  diagnose setup, exit 1 for missing local prerequisites with --strict
   ym verify [--dry-run]         run committed-artifact checks and configured service verification (JSON output)
   ym connect [agent|all]       add Yardmaster tools + skill to Claude Code, Codex, Cursor, OpenCode, Gemini
                                (also installs zero-token hooks for Claude Code and Codex; --no-hooks to skip)
@@ -212,7 +213,7 @@ ${bold('Manage work')}
   ym pause [--now] [--all]     stop new work from starting (--now parks coding; checks/review finish)
   ym resume                    start queued work again
   ym disk                      what uses disk space and what can be freed (--scan: duplicate dependencies anywhere)
-  ym report [--days 7]         spend per merged task, waste, retries, and where the time goes
+  ym report [--days 7] [--all] recorded costs, token coverage, completions, and retries
   ym learn "..." [--files g]   teach every future agent something about this repo
   ym lessons [--all]           what agents have learned here (forget <id> to retire one)
   ym land                      bring finished work into your branch (fast-forward only)
@@ -237,9 +238,10 @@ ${bold('Machines')}
 
 ${bold('Extend')}
   ym plugin new <name> [--kind adapter|notifier|provider] [--describe "..."] [--with claude]
-  ym plugin test <name>   ym plugin list   ym presets   ym doctor   ym demo
+  ym plugin test <name>   ym plugin list   ym presets   ym demo
   ym local status|models [--json]         probe configured and well-known model servers
   ym local configure --provider ollama --model NAME [--route] [--review]
+  ym version --json            package version and build revision, when known
   ym licenses                  licenses and notices for the third-party code and fonts in the dashboard
   ym providers list [--json]              configured service providers and routing
   ym providers plan <capability> [--input file.json] [--json]  explain selection without dispatch
@@ -266,9 +268,9 @@ async function cmdInit(a: Args) {
     console.log(dim(`  Commit it so every machine and teammate uses the same settings.`));
   }
   const agents = detectAgents(loadConfig(root));
-  console.log(green(`✔ ${project.name} is ready`) + dim(` (base branch ${project.base_branch}, id ${project.id})`));
+  console.log(green(`✔ Registered ${project.name}`) + dim(` (base branch ${project.base_branch}, id ${project.id})`));
   console.log(agents.length ? `Agents found: ${agents.map((x) => bold(x)).join(', ')}` : yellow('No coding agents found on PATH. Install Claude Code, Codex, OpenCode, Cursor CLI or Gemini CLI.'));
-  console.log(`\nNext:\n  ${cyan('ym connect codex')}    (or claude, cursor, opencode, gemini) so your agent can use Yardmaster where you already work\n  ${cyan('ym add "..."')}        or ask your agent to "split this into parallel tasks with yardmaster"`);
+  console.log(`\nNext:\n  ${cyan('ym doctor --strict')}  check local setup before queueing work\n  ${cyan('ym connect codex')}    (or claude, cursor, opencode, gemini) so your agent can use Yardmaster where you already work\n  ${cyan('ym add "..."')}        or ask your agent to "split this into parallel tasks with yardmaster"`);
 }
 
 async function cmdAdd(a: Args) {
@@ -556,27 +558,57 @@ async function cmdDisk(a: Args) {
 }
 
 async function cmdReport(a: Args) {
+  const days = Number(a.flags.days === undefined ? 7 : flag(a, 'days'));
+  if (!Number.isInteger(days) || days < 1 || days > 365) die('--days requires a whole number from 1 to 365.');
+  if (a.flags.project !== undefined && !flag(a, 'project')?.trim()) die('--project requires a project id.');
+  if (a.flags.all && a.flags.project) die('Choose either --all or --project.');
   const client = await getClient(a);
-  const projectId = a.flags.all ? null : (await currentProject(client).catch(() => null))?.id ?? null;
-  const days = Number(flag(a, 'days') ?? 7);
+  const projectId = a.flags.all ? null : flag(a, 'project') ?? (await currentProject(client)).id;
   const r = await client['report.summary']({ projectId, days });
   if (a.flags.json) return console.log(JSON.stringify(r, null, 2));
   const usd = (n: number | null) => (n === null ? 'n/a' : formatUsd(n));
   const secs = (n: number | null | undefined) => (n === null || n === undefined ? 'n/a' : n < 90 ? `${Math.round(n)}s` : `${(n / 60).toFixed(1)} min`);
   console.log(bold(`Last ${days} day${days === 1 ? '' : 's'}${projectId ? '' : ', all projects'}`));
-  console.log(`  Tasks: ${green(`${r.tasks.done} merged`)}, ${r.tasks.open} open, ${r.tasks.needsYou ? yellow(`${r.tasks.needsYou} need you`) : '0 need you'}, ${r.tasks.failed} failed, ${r.tasks.canceled} canceled`);
-  console.log(`  Spend: ${bold(usd(r.spend.total))}${r.spend.estimated ? dim(' (partly estimated)') : ''}  (agents ${usd(r.spend.implement)}, reviews ${usd(r.spend.review)}${r.spend.plan ? `, planning ${usd(r.spend.plan)}` : ''})`);
-  console.log(`  Per merged task: ${bold(usd(r.perMergedTask))}   Wasted on work that never merged: ${r.wasted > 0 ? yellow(usd(r.wasted)) : usd(0)}`);
+  const c = r.coverage;
+  const t = r.tasks;
+  console.log(`  Tasks: ${t.done} completed, ${t.open} open, ${t.needsYou} need you, ${t.failed} failed, ${t.canceled} canceled`);
+  if (!c) {
+    console.log('  This hub does not report usage coverage or distinguish merges from other completions.');
+    console.log(`  Recorded spend: ${usd(r.spend.total)}. Savings unknown.`);
+    return;
+  }
+  if (t.done) console.log(`  Completed: ${green(`${t.merged} merged`)}, ${t.reports} report-only, ${t.branchOnly} branch-only, ${t.unknown} unknown`);
+  if (c.runs) {
+    const partial = r.spend.partial ?? (c.cost.unknown.runs > 0 || c.unfinished > 0);
+    const total = partial && !r.spend.total ? 'unknown' : usd(r.spend.total);
+    const breakdown = partial ? '' : `  (agents ${usd(r.spend.implement)}, reviews ${usd(r.spend.review)}, planning ${usd(r.spend.plan)})`;
+    console.log(`  Recorded spend${partial ? ' (partial)' : ''}: ${bold(total)}${r.spend.estimated ? ' (includes estimates)' : ''}${breakdown}`);
+    const costs = Object.entries(c.cost).filter(([, b]) => b.runs).map(([kind, b]) =>
+      `${b.runs} ${kind}${kind === 'unknown' && !b.usd ? '' : ` (${usd(b.usd)})`}`);
+    console.log(`  Costs across ${c.runs} run${c.runs === 1 ? '' : 's'}: ${costs.join(', ')}${c.unfinished ? `, ${c.unfinished} unfinished` : ''}`);
+    const tokens = (n: number, covered: number) => `${covered ? n : 'unknown'} (${covered}/${c.runs} runs)`;
+    console.log(`  Recorded tokens: input ${tokens(r.tokens.in, c.tokens.withInput)}, output ${tokens(r.tokens.out, c.tokens.withOutput)}`);
+    if (c.cost.local.runs) console.log('  Local runs have zero API spend. Compute and power are unmetered.');
+    if (r.wasted) console.log(`  Recorded on failed or canceled work and failed attempts: ${yellow(usd(r.wasted))}`);
+  } else console.log('  No runs recorded.');
+  if (c.incompleteTasks) console.log(`  Completed tasks without a full run history in this window: ${c.incompleteTasks}`);
+  if (t.merged) console.log(`  Per merged task: ${r.perMergedTask === null ? 'unknown' : bold(usd(r.perMergedTask)) + (r.perMergedTaskEstimated ? ' estimated' : '')}`);
+  console.log(`  Savings unknown. ${r.savings.reason}`);
   if (r.retries.runs) {
-    const saved = r.retries.avgFresh && r.retries.avgResumed !== null ? dim(` (a resumed retry cost ${usd(r.retries.avgResumed)} on average vs ${usd(r.retries.avgFresh)} fresh)`) : '';
-    console.log(`  Retries: ${r.retries.runs}, of which ${r.retries.resumed} continued the earlier session${saved}`);
+    const { runs, resumed, avgFresh, avgResumed } = r.retries;
+    console.log(`  Retries: ${runs}, ${resumed} resumed. Average cost: ${usd(avgResumed)} resumed, ${usd(avgFresh)} fresh.`);
   }
   const ph = r.phases;
   if (Object.keys(ph).length) console.log(`  Typical attempt: prepare ${secs(ph.prepare)}, agent ${secs(ph.agent)}, checks ${secs(ph.verify)}${ph.review !== undefined ? `, review ${secs(ph.review)}` : ''}, other ${secs(ph.collect)}`);
-  console.log(`  Waits: ${secs(r.waits.toStart)} from added to started, ${secs(r.waits.toMerge)} from checks passing to merged`);
+  if (r.waits.toStart !== null || r.waits.toMerge !== null) console.log(`  Waits: ${secs(r.waits.toStart)} from added to started, ${secs(r.waits.toMerge)} from checks passing to merged`);
   if (r.byAgent.length) {
-    console.log('  By agent:');
-    for (const x of r.byAgent.slice(0, 8)) console.log(`    ${`${x.agent}${x.model ? ` (${x.model})` : ''}`.padEnd(28)} ${String(x.runs).padStart(4)} runs  ${usd(x.cost).padStart(8)}  ${dim(`${x.runs ? Math.round((x.success / x.runs) * 100) : 0}% succeeded`)}`);
+    console.log('  Recorded by agent:');
+    for (const x of r.byAgent.slice(0, 8)) {
+      const name = x.model ? `${x.agent} (${x.model})` : x.agent;
+      const cost = x.incomplete && !x.cost ? 'unknown' : usd(x.cost);
+      const label = (x.incomplete ? ' partial' : '') + (x.estimated ? ' est.' : '');
+      console.log(`    ${name.padEnd(28)} ${String(x.runs).padStart(4)} runs  ${cost.padStart(8)}${label}  ${dim(`${Math.round((x.success / x.runs) * 100)}% succeeded`)}`);
+    }
   }
 }
 
@@ -1204,25 +1236,84 @@ async function cmdLocal(a: Args) {
   }
 }
 
+// Only named prerequisites gate local setup. The hub and unused local servers are optional.
+type DoctorCheck = [name: string, ok: boolean, detail: string, prerequisite?: string];
+
+function printDoctor(a: Args, checks: DoctorCheck[]) {
+  const blockers = [...new Set(checks.flatMap(([, ok, , id]) => !ok && id ? [id] : []))];
+  const ready = blockers.length === 0;
+  if (a.flags.strict && !ready) process.exitCode = 1;
+  if (a.flags.json) return console.log(JSON.stringify({ scope: 'local-setup', ready, blockers }));
+  for (const [name, ok, detail, id] of checks) {
+    const mark = ok ? green('✔') : id ? red('✖') : yellow('!');
+    console.log(`${mark} ${name.padEnd(28)} ${dim(detail)}`);
+  }
+  console.log(ready ? green('Local setup checks passed.') : yellow('Local setup is not ready. Fix the ✖ items and rerun ym doctor --strict.'));
+  console.log('Agent sign-in, worker availability and check results remain unverified.');
+}
+
 async function cmdDoctor(a: Args) {
-  const checks: [string, boolean, string][] = [];
+  const checks: DoctorCheck[] = [];
   const [major, minor] = process.versions.node.split('.').map(Number) as [number, number];
-  checks.push(['Node.js 22.16+', major > 22 || (major === 22 && minor >= 16), process.versions.node]);
+  checks.push(['Node.js 22.16+', major > 22 || (major === 22 && minor >= 16), process.versions.node, 'node']);
   const g = await run('git', ['--version']).catch(() => null);
-  checks.push(['git installed', !!g && g.code === 0, g?.stdout.trim() ?? 'missing']);
+  checks.push(['git installed', !!g && g.code === 0, g?.stdout.trim() ?? 'missing', 'git']);
   const root = await mainRepoRoot(process.cwd()).catch(() => null);
-  checks.push(['inside a git repository', !!root, root ?? 'run from your project folder']);
-  const config = loadConfig(root ?? undefined);
-  const { providerInventory } = await import('./providers.ts');
+  checks.push(['inside a git repository', !!root, root ?? 'run from your project folder', 'repository']);
+  if (root) {
+    const head = await revParse(root, 'HEAD');
+    checks.push(['repository has a commit', !!head, head?.slice(0, 12) ?? 'make a first commit, then run ym init', 'commit']);
+    const configured = existsSync(join(root, PROJECT_CONFIG_FILE));
+    checks.push(['project configuration', configured, configured ? PROJECT_CONFIG_FILE : `run ym init to create ${PROJECT_CONFIG_FILE}`, 'project_config']);
+  }
+  let config: Config;
+  try { config = loadConfig(root ?? undefined); }
+  catch (err) {
+    if (!a.flags.json) throw err;
+    checks.push(['configuration', false, '', 'invalid_config']);
+    process.exitCode = 1;
+    return printDoctor(a, checks);
+  }
+  const { providerInventory, planService, resolveProviderExecutable } = await import('./providers.ts');
   const servicePlugins = await loadPlugins();
+  const agents = detectAgents(config);
+  const local = await discoverLocalModels(config);
+  const localReady = local.enabled && local.reachable && Boolean(localModelFor(agentSettings(config, 'local')) || local.models.length);
+  const localStatus = localReady ? 'ready' : !local.enabled ? 'disabled' : local.reachable ? 'no model selected or reported' : local.configured ? 'server unavailable' : 'unconfigured';
+  checks.push(['local model readiness', localReady, localStatus]);
+  const available = agents.filter(agent => {
+    if (agent === 'local') return localReady;
+    const command = agentExecutable(agent, config);
+    return command && resolveProviderExecutable(command, root ?? process.cwd(), process.env);
+  });
+  checks.push(['at least one coding agent', available.length > 0, available.join(', ') || 'install and enable a coding CLI on PATH or configure a reachable model with ym local configure --route. For built-in agents, put only the executable in command and flags in extraArgs', 'agent']);
+  if (available.length) {
+    const tiers = TIERS.filter(tier => routingFor(config, tier).some(agent => available.includes(agent)));
+    checks.push(['agent routing', tiers.length > 0, tiers.join(', ') || `add an available agent to routing in ${PROJECT_CONFIG_FILE}`, 'routing']);
+  }
+  if (root) {
+    const commands = config.verify.filter(command => command.trim());
+    const services = config.services.verify;
+    const configured = [...commands, ...services.map(check => check.capability)];
+    checks.push(['checks configured (verify)', configured.length > 0, configured.join(' && ') || `add a test command to "verify" in ${PROJECT_CONFIG_FILE} or configure services.verify`, 'verification']);
+    for (const check of services) {
+      const plan = planService(check.capability, config.services, servicePlugins.providers, root, process.env, check.input);
+      checks.push([`service ${check.capability}`, !!plan.selected, plan.selected ?? 'no eligible provider, run ym verify --dry-run', 'service_route']);
+    }
+  }
+  checks.push(['required review policy', !config.review.required || config.review.mode !== 'never', `required=${config.review.required}, mode=${config.review.mode}; configured policy, not proof a review passed`, 'review_policy']);
+  for (const agent of [...new Set([...agents, ...Object.keys(config.agents)])]) {
+    const settings = agentSettings(config, agent);
+    if (!settings.enabled) continue;
+    try {
+      const resolutions = TIERS.map(tier => resolveEffort(agent, { settings, tier }));
+      checks.push([`${agent} effort policy`, true, resolutions.map((r, i) => `${TIERS[i]}: ${describeEffort(r)}`).join('; ') + '; launch configuration, model behavior unmeasured']);
+    } catch (err) { checks.push([`${agent} effort policy`, false, (err as Error).message, 'effort_policy']); }
+  }
+  if (a.flags.json) return printDoctor(a, checks);
+
   const services = providerInventory(config.services, servicePlugins.providers, root ?? process.cwd());
   console.log(`Service providers: ${services.providers.filter(p => p.enabled && p.installed).length} enabled/installed, ${services.routes.filter(r => r.selected).length} eligible routes; sign-in, entitlement and quota unverified. Run "ym providers list" for details.`);
-  const agents = detectAgents(config);
-  checks.push(['at least one coding agent', agents.length > 0, agents.join(', ') || 'configure a local model or install Claude Code, Codex, OpenCode, Cursor CLI or Gemini CLI']);
-  const local = await discoverLocalModels(config);
-  const ready = local.enabled && local.reachable && Boolean(localModelFor(agentSettings(config, 'local')) || local.models.length);
-  const localStatus = ready ? 'ready' : !local.enabled ? 'disabled' : local.reachable ? 'no model selected or reported' : local.configured ? 'server unavailable' : 'unconfigured';
-  checks.push(['local model readiness', ready, localStatus]);
   for (const line of localServerLines(local)) console.log(`Local model server: ${line}`);
   const remote = flag(a, 'hub') ?? process.env.YARDMASTER_HUB;
   const privateNetwork = a.flags['private-network'] === true || flag(a, 'private-network') === 'true';
@@ -1234,16 +1325,6 @@ async function cmdDoctor(a: Args) {
     checks.push(['disk space for worktrees', freeGb > 5, `${freeGb.toFixed(1)} GB free`]);
   } catch {
     // statfs unsupported
-  }
-  if (root) checks.push(['checks configured (verify)', config.verify.length > 0, config.verify.join(' && ') || `add "verify" to ${PROJECT_CONFIG_FILE} so finished work is tested`]);
-  checks.push(['required review policy', !config.review.required || config.review.mode !== 'never', `required=${config.review.required}, mode=${config.review.mode}; configured policy, not proof a review passed`]);
-  for (const agent of [...new Set([...agents, ...Object.keys(config.agents)])]) {
-    const settings = agentSettings(config, agent);
-    if (!settings.enabled) continue;
-    try {
-      const resolutions = TIERS.map(tier => resolveEffort(agent, { settings, tier }));
-      checks.push([`${agent} effort policy`, true, resolutions.map((r, i) => `${TIERS[i]}: ${describeEffort(r)}`).join('; ') + '; launch configuration, model behavior unmeasured']);
-    } catch (err) { checks.push([`${agent} effort policy`, false, (err as Error).message]); }
   }
   console.log(`Cost coverage: provider-reported / estimated / local (zero API cost) / unknown; missing usage is not free. JEV classifier cost is excluded from task totals. Configured task/day budgets: ${config.budget.perTaskUsd ?? 'unset'} / ${config.budget.dailyUsd ?? 'unset'} USD; native hard caps only where supported, other limits use admission/reactive checks.`);
   if (url) {
@@ -1273,7 +1354,7 @@ async function cmdDoctor(a: Args) {
       }
     } catch (err) { checks.push(['connection / registry', false, (err as Error).message]); }
   } else console.log('Registry coverage: unknown until the hub is running. Install/detection alone does not prove a connected client.');
-  for (const [name, ok, detail] of checks) console.log(`${ok ? green('✔') : yellow('!')} ${name.padEnd(28)} ${dim(detail)}`);
+  printDoctor(a, checks);
 }
 
 function cmdPresets() {
@@ -1483,7 +1564,9 @@ async function main() {
   if (process.argv[2] === '__local-agent') return runLocalAgent();
   const a = parseArgs(process.argv.slice(2));
   const cmd = a._[0];
-  if (a.flags.version && !cmd) return console.log(VERSION);
+  if ((a.flags.version && !cmd) || cmd === 'version' || cmd === '--version') {
+    return console.log(a.flags.json ? JSON.stringify(BUILD) : VERSION);
+  }
   if (!cmd || a.flags.help || cmd === 'help') return console.log(HELP);
   if (a.flags.repo && typeof a.flags.repo === 'string' && cmd !== 'worker') process.chdir(expandHome(a.flags.repo));
   switch (cmd) {
@@ -1528,7 +1611,6 @@ async function main() {
     case 'demo': return cmdDemo(a);
     case 'ci': return (await import('./ci/cli.ts')).runCi(a._[1], { positional: a._.slice(2), flag: (k) => flag(a, k), has: (k) => a.flags[k] !== undefined }, { bold, dim, red, green, yellow, cyan });
     case 'licenses': return void process.stdout.write(readNotices());
-    case 'version': case '--version': return console.log(VERSION);
     default: die(`Unknown command "${cmd}". Run "ym help".`);
   }
 }

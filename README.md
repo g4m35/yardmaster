@@ -50,6 +50,7 @@ Then try it with a fake agent, spending no tokens: `ym demo`. Check your setup w
 cd your-project         # a git repository with at least one commit
 ym setup --dry-run      # preview repo setup; no native config changes
 ym setup --agent codex  # initialize this repo and connect the client you choose
+ym doctor --strict      # fix any missing local prerequisites before queueing code changes
 ym add "Fix the typo in README.md"
 ym add "Add CSV export to the reports page with tests" --files "src/reports/**"
 ym dashboard            # live view in your browser
@@ -58,6 +59,8 @@ ym dashboard            # live view in your browser
 The dashboard opens on **Overview**: a unified command center with a persistent project sidebar, a prioritized **Needs attention** queue (broken builds with 1-click **Rerun** and **Fix with AI**, failed deployments, down domains or expiring SSL, waiting chats, and upcoming renewals), live **Running now** work, full-screen **Project Workspaces** with live **Stack Maps** and PR **Squash & merge**, automatic **Subscriptions** detection (with RDAP domain expiries and local-only CSV import), and live local/remote **Machine capacity** monitoring (`YARDMASTER_REMOTE_CI_HOST` for an optional SSH CI runner). See [docs/PROJECTS.md](docs/PROJECTS.md).
 
 In an interactive terminal, `ym setup` asks which client to connect. In a noninteractive shell without `--agent`, it only initializes the repo and prints the connect commands; it does not change native client settings. The choices are `claude`, `codex`, `cursor`, `opencode`, `gemini`, `all` and `none`. Restart the client afterwards so it loads the new tools. `ym init` and `ym connect AGENT` also work on their own.
+
+`ym doctor` prints fixes and exits 0 when diagnostics complete, even with missing prerequisites. For automation, `ym doctor --strict --json` returns a [local setup summary](docs/FLEET.md#diagnose-coverage-and-policy) and exits 1 if blocked. Install and enable a coding agent and add your project's test command to `verify` in `yardmaster.json` if setup missed them. Doctor does not run tests or verify sign-in.
 
 Or let an agent plan it: `ym plan "add dark mode across the app" --yes`.
 
@@ -283,7 +286,7 @@ Yardmaster stays out of your agents' way and cuts what each task costs:
 - A retry continues the agent's own session (measured on Claude Code: 71% cheaper and almost twice as fast as starting over).
 - A 79k-file `node_modules` reaches a new worktree in 1.9 s instead of 17.4 s, and is deleted in milliseconds when the task merges.
 - Hooks cost 3 to 5 ms when there's nothing to do; dependent tasks start the moment the previous one merges.
-- `ym report` shows spend per merged task, waste, and where the time goes; `ym disk --scan` finds duplicate `node_modules` installs in common project folders under your home directory, or in folders you name (20 GB on the machine we measured), and the experimental `--dedupe` shares them, recoverably.
+- `ym report` shows [recorded costs, token coverage and confirmed merges](docs/PERFORMANCE.md#reading-ym-report). `ym disk --scan` finds duplicate `node_modules` installs in common project folders under your home directory, or in folders you name (20 GB on the machine we measured), and the experimental `--dedupe` shares them, recoverably.
 
 The measurements are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 

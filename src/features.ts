@@ -9,7 +9,7 @@ import type { Supervisor } from './supervisor.ts';
 import { attentionKind, attentionReason, needsApproval, waitsOnOwner, type AttentionKind } from './attention.ts';
 import { DeviceEvidenceSchema, type DeviceEvidence } from './device-evidence.ts';
 import { yardHome } from './paths.ts';
-import { buildReport } from './report.ts';
+import { reportWithCosts } from './report.ts';
 import { clip, taskTitle } from './text.ts';
 import { tx } from './transaction.ts';
 import type { TaskStatus } from './types.ts';
@@ -417,6 +417,8 @@ interface Summary {
   needsYou: Piece[];
   /** Counted pieces that stopped or failed. */
   stopped: Piece[];
+  /** Includes older pieces omitted from the display and only the winning copy of a race. */
+  finishedTaskIds: string[];
   firstTry: boolean;
   /** The returned pieces that may hold the feature's screenshot, the one to prefer first. */
   shotCandidates: TaskRow[];
@@ -532,7 +534,7 @@ function summarize(unit: Unit, ctx: Context): Summary | null {
   };
   const shotCandidates = [...current, ...recent].map(p => p.task)
     .sort((a, b) => (b.status === 'done' ? endedAt(b) : -1) - (a.status === 'done' ? endedAt(a) : -1) || b.created_at - a.created_at);
-  return { row, needsYou, stopped, firstTry: isFinished && finished.every(f => f.task.attempts === 1 && !isReworked(f.task)), shotCandidates };
+  return { row, needsYou, stopped, finishedTaskIds: finished.map(f => f.task.id), firstTry: isFinished && finished.every(f => f.task.attempts === 1 && !isReworked(f.task)), shotCandidates };
 }
 
 /** The latest stored evidence row per task, which changes whenever evidence is recorded or replaced. */
@@ -681,8 +683,10 @@ export function featureScorecard(coord: Coordinator, p: { project?: string | nul
   const waitStarts = waiting.flatMap(s => s.row.waitingSince === null ? [] : [s.row.waitingSince]);
   const firstTries = finished.filter(s => s.firstTry).length;
   // Spend and thrown-away work use the report's own definitions, over the same 28 days.
-  const report = buildReport(coord.db, { projectId: p.project ?? null, days: 28, now, until: now });
+  const { report, costFor } = reportWithCosts(coord.db, { projectId: p.project, days: 28, now });
+  const cost = costFor(new Set(finished.flatMap(s => s.finishedTaskIds)));
   const spent = report.spend.total;
+  const { coverage } = report;
   return {
     generatedAt: now,
     weeks,
@@ -694,9 +698,11 @@ export function featureScorecard(coord: Coordinator, p: { project?: string | nul
     },
     waitingOnYou: { count: waiting.length, oldestSince: waitStarts.length ? Math.min(...waitStarts) : null },
     firstTry: { rate: finished.length ? firstTries / finished.length : null, sample: finished.length },
-    costPerFinished: finished.length ? spent / finished.length : null,
-    thrownAway: { usd: report.wasted, share: spent > 0 ? report.wasted / spent : null },
+    costPerFinished: cost ? cost.usd / finished.length : null,
+    costPerFinishedEstimated: cost?.estimated ?? false,
+    thrownAway: { usd: report.wasted, share: !report.spend.partial && spent > 0 ? report.wasted / spent : null },
     spent,
+    coverage,
     estimated: report.spend.estimated,
   };
 }

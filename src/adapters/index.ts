@@ -21,6 +21,16 @@ export function allAdapterNames(config?: Config): string[] {
   return [...new Set([...registry.keys(), ...Object.keys(config?.agents ?? {})])];
 }
 
+// Built-ins pass the command literally to spawn. Custom commands are parsed by commandAdapter.
+export function agentExecutable(name: string, config: Config): string | undefined {
+  const adapter = getAdapter(name, config);
+  if (!adapter || !registry.has(name)) return adapter?.binary;
+  const override = agentSettings(config, name).command;
+  if (BUILTIN_ADAPTERS.includes(adapter)) return override ?? adapter.binary;
+  // Registered plugins own their argument parsing. Preserve their existing discovery rule.
+  return override?.split(/\s+/)[0] ?? adapter.binary;
+}
+
 /** Agents usable on this machine: installed, enabled, and not the test mock (unless asked for). */
 export function detectAgents(config: Config, includeMock = false): string[] {
   return allAdapterNames(config).filter((name) => {
@@ -29,8 +39,8 @@ export function detectAgents(config: Config, includeMock = false): string[] {
     const settings = agentSettings(config, name);
     if (!a || !settings.enabled) return false;
     if (name === 'local') return hasLocalConfiguration(settings);
-    const bin = settings.command?.split(/\s+/)[0] ?? a.binary;
-    return which(bin) !== null;
+    const bin = agentExecutable(name, config);
+    return !!bin && which(bin) !== null;
   });
 }
 

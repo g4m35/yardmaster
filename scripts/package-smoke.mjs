@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import assert from 'node:assert/strict';
+import { buildRevision } from './build-revision.mjs';
 
 const { values: { out } } = parseArgs({ options: { out: { type: 'string' } } });
 const root = mkdtempSync(join(tmpdir(), 'ym-package-smoke-'));
@@ -49,6 +50,10 @@ try {
   assert.equal(filename, `yardmaster-${version}.tgz`);
   assert.equal(installed.scripts.prepare, undefined, 'released tarball has no prepare script');
   assert.equal(command(node, [cli, '--version'], install, env).trim(), version);
+  const { REVISION: revision } = await import('../dist/revision.js');
+  const source = buildRevision();
+  if (source !== 'unknown') assert.equal(revision, source, 'clean build matches Git HEAD');
+  assert.deepEqual(JSON.parse(command(node, [cli, '--version', '--json'], install, env)), { version, revision });
   // The linked `ym` command is what people run after `npm install -g`; its shebang finds node on PATH.
   const pathWithNode = `${dirname(node)}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`;
   assert.equal(command(join(install, 'node_modules/.bin/ym'), ['--version'], install, { ...env, PATH: pathWithNode }).trim(), version);
@@ -91,6 +96,6 @@ try {
       written.push(join(dir, name), join(dir, `${name}.sha256`));
     }
   }
-  console.log(JSON.stringify({ kind: 'package-smoke', version, node: command(node, ['--version'], install).trim(), sha256: sum, written,
+  console.log(JSON.stringify({ kind: 'package-smoke', version, revision, node: command(node, ['--version'], install).trim(), sha256: sum, written,
     checks: ['tarball install', 'version', 'linked ym command', 'strict global install', 'help', 'dashboard asset', 'third-party notices', 'public provider API', 'disabled built-in Browserbase', 'doctor without personal hub', 'local recovery'], result: 'pass' }));
 } finally { rmSync(root, { recursive: true, force: true }); }

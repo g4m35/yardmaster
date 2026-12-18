@@ -28,7 +28,7 @@ import { loadPlugins, type LoadedPlugins } from './plugins.ts';
 import { notify } from './notify.ts';
 import { shortId } from './text.ts';
 import type { YardEvent } from './types.ts';
-import { VERSION } from './version.ts';
+import { BUILD, VERSION } from './version.ts';
 import { EventStream } from './event-stream.ts';
 import { submitSessionHandoff } from './handoff.ts';
 import { PairingStore, authorizeWorkerRpc, authorizeWorkerBaseBundle, authorizeWorkerUpload, type WorkerIdentity } from './pairing.ts';
@@ -497,7 +497,7 @@ export class Hub {
         res.end(text);
         return;
       }
-      if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true, name: 'yardmaster', version: VERSION });
+      if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true, name: 'yardmaster', ...BUILD });
       if (url.pathname === '/api/dashboard/pair' || url.pathname === '/api/dashboard/session') {
         return await this.handleDashboardSession(req, res, url.pathname, remoteOrigin);
       }

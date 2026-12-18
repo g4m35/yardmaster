@@ -145,6 +145,19 @@ export interface FeatureList {
 /** Rolling seven-day windows ending now; index 0 is the oldest. */
 export interface ScorecardWeek { start: number; end: number; finished: number }
 
+interface CostBucket { runs: number; usd: number }
+
+export interface UsageCoverage {
+  runs: number;
+  /** Mixed runs have one stored total. Their reported and estimated parts cannot be recovered. */
+  cost: { reported: CostBucket; estimated: CostBucket; mixed: CostBucket; local: CostBucket; unknown: CostBucket };
+  /** Zero is also the storage default for missing counts. Only positive counts prove coverage. */
+  tokens: { withInput: number; withOutput: number; withBoth: number };
+  unfinished: number;
+  /** Completions missing an implementation run or with work outside this window. */
+  incompleteTasks: number;
+}
+
 export interface Scorecard {
   generatedAt: number;
   weeks: ScorecardWeek[];
@@ -153,11 +166,15 @@ export interface Scorecard {
   waitingOnYou: { count: number; oldestSince: number | null };
   /** Share of features finished in the last 28 days whose every piece passed on its first attempt, 0 to 1. */
   firstTry: { rate: number | null; sample: number };
-  /** Everything spent in the last 28 days, thrown-away work included, divided by features finished in that time. */
+  /** Attempts and reviews of the counted pieces of features finished in 28 days. Null for incomplete histories. */
   costPerFinished: number | null;
+  /** Older hubs divided all spend by the finished count and omitted this flag. */
+  costPerFinishedEstimated?: boolean;
   /** Spend in the last 28 days on work that was canceled, failed or redone. */
   thrownAway: { usd: number; share: number | null };
+  /** Recorded subtotal for all runs, including planning and unfinished work. Older hubs omit coverage. */
   spent: number;
+  coverage?: UsageCoverage;
   /** True when any cost in the window is an estimate rather than a metered amount. */
   estimated: boolean;
 }
