@@ -182,7 +182,9 @@ and repo names. Existing cached private entries can still protect pushes until a
 
 The CLI shows whether usage came from GitHub's billing API or a list-price estimate, along with the age of
 stale data. Agents need your approval to override a hold. Run the `ym ci budget OWNER` command printed in
-the hold message to refresh usage for the push destination's owner before deciding.
+the hold message from a GitHub.com environment to refresh usage for the push destination's owner. A different
+GitHub installation cannot update this cache. If a background refresh cannot start, Yardmaster still applies
+the available budget evidence and runs the usual checks on any push that passes the budget gate.
 
 GitHub also has budgets of its own that stop usage at a dollar limit (Settings, Billing, Budgets and alerts). That
 stops CI outright; Yardmaster's hold prevents pushes that could start runs beyond your configured allowance.

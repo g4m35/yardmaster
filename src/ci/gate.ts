@@ -49,9 +49,12 @@ export function gateCommands(config: Config, root: string): string[] {
 function spawnSelf(args: string[]): void {
   const [cmd, ...pre] = selfCommand();
   const log = openSync(join(paths.logs(), 'ci-background.log'), 'a');
-  const child = spawnDetached(cmd!, [...pre, ...args], { stdio: ['ignore', log, log], env: process.env });
-  child.unref();
-  closeSync(log);
+  try {
+    const child = spawnDetached(cmd!, [...pre, ...args], { stdio: ['ignore', log, log], env: process.env });
+    child.unref();
+  } finally {
+    closeSync(log);
+  }
 }
 
 function minutesAgo(iso: string): number {
@@ -86,7 +89,14 @@ export async function runGate(opts: { cwd: string; remoteUrl: string; stdin: str
     const owner = slug.split('/')[0]!;
     // Last month's numbers say nothing about this month's allowance; treat them as missing (and refresh).
     const state = budgetForNow(readBudget(owner));
-    if (budgetIsStale(state, config.ci.budget) && gh?.authenticated && !env.YM_CI_NO_BACKGROUND && claimRefresh(owner)) spawnSelf(['ci', 'budget', owner, '--quiet']);
+    if (budgetIsStale(state, config.ci.budget) && gh?.authenticated && !env.YM_CI_NO_BACKGROUND) {
+      // Only scheduling is optional. Always apply the cached verdict and the configured checks.
+      try {
+        if (claimRefresh(owner)) spawnSelf(['ci', 'budget', owner, '--quiet']);
+      } catch {
+        say('The background budget refresh could not start. Checking the push with the available evidence.');
+      }
+    }
     if (state) {
       const v = verdict(state, config.ci.budget);
       const wouldHold = v.level === 'over' && config.ci.budget.blockPushes && !force;
