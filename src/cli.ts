@@ -212,7 +212,7 @@ ${bold('Manage work')}
   ym pause [--now] [--all]     stop new work from starting (--now parks coding; checks/review finish)
   ym resume                    start queued work again
   ym disk                      what uses disk space and what can be freed (--scan: duplicate dependencies anywhere)
-  ym report [--days 7]         recorded costs, token coverage, completions, and retries
+  ym report [--days 7] [--all] recorded costs, token coverage, completions, and retries
   ym learn "..." [--files g]   teach every future agent something about this repo
   ym lessons [--all]           what agents have learned here (forget <id> to retire one)
   ym land                      bring finished work into your branch (fast-forward only)
@@ -556,9 +556,12 @@ async function cmdDisk(a: Args) {
 }
 
 async function cmdReport(a: Args) {
+  const days = Number(a.flags.days === undefined ? 7 : flag(a, 'days'));
+  if (!Number.isInteger(days) || days < 1 || days > 365) die('--days requires a whole number from 1 to 365.');
+  if (a.flags.project !== undefined && !flag(a, 'project')?.trim()) die('--project requires a project id.');
+  if (a.flags.all && a.flags.project) die('Choose either --all or --project.');
   const client = await getClient(a);
-  const projectId = a.flags.all ? null : (await currentProject(client).catch(() => null))?.id ?? null;
-  const days = Number(flag(a, 'days') ?? 7);
+  const projectId = a.flags.all ? null : flag(a, 'project') ?? (await currentProject(client)).id;
   const r = await client['report.summary']({ projectId, days });
   if (a.flags.json) return console.log(JSON.stringify(r, null, 2));
   const usd = (n: number | null) => (n === null ? 'n/a' : formatUsd(n));
@@ -574,10 +577,10 @@ async function cmdReport(a: Args) {
   }
   if (t.done) console.log(`  Completed: ${green(`${t.merged} merged`)}, ${t.reports} report-only, ${t.branchOnly} branch-only, ${t.unknown} unknown`);
   if (c.runs) {
-    const partial = c.cost.unknown.runs || c.unfinished || c.incompleteTasks;
+    const partial = r.spend.partial ?? (c.cost.unknown.runs > 0 || c.unfinished > 0);
     const total = partial && !r.spend.total ? 'unknown' : usd(r.spend.total);
     const breakdown = partial ? '' : `  (agents ${usd(r.spend.implement)}, reviews ${usd(r.spend.review)}, planning ${usd(r.spend.plan)})`;
-    console.log(`  Recorded spend${partial ? ' (partial)' : ''}: ${bold(total)}${breakdown}`);
+    console.log(`  Recorded spend${partial ? ' (partial)' : ''}: ${bold(total)}${r.spend.estimated ? ' (includes estimates)' : ''}${breakdown}`);
     const costs = Object.entries(c.cost).filter(([, b]) => b.runs).map(([kind, b]) =>
       `${b.runs} ${kind}${kind === 'unknown' && !b.usd ? '' : ` (${usd(b.usd)})`}`);
     console.log(`  Costs across ${c.runs} run${c.runs === 1 ? '' : 's'}: ${costs.join(', ')}${c.unfinished ? `, ${c.unfinished} unfinished` : ''}`);
@@ -601,7 +604,7 @@ async function cmdReport(a: Args) {
     for (const x of r.byAgent.slice(0, 8)) {
       const name = x.model ? `${x.agent} (${x.model})` : x.agent;
       const cost = x.incomplete && !x.cost ? 'unknown' : usd(x.cost);
-      const label = x.incomplete ? ' partial' : x.estimated ? ' est.' : '';
+      const label = (x.incomplete ? ' partial' : '') + (x.estimated ? ' est.' : '');
       console.log(`    ${name.padEnd(28)} ${String(x.runs).padStart(4)} runs  ${cost.padStart(8)}${label}  ${dim(`${Math.round((x.success / x.runs) * 100)}% succeeded`)}`);
     }
   }

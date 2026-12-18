@@ -186,7 +186,6 @@ export function firstTryCount(firstTry: Scorecard['firstTry']): { worked: number
 
 function ScorecardView({ card, now }: { card: Scorecard | null; now: number }) {
   const pending = useFeatures((s) => s.pending);
-  const missingCost = card?.coverage && card.firstTry.sample > 0 && card.costPerFinished === null;
   return (
     <Section id="f-score" title="How work is going">
       {!card ? (pending ? <Skeleton lines={2} label="Loading the numbers" className={styles.tilesSkeleton} /> : <p className={styles.note}>These numbers could not be read.</p>) : (
@@ -198,14 +197,33 @@ function ScorecardView({ card, now }: { card: Scorecard | null; now: number }) {
           <Tile label="Features waiting on you" value={<span className={styles.num}>{card.waitingOnYou.count}</span>}
             context={!card.waitingOnYou.count ? 'Nothing is waiting' : card.waitingOnYou.oldestSince ? `Oldest for ${duration(now - card.waitingOnYou.oldestSince)}` : undefined} />
           <FirstTryTile card={card} />
-          <Tile label="Cost per finished feature"
-            value={card.costPerFinished === null ? (missingCost ? 'Unknown' : null) : <><span className={styles.num}>{usd(card.costPerFinished)}</span>{card.estimated && <span className={styles.estimated}> estimated</span>}</>}
-            context={missingCost ? 'Incomplete cost records for the last 28 days' : card.thrownAway.usd > 0
-              ? `${usd(card.thrownAway.usd)} spent on work that was thrown away${card.thrownAway.share !== null ? ` (${Math.round(card.thrownAway.share * 100)}%)` : ''}`
-              : 'Nothing spent on work that was thrown away'} />
+          <CostTile card={card} />
         </ul>
       )}
     </Section>
+  );
+}
+
+export function CostTile({ card }: { card: Scorecard }) {
+  const { costPerFinished, costPerFinishedEstimated, firstTry, coverage, thrownAway } = card;
+  const legacy = costPerFinishedEstimated === undefined;
+  const label = legacy ? 'All spend per finished feature' : 'Cost per finished feature';
+  if (!firstTry.sample) return <Tile label={label} value={null} />;
+  if (costPerFinished === null) {
+    return <Tile label={label} value="Unknown" context={legacy
+      ? 'Incomplete cost records for the last 28 days'
+      : 'Some finished pieces lack a full cost history in the last 28 days'} />;
+  }
+  const partial = coverage && (coverage.cost.unknown.runs > 0 || coverage.unfinished > 0);
+  const share = thrownAway.share === null ? '' : ` (${Math.round(thrownAway.share * 100)}%)`;
+  return (
+    <Tile label={label}
+      value={<><span className={styles.num}>{usd(costPerFinished)}</span>{(costPerFinishedEstimated ?? card.estimated) && <span className={styles.estimated}> estimated</span>}</>}
+      context={legacy ? 'All work in the last 28 days' : 'Attempts and reviews of finished pieces in the last 28 days'}>
+      {thrownAway.usd > 0 && <p className={styles.tileContext}>
+        All work{partial ? ' (partial)' : ''} · {usd(thrownAway.usd)}{share} on failed or canceled work and failed attempts
+      </p>}
+    </Tile>
   );
 }
 

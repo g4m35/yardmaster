@@ -109,15 +109,18 @@ Setup commands remain necessary when reuse is skipped or the install does not ma
 
 The report includes implementation, review and planning runs started in the selected window. It counts completions
 by finish time and open tasks by last update. Both endpoints are inclusive. Use `ym report --json` for the exact
-timestamps and coverage counts. The daily budget uses its own ledger dates.
+timestamps and coverage counts. Use `--project ID` to select a project or `--all` to combine projects.
+The daily budget uses its own ledger dates.
 
 Recorded dollars and tokens are subtotals. Reported dollars come from the agent, estimates use configured prices,
 and mixed runs have no stored breakdown. Unknown runs may retain earlier amounts. Local runs have zero API spend
-and unmetered compute. Only positive token counts establish coverage in each direction. A stored zero can also mean
+and unmetered compute. Unknown costs or unfinished runs mark recorded spend as partial. A completion with work
+outside the window affects its cost comparison separately. Only positive token counts establish coverage in each direction. A stored zero can also mean
 the agent omitted the count. Resumed sessions may repeat earlier tokens.
 
 A completed task can be a report, a branch left unmerged, or a merge into the integration branch. Missing evidence
-such as an expired merge event leaves the outcome unknown. Cost per confirmed merge includes its attempts and reviews
+such as an expired merge event leaves the outcome unknown. Only completion events available by the cutoff count,
+even if clock skew puts the event just before the recorded finish. Cost per confirmed merge includes its attempts and reviews
 and is unavailable if any of those histories are incomplete or cross the window boundary. Retry averages describe
 different groups of runs. Savings remain unknown without a baseline for comparable work meeting the same quality checks.
 

@@ -47,7 +47,7 @@ test('all roles share coverage, project scope and totals, including retained usa
   run('t-two', 'actual', 7);
   db.exec('PRAGMA query_only = ON');
   const r = report();
-  assert.deepEqual(r.spend, { total: 10, implement: 3, review: 3, plan: 4, estimated: true });
+  assert.deepEqual(r.spend, { total: 10, implement: 3, review: 3, plan: 4, estimated: true, partial: true });
   assert.equal(r.coverage.runs, 5);
   assert.deepEqual(r.coverage.cost, {
     reported: { runs: 1, usd: 2 }, estimated: { runs: 1, usd: 4 }, mixed: { runs: 1, usd: 3 },
@@ -63,13 +63,19 @@ test('all roles share coverage, project scope and totals, including retained usa
 });
 
 test('legacy recorded plans recover provenance from the ledger and modern unknown plans stay unknown', t => {
-  const { db, run } = fixture(t);
+  const { db, run, now } = fixture(t);
   new Coordinator(db).recordSpend({ projectId: 'p-one', agent: 'mock', model: null, costUsd: 2,
     tokensIn: 5, tokensOut: 8, role: 'plan', machineId: 'm' });
-  run('plan:p-one', 'unknown', 0, { role: 'plan' });
+  run('plan:p-one', 'unknown', 3, { role: 'plan', attempt: 0 });
+  db.exec("UPDATE runs SET generation = 1 WHERE id = 'run-1'");
+  db.prepare(`INSERT INTO usage_ledger (run_id, sequence, day, cost_delta_micros, day_cost_micros,
+    tokens_in_delta, tokens_out_delta, provenance, recorded_at)
+    VALUES ('run-1', 1, '2026-01-01', 3000000, 3000000, 0, 0, 'actual', ?)`).run(now);
   const r = buildReport(db, { days: 1 });
   assert.equal(r.coverage.cost.reported.usd, 2);
-  assert.equal(r.coverage.cost.unknown.runs, 1);
+  assert.deepEqual(r.coverage.cost.unknown, { runs: 1, usd: 3 });
+  assert.equal(r.spend.partial, true);
+  assert.equal(r.spend.total, 5);
   assert.equal(r.spend.estimated, false);
   assert.deepEqual(r.tokens, { in: 5, out: 8 });
 });
@@ -97,6 +103,49 @@ test('only integration events prove merges, even when a task permitted an unchan
   assert.equal(r.waits.toMerge, 2);
   run('batch', 'unknown', 0, { role: 'review' });
   assert.equal(report().perMergedTask, null);
+  assert.equal(report().perMergedTaskEstimated, false);
+});
+
+test('task.done evidence can precede the finish under skew, but must exist by the cutoff', t => {
+  const { db, task, event, run, report, now, since } = fixture(t);
+  for (const id of ['skew', 'native', 'late', 'expired', 'invalid', 'future']) {
+    task(id, id === 'future' ? now + 1 : now);
+    run(id, 'actual', 1);
+  }
+  db.exec("UPDATE tasks SET assignee = 'session:owner', ready_at = NULL WHERE id IN ('native', 'expired', 'late')");
+  event('skew', 'Merged "skew" into integration', now - 1);
+  event('native', 'owner finished "native": report', now - 2);
+  event('late', 'owner finished "late": report', now + 1);
+  event('future', 'Merged "future" into integration', now - 1);
+  event('invalid', 'Merged "invalid" into integration', since - DAY - 1);
+  event('skew', '"skew" is done on branch later', now + 1);
+  run('skew', 'actual', 20, { start: now + 1, role: 'review' });
+  const r = report();
+  assert.equal(r.tasks.done, 5);
+  assert.equal(r.tasks.merged, 1);
+  assert.equal(r.tasks.reports, 1);
+  assert.equal(r.tasks.branchOnly, 0);
+  assert.equal(r.tasks.unknown, 3);
+  assert.equal(r.perMergedTask, 1);
+  assert.equal(r.spend.partial, false);
+  const later = buildReport(db, { days: 1, until: now + 1 });
+  assert.equal(later.tasks.reports, 2);
+  assert.equal(later.tasks.branchOnly, 1);
+  assert.equal(later.tasks.merged, 1);
+});
+
+test('an explicit cutoff anchors both endpoints even when the clock is later', t => {
+  const { db, task, event, run, now, since } = fixture(t);
+  task('first', since);
+  event('first', 'Merged "first" into integration', since);
+  run('first', 'actual', 1, { start: since });
+  run('plan:p-one', 'actual', 2, { role: 'plan', start: now });
+  run('plan:p-one', 'actual', 4, { role: 'plan', start: now + 1 });
+  const r = buildReport(db, { days: 1, now: now + 3 * DAY, until: now });
+  assert.deepEqual(r.window, { since, until: now });
+  assert.equal(r.spend.total, 3);
+  assert.equal(r.perMergedTask, 1);
+  assert.equal(r.tasks.merged, 1);
 });
 
 test('a missing attempt or a late ledger update makes the cost comparison unknown', t => {
@@ -107,6 +156,8 @@ test('a missing attempt or a late ledger update makes the cost comparison unknow
   db.exec("UPDATE tasks SET attempts = 2 WHERE id = 'gap'");
   assert.equal(report().perMergedTask, null);
   assert.equal(report().coverage.incompleteTasks, 1);
+  run('gap', 'actual', 0, { attempt: 2, status: 'failed' });
+  assert.equal(report().perMergedTask, null, 'a second run numbered 2 cannot fill attempt 1');
   run('gap', 'actual', 1, { status: 'failed' });
   assert.equal(report().perMergedTask, 3);
   db.prepare(`INSERT INTO usage_ledger (run_id, sequence, day, cost_delta_micros, day_cost_micros,
@@ -163,4 +214,11 @@ test('CLI and JSON distinguish no activity from runs with missing usage in a dis
   assert.match(text, /input unknown \(0\/1 runs\)/);
   assert.match(text, /Savings unknown/);
   assert.equal(JSON.parse(cli('--json')).coverage.cost.unknown.runs, 1);
+  run('plan:p-one', 'estimated', 2, { role: 'plan' });
+  const partial = cli('--days', '1');
+  assert.match(partial, /Recorded spend \(partial\): \$2.00 \(includes estimates\)/);
+  assert.match(partial, /partial est\./);
+  for (const args of [['--days'], ['--days', '1.5'], ['--project', 'p-one']]) {
+    assert.throws(() => cli(...args), /--days requires|Choose either --all or --project/);
+  }
 });

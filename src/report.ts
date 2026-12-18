@@ -1,5 +1,5 @@
 import type { Db } from './db.ts';
-import type { UsageCoverage } from './report-coverage.ts';
+import type { UsageCoverage } from './features-types.ts';
 
 export interface Report {
   days: number;
@@ -7,7 +7,7 @@ export interface Report {
   tasks: { done: number; merged: number; reports: number; branchOnly: number; unknown: number; failed: number; needsYou: number; canceled: number; open: number };
   coverage: UsageCoverage;
   savings: { usd: null; reason: string };
-  spend: { total: number; implement: number; review: number; plan: number; estimated: boolean };
+  spend: { total: number; implement: number; review: number; plan: number; estimated: boolean; partial: boolean };
   /** Total spend of merged tasks (all their attempts and reviews) divided by how many merged. */
   perMergedTask: number | null;
   perMergedTaskEstimated: boolean;
@@ -65,7 +65,9 @@ interface TaskRow {
 function completion(t: TaskRow) {
   // The integrator records single and batch merges with the same prefix. Branch-only
   // integrations also reach ready and done, so neither timestamp proves a merge.
-  if (t.allow_no_changes && (t.report_only === 1 || (t.assignee?.startsWith('session:') && t.ready_at === null))) return 'reports';
+  if (t.allow_no_changes && t.report_only === 1) return 'reports';
+  if (t.allow_no_changes && t.assignee?.startsWith('session:') &&
+      t.completion?.startsWith(`${t.assignee.slice('session:'.length)} finished "${t.title}": `)) return 'reports';
   if (t.completion?.startsWith(`Merged "${t.title}" into `)) return 'merged';
   if (t.completion?.startsWith(`"${t.title}" is done on branch `)) return 'branchOnly';
   return 'unknown';
@@ -98,10 +100,16 @@ function usageCoverage(runs: RunRow[], incompleteTasks: number): UsageCoverage {
   return { runs: runs.length, cost, tokens, unfinished: runs.filter(unfinished).length, incompleteTasks };
 }
 
+interface ReportOptions { projectId?: string | null; days: number; now?: number; until?: number }
+
+export function buildReport(db: Db, opts: ReportOptions): Report {
+  return reportWithCosts(db, opts).report;
+}
+
 /** Inclusive window. Usage follows run starts, outcomes follow task finishes. */
-export function buildReport(db: Db, opts: { projectId?: string | null; days: number; now?: number; until?: number }): Report {
+export function reportWithCosts(db: Db, opts: ReportOptions) {
   const until = opts.until ?? opts.now ?? Date.now();
-  const since = (opts.now ?? until) - opts.days * 86_400_000;
+  const since = until - opts.days * 86_400_000;
   const scope = opts.projectId ? ' AND t.project_id = ?' : '';
   const scopeArgs = opts.projectId ? [opts.projectId] : [];
   // Legacy spend.record plans left the run provenance at its default but recorded it in the ledger.
@@ -128,15 +136,18 @@ export function buildReport(db: Db, opts: { projectId?: string | null; days: num
       }
     }
   }
+  // Done is terminal (it cannot be retried). Its event may precede finished_at under clock skew.
+  // Use evidence from the task's lifetime as of the cutoff, even if retention removed newer context.
   const tasks = db.prepare(`SELECT t.id, t.title, t.attempts, t.status, t.created_at, t.started_at, t.ready_at, t.finished_at,
       t.allow_no_changes, t.assignee, e.message AS completion,
       CASE WHEN json_valid(e.data) THEN json_extract(e.data, '$.reportOnly') END AS report_only,
-      EXISTS (SELECT 1 FROM runs r WHERE r.task_id = t.id AND r.started_at NOT BETWEEN ? AND ?) AS outside_window
+      EXISTS (SELECT 1 FROM runs r WHERE r.task_id = t.id AND r.role IN ('implement', 'review') AND r.started_at < ?) AS outside_window
     FROM tasks t LEFT JOIN events e ON e.id = (
-      SELECT id FROM events WHERE task_id = t.id AND kind = 'task.done' AND ts BETWEEN t.finished_at AND ? ORDER BY id DESC LIMIT 1)
+      SELECT id FROM events WHERE task_id = t.id AND kind = 'task.done'
+        AND ts BETWEEN COALESCE(t.started_at, t.created_at) AND ? ORDER BY ts DESC, id DESC LIMIT 1)
     WHERE t.created_at <= ? AND (CASE WHEN t.status IN ('done', 'failed', 'canceled')
       THEN t.finished_at ELSE t.updated_at END) BETWEEN ? AND ?${scope}`)
-    .all(since, until, until, until, since, until, ...scopeArgs) as unknown as TaskRow[];
+    .all(since, until, until, since, until, ...scopeArgs) as unknown as TaskRow[];
   const status = new Map(tasks.map(t => [t.id, t.status]));
   const count = (s: string) => tasks.filter(t => t.status === s).length;
   const sum = (rs: RunRow[]) => rs.reduce((n, r) => n + r.cost_usd, 0);
@@ -144,26 +155,39 @@ export function buildReport(db: Db, opts: { projectId?: string | null; days: num
   const outcomes = { merged: 0, reports: 0, branchOnly: 0, unknown: 0 };
   const merged = new Set<string>();
   const impl = runs.filter(r => r.role === 'implement');
-  const attempts = new Map<string, number>();
-  for (const r of impl) attempts.set(r.task_id, (attempts.get(r.task_id) ?? 0) + 1);
+  const attempts = new Map<string, Set<number>>();
+  for (const r of impl) {
+    const seen = attempts.get(r.task_id) ?? new Set<number>();
+    if (r.attempt > 0) seen.add(r.attempt);
+    attempts.set(r.task_id, seen);
+  }
   const incomplete = new Set<string>();
   for (const t of tasks) {
     if (t.status !== 'done') continue;
     const kind = completion(t);
     outcomes[kind]++;
     if (kind === 'merged') merged.add(t.id);
-    if (t.outside_window || (attempts.get(t.id) ?? 0) < Math.max(1, t.attempts)) incomplete.add(t.id);
+    const seen = attempts.get(t.id);
+    if (t.outside_window || !seen || seen.size < Math.max(1, t.attempts) || [...seen].some(n => n > seen.size)) incomplete.add(t.id);
   }
   const coverage = usageCoverage(runs, incomplete.size);
-  const mergedRuns = runs.filter(r => merged.has(r.task_id));
+  // Plans are project-wide. Only attempts and reviews can be attributed to a particular completion.
+  function costFor(ids: ReadonlySet<string>) {
+    if (!ids.size) return null;
+    for (const id of ids) if (!done.has(id) || incomplete.has(id)) return null;
+    const matched = runs.filter(r => r.role !== 'plan' && ids.has(r.task_id));
+    if (matched.some(r => source(r) === 'unknown' || unfinished(r))) return null;
+    return { usd: sum(matched), estimated: matched.some(r => ['estimated', 'mixed'].includes(source(r))) };
+  }
+  const mergedCost = costFor(merged);
   const plan = sum(runs.filter(r => r.role === 'plan'));
   const wasted = sum(runs.filter((r) => ['failed', 'canceled'].includes(status.get(r.task_id) ?? '') || (done.has(r.task_id) && r.role === 'implement' && r.status === 'failed')));
 
   const retries = impl.filter((r) => r.attempt > 1);
   const resumed = retries.filter((r) => r.resumed);
   const fresh = retries.filter((r) => !r.resumed);
-  const avg = (rs: RunRow[], divisor = rs.length) =>
-    divisor && rs.every(r => source(r) !== 'unknown' && !unfinished(r)) ? sum(rs) / divisor : null;
+  const avg = (rs: RunRow[]) =>
+    rs.length && rs.every(r => source(r) !== 'unknown' && !unfinished(r)) ? sum(rs) / rs.length : null;
 
   const agents = new Map<string, Report['byAgent'][number]>();
   for (const r of runs) {
@@ -189,15 +213,17 @@ export function buildReport(db: Db, opts: { projectId?: string | null; days: num
   }
   const phases = Object.fromEntries(Object.entries(phaseValues).map(([k, v]) => [k, median(v)!]));
 
-  return {
+  const report: Report = {
     days: opts.days,
     window: { since, until },
     coverage,
     savings: { usd: null, reason: 'No matched baseline for work of comparable quality.' },
     tasks: { done: done.size, ...outcomes, failed: count('failed'), needsYou: count('needs_human'), canceled: count('canceled'), open: tasks.filter((t) => ['queued', 'running', 'verifying', 'ready', 'merging'].includes(t.status)).length },
-    spend: { total: sum(runs), implement: sum(impl), review: sum(runs.filter((r) => r.role === 'review')), plan, estimated: coverage.cost.estimated.runs + coverage.cost.mixed.runs > 0 },
-    perMergedTask: [...merged].some(id => incomplete.has(id)) ? null : avg(mergedRuns, merged.size),
-    perMergedTaskEstimated: mergedRuns.some(r => ['estimated', 'mixed'].includes(source(r))),
+    spend: { total: sum(runs), implement: sum(impl), review: sum(runs.filter((r) => r.role === 'review')), plan,
+      estimated: coverage.cost.estimated.runs + coverage.cost.mixed.runs > 0,
+      partial: coverage.cost.unknown.runs > 0 || coverage.unfinished > 0 },
+    perMergedTask: mergedCost ? mergedCost.usd / merged.size : null,
+    perMergedTaskEstimated: mergedCost?.estimated ?? false,
     wasted,
     retries: { runs: retries.length, resumed: resumed.length, avgFresh: avg(fresh), avgResumed: avg(resumed) },
     byAgent: [...agents.values()].sort((a, b) => b.cost - a.cost),
@@ -208,4 +234,5 @@ export function buildReport(db: Db, opts: { projectId?: string | null; days: num
     },
     tokens: { in: runs.reduce((n, r) => n + r.tokens_in, 0), out: runs.reduce((n, r) => n + r.tokens_out, 0) },
   };
+  return { report, costFor };
 }
