@@ -31,7 +31,7 @@ import { HOOK_EVENTS, runHook } from './hook.ts';
 import { hookClient, hubCredential } from './hookclient.ts';
 import { creatorPrompt, loadPlugins, scaffoldPlugin, testPlugin } from './plugins.ts';
 import { PlanError, planGoal } from './planner.ts';
-import { VERSION } from './version.ts';
+import { BUILD, VERSION } from './version.ts';
 import { serviceFiles, installService, uninstallService } from './service.ts';
 import { inSea } from './assets.ts';
 import { runMockAgent } from './mockagent.ts';
@@ -240,6 +240,7 @@ ${bold('Extend')}
   ym plugin test <name>   ym plugin list   ym presets   ym doctor   ym demo
   ym local status|models [--json]         probe configured and well-known model servers
   ym local configure --provider ollama --model NAME [--route] [--review]
+  ym version --json            package version and build revision, when known
   ym licenses                  licenses and notices for the third-party code and fonts in the dashboard
   ym providers list [--json]              configured service providers and routing
   ym providers plan <capability> [--input file.json] [--json]  explain selection without dispatch
@@ -1513,7 +1514,9 @@ async function main() {
   if (process.argv[2] === '__local-agent') return runLocalAgent();
   const a = parseArgs(process.argv.slice(2));
   const cmd = a._[0];
-  if (a.flags.version && !cmd) return console.log(VERSION);
+  if ((a.flags.version && !cmd) || cmd === 'version' || cmd === '--version') {
+    return console.log(a.flags.json ? JSON.stringify(BUILD) : VERSION);
+  }
   if (!cmd || a.flags.help || cmd === 'help') return console.log(HELP);
   if (a.flags.repo && typeof a.flags.repo === 'string' && cmd !== 'worker') process.chdir(expandHome(a.flags.repo));
   switch (cmd) {
@@ -1558,7 +1561,6 @@ async function main() {
     case 'demo': return cmdDemo(a);
     case 'ci': return (await import('./ci/cli.ts')).runCi(a._[1], { positional: a._.slice(2), flag: (k) => flag(a, k), has: (k) => a.flags[k] !== undefined }, { bold, dim, red, green, yellow, cyan });
     case 'licenses': return void process.stdout.write(readNotices());
-    case 'version': case '--version': return console.log(VERSION);
     default: die(`Unknown command "${cmd}". Run "ym help".`);
   }
 }

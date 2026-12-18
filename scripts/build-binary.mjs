@@ -1,6 +1,7 @@
 // Builds a standalone `yardmaster` executable (Node single-executable application): no Node or npm needed to run it.
 //   node scripts/build-binary.mjs            -> release/yardmaster-<platform>-<arch>
 import { build } from 'esbuild';
+import { revisionModule } from './build-revision.mjs';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, rmSync, writeFileSync, chmodSync, readFileSync, existsSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -35,6 +36,9 @@ async function buildBinary() {
   await build({
     entryPoints: ['src/cli.ts'],
     bundle: true,
+    plugins: [{ name: 'build-revision', setup(build) {
+      build.onLoad({ filter: /[\\/]src[\\/]revision\.ts$/ }, () => ({ contents: revisionModule(), loader: 'js' }));
+    } }],
     platform: 'node',
     target: 'node22',
     format: 'cjs',

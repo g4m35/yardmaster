@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { rmSync } from 'node:fs';
+import { VERSION } from '../src/version.ts';
 import { sandbox } from './helpers.ts';
 
 test('malformed unauthenticated targets and rejected handlers do not terminate the hub', { timeout: 20000 }, async () => {
@@ -29,7 +30,9 @@ await h.start();process.send(h.url);process.on('message',async()=>{await h.stop(
       socket.on('data', data => { result += data; }); socket.on('error', reject); socket.on('end', () => resolve(result));
     });
     assert.match(await raw('http://['), /^HTTP\/1\.1 400/);
-    assert.equal((await fetch(`${url}api/health`)).status, 200);
+    const health = await fetch(`${url}api/health`);
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { ok: true, name: 'yardmaster', version: VERSION, revision: 'unknown' });
     const rejected = await fetch(`${url}rejected-handler`);
     assert.equal(rejected.status, 500);
     assert.ok(!(await rejected.text()).includes('private failure details'));
