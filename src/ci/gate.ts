@@ -9,7 +9,7 @@ import { spawnDetached } from '../proc.ts';
 import { runVerify } from '../runner.ts';
 import { tail } from '../text.ts';
 import { warmStart } from '../warmstart.ts';
-import { budgetForNow, claimRefresh, readBudget, verdict } from './budget.ts';
+import { budgetForNow, budgetIsStale, claimRefresh, readBudget, verdict } from './budget.ts';
 import { repoSlugFromUrl, type GitHub } from './github.ts';
 import { githubClient } from './token.ts';
 import { isVerified, recordVerified, treeOf } from './verified.ts';
@@ -18,7 +18,7 @@ import { isVerified, recordVerified, treeOf } from './verified.ts';
  * The git pre-push gate. Every agent and every person pushes through git, so this is the one place that sees all
  * of them, whatever tool they use. It keeps pushes from starting CI that is bound to fail (checks run here first,
  * once per file tree), warns when a push would throw away a CI run in progress, and holds pushes to private repos
- * once the month's Actions allowance is gone. It never blocks on the network: GitHub lookups are short and optional.
+ * when cached usage reaches the Actions limit. GitHub lookups have short timeouts and fallbacks.
  */
 
 const ZERO = /^0+$/;
@@ -50,22 +50,26 @@ interface RepoMeta {
   at: number;
 }
 
-async function repoIsPrivate(gh: GitHub, slug: string): Promise<boolean | null> {
+async function repoVisibility(gh: GitHub, slug: string, revalidate: boolean): Promise<{ isPrivate: boolean | null; current: boolean }> {
   const file = join(yardHome(), 'ci', 'repos.json');
   let cache: Record<string, RepoMeta> = {};
   try {
-    cache = JSON.parse(readFileSync(file, 'utf8')) as Record<string, RepoMeta>;
+    const saved = JSON.parse(readFileSync(file, 'utf8')) as Record<string, RepoMeta> | null;
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) cache = saved;
   } catch {
     // first use
   }
-  const hit = cache[slug];
-  if (hit && Date.now() - hit.at < 7 * 86_400_000) return hit.private;
-  const meta = await gh.get<{ private: boolean }>(`/repos/${slug}`).catch(() => null);
-  if (!meta) return hit?.private ?? null;
+  const hit = typeof cache[slug]?.private === 'boolean' ? cache[slug] : undefined;
+  if (!revalidate && hit && Date.now() - hit.at < 7 * 86_400_000) return { isPrivate: hit.private, current: false };
+  const meta = await gh.get<{ private?: unknown }>(`/repos/${slug}`).catch(() => null);
+  if (typeof meta?.private !== 'boolean') {
+    // A failed recheck retains private protection; an old public flag leaves visibility unknown.
+    return { isPrivate: revalidate && hit?.private === false ? null : hit?.private ?? null, current: false };
+  }
   cache[slug] = { private: meta.private, at: Date.now() };
   mkdirSync(join(yardHome(), 'ci'), { recursive: true });
   writeFileSync(file, JSON.stringify(cache));
-  return meta.private;
+  return { isPrivate: meta.private, current: true };
 }
 
 function spawnSelf(args: string[]): void {
@@ -105,20 +109,19 @@ export async function runGate(opts: { cwd: string; remoteUrl: string; stdin: str
     const owner = slug.split('/')[0]!;
     // Last month's numbers say nothing about this month's allowance; treat them as missing (and refresh).
     const state = budgetForNow(readBudget(owner));
-    // Estimates read every private repo's runs, so they refresh at most hourly to stay far from API rate limits.
-    const maxAgeMin = state?.source === 'estimate' ? Math.max(60, config.ci.budget.refreshMinutes) : config.ci.budget.refreshMinutes;
-    const stale = !state || Date.now() - state.at > maxAgeMin * 60_000;
-    if (stale && gh.authenticated && !env.YM_CI_NO_BACKGROUND && claimRefresh(owner)) spawnSelf(['ci', 'budget', owner, '--quiet']);
+    if (budgetIsStale(state, config.ci.budget) && gh.authenticated && !env.YM_CI_NO_BACKGROUND && claimRefresh(owner)) spawnSelf(['ci', 'budget', owner, '--quiet']);
     if (state) {
-      const isPrivate = await repoIsPrivate(gh, slug);
       const v = verdict(state, config.ci.budget);
-      // Only a repo known to be private is held; if GitHub can't say, warn instead of guessing.
-      if (isPrivate === true && v.level === 'over' && config.ci.budget.blockPushes && !force) {
+      const wouldHold = v.level === 'over' && config.ci.budget.blockPushes && !force;
+      const visibility = await repoVisibility(gh, slug, wouldHold);
+      if (wouldHold && visibility.isPrivate === true) {
         say(v.message);
-        say('This push was held so it does not start paid CI runs. If you are an agent, stop and ask the user. To push anyway: YM_CI_FORCE=1 git push. To allow paid usage: set ci.budget.extraUsd in yardmaster.json.');
+        if (!visibility.current) say('GitHub visibility could not be confirmed. Using the last known private visibility.');
+        say('Push held by the Actions budget policy. If you are an agent, stop and ask the user. Run `ym ci budget` to refresh usage. With user approval, run `YM_CI_FORCE=1 git push` for this push or set `ci.budget.extraUsd` in yardmaster.json to allow extra usage.');
         return { code: 1, lines };
       }
-      if (isPrivate !== false && v.level !== 'ok') say(v.message);
+      if (visibility.isPrivate !== false && v.level !== 'ok') say(v.message);
+      if (wouldHold && visibility.isPrivate === null) say('GitHub visibility could not be confirmed. The budget policy warns when repository visibility is unknown.');
     }
   }
 

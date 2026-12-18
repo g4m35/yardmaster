@@ -11,7 +11,7 @@ import type { RepoHistory, RunRec, JobRec } from '../src/ci/history.ts';
 import { lintWorkflow } from '../src/ci/workflows.ts';
 import { createGitHub } from '../src/ci/github.ts';
 import { decide, record, testedContext, type GuardContext } from '../src/ci/guard.ts';
-import { computeBudget, currentMonth, verdict, writeBudget } from '../src/ci/budget.ts';
+import { budgetIsStale, computeBudget, currentMonth, verdict, writeBudget } from '../src/ci/budget.ts';
 import { loadJobs } from '../src/ci/history.ts';
 import { parsePushInput, runGate } from '../src/ci/gate.ts';
 import { installGateHook, uninstallGateHook } from '../src/ci/hookfile.ts';
@@ -458,6 +458,9 @@ test('budget uses GitHub billing numbers when allowed, estimates otherwise', asy
   assert.equal(verdict({ ...billed, overageUsd: 0.4 }, cfg).level, 'over', "GitHub's own overage figure counts even when our sum says otherwise");
   assert.equal(verdict({ ...est, spentUsd: 1, projectedUsd: 11 }, cfg).level, 'warn');
   assert.equal(verdict({ ...est, spentUsd: 1, projectedUsd: 2 }, cfg).level, 'ok');
+  assert.equal(budgetIsStale(billed, cfg, billed.at + 30 * 60_000), true);
+  assert.equal(budgetIsStale(est, cfg, est.at + 30 * 60_000), false);
+  assert.equal(budgetIsStale(est, cfg, est.at + 61 * 60_000), true);
 });
 
 test('budget takes the allowance from the GitHub plan when the token can see it', async () => {
@@ -574,6 +577,85 @@ test('push gate keeps an existing pre-push hook and restores it on uninstall', a
   assert.equal(readFileSync(hookFile, 'utf8'), theirs);
 });
 
+for (const [cachedPrivate, currentPrivate] of [[false, true], [true, false]]) {
+  test(`push gate rechecks cached ${cachedPrivate ? 'private' : 'public'} visibility when the repo is now ${currentPrivate ? 'private' : 'public'}`, async (t) => {
+    const box = sandbox({ ci: { coalesce: 'off' } });
+    const m = await mockGitHub({ 'GET /repos/acme/app': () => ({ body: { private: currentPrivate } }) });
+    const priorApi = process.env.YM_GITHUB_API;
+    process.env.YM_GITHUB_API = m.base;
+    t.after(() => {
+      if (priorApi === undefined) delete process.env.YM_GITHUB_API;
+      else process.env.YM_GITHUB_API = priorApi;
+    });
+    const sha = sh(box.repo, 'git', ['rev-parse', 'HEAD']);
+    const stdin = `refs/heads/main ${sha} refs/heads/main ${'0'.repeat(40)}\n`;
+    writeBudget({ owner: 'acme', at: Date.now(), month: currentMonth(), source: 'estimate', spentUsd: 12.4, overageUsd: null, includedUsd: 12, extraUsd: 0, projectedUsd: 30, minutes: 2000, repos: [] });
+    const cache = join(box.home, 'ci', 'repos.json');
+    writeFileSync(cache, JSON.stringify({ 'acme/app': { private: cachedPrivate, at: Date.now() - 60_000 } }));
+
+    const result = await runGate({ cwd: box.repo, remoteUrl: 'https://github.com/acme/app.git', stdin });
+    assert.equal(result.code, currentPrivate ? 1 : 0, result.lines.join('\n'));
+    assert.deepEqual(m.calls, ['GET /repos/acme/app']);
+    assert.equal(JSON.parse(readFileSync(cache, 'utf8'))['acme/app'].private, currentPrivate);
+    if (!currentPrivate) assert.match(result.lines.join('\n'), /checks passed/, 'clearing the budget hold still requires verification');
+  });
+}
+
+test('push gate holds on an old estimate and cached private visibility when the recheck fails', async (t) => {
+  const box = sandbox({ ci: { coalesce: 'off' } });
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-15T12:00:00Z') });
+  const secret = 'synthetic-credential';
+  let response: ReturnType<Handler>;
+  const m = await mockGitHub({ 'GET /repos/acme/app': () => response });
+  const priorApi = process.env.YM_GITHUB_API;
+  process.env.YM_GITHUB_API = m.base;
+  t.after(() => {
+    if (priorApi === undefined) delete process.env.YM_GITHUB_API;
+    else process.env.YM_GITHUB_API = priorApi;
+  });
+  const sha = sh(box.repo, 'git', ['rev-parse', 'HEAD']);
+  const stdin = `refs/heads/main ${sha} refs/heads/main ${'0'.repeat(40)}\n`;
+  const remoteUrl = `https://user:${secret}@github.com/acme/app.git`;
+  const state = { owner: 'acme', at: Date.now() - 120 * 60_000, month: currentMonth(), source: 'estimate' as const, spentUsd: 12.4, overageUsd: null, includedUsd: 12, extraUsd: 0, projectedUsd: 30, minutes: 2000, repos: [] };
+  writeBudget(state);
+  const cache = join(box.home, 'ci', 'repos.json');
+  const knownPrivate = JSON.stringify({ 'acme/app': { private: true, at: Date.now() - 8 * 86_400_000 } });
+  writeFileSync(cache, knownPrivate);
+
+  for (response of [{ status: 503, body: { message: secret } }, { body: {} }, { body: { private: 'false' } }]) {
+    const held = await runGate({ cwd: box.repo, remoteUrl, stdin });
+    const output = held.lines.join('\n');
+    assert.equal(held.code, 1);
+    assert.match(output, /list-price estimate, stale cache \(120 min old\)/);
+    assert.match(output, /last known private visibility/);
+    assert.match(output, /stop and ask the user.*ym ci budget.*With user approval/);
+    assert.doesNotMatch(output, /synthetic-credential|test-token|are paid|invoice/);
+    assert.equal(readFileSync(cache, 'utf8'), knownPrivate);
+  }
+  assert.deepEqual(m.calls, Array(3).fill('GET /repos/acme/app'), 'one metadata attempt per decision and no billing refresh');
+
+  for (const cached of [{ 'acme/app': { private: false, at: Date.now() } }, {}]) {
+    writeFileSync(cache, JSON.stringify(cached));
+    response = { status: 404 };
+    const unknown = await runGate({ cwd: box.repo, remoteUrl, stdin });
+    assert.equal(unknown.code, 0, 'unknown visibility warns and allows the normal checks to run');
+    assert.match(unknown.lines.join('\n'), /visibility is unknown/);
+  }
+
+  response = { body: { private: false } };
+  const publicRepo = await runGate({ cwd: box.repo, remoteUrl, stdin });
+  assert.equal(publicRepo.code, 0);
+  assert.doesNotMatch(publicRepo.lines.join('\n'), /Actions allowance|Push held/);
+
+  const callsBefore = m.calls.length;
+  const enterprise = await runGate({ cwd: box.repo, remoteUrl: 'https://github.enterprise.invalid/acme/app.git', stdin });
+  assert.equal(enterprise.code, 0);
+  assert.equal(m.calls.length, callsBefore, 'an enterprise remote does not use the dotcom budget and visibility lookup');
+  writeBudget({ ...state, month: '2026-10' });
+  assert.equal((await runGate({ cwd: box.repo, remoteUrl, stdin })).code, 0);
+  assert.equal(m.calls.length, callsBefore, 'last month’s cache triggers no synchronous budget or visibility lookup');
+});
+
 test('push gate holds pushes to a private repo once the allowance is gone, and warns about CI still running', async () => {
   const box = sandbox();
   let live = false;
@@ -588,9 +670,21 @@ test('push gate holds pushes to a private repo once the allowance is gone, and w
     writeBudget({ owner: 'acme', at: Date.now(), month: currentMonth(), source: 'estimate', spentUsd: 12.4, overageUsd: null, includedUsd: 12, extraUsd: 0, projectedUsd: 30, minutes: 2000, repos: [] });
     const held = await runGate({ cwd: box.repo, remoteUrl: 'https://github.com/acme/app.git', stdin });
     assert.equal(held.code, 1);
-    assert.match(held.lines.join('\n'), /held so it does not start paid CI runs/);
+    assert.match(held.lines.join('\n'), /list-price estimate.*may incur charges/);
+    assert.match(held.lines.join('\n'), /Push held by the Actions budget policy/);
+    writeBudget({ owner: 'acme', at: Date.now(), month: currentMonth(), source: 'billing', spentUsd: 10, overageUsd: 0.5, includedUsd: 12, extraUsd: 0, projectedUsd: 15, minutes: 1700, repos: [] });
+    const billed = await runGate({ cwd: box.repo, remoteUrl: 'https://github.com/acme/app.git', stdin });
+    assert.equal(billed.code, 1);
+    assert.match(billed.lines.join('\n'), /GitHub billing API.*may incur charges/);
+    assert.match(billed.lines.join('\n'), /\$0\.50 in net Actions usage against \$0\.00 in approved extra usage/);
     const forced = await runGate({ cwd: box.repo, remoteUrl: 'https://github.com/acme/app.git', stdin, env: { ...process.env, YM_CI_FORCE: '1' } });
     assert.equal(forced.code, 0, forced.lines.join('\n'));
+    assert.match(forced.lines.join('\n'), /checks passed/, 'force still runs verification');
+    writeFileSync(join(box.repo, 'yardmaster.json'), JSON.stringify({ verify: ['node check.mjs'], ci: { budget: { blockPushes: false } } }));
+    const configured = await runGate({ cwd: box.repo, remoteUrl: 'https://github.com/acme/app.git', stdin });
+    assert.equal(configured.code, 0);
+    assert.match(configured.lines.join('\n'), /GitHub billing API/);
+    assert.equal(m.calls.filter((call) => call === 'GET /repos/acme/app').length, 2, 'overrides use the normal visibility cache');
     writeBudget({ owner: 'acme', at: Date.now(), month: '1999-01', source: 'estimate', spentUsd: 99, overageUsd: null, includedUsd: 12, extraUsd: 0, projectedUsd: 99, minutes: 9000, repos: [] });
     const newMonth = await runGate({ cwd: box.repo, remoteUrl: 'https://github.com/acme/app.git', stdin });
     assert.equal(newMonth.code, 0, 'last month\'s spending never holds a push after the allowance resets');

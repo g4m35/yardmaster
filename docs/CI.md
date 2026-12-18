@@ -172,11 +172,14 @@ never waits on it.
 organization you own) and uses its allowance: Free $12, Pro and Team $18, Enterprise Cloud $300; otherwise it
 assumes $12. Copilot cloud sessions draw from the same pool, so leave room for them. `extraUsd` is paid usage you
 accept on top.
-When the allowance plus `extraUsd` is used up, pushes to private repos are held with a clear message (agents are
-told to stop and ask you). Public repos are free on standard runners and are never held.
+When this month's cached usage reaches the configured limit, the gate makes one short request to check the
+repository's current visibility. A confirmed public repository clears the budget hold. If that request fails,
+the last known private visibility still triggers a hold, and unknown visibility produces a warning. The CLI
+shows whether the usage came from GitHub's billing API or a list-price estimate, along with the age of stale
+data. Agents need your approval to override a hold. Run `ym ci budget` to refresh usage before deciding.
 
 GitHub also has budgets of its own that stop usage at a dollar limit (Settings, Billing, Budgets and alerts). That
-stops CI outright; Yardmaster's hold stops the pushes that would have spent it, and says why.
+stops CI outright; Yardmaster's hold prevents pushes that could start runs beyond your configured allowance.
 
 ## 4. One pull request per batch
 
