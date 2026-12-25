@@ -1,6 +1,9 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { scorecard } from '@/test/fixtures';
+import userEvent from '@testing-library/user-event';
+import { featuresOf } from '@/lib/features';
+import { board, defaults, fakeHub, featureAnswers, scorecard } from '@/test/fixtures';
+import { renderApp } from '@/test/render';
 import { CostTile } from './FeaturesView';
 
 test('only estimates from finished pieces mark their average, with waste scoped to all work', () => {
@@ -36,4 +39,23 @@ test('an older hub reports all spend per finish, including estimates', () => {
   expect(screen.getByRole('heading').textContent).toBe('All spend per finished feature');
   expect(screen.getByText('estimated')).toBeTruthy();
   expect(screen.queryByText(/Attempts and reviews/)).toBeNull();
+});
+
+test('an approval makes the next read ask for the scorecard, which is otherwise read once a minute', async () => {
+  location.hash = '#/work';
+  const waiting = board({ attention: [{ id: 't-ready', title: 'Approval fixture', status: 'ready', kind: 'approval', why: 'Waiting for your approval to merge.' }] });
+  const hub = fakeHub(featureAnswers({}, (method, params) => method === 'board.status' ? waiting : defaults(method, params)));
+  const view = renderApp();
+  try {
+    const features = featuresOf(view.store);
+    const asked = () => hub.calls.filter((c) => c.method === 'features.scorecard').length;
+    await screen.findByRole('button', { name: 'Approve and merge' });
+    await features.read();
+    const before = asked();
+    await features.read();
+    expect(asked()).toBe(before);
+    await userEvent.click(screen.getByRole('button', { name: 'Approve and merge' }));
+    await features.read();
+    expect(asked()).toBe(before + 1);
+  } finally { view.unmount(); vi.unstubAllGlobals(); }
 });

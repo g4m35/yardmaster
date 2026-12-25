@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { scryptSync } from 'node:crypto';
 import { join } from 'node:path';
 import { allowsDashboardRpc } from '../src/dashboard-auth.ts';
 import { DashboardSessions } from '../src/dashboard-session.ts';
@@ -13,7 +14,7 @@ test('DashboardSessions supports user-made access codes, lookup hashes, clearing
   try {
     const sessions = new DashboardSessions(db);
     assert.equal(sessions.hasAccessCode(), false);
-    assert.throws(() => sessions.setAccessCode('short'), /between 6 and 64/);
+    assert.throws(() => sessions.setAccessCode('short'), /between 12 and 64/);
 
     const saved = sessions.setAccessCode('my-secret-2026');
     assert.equal(sessions.hasAccessCode(), true);
@@ -33,6 +34,30 @@ test('DashboardSessions supports user-made access codes, lookup hashes, clearing
     assert.equal(sessions.hasAccessCode(), false);
     assert.ok(sessions.authenticate(paired.token, DEFAULT_CLOUD_URL));
     assert.equal(sessions.redeem('my-secret-2026', 'Second Phone', DEFAULT_CLOUD_URL), null);
+  } finally {
+    db.close();
+  }
+});
+
+test('a new access code must be long and your own; a short one saved by an earlier version keeps working', () => {
+  const box = sandbox();
+  const db = openDb(join(box.home, 'y.db'));
+  try {
+    const sessions = new DashboardSessions(db);
+    for (const [code, why] of [['elevenchars', /between 12 and 64/], ['   elevenchars   ', /between 12 and 64/], ['x'.repeat(65), /between 12 and 64/],
+      ['123412341234', /5 different/], ['your-secret-code', /example/], ['tab\tinside-the-code', /control/]] as const) {
+      assert.throws(() => sessions.setAccessCode(code), why, code);
+    }
+    assert.equal(sessions.hasAccessCode(), false, 'a refused code saves nothing');
+    sessions.setAccessCode('twelve-chars');
+
+    const salt = 'ab'.repeat(16);
+    db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run('dashboard.access_code.v1', JSON.stringify({
+      salt, hash: scryptSync('abc123', salt, 32).toString('hex'), lookupHash: codeLookupHash('abc123'), updatedAt: 1, sessionTtlMs: 86_400_000 }));
+    assert.deepEqual(sessions.activeLookupHashes(), [codeLookupHash('abc123')]);
+    assert.ok(sessions.redeem('abc123', 'Phone', DEFAULT_CLOUD_URL));
+    assert.throws(() => sessions.setAccessCode('short1'), /between 12 and 64/);
+    assert.ok(sessions.redeem('abc123', 'Laptop', DEFAULT_CLOUD_URL), 'a refused replacement leaves the saved code in place');
   } finally {
     db.close();
   }

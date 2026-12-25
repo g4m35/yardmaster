@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   Deployment, DeploymentData, DeploymentHost, DeploymentSection, DeploymentSource, DeploymentState, GitHubSection,
 } from '../portfolio-types.ts';
@@ -8,6 +9,7 @@ import type {
  */
 
 const DAY_MS = 86_400_000;
+const ENVIRONMENT_SHOWN = 100;
 /** A production environment quiet for longer than this no longer decides the project's status, unless none deployed since. */
 export const RECENT_PRODUCTION_MS = 30 * DAY_MS;
 export const NO_DEPLOYMENT_SOURCE = 'Link a GitHub repository to see deployments.';
@@ -24,26 +26,35 @@ const short = (value: unknown, max = 300): string => (typeof value === 'string' 
 const PRODUCTION_WORD = /(?:^|[^a-z])(?:prod|production)(?:$|[^a-z])/i;
 // These mark a non-production environment even when "prod" is in the name too. They are whole words, so a project
 // called "devtools" or "testimonials" is not taken for a dev or test environment.
-const NOT_PRODUCTION = new RegExp('(?:^|[^a-z])(?:preview|staging|stage|pre[-_ ]?prod(?:uction)?|non[-_ ]?prod(?:uction)?|dev|development|test|testing|qa'
-  + '|sandbox|canary|uat|e2e|ci|pr|review|demo|beta|alpha|nightly|integration|int|local)(?:$|[^a-z])', 'i');
+const MARKERS = 'preview|staging|stage|pre[-_ ]?prod(?:uction)?|non[-_ ]?prod(?:uction)?|dev|development|test|testing|qa'
+  + '|sandbox|canary|uat|e2e|ci|pr|review|demo|beta|alpha|nightly|integration|int|local';
+const NOT_PRODUCTION = new RegExp(`(?:^|[^a-z])(?:${MARKERS})(?:$|[^a-z])`, 'i');
+/** A name part that says only which kind of environment it is, so the part beside it is the project's name. */
+const KIND_ONLY = new RegExp(`^(?:prod|production|${MARKERS})$`, 'i');
+/** The kinds a host puts before the project's name. */
+const LEADING_KIND = /^(?:prod|production|preview|staging|stage|dev|development|test|testing|qa)$/i;
 
 /**
  * The part of the name that says what kind of environment it is. Vercel names a monorepo's environments
- * "Production – web", Cloudflare Pages "web (Preview)", and some workflows "web / production"; the rest is the
- * project's name, which must not decide.
+ * "Production – web", Cloudflare Pages "web (Preview)", and some workflows "web / production", "Production / web" or
+ * "Production - web"; the rest is the project's name, which must not decide. When both parts name a kind
+ * ("Production / staging"), the last one after a slash decides, and a plain hyphen decides nothing.
  */
 function environmentKind(environment: string): string {
   const pages = /\((production|preview)\)\s*$/i.exec(environment);
   if (pages?.[1]) return pages[1];
   const vercel = /^([^–]+?)\s+–\s+\S/.exec(environment);
   if (vercel?.[1]) return vercel[1];
-  const parts = environment.split(' / ');
-  return parts.length > 1 ? parts.at(-1)?.trim() ?? environment : environment;
+  const parts = environment.split(' / ').map((part) => part.trim());
+  const [first = '', last = ''] = [parts[0], parts.at(-1)];
+  if (parts.length > 1) return LEADING_KIND.test(first) && !KIND_ONLY.test(last) ? first : last;
+  const hyphen = /^(\S+)\s+-\s+(\S.*)$/.exec(environment.trim());
+  return hyphen?.[1] && LEADING_KIND.test(hyphen[1]) && !KIND_ONLY.test(hyphen[2] ?? '') ? hyphen[1] : environment;
 }
 
 /**
- * "Production", "cloudflare-production", "prod-eu", "Production – web", "Production – devtools" and
- * "dev-portal / production" are production; "Preview – productivity", "prod-site (Preview)", "web / preview",
+ * "Production", "cloudflare-production", "prod-eu", "Production – web", "Production – devtools", "Production / web",
+ * "Production - web" and "dev-portal / production" are production; "Preview – productivity", "prod-site (Preview)", "web / preview",
  * "staging-prod", "uat-prod", "preprod" and "non-prod" are not. A plain name whose project part holds a marker word
  * ("dev-tools-production") cannot be told from "dev-production", so it is not production. GitHub Pages has one
  * environment, "github-pages", and it is the live site.
@@ -59,15 +70,17 @@ export function isProduction(environment: string | null): boolean {
 export const environmentKey = (environment: string) => environment.trim().toLowerCase();
 
 /**
- * The production environment a non-production one in a monorepo pairs with: "Preview – web" gives "Production – web"
- * and "web (Preview)" gives "web (Production)". Null when the name has no such form.
+ * The production environment a non-production one in a monorepo pairs with: "Preview – web" gives "Production – web",
+ * "web (Preview)" gives "web (Production)", and "Preview / web" and "Preview - web" keep their separator. Null when the name has no such form.
  */
 export function productionCounterpart(environment: string): string | null {
   if (isProduction(environment)) return null;
   const pages = /^(.*\S)\s*\(preview\)\s*$/i.exec(environment);
   if (pages?.[1]) return `${pages[1]} (Production)`;
   const vercel = /^[^–]+?\s+–\s+(\S.*)$/.exec(environment);
-  return vercel?.[1] ? `Production – ${vercel[1].trim()}` : null;
+  if (vercel?.[1]) return `Production – ${vercel[1].trim()}`;
+  const plain = /^(\S+)(\s+[-/]\s+)(\S.*)$/.exec(environment.trim());
+  return plain?.[1] && plain[3] && KIND_ONLY.test(plain[1]) && !KIND_ONLY.test(plain[3]) ? `Production${plain[2]}${plain[3]}` : null;
 }
 
 /** GitHub's deployment and deployment status states. Anything new stays unknown rather than being guessed healthy. */
@@ -176,9 +189,17 @@ export const skippedByVercel = (node: GitHubDeploymentInput) => inactive(node) &
 /** The environment's full name, for comparing and deciding production; the record keeps a shortened one for display. */
 export const fullEnvironment = (node: GitHubDeploymentInput): string | null => (node.environment ?? node.latestEnvironment)?.trim() || null;
 
+/**
+ * The name shown, at most 100 characters. A longer one ends in a short code made from the full name, so two names that
+ * differ only at the end stay two environments when deployments are grouped.
+ */
+function shownEnvironment(full: string): string {
+  return full.length <= ENVIRONMENT_SHOWN ? full : `${full.slice(0, ENVIRONMENT_SHOWN - 9)}…${createHash('sha256').update(environmentKey(full)).digest('hex').slice(0, 8)}`;
+}
+
 export function mapGitHubDeployment(node: GitHubDeploymentInput, repo: string, index: number): Deployment {
   const full = fullEnvironment(node);
-  const environment = full ? full.slice(0, 100) : null;
+  const environment = full ? shownEnvironment(full) : null;
   const providerState = short(node.state ?? node.latestStatus?.state, 30) || 'UNKNOWN';
   const log = node.latestStatus?.logUrl;
   const site = node.latestStatus?.environmentUrl;
@@ -265,7 +286,9 @@ const NOTES = [VERCEL_FELL_BACK, OLDER_PRODUCTION_UNREAD, ENVIRONMENTS_CUT_OFF, 
 export function noteReasons(note: string | null): string[] {
   if (!note) return [];
   const known = NOTES.filter((sentence) => note.includes(sentence));
-  return known.length ? known : [SOME_DETAIL_UNREAD];
+  // "Production could not be confirmed" already says that older production records may be missing.
+  const shown = known.includes(ENVIRONMENTS_CUT_OFF) ? known.filter((sentence) => sentence !== OLDER_PRODUCTION_UNREAD) : known;
+  return shown.length ? shown : [SOME_DETAIL_UNREAD];
 }
 
 /**

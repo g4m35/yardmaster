@@ -1,7 +1,7 @@
 import { spawn, execFile, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { basename, delimiter, join } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
@@ -559,6 +559,23 @@ export function runOwnedProcess(command: string, args: readonly string[], opts: 
   return startOwnedProcess(command, args, opts).done;
 }
 
+const REINSPECTIONS = 3;
+
+/**
+ * "Unverified" cleanup means the ownership inspection itself did not finish (its ps calls can fail or miss their
+ * deadline on a busy machine); it is not evidence that anything survived. Inspect again with the same identity-checked
+ * recovery used after a restart, a bounded number of times, before reporting the process unconfirmed.
+ */
+export async function confirmCleanup(r: Pick<OwnedRunResult, 'pid' | 'startedAt' | 'end' | 'reap' | 'reaped'>, opts: { delayMs?: number; signal?: AbortSignal } = {}): Promise<Pick<OwnedRunResult, 'reap' | 'reaped'>> {
+  let { reap, reaped } = r;
+  for (let attempt = 1; !reaped && reap.status === 'unverified' && r.pid !== null && attempt <= REINSPECTIONS && !opts.signal?.aborted; attempt++) {
+    await sleep((opts.delayMs ?? 2000) * attempt);
+    reap = await terminateRecordedProcess({ pid: r.pid, startedAt: r.startedAt });
+    reaped = (reap.status === 'exited' || reap.status === 'terminated') && (r.end === 'exit' || !groupAlive(r.pid));
+  }
+  return { reap, reaped };
+}
+
 /** Durable utility intent. Tokens distinguish concurrent Git/config/copy children in one attempt. */
 export interface UtilityProcessIntent {
   token: string;
@@ -574,6 +591,8 @@ export interface ProcessScopeOptions {
   killWaitMs?: number;
   exitGraceMs?: number;
   hookTimeoutMs?: number;
+  /** Base wait before a finished utility's unverified cleanup is inspected again. */
+  reinspectDelayMs?: number;
   /** Persist an intent before the OS can create a child. Failure prevents the spawn. */
   beforeSpawn?: (child: UtilityProcessIntent) => void | Promise<void>;
   /** Replace only this token's intent with its process identity. */
@@ -597,12 +616,17 @@ export function currentProcessScopeSignal(): AbortSignal | undefined {
   return scope ? scope.options.signal ? AbortSignal.any([scope.options.signal, scope.stop.signal]) : scope.stop.signal : undefined;
 }
 
-/** A utility failed its lifetime/registration contract; callers must not retry in its checkout. */
+/**
+ * A utility failed its lifetime/registration contract; callers must not retry in its checkout. The message is shown to
+ * the owner, so it names the command and the reason, never the command's arguments or output.
+ */
 export class UtilityProcessError extends Error {
   readonly token: string;
   readonly result: OwnedRunResult;
-  constructor(token: string, result: OwnedRunResult, detail?: string) {
-    super(detail ?? `Owned utility ${token} ${result.end}: ${result.error || result.reap.reason || 'process group was not reaped'}`);
+  constructor(token: string, command: string, result: OwnedRunResult, exitError?: string) {
+    const ended = result.end === 'exit' ? '' : result.error || result.end;
+    const cleanup = result.reaped ? '' : `could not be confirmed stopped (${result.reap.status}${result.reap.reason ? `: ${result.reap.reason}` : ''})`;
+    super(`${basename(command)}: ${[ended, cleanup, exitError && `its exit could not be recorded: ${exitError}`].filter(Boolean).join('; ')}`);
     this.name = 'UtilityProcessError';
     this.token = token;
     this.result = result;
@@ -688,6 +712,8 @@ function scopedUtility(scope: UtilityScope, command: string, args: string[], opt
         onSpawn: scope.options.onSpawn ? (child) => scope.options.onSpawn!(token, child) : undefined,
         onStdout: (d) => append('stdout', decoders.stdout.write(d)), onStderr: (d) => append('stderr', decoders.stderr.write(d)),
       });
+      // A command that finished must not strand its task because one process listing was slow.
+      if (result.end === 'exit' && !result.reaped) result = { ...result, ...await confirmCleanup(result, { delayMs: scope.options.reinspectDelayMs, signal }) };
     } catch (err) {
       // Intent rejection (including a pending owner control or a temporary RPC outage)
       // cannot leave a child behind. In particular, do not stop a coding sibling here.
@@ -705,9 +731,9 @@ function scopedUtility(scope: UtilityScope, command: string, args: string[], opt
     try {
       if (scope.options.onExit) await utilityHook(scope, () => scope.options.onExit!(token, result));
     } catch (err) {
-      return failScope(scope, new UtilityProcessError(token, result, `Utility exit registration failed: ${errText(err)}`));
+      return failScope(scope, new UtilityProcessError(token, command, result, errText(err)));
     }
-    if (!result.reaped || (result.end !== 'exit' && result.end !== 'spawn_failed')) return failScope(scope, new UtilityProcessError(token, result));
+    if (!result.reaped || (result.end !== 'exit' && result.end !== 'spawn_failed')) return failScope(scope, new UtilityProcessError(token, command, result));
     if (result.end === 'spawn_failed') throw new Error(`Command not found or could not start: ${command}: ${result.error}`);
     append('stdout', decoders.stdout.end());
     append('stderr', decoders.stderr.end());

@@ -330,7 +330,8 @@ test('stopping the service stops a reader that is still running, and its timer n
   });
   try {
     const refresh = portfolio.chats.refresh();
-    for (let i = 0; i < 250 && !existsSync(pidFile); i++) await sleep(20);
+    // The file exists a moment before the pid is in it.
+    for (let i = 0; i < 250 && !(existsSync(pidFile) && readFileSync(pidFile, 'utf8')); i++) await sleep(20);
     const pid = Number(readFileSync(pidFile, 'utf8'));
     assert.ok(pid > 0);
     const started = Date.now();

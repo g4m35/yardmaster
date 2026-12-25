@@ -115,6 +115,28 @@ test('registration failure kills the utility and preserves hook failure for its 
   assert.equal(r.intents.size, 0);
 });
 
+test('a finished utility survives a failed process listing, and one that never recovers says which command and why', async () => {
+  const bin = tempDir('ym-utility-ps-'), failures = join(bin, 'failures');
+  writeFileSync(join(bin, 'ps'), `#!/bin/sh\nfor a in "$@"; do if [ "$a" = "-U" ]; then read n < '${failures}'; if [ "$n" -gt 0 ]; then echo $((n - 1)) > '${failures}'; exit 1; fi; fi; done\nexec /bin/ps "$@"\n`, { mode: 0o755 });
+  const utility = (exits: OwnedRunResult[]) => withProcessScope({ reinspectDelayMs: 10, onExit: (_token, result) => { exits.push(result); } },
+    () => run(process.execPath, [fixture, '--token=argument-secret'], { env: { ...process.env, FIXTURE_MODE: 'exit' } }));
+  await environment({ PATH: `${bin}:${process.env.PATH}` }, async () => {
+    // One inspection tries three listings, so three failures leave the first inspection unverified.
+    writeFileSync(failures, '3\n');
+    const recovered: OwnedRunResult[] = [];
+    assert.equal((await utility(recovered)).code, 0);
+    assert.equal(recovered[0]?.reaped, true, 'the exit is recorded only after cleanup is confirmed');
+    writeFileSync(failures, '999\n');
+    const held: OwnedRunResult[] = [];
+    await assert.rejects(utility(held), (err: unknown) => {
+      assert.ok(err instanceof UtilityProcessError);
+      assert.match(err.message, /^node: could not be confirmed stopped \(unverified: Could not inspect inherited process ownership\.\)$/);
+      return true;
+    });
+    assert.equal(held[0]?.reaped, false);
+  });
+});
+
 test('before-spawn failure cannot create a child', async () => {
   const file = pidFile();
   const r = registry({ beforeSpawn: () => { throw new Error('intent store unavailable'); } });

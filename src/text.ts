@@ -112,3 +112,9 @@ export function ago(ts: number | null | undefined, now = Date.now()): string {
   if (s < 86400) return `${Math.round(s / 3600)}h`;
   return `${Math.round(s / 86400)}d`;
 }
+
+/** A run's new stop reason, keeping the cause an earlier one recorded, so recovery never erases why the run stopped. */
+export function keepCause(reason: string, previous: string | null): string {
+  const cause = /\bCause: .+$/s.exec(previous ?? '')?.[0];
+  return cause && !reason.includes(cause) ? `${reason.replace(/\.$/, '')}. ${cause}` : reason;
+}

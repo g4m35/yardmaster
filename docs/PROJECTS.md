@@ -143,7 +143,9 @@ preprod or pre-prod, nonprod or non-prod, dev, development, test, testing, qa, u
 alpha, nightly, integration, int, local, sandbox, canary. Where the host puts the project's name in the environment's
 name, only the part that names the kind is read: the part before the dash in Vercel's "Production – web", the part in
 brackets in Cloudflare Pages' "web (Preview)", and the last part when " / " separates them ("dev-portal / production").
-So "Production", "prod", "Production – web", "Production – devtools", "dev-portal / production",
+The kind can also come first with a slash or a plain hyphen, as in "Production / web" and "Production - web", when it is
+a word of its own; if both parts name a kind ("Production / staging"), it is not production.
+So "Production", "prod", "Production – web", "Production – devtools", "Production / web", "dev-portal / production",
 "cloudflare-production" and "prod-eu" are production; "Preview – productivity", "prod-site (Preview)", "web /
 preview", "preprod", "non-prod", "uat-prod" and "staging-prod" are not. A plain name whose project part holds a marker
 word, such as "dev-tools-production", cannot be told apart from "dev-production", so it is not production: name such
