@@ -12,6 +12,8 @@ const MAX_SESSION_LIFE_MS = 180 * DAY;
 const RENEW_AFTER_MS = DAY;
 /** Last use is for a person reading a list; writing it on every request would cost a database write per read. */
 const USE_RECORDED_EVERY_MS = 60 * MINUTE;
+/** A write to a busy database can hold up the hub for seconds, so after a failed one the next waits. */
+const USE_RETRY_MS = MINUTE;
 const CODE = /^ymdi_[A-Za-z0-9_-]{32}$/;
 const TOKEN = /^ymds_[A-Za-z0-9_-]{43}$/;
 const ACCESS_CODE_META_KEY = 'dashboard.access_code.v1';
@@ -100,6 +102,7 @@ export class DashboardSessions {
   private readonly identify: StatementSync;
   private readonly recordUse: StatementSync;
   private readonly failedAttempts: number[] = [];
+  private useFailedAt: number | null = null;
 
   constructor(db: Db, now = Date.now) {
     this.db = db;
@@ -240,8 +243,17 @@ export class DashboardSessions {
     const row = this.identify.get(sessionHash(origin, token), now);
     if (!row) return null;
     const deviceId = String(row.deviceId);
-    if (now - Number(row.lastUsedAt ?? 0) >= USE_RECORDED_EVERY_MS) this.recordUse.run(now, deviceId);
+    if (now - Number(row.lastUsedAt ?? 0) >= USE_RECORDED_EVERY_MS) this.noteUse(deviceId, now);
     return { deviceId, label: String(row.label), expiresAt: Number(row.expiresAt) };
+  }
+
+  /** The session is valid whether or not its last use can be written, so a busy or full disk must not end it. */
+  private noteUse(deviceId: string, now: number): void {
+    if (this.useFailedAt !== null && Math.abs(now - this.useFailedAt) < USE_RETRY_MS) return;
+    try {
+      this.recordUse.run(now, deviceId);
+      this.useFailedAt = null;
+    } catch { this.useFailedAt = now; }
   }
 
   /**
@@ -259,8 +271,14 @@ export class DashboardSessions {
     const due = expiresAt - identity.expiresAt >= RENEW_AFTER_MS;
     if (row.ttl !== DEFAULT_SESSION_MS || !due) return { identity, maxAge: null };
     // The length is stored first for a device from before the column, or its next renewal would read a longer one.
-    const changed = this.db.prepare('UPDATE dashboard_devices SET expires_at = ?, session_ttl = ? WHERE id = ? AND revoked_at IS NULL')
-      .run(expiresAt, row.ttl, identity.deviceId).changes;
+    let changed: number | bigint;
+    try {
+      changed = this.db.prepare('UPDATE dashboard_devices SET expires_at = ?, session_ttl = ? WHERE id = ? AND revoked_at IS NULL')
+        .run(expiresAt, row.ttl, identity.deviceId).changes;
+    } catch {
+      // Still valid for weeks; the next check extends it.
+      return { identity, maxAge: null };
+    }
     return changed ? { identity: { ...identity, expiresAt }, maxAge: Math.floor((expiresAt - now) / 1000) } : null;
   }
 

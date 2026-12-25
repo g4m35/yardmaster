@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { z } from 'zod';
 import type { Methods } from '../src/api.ts';
 import { ensureCloudConfig } from '../src/cloud-config.ts';
 import { DashboardSessions } from '../src/dashboard-session.ts';
@@ -28,12 +29,16 @@ function hub(t: TestContext) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_800_000_000_000 });
   const db = openDb(join(box.home, 'y.db'));
   const lines: { line: Line; at: number }[] = [];
-  const client = new CloudRelayClient({ sessions: new DashboardSessions(db), methods: {} as Methods, feed: new RelayFeed(db),
+  const sessions = new DashboardSessions(db);
+  const methods = { 'board.status': { schema: z.object({}), fn: () => 'the board' } } as unknown as Methods;
+  // The hub keeps this log in the same database.
+  const onLog = (level: string, message: string) => { db.prepare('INSERT INTO events (level, kind, message, ts) VALUES (?, ?, ?, ?)').run(level, 'cloud.relay', message, Date.now()); };
+  const client = new CloudRelayClient({ sessions, methods, feed: new RelayFeed(db), onLog,
     openSocket: () => { const line = new Line(); lines.push({ line, at: Date.now() }); return line as unknown as WebSocket; } });
   client.start();
   t.after(() => { client.stop(); db.close(); });
   const pass = (ms: number) => { for (let gone = 0; gone < ms; gone += 500) t.mock.timers.tick(500); };
-  return { client, lines, pass, last: () => lines.at(-1)!.line };
+  return { client, lines, pass, db, sessions, file: join(box.home, 'y.db'), last: () => lines.at(-1)!.line };
 }
 
 test('with an older relay the hub stays connected and announces changes in few messages', (t) => {
@@ -93,4 +98,51 @@ test('a hub the relay refuses waits minutes before it asks again', (t) => {
   assert.match(h.client.status().lastError!, /secret does not match/);
   h.pass(3 * 60_000);
   assert.equal(h.lines.length, 2);
+});
+
+test('a database that cannot be written for a moment neither refuses a paired device nor ends the hub', async (t) => {
+  const h = hub(t);
+  const line = h.last();
+  line.open();
+  line.say({ type: 'auth_ok' });
+  const { token } = h.sessions.redeem(h.sessions.invite().code, 'Phone', 'https://relay.example')!;
+  const { code } = h.sessions.invite();
+  const ask = async (message: object) => {
+    line.say({ reqId: 'r', origin: 'https://relay.example', ...message });
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+    const { status, body } = line.sent.at(-1) as unknown as { status: number; body: { ok: boolean; result?: unknown } };
+    return { status, ok: body.ok, result: body.result };
+  };
+  // Last use is due to be recorded, and the session is due to be extended.
+  h.db.prepare('UPDATE dashboard_devices SET last_used_at = 0, created_at = created_at - 172800000, expires_at = expires_at - 172800000').run();
+  h.db.exec('PRAGMA busy_timeout = 0');
+  const other = openDb(h.file);
+  t.after(() => other.close());
+  other.exec('BEGIN IMMEDIATE');
+  assert.deepEqual(await ask({ type: 'rpc', method: 'board.status', params: {}, token }), { status: 200, ok: true, result: 'the board' });
+  assert.equal((await ask({ type: 'session_get', token })).status, 200);
+  assert.equal((await ask({ type: 'session_delete', token })).status, 500, 'signing out needs the write, so it says that it failed');
+  assert.equal((await ask({ type: 'pair', code, label: 'Tablet' })).status, 500);
+  assert.equal(h.client.status().connected, true);
+  other.exec('ROLLBACK');
+  assert.equal((await ask({ type: 'pair', code, label: 'Tablet' })).status, 200, 'the code was not used up');
+  const expiresAt = () => h.sessions.list().devices.find((d) => d.label === 'Phone')!.expiresAt;
+  const before = expiresAt();
+  assert.equal((await ask({ type: 'session_get', token })).status, 200);
+  assert.ok(expiresAt() > before, 'the next check extends the session');
+});
+
+test('a clock that is set back does not leave the hub connected but silent', (t) => {
+  const h = hub(t);
+  h.last().open();
+  h.last().say({ type: 'auth_ok' });
+  h.pass(5000);
+  const clock = Date.now;
+  t.mock.method(Date, 'now', () => clock() - 10 * 60_000);
+  h.pass(2500);
+  assert.equal(h.lines.length, 2, 'it connects again');
+  h.last().open();
+  h.last().say({ type: 'auth_ok' });
+  h.pass(30_000);
+  assert.equal(h.last().types().at(-1), 'ping');
 });

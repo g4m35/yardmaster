@@ -27,7 +27,7 @@ export interface RelayClientDeps {
 }
 
 const TICK_MS = 2_000;
-/** The timer that should run every two seconds stood still this long: the computer slept, and its old connection is gone. */
+/** The clock moved this far between two ticks: the computer slept and its old connection is gone, or the time was corrected and no ping would be due for long. */
 const SLEPT_MS = 20_000;
 const PING_EVERY_MS = 25_000;
 const PONG_WITHIN_MS = 10_000;
@@ -170,7 +170,7 @@ export class CloudRelayClient {
 
   private tick(): void {
     const now = Date.now();
-    const slept = now - this.tickedAt > SLEPT_MS;
+    const slept = Math.abs(now - this.tickedAt) > SLEPT_MS;
     this.tickedAt = now;
     if (slept) {
       this.retryMs = RETRY_MIN_MS;
@@ -248,7 +248,7 @@ export class CloudRelayClient {
       } catch {
         return;
       }
-      void this.handleMessage(msg);
+      void this.handleMessage(msg).catch((err: unknown) => this.answerFailure(msg, err));
     });
 
     ws.addEventListener('close', (ev) => {
@@ -260,6 +260,12 @@ export class CloudRelayClient {
       if (this.ws !== ws) return;
       this.lastError = 'The relay could not be reached. Trying again.';
     });
+  }
+
+  /** One request that failed must not end the hub. Written to the console: the hub's own log is in the database that may have failed. */
+  private answerFailure(msg: InboundMessage, err: unknown): void {
+    console.error(`Remote access could not handle a ${msg.type} message: ${(err as Error).message}`);
+    if ('reqId' in msg) this.send({ type: 'res', reqId: msg.reqId, status: 500, body: { ok: false, error: 'Your hub could not do this. Try again in a moment.' } });
   }
 
   private async handleMessage(msg: InboundMessage): Promise<void> {
