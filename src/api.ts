@@ -871,7 +871,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       if (!hooks.cloud) throw new Error('Cloud relay runs on the hub machine.');
       return hooks.cloud.reload();
     }),
-    'cloud.setAccessCode': method(z.object({ code: z.string().min(6).max(64) }), (p) => {
+    'cloud.setAccessCode': method(z.object({ code: z.string().max(256) }), (p) => {
       if (!hooks.cloud) throw new Error('Cloud relay runs on the hub machine.');
       return hooks.cloud.setAccessCode(p.code);
     }),

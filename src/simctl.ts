@@ -3,7 +3,7 @@ import { accessSync, constants, statSync } from 'node:fs';
 import { delimiter, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import * as z from 'zod/v4';
-import { cleanEnv, groupAlive, runOwnedProcess, terminateRecordedProcess, type OwnedRunOptions } from './proc.ts';
+import { cleanEnv, confirmCleanup, runOwnedProcess, type OwnedRunOptions } from './proc.ts';
 import { SimulatorResourceSchema, type ResourceCleanup, type SimulatorResource } from './leases.ts';
 import { redactText } from './device-evidence.ts';
 
@@ -51,20 +51,11 @@ export async function exec(ctx: Omit<ToolContext, 'xcrun'>, command: string, arg
     onStderr: chunk => { stderr = (stderr + err.write(chunk)).slice(-(stderrLimit + overlap)); } });
   stdout = redactText(stdout + out.end(), secrets, stdoutLimit);
   stderr = redactText(stderr + err.end(), secrets, stderrLimit);
-  let reaped = r.reaped, reap = r.reap;
-  // "Unverified" means the ownership inspection itself did not finish (its ps calls can miss their deadline on a
-  // machine busy booting a simulator); it is not evidence that anything survived. Re-inspect with the same
-  // identity-checked recovery used after a restart, a bounded number of times, before reporting it unconfirmed.
-  for (let attempt = 1; !reaped && reap.status === 'unverified' && r.pid !== null && attempt <= REINSPECTIONS; attempt++) {
-    await new Promise(resolve => setTimeout(resolve, (opts.reinspectDelayMs ?? 2000) * attempt));
-    reap = await terminateRecordedProcess({ pid: r.pid, startedAt: r.startedAt });
-    reaped = (reap.status === 'exited' || reap.status === 'terminated') && (r.end === 'exit' || !groupAlive(r.pid));
-  }
+  const { reap, reaped } = await confirmCleanup(r, { delayMs: opts.reinspectDelayMs });
   const clean = r.end === 'exit' && reaped && r.code !== null;
   return { ok: clean && r.code === 0, clean, reaped, code: r.code, end: r.end, stdout, stderr, durationMs: Date.now() - started,
     cleanup: reaped ? '' : `${reap.status}${reap.reason ? `: ${reap.reason}` : ''}`, process: r.pid === null ? null : { pid: r.pid, startedAt: r.startedAt } };
 }
-const REINSPECTIONS = 3;
 
 /** Both streams, for saved logs and failure details. */
 export const transcript = (r: ExecResult) => r.stderr ? `${r.stdout}${r.stdout.endsWith('\n') || !r.stdout ? '' : '\n'}--- stderr ---\n${r.stderr}` : r.stdout;

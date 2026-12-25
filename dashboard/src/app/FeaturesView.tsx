@@ -293,7 +293,7 @@ function RenewalLines({ renewals, label }: { renewals: Renewal[]; label: string 
       {renewals.map((r) => (
         <li key={r.id}>
           <a className={styles.link} href={routeHash({ view: 'projects', task: null, entry: null })}>{r.name}</a>
-          {`: ${money(r.amount, r.currency)}, ${r.dueInDays < 0 ? dueWords(r.dueInDays) : `due ${dueWords(r.dueInDays)}`}. Shared by every project.`}
+          {`: ${money(r.amount, r.currency)}, ${r.dueInDays < 0 ? dueWords(r.dueInDays) : `due ${dueWords(r.dueInDays)}`}. ${r.projectId === null ? 'Shared by every project.' : 'For a project you removed from the list.'}`}
         </li>
       ))}
     </ul>

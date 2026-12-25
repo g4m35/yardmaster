@@ -9,8 +9,11 @@ const DAY = 24 * 60 * MINUTE;
 const CODE = /^ymdi_[A-Za-z0-9_-]{32}$/;
 const TOKEN = /^ymds_[A-Za-z0-9_-]{43}$/;
 const ACCESS_CODE_META_KEY = 'dashboard.access_code.v1';
-const ACCESS_CODE_MIN_LEN = 6;
+export const ACCESS_CODE_MIN_LEN = 12;
 const ACCESS_CODE_MAX_LEN = 64;
+const ACCESS_CODE_MIN_DISTINCT = 5;
+/** Codes printed as examples in the help, the docs and the dashboard, which people paste unchanged. */
+const EXAMPLE_CODES = new Set(['your-secret-code', 'my-secret-code']);
 const RATE_WINDOW_MS = 5 * MINUTE;
 const RATE_MAX_FAILURES = 10;
 
@@ -62,6 +65,21 @@ function duration(value: number, max: number, name: string): number {
   return value;
 }
 
+/**
+ * Why a new access code is refused, or null. Anyone on the internet can try codes at the cloud dashboard, so a new one
+ * must be long. Only setting a code is checked: codes saved by earlier versions keep pairing devices.
+ */
+export function accessCodeProblem(rawCode: string): string | null {
+  const code = rawCode.trim();
+  if (code.length < ACCESS_CODE_MIN_LEN || code.length > ACCESS_CODE_MAX_LEN) {
+    return `Access code must be between ${ACCESS_CODE_MIN_LEN} and ${ACCESS_CODE_MAX_LEN} characters. A few unrelated words work well.`;
+  }
+  if (/[\p{C}]/u.test(code)) return 'Access code cannot contain control characters.';
+  if (new Set(code.toLowerCase()).size < ACCESS_CODE_MIN_DISTINCT) return `Access code must use at least ${ACCESS_CODE_MIN_DISTINCT} different characters.`;
+  if (EXAMPLE_CODES.has(code.toLowerCase())) return 'That is the example code from the instructions. Choose your own.';
+  return null;
+}
+
 export class DashboardSessions {
   private readonly db: Db;
   private readonly now: () => number;
@@ -95,15 +113,11 @@ export class DashboardSessions {
     }
   }
 
-  /** Set a user-made access code (min 6 chars) so any device can pair with your own memorable passcode. */
+  /** Set a user-made access code so any device can pair with your own memorable passcode. */
   setAccessCode(rawCode: string, { sessionTtlMs = 30 * DAY }: { sessionTtlMs?: number } = {}): { lookupHash: string; updatedAt: number } {
+    const problem = accessCodeProblem(rawCode);
+    if (problem) throw new Error(problem);
     const code = rawCode.trim();
-    if (code.length < ACCESS_CODE_MIN_LEN || code.length > ACCESS_CODE_MAX_LEN) {
-      throw new Error(`Access code must be between ${ACCESS_CODE_MIN_LEN} and ${ACCESS_CODE_MAX_LEN} characters.`);
-    }
-    if (/[\p{C}]/u.test(code)) {
-      throw new Error('Access code cannot contain control characters.');
-    }
     const ttl = duration(sessionTtlMs, 90 * DAY, 'Device session lifetime');
     const salt = randomBytes(16).toString('hex');
     const derived = scryptSync(code, salt, 32).toString('hex');

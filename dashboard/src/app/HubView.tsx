@@ -139,7 +139,7 @@ function RemoteAccess() {
           </p>
         )}
         <div className={styles.connect}>
-          <p>1. Connect your hub to the always-on dashboard with your own access code:</p>
+          <p>1. Connect your hub to the always-on dashboard with your own access code (at least 12 characters):</p>
           <span className={styles.command}><code>ym cloud setup --code "your-secret-code"</code><CopyButton value='ym cloud setup --code "your-secret-code"' label="Copy cloud setup command" iconOnly /></span>
         </div>
         <div className={styles.connect}>
@@ -369,6 +369,8 @@ function Cleanup() {
   const [result, setResult] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [check, runCheck] = useAction();
+  // No new check while a clean-up is out: the clean-up's result would hide the newer plan.
+  const [cleaning, setCleaning] = useState(false);
   useEffect(() => { setChecked(null); setResult(null); setRunError(null); }, [scope]);
   const plan = checked?.scope === scope ? checked.plan : null;
   const read = () => runCheck(async () => {
@@ -418,11 +420,12 @@ function Cleanup() {
           </div>
         )}
         <div className={styles.actions}>
-          <Button variant="secondary" disabled={offline} loading={check.status === 'pending'} onClick={read}>{plan ? 'Check again' : 'Check what can be removed'}</Button>
+          <Button variant="secondary" disabled={offline || cleaning} loading={check.status === 'pending'} onClick={read}>{plan ? 'Check again' : 'Check what can be removed'}</Button>
           {plan && plan.remove.length > 0 && !result && (
             <ConfirmMorph label="Clean up now" prompt={`Remove ${plural(plan.remove.length, 'item', 'items')}?`} confirmLabel="Remove" cancelLabel="Keep them" pendingLabel="Removing" doneLabel="Removed" disabled={offline}
               onConfirm={async () => {
                 setRunError(null);
+                setCleaning(true);
                 try {
                   const params: { projectId?: string; planId?: string } = {};
                   if (checked?.scope) params.projectId = checked.scope;
@@ -433,6 +436,8 @@ function Cleanup() {
                   setRunError((err as Error).message);
                   if (!(err instanceof HubError && err.network)) setChecked(null);
                   throw err;
+                } finally {
+                  setCleaning(false);
                 }
               }} />
           )}

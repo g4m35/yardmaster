@@ -12,7 +12,7 @@ import { expandHome, hubToken, machineId, paths, yardHome } from './paths.ts';
 import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, writeProjectConfig, type Config, type Tier } from './config.ts';
 import { agentExecutable, detectAgents, getAdapter } from './adapters/index.ts';
 import { clearHubInfo, Hub, readHubInfo, readNotices, writeHubInfo } from './hub.ts';
-import { DashboardSessions } from './dashboard-session.ts';
+import { ACCESS_CODE_MIN_LEN, accessCodeProblem, DashboardSessions } from './dashboard-session.ts';
 import { DEFAULT_CLOUD_URL, disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
 import { createCleanupSession, type CleanPlan } from './janitor.ts';
 import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, revParse } from './git.ts';
@@ -195,7 +195,7 @@ ${bold('Get started')}
   ym features [--project ID]   each feature, how far along it is, and what needs you (--json)
   ym dashboard                 open the live dashboard
   ym cloud setup [--code "..."]  connect this hub to the always-on cloud dashboard (24/7 any-device access)
-  ym cloud code "<your-code>"    set or rotate your memorable access code for pairing any device
+  ym cloud code "<your-code>"    set or rotate your access code (12 characters or more) for pairing any device
   ym cloud invite                create a 10-minute one-time pairing code
   ym cloud status | off          check or disconnect the always-on cloud relay
   ym dashboard invite          create a one-use code for a second browser (on the hub)
@@ -1454,8 +1454,11 @@ async function cmdCloud(a: Args) {
   const sub = a._[1] ?? 'status';
   if (sub === 'setup' || sub === 'on') {
     const url = flag(a, 'url') ?? DEFAULT_CLOUD_URL;
-    const cfg = ensureCloudConfig(url);
     const code = flag(a, 'code');
+    // A refused code must not leave remote access switched on without one.
+    const problem = code ? accessCodeProblem(code) : null;
+    if (problem) die(problem);
+    const cfg = ensureCloudConfig(url);
     const hubUrl = await runningHubUrl();
     if (hubUrl) {
       const client = remoteClient(hubUrl, hubToken(), { ownerLocal: true });
@@ -1480,7 +1483,9 @@ async function cmdCloud(a: Args) {
   }
   if (sub === 'code') {
     const code = a._.slice(2).join(' ').trim();
-    if (!code) die('Provide your access code (min 6 chars): ym cloud code "my-secret-code"');
+    if (!code) die(`Provide your access code (at least ${ACCESS_CODE_MIN_LEN} characters): ym cloud code "my-secret-code"`);
+    const problem = accessCodeProblem(code);
+    if (problem) die(problem);
     const hubUrl = await runningHubUrl();
     if (hubUrl) {
       const client = remoteClient(hubUrl, hubToken(), { ownerLocal: true });

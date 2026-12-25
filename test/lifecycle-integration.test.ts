@@ -60,6 +60,26 @@ for (const phase of ['prepare', 'collect', 'verify', 'review_wait']) {
   });
 }
 
+test('a task held because a Git process could not be accounted for says why, on the task and on its run', async () => {
+  const s = await fixture();
+  let fired = false;
+  const api = new Proxy(s.hub.client, { get(target, key: keyof Client) {
+    if (key !== 'run.utility') return target[key];
+    return async (p: Parameters<Client['run.utility']>[0]) => {
+      if (!fired && p.operation.action === 'exit' && s.hub.coord.getRun(p.runId)?.phase === 'collect') { fired = true; throw new Error('fixture hub offline'); }
+      return target['run.utility'](p);
+    };
+  } });
+  try {
+    const outcome = await runAttempt({ ...s.ctx, api });
+    assert.equal(fired, true);
+    assert.equal(outcome.status, 'needs_human');
+    const cause = /Cause: git: its exit could not be recorded: fixture hub offline$/;
+    assert.match(s.hub.coord.getTask(s.task.id)!.attention!, cause);
+    assert.match(s.hub.coord.latestRun(s.task.id)!.stop_reason!, cause);
+  } finally { s.db.close(); }
+});
+
 test('PID registration rejection reaps the coding process and closes the attempt naturally', async () => {
   const s = await fixture({}, '@mock sleep 10000\n@mock write late.txt forbidden');
   let pid = 0;
