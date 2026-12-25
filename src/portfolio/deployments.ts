@@ -32,7 +32,7 @@ const NOT_PRODUCTION = new RegExp(`(?:^|[^a-z])(?:${MARKERS})(?:$|[^a-z])`, 'i')
 /** A name part that says only which kind of environment it is, so the part beside it is the project's name. */
 const KIND_ONLY = new RegExp(`^(?:prod|production|${MARKERS})$`, 'i');
 /** The kinds a host puts before the project's name. */
-const LEADING_KIND = /^(?:prod|production|preview)$/i;
+const LEADING_KIND = /^(?:prod|production|preview|staging|stage|dev|development|test|testing|qa)$/i;
 
 /**
  * The part of the name that says what kind of environment it is. Vercel names a monorepo's environments

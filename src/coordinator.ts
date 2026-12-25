@@ -678,7 +678,7 @@ export class Coordinator {
           for (const run of holds) {
             if (attestUtilitiesStopped(this.db, runUtilityKey(run.id))) unreadableUtilities.push(run.id);
             this.setMeta(`recovery:${run.id}`, null);
-            this.updateRun(run.id, { status: 'stopped', phase: null, pid: null, proc_started: null, ended_at: Date.now(), stop_reason: `Owner ${by} attested stopped: ${clip(note, 1000)}` });
+            this.updateRun(run.id, { status: 'stopped', phase: null, pid: null, proc_started: null, ended_at: Date.now(), stop_reason: keepCause(`Owner ${by} attested stopped: ${clip(note, 1000)}`, run.stop_reason) });
             const budget = listHeld(this.db).find(r => r.runId === run.id);
             if (budget) release(this.db, budget.id, { kind: 'exited', runId: run.id });
           }

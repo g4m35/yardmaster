@@ -503,7 +503,7 @@ export async function recover(coord: Coordinator, machineId: string, activeTaskI
         if (!allowanceHeld && utilitiesStopped(coord.db, runUtilityKey(run.id))) return;
         if (fresh.status === 'cleanup_failed' && coord.getMeta(`recovery:${run.id}`) === 'remote_lease_expired') return;
         coord.setMeta(`recovery:${run.id}`, 'remote_lease_expired');
-        coord.updateRun(run.id, { status: 'cleanup_failed', stop_reason: 'Remote exit acknowledgement is missing; the worker or owner must confirm process exit before releasing held resources.' });
+        coord.updateRun(run.id, { status: 'cleanup_failed', stop_reason: keepCause('Remote exit acknowledgement is missing; the worker or owner must confirm process exit before releasing held resources.', fresh.stop_reason) });
       });
       continue; // A remote PID or idle phase never authorizes local signaling or release.
     }
