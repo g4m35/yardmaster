@@ -68,8 +68,10 @@ export type DeviceEvidence = z.infer<typeof DeviceEvidenceSchema>;
 
 export async function captureScreenshot(file: string, capture: (file: string, timeoutMs?: number) => Promise<{ r: ExecResult; error?: string | null }>,
   keep: (file: string, kind: 'screenshot') => boolean, redact: (text: string) => string, signal?: AbortSignal): Promise<string | null> {
+  let timedOut = false;
   const attempt = async (timeoutMs?: number) => {
     const { r, error } = await capture(file, timeoutMs);
+    timedOut = r.end === 'timeout';
     if (r.ok && existsSync(file)) return keep(file, 'screenshot') ? null : 'omitted';
     // A partial image from this attempt must not be mistaken for the next attempt's output.
     rmSync(file, { force: true, recursive: true });
@@ -86,8 +88,9 @@ export async function captureScreenshot(file: string, capture: (file: string, ti
   if (first === 'omitted') return omitted;
   if (!signal?.aborted) await delay(750);
   if (signal?.aborted) return `${basename(file)} missing after 1 attempt (${first}).`;
-  // Shorter than the first try so a dead display costs little, but long enough for a slow machine to answer.
-  const second = await attempt(20_000);
+  // A first try that ran out of time means a slow machine, which a shorter second one could never beat. After any other
+  // failure a short one is enough, so a dead display costs little.
+  const second = await attempt(timedOut ? 120_000 : 20_000);
   return second === null ? null : second === 'omitted' ? omitted : `${basename(file)} missing after 2 attempts (${second}).`;
 }
 
