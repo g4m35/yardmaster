@@ -119,6 +119,7 @@ test('upgrading from v13 preserves data and removes the global completion sort',
   const path = join(box.root, 'migration.db');
   let db = openDb(path);
   db.exec(`DROP TABLE portfolio_renewals; DROP TABLE portfolio_projects;
+    DROP TABLE dashboard_devices; DROP TABLE dashboard_invitations;
     DROP TABLE features;
     DROP INDEX tasks_feature; DROP INDEX tasks_created;
     ALTER TABLE tasks DROP COLUMN feature_id;

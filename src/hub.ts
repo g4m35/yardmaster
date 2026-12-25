@@ -589,8 +589,11 @@ export class Hub {
     const identity = () => this.dashboardSessions.authenticate(dashboardToken(req), origin);
     if (path === '/api/dashboard/session') {
       if (req.method === 'GET') {
-        const device = identity();
-        return device ? json(res, 200, { ok: true, result: device }) : this.dashboardSessionRequired(res);
+        const token = dashboardToken(req);
+        const session = this.dashboardSessions.renew(token, origin);
+        if (!session) return this.dashboardSessionRequired(res);
+        if (session.maxAge !== null) res.setHeader('set-cookie', dashboardCookie(token, session.maxAge));
+        return json(res, 200, { ok: true, result: session.identity });
       }
       if (req.method === 'DELETE') {
         const device = identity();

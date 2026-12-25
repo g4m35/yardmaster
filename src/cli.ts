@@ -1388,7 +1388,7 @@ async function cmdDashboard(a: Args) {
         const devices = sessions.list();
         if (a.flags.json) return console.log(JSON.stringify(devices, null, 2));
         const now = Date.now();
-        for (const d of devices.devices) console.log(`${d.deviceId}  ${d.label}  ${d.revokedAt !== null ? 'revoked' : d.expiresAt <= now ? 'expired' : 'active'}  expires ${new Date(d.expiresAt).toISOString()}`);
+        for (const d of devices.devices) console.log(`${d.deviceId}  ${d.label}  ${d.revokedAt !== null ? 'revoked' : d.expiresAt <= now ? 'expired' : 'active'}  ${d.lastUsedAt === null ? 'last use unknown' : `last used ${new Date(d.lastUsedAt).toISOString()}`}  expires ${new Date(d.expiresAt).toISOString()}`);
         for (const i of devices.invitations) console.log(`${i.id}  invitation  ${i.revokedAt !== null ? 'revoked' : i.redeemedAt !== null ? 'used' : i.expiresAt <= now ? 'expired' : 'unused'}  expires ${new Date(i.expiresAt).toISOString()}`);
         if (!devices.devices.length && !devices.invitations.length) console.log('No browser devices or invitations.');
       } else {

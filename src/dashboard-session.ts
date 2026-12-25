@@ -6,6 +6,12 @@ import { tx } from './transaction.ts';
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
+const DEFAULT_SESSION_MS = 30 * DAY;
+/** However often it is used, a device pairs again after this long. */
+const MAX_SESSION_LIFE_MS = 180 * DAY;
+const RENEW_AFTER_MS = DAY;
+/** Last use is for a person reading a list; writing it on every request would cost a database write per read. */
+const USE_RECORDED_EVERY_MS = 60 * MINUTE;
 const CODE = /^ymdi_[A-Za-z0-9_-]{32}$/;
 const TOKEN = /^ymds_[A-Za-z0-9_-]{43}$/;
 const ACCESS_CODE_META_KEY = 'dashboard.access_code.v1';
@@ -36,6 +42,12 @@ export const dashboardSessionMigrationDDL = `
   );
 `;
 
+/** Rows from before this keep a null session_ttl; their length is their end minus their start. */
+export const dashboardSessionRenewalDDL = `
+  ALTER TABLE dashboard_devices ADD COLUMN session_ttl INTEGER;
+  ALTER TABLE dashboard_devices ADD COLUMN last_used_at INTEGER;
+`;
+
 export interface DashboardIdentity {
   deviceId: string;
   label: string;
@@ -44,6 +56,7 @@ export interface DashboardIdentity {
 
 interface DashboardDevice extends DashboardIdentity {
   createdAt: number;
+  lastUsedAt: number | null;
   revokedAt: number | null;
 }
 
@@ -85,14 +98,16 @@ export class DashboardSessions {
   private readonly now: () => number;
   private readonly activeDevice: StatementSync;
   private readonly identify: StatementSync;
+  private readonly recordUse: StatementSync;
   private readonly failedAttempts: number[] = [];
 
   constructor(db: Db, now = Date.now) {
     this.db = db;
     this.now = now;
     this.activeDevice = db.prepare('SELECT 1 FROM dashboard_devices WHERE id = ? AND revoked_at IS NULL AND expires_at > ?');
-    this.identify = db.prepare(`SELECT id AS deviceId, label, expires_at AS expiresAt FROM dashboard_devices
+    this.identify = db.prepare(`SELECT id AS deviceId, label, expires_at AS expiresAt, last_used_at AS lastUsedAt FROM dashboard_devices
       WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?`);
+    this.recordUse = db.prepare('UPDATE dashboard_devices SET last_used_at = ? WHERE id = ?');
   }
 
   private readAccessCode(): StoredAccessCode | null {
@@ -106,7 +121,7 @@ export class DashboardSessions {
         hash: parsed.hash,
         lookupHash: parsed.lookupHash,
         updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
-        sessionTtlMs: typeof parsed.sessionTtlMs === 'number' ? parsed.sessionTtlMs : 30 * DAY,
+        sessionTtlMs: typeof parsed.sessionTtlMs === 'number' ? parsed.sessionTtlMs : DEFAULT_SESSION_MS,
       };
     } catch {
       return null;
@@ -114,7 +129,7 @@ export class DashboardSessions {
   }
 
   /** Set a user-made access code so any device can pair with your own memorable passcode. */
-  setAccessCode(rawCode: string, { sessionTtlMs = 30 * DAY }: { sessionTtlMs?: number } = {}): { lookupHash: string; updatedAt: number } {
+  setAccessCode(rawCode: string, { sessionTtlMs = DEFAULT_SESSION_MS }: { sessionTtlMs?: number } = {}): { lookupHash: string; updatedAt: number } {
     const problem = accessCodeProblem(rawCode);
     if (problem) throw new Error(problem);
     const code = rawCode.trim();
@@ -156,7 +171,7 @@ export class DashboardSessions {
     return [...new Set(hashes)];
   }
 
-  invite({ ttlMs = 10 * MINUTE, sessionTtlMs = 30 * DAY }: { ttlMs?: number; sessionTtlMs?: number } = {}) {
+  invite({ ttlMs = 10 * MINUTE, sessionTtlMs = DEFAULT_SESSION_MS }: { ttlMs?: number; sessionTtlMs?: number } = {}) {
     const createdAt = this.now();
     const expiresAt = createdAt + duration(ttlMs, 60 * MINUTE, 'Invitation lifetime');
     const sessionTtl = duration(sessionTtlMs, 90 * DAY, 'Device session lifetime');
@@ -197,12 +212,7 @@ export class DashboardSessions {
           WHERE code_hash = ? AND expires_at > ? AND redeemed_at IS NULL AND revoked_at IS NULL RETURNING session_ttl`)
           .get(now, hash(trimmed), now) as { session_ttl: number } | undefined;
         if (!invite) return null;
-        const deviceId = randomUUID();
-        const token = 'ymds_' + randomBytes(32).toString('base64url');
-        const expiresAt = now + invite.session_ttl;
-        this.db.prepare('INSERT INTO dashboard_devices (id, token_hash, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?)')
-          .run(deviceId, sessionHash(origin, token), label, now, expiresAt);
-        return { token, identity: { deviceId, label, expiresAt } };
+        return this.addDevice(label, origin, now, invite.session_ttl);
       });
       if (!redeemed) this.failedAttempts.push(now);
       return redeemed;
@@ -212,20 +222,46 @@ export class DashboardSessions {
       this.failedAttempts.push(now);
       return null;
     }
-    return tx(this.db, () => {
-      const deviceId = randomUUID();
-      const token = 'ymds_' + randomBytes(32).toString('base64url');
-      const expiresAt = now + stored.sessionTtlMs;
-      this.db.prepare('INSERT INTO dashboard_devices (id, token_hash, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?)')
-        .run(deviceId, sessionHash(origin, token), label, now, expiresAt);
-      return { token, identity: { deviceId, label, expiresAt } };
-    });
+    return this.addDevice(label, origin, now, stored.sessionTtlMs);
+  }
+
+  private addDevice(label: string, origin: string, now: number, sessionTtl: number): { token: string; identity: DashboardIdentity } {
+    const deviceId = randomUUID();
+    const token = 'ymds_' + randomBytes(32).toString('base64url');
+    const expiresAt = now + sessionTtl;
+    this.db.prepare('INSERT INTO dashboard_devices (id, token_hash, label, created_at, expires_at, session_ttl, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(deviceId, sessionHash(origin, token), label, now, expiresAt, sessionTtl, now);
+    return { token, identity: { deviceId, label, expiresAt } };
   }
 
   authenticate(token: string, origin: string): DashboardIdentity | null {
     if (!TOKEN.test(token)) return null;
-    const row = this.identify.get(sessionHash(origin, token), this.now());
-    return row ? { deviceId: String(row.deviceId), label: String(row.label), expiresAt: Number(row.expiresAt) } : null;
+    const now = this.now();
+    const row = this.identify.get(sessionHash(origin, token), now);
+    if (!row) return null;
+    const deviceId = String(row.deviceId);
+    if (now - Number(row.lastUsedAt ?? 0) >= USE_RECORDED_EVERY_MS) this.recordUse.run(now, deviceId);
+    return { deviceId, label: String(row.label), expiresAt: Number(row.expiresAt) };
+  }
+
+  /**
+   * Checks a session as the page opens and extends it while it is in use. The token stays the same, so two tabs never
+   * race for a new one. Only default-length sessions renew: a length somebody chose is a limit they meant. `maxAge` is
+   * the cookie's new life in seconds, or null when the cookie the browser holds is still right.
+   */
+  renew(token: string, origin: string): { identity: DashboardIdentity; maxAge: number | null } | null {
+    const identity = this.authenticate(token, origin);
+    if (!identity) return null;
+    const now = this.now();
+    const row = this.db.prepare(`SELECT created_at AS createdAt, COALESCE(session_ttl, expires_at - created_at) AS ttl
+      FROM dashboard_devices WHERE id = ?`).get(identity.deviceId) as { createdAt: number; ttl: number };
+    const expiresAt = Math.min(now + DEFAULT_SESSION_MS, row.createdAt + MAX_SESSION_LIFE_MS);
+    const due = expiresAt - identity.expiresAt >= RENEW_AFTER_MS;
+    if (row.ttl !== DEFAULT_SESSION_MS || !due) return { identity, maxAge: null };
+    // The length is stored first for a device from before the column, or its next renewal would read a longer one.
+    const changed = this.db.prepare('UPDATE dashboard_devices SET expires_at = ?, session_ttl = ? WHERE id = ? AND revoked_at IS NULL')
+      .run(expiresAt, row.ttl, identity.deviceId).changes;
+    return changed ? { identity: { ...identity, expiresAt }, maxAge: Math.floor((expiresAt - now) / 1000) } : null;
   }
 
   active(deviceId: string): boolean {
@@ -234,7 +270,7 @@ export class DashboardSessions {
 
   list() {
     return {
-      devices: this.db.prepare(`SELECT id AS deviceId, label, created_at AS createdAt, expires_at AS expiresAt, revoked_at AS revokedAt
+      devices: this.db.prepare(`SELECT id AS deviceId, label, created_at AS createdAt, expires_at AS expiresAt, last_used_at AS lastUsedAt, revoked_at AS revokedAt
         FROM dashboard_devices ORDER BY created_at DESC`).all() as unknown as DashboardDevice[],
       invitations: this.db.prepare(`SELECT id, created_at AS createdAt, expires_at AS expiresAt,
         redeemed_at AS redeemedAt, revoked_at AS revokedAt FROM dashboard_invitations ORDER BY created_at DESC`).all() as unknown as DashboardInvitation[],
