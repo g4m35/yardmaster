@@ -9,14 +9,14 @@ import { buildMethods, localClient, remoteClient, type Client } from './api.ts';
 import { Coordinator } from './coordinator.ts';
 import { openDb } from './db.ts';
 import { expandHome, hubToken, machineId, paths, yardHome } from './paths.ts';
-import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, writeProjectConfig, type Config, type Tier } from './config.ts';
+import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, type Config, type Tier } from './config.ts';
 import { agentExecutable, detectAgents, getAdapter } from './adapters/index.ts';
 import { clearHubInfo, Hub, readHubInfo, readNotices, writeHubInfo } from './hub.ts';
 import { ACCESS_CODE_MIN_LEN, accessCodeProblem, DashboardSessions } from './dashboard-session.ts';
 import { disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
 import { createCleanupSession, type CleanPlan } from './janitor.ts';
 import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, requireFullHistory, revParse } from './git.ts';
-import { missingProgram, run, signInVariables, which } from './proc.ts';
+import { missingProgram, run, which } from './proc.ts';
 import { ago, clip, formatUsd, taskTitle } from './text.ts';
 import { STATUS_LABEL, type Task } from './types.ts';
 import { FLAG_LABEL, STAGE_LABEL } from './features-types.ts';
@@ -26,7 +26,9 @@ import { connectWorker, fleetClient, joinFleet, isLoopbackHub, normalizeHubUrl, 
 import { resolveEffort, describeEffort } from './effort.ts';
 import { Semaphore } from './runner.ts';
 import { httpTransport } from './transport.ts';
-import { connectAgents, connectPreview, installedAgents, isKnownAgent, manualConnect, shQuote, ymCommand } from './connect.ts';
+import { connectAgents, connectPreview, describeConnection, inspectAgents, isKnownAgent, manualConnect } from './connect.ts';
+import { agentPrompt } from './onboarding-text.ts';
+import { missingSignInStep, previewStart, registerRepo, renderStart, runStart, sandboxWarning } from './start.ts';
 import { HOOK_EVENTS, runHook } from './hook.ts';
 import { hookClient, hubCredential } from './hookclient.ts';
 import { creatorPrompt, loadPlugins, scaffoldPlugin, testPlugin } from './plugins.ts';
@@ -34,13 +36,12 @@ import { PlanError, planGoal } from './planner.ts';
 import { BUILD, VERSION } from './version.ts';
 import { serviceFiles, serviceStatus, uninstallService } from './service.ts';
 import { ensureService, runningHubUrl, startHubInBackground, stopHub } from './hub-process.ts';
-import { hubEnvFile, loadHubEnv, readHubEnv } from './hub-env.ts';
+import { loadHubEnv, readHubEnv } from './hub-env.ts';
 import { inSea } from './assets.ts';
 import { runMockAgent } from './mockagent.ts';
 import { runLocalAgent } from './local-agent.ts';
 import { discoverLocalModels, localModelFor, localModelStatus, updateLocalModelConfig } from './local-models.ts';
 import { LocalProviderSchema, TIERS, agentSettings, defaultAgentSettings, routingFor, verifySlotsFor } from './config.ts';
-import { detectVerify } from './detect.ts';
 import { dedupeGroup, defaultScanRoots, purgeDedupeTrash, restoreLatest, scanDeps } from './devdeps.ts';
 
 // ---------- tiny argument parser ----------
@@ -80,7 +81,7 @@ function parseArgs(argv: string[]): Args {
 }
 
 const SHORT: Record<string, string> = { f: 'follow', n: 'lines', y: 'yes', j: 'json', h: 'help' };
-const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'experimental', 'no-skill', 'now', 'version', 'strict', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network', 'invitation', 'enable', 'disable', 'route', 'allow-remote-endpoint']);
+const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'no-service', 'no-project', 'experimental', 'no-skill', 'now', 'version', 'strict', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network', 'invitation', 'enable', 'disable', 'route', 'allow-remote-endpoint']);
 
 // Only these flags take prose, which may begin with a dash. Every other flag keeps the rule that a dash-leading
 // argument is never its value, so a switch missing from BOOLEAN_FLAGS cannot swallow the option after it.
@@ -152,6 +153,9 @@ async function currentProject(client: Client, cwd = process.cwd()) {
 const HELP = `${bold('Yardmaster')} ${VERSION}: run many coding agents at once without the mess.
 
 ${bold('Get started')}
+  ym start                     set up this computer and this project: hub, tools for your agents, checks
+                               (--agent claude,codex --no-hooks --no-service --no-project --dry-run --json)
+  ym prompt                    the text to paste into any coding agent, so it sets Yardmaster up for you
   ym setup [--agent codex]     guided repo setup; --dry-run previews without changing configs
   ym init                      set up this repo (detects your agents and test command)
   ym doctor [--strict] [--json]  diagnose setup, exit 1 for missing local prerequisites with --strict
@@ -172,6 +176,10 @@ ${bold('Get started')}
   ym dashboard invite          create a one-use code for a second browser (on the hub)
   ym dashboard devices         list browser devices and outstanding invitations
   ym dashboard revoke ID       revoke a browser device (add --invitation for a code)
+
+${bold('For agents')}
+  ym call                      list the tools a connected agent has, to use them from any shell
+  ym call yard_status          run one; pass its input as JSON, or - to read it from stdin
 
 ${bold('Manage work')}
   ym show <id>   ym logs <id> [-f]   ym cancel|stop|approve <id>
@@ -197,7 +205,7 @@ ${bold('CI costs')} (GitHub Actions)
 
 ${bold('Machines')}
   ym hub start|stop|restart|status|run [--host 0.0.0.0] [--port 7777]
-  ym service install|uninstall keep the hub running across crashes and reboots
+  ym service [install|uninstall]  keep the hub running across crashes and reboots; alone, say whether it runs
   ym pair invite [--project ID] create a one-use, expiring worker invitation (owner only)
   ym pair list                 list paired device/invitation metadata (owner only)
   ym pair revoke ID [--invitation]  revoke a worker credential or unused invitation
@@ -227,14 +235,11 @@ ${bold('Extend')}
 async function cmdInit(a: Args) {
   const root = await mainRepoRoot(process.cwd());
   if (!root) die('Not a git repository. Run "git init" and make a first commit first.');
-  const client = await getClient(a);
-  const project = await client['project.register']({ cwd: root });
-  const cfgFile = join(root, PROJECT_CONFIG_FILE);
-  if (!existsSync(cfgFile)) {
-    const verify = detectVerify(root);
-    const preset = flag(a, 'preset') ?? 'balanced';
-    if (!(preset in PRESETS)) die(`Unknown preset ${preset}. Options: ${Object.keys(PRESETS).join(', ')}`);
-    writeProjectConfig(root, { preset, verify });
+  const preset = flag(a, 'preset') ?? 'balanced';
+  if (!(preset in PRESETS)) die(`Unknown preset ${preset}. Options: ${Object.keys(PRESETS).join(', ')}`);
+  const { project, wrote } = await registerRepo(await getClient(a), root, preset);
+  if (wrote) {
+    const { verify } = loadConfig(root);
     console.log(green(`✔ Wrote ${PROJECT_CONFIG_FILE}`) + dim(` (preset ${preset}${verify.length ? `, checks: ${verify.join(' && ')}` : ', no test command found: add one to "verify"'})`));
     console.log(dim(`  Commit it so every machine and teammate uses the same settings.`));
   }
@@ -598,15 +603,6 @@ async function cmdFeatures(a: Args) {
   }
 }
 
-/** The step that puts sign-in variables where a hub without the user's shell profile finds them. Names only. */
-function missingSignInStep(): string | null {
-  const saved = readHubEnv();
-  const missing = signInVariables(installedAgents()).filter((name) => !(name in saved));
-  if (!missing.length) return null;
-  const file = shQuote(hubEnvFile());
-  return `The hub service does not see ${missing.join(', ')}, so agents that sign in with ${missing.length === 1 ? 'it' : 'them'} would fail. To save ${missing.length === 1 ? 'it' : 'them'} in a file only you can read: (umask 077; env | grep -E '^(${missing.join('|')})=' >> ${file}) && ${ymCommand()} hub restart`;
-}
-
 async function cmdService(a: Args) {
   const sub = a._[1] ?? 'status';
   const at = { host: flag(a, 'host'), port: flag(a, 'port') };
@@ -796,6 +792,26 @@ async function cmdPair(a: Args) {
     const changed = await client['fleet.revoke']({ id, invitation: a.flags.invitation === true || flag(a, 'invitation') === 'true' });
     console.log(changed ? `Revoked ${id}. Subsequent authenticated requests will be refused.` : `No active matching credential/invitation ${id}.`);
   }
+}
+
+async function cmdStart(a: Args) {
+  const usage = 'ym start [--agent all|claude,codex,cursor,opencode,gemini] [--no-hooks] [--no-service] [--no-project] [--dry-run] [--json]';
+  const known = ['agent', 'no-hooks', 'no-service', 'no-project', 'dry-run', 'json', 'repo'];
+  const unknown = Object.keys(a.flags).find((name) => !known.includes(name));
+  if (unknown || a._.length > 1) die(`Unknown option ${unknown ? `--${unknown}` : a._[1]}. ${usage}`);
+  const agents = a.flags.agent === undefined || a.flags.agent === 'all' ? 'all' : list(a, 'agent') ?? [];
+  const other = agents === 'all' ? undefined : agents.length ? agents.find((x) => !isKnownAgent(x)) : '';
+  if (other !== undefined) die(other ? `ym start cannot connect "${other}". Run "ym connect ${other}" to see how to add it by hand.` : `Name the agents after --agent. ${usage}`);
+  if (process.env.YARDMASTER_TASK_ID) die('This is a background task. It is already connected.');
+  if (process.env.YARDMASTER_HUB) die('YARDMASTER_HUB points this shell at another hub. Unset it to set up Yardmaster on this computer.');
+  const opts = { agents, hooks: !a.flags['no-hooks'], service: !a.flags['no-service'], project: !a.flags['no-project'] };
+  if (a.flags['dry-run']) {
+    const plan = await previewStart(opts);
+    return console.log(a.flags.json ? JSON.stringify({ dryRun: true, plan }, null, 2) : plan.join('\n'));
+  }
+  const result = await runStart(opts);
+  if (!result.ok) process.exitCode = 1;
+  console.log(a.flags.json ? JSON.stringify(result, null, 2) : renderStart(result));
 }
 
 async function cmdSetup(a: Args) {
@@ -1247,7 +1263,7 @@ async function cmdLocal(a: Args) {
 }
 
 // Only named prerequisites gate local setup. The hub and unused local servers are optional.
-type DoctorCheck = [name: string, ok: boolean, detail: string, prerequisite?: string];
+type DoctorCheck = [name: string, ok: boolean, detail: string, prerequisite?: string, worthFixing?: boolean];
 
 function printDoctor(a: Args, checks: DoctorCheck[]) {
   const blockers = [...new Set(checks.flatMap(([, ok, , id]) => !ok && id ? [id] : []))];
@@ -1258,8 +1274,10 @@ function printDoctor(a: Args, checks: DoctorCheck[]) {
     const mark = ok ? green('✔') : id ? red('✖') : yellow('!');
     console.log(`${mark} ${name.padEnd(28)} ${dim(detail)}`);
   }
-  console.log(ready ? green('Local setup checks passed.') : yellow('Local setup is not ready. Fix the ✖ items and rerun ym doctor --strict.'));
-  console.log('Agent sign-in, worker availability and check results remain unverified.');
+  const fixes = checks.filter(([, ok, , id, worthFixing]) => !ok && (id || worthFixing)).map(([name, , detail]) => `  ${name}: ${detail}`);
+  console.log(ready ? green(fixes.length ? '\nReady. Worth fixing:' : '\nReady.') : yellow(`\nNot ready. Fix these, then run ym doctor${a.flags.strict ? ' --strict' : ''} again:`));
+  if (fixes.length) console.log(fixes.join('\n'));
+  console.log('Sign-in was not tested: open each agent once to make sure it is signed in.');
 }
 
 async function cmdDoctor(a: Args) {
@@ -1322,6 +1340,13 @@ async function cmdDoctor(a: Args) {
     } catch (err) { checks.push([`${agent} effort policy`, false, (err as Error).message, 'effort_policy']); }
   }
   if (a.flags.json) return printDoctor(a, checks);
+
+  for (const agent of inspectAgents().agents.filter((x) => x.installed)) {
+    const { ok, text } = describeConnection(agent);
+    checks.push([agent.name, ok, text, undefined, true]);
+  }
+  const unsandboxed = sandboxWarning(config);
+  if (unsandboxed) checks.push(['Claude Code sandbox', false, unsandboxed, undefined, true]);
 
   const services = providerInventory(config.services, servicePlugins.providers, root ?? process.cwd());
   console.log(`Service providers: ${services.providers.filter(p => p.enabled && p.installed).length} enabled/installed, ${services.routes.filter(r => r.selected).length} eligible routes; sign-in, entitlement and quota unverified. Run "ym providers list" for details.`);
@@ -1593,6 +1618,8 @@ async function main() {
   if (a.flags.repo && typeof a.flags.repo === 'string' && cmd !== 'worker') process.chdir(expandHome(a.flags.repo));
   switch (cmd) {
     case 'init': return cmdInit(a);
+    case 'start': return cmdStart(a);
+    case 'prompt': return console.log(agentPrompt());
     case 'setup': return cmdSetup(a);
     case 'pair': return cmdPair(a);
     case 'add': return cmdAdd(a);

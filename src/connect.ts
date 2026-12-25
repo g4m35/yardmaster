@@ -466,6 +466,17 @@ export function connectPreview(target: 'all' | string[], opts: ConnectOptions = 
   return lines;
 }
 
+/** One plain line on how an installed agent is connected, and the command that fixes what is missing. */
+export function describeConnection(agent: AgentConnectionState): { ok: boolean; text: string } {
+  const fix = `Run: ${agent.cliCommand}`;
+  if (!agent.mcpConfigured) return { ok: false, text: `not connected. ${fix}` };
+  if (agent.mcpCommandMissing) return { ok: false, text: `connected to a Yardmaster that is no longer there. ${fix}` };
+  if (!agent.hooksSupported) return { ok: true, text: 'connected (this agent has no Yardmaster hooks)' };
+  if (!agent.hooksConfigured) return { ok: false, text: `connected, hooks not installed. ${fix}` };
+  // Nothing on disk says whether Codex was told to trust them.
+  return { ok: true, text: agent.id === 'codex' ? 'connected, hooks installed (Codex runs them once you approve them with /hooks)' : 'connected, hooks installed' };
+}
+
 /** For an agent Yardmaster has no recipe for: everything it needs to use Yardmaster anyway. */
 export function manualConnect(): string {
   const cmd = [...selfCommand(), 'mcp'];

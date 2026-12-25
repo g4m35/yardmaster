@@ -90,7 +90,7 @@ test('ym call runs the same tools from the shell against the running hub', { tim
     });
     const listed = await ym([]);
     assert.equal(listed.code, 0, listed.err);
-    assert.match(listed.out, /yard_add_tasks.*tasks/s);
+    assert.match(listed.out, /yard_add_tasks \{ tasks: \[\{ \[key\], title, \[prompt\]/);
     assert.doesNotMatch(listed.out, /yard_take_task/);
     const added = await ym(['yard_add_tasks', '-'], { input: JSON.stringify({ tasks: [{ title: 'Write notes', prompt: '@mock write notes.md hello', files: ['notes.md'], agent: 'mock' }] }) });
     assert.equal(added.code, 0, added.err);

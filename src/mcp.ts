@@ -322,9 +322,14 @@ const CONNECTION_ONLY = new Set(['yard_take_task', 'yard_finish_task']);
 /** A reservation belongs to a name, so the next command must be able to use the same one. */
 const NEEDS_NAME = new Set(['yard_claim_files', 'yard_release_files']);
 
+interface FieldSchema { properties?: Record<string, FieldSchema>; required?: string[]; items?: FieldSchema }
+
 function fieldsOf(tool: Tool): string {
-  const schema = z.toJSONSchema(tool.schema, { io: 'input', unrepresentable: 'any' }) as { properties?: Record<string, unknown>; required?: string[] };
-  return Object.keys(schema.properties ?? {}).map((k) => (schema.required?.includes(k) ? k : `[${k}]`)).join(', ');
+  const fields = (s: FieldSchema): string => Object.entries(s.properties ?? {}).map(([name, field]) => {
+    const inside = field.items?.properties ? `${name}: [{ ${fields(field.items)} }]` : name;
+    return s.required?.includes(name) ? inside : `[${inside}]`;
+  }).join(', ');
+  return fields(z.toJSONSchema(tool.schema, { io: 'input', unrepresentable: 'any' }) as FieldSchema);
 }
 
 /** The tools `ym call` offers, one line each with their fields (optional ones in brackets). */
