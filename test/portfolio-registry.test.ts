@@ -421,6 +421,12 @@ test('a managed folder Yardmaster may not list is still listed beside a healthy 
     assert.match(problem, /^Yardmaster is not allowed to read that folder\./, 'the page can say why without another scan');
     assert.ok(!problem.includes(f.box.root));
     assert.equal(byName.get('healthy-managed')?.stackProblem, undefined);
+    // Open pages hear about a new reason once. Every read tries the folder again, and the same failure stays quiet.
+    const told = () => f.coord.eventsSince(0).filter((e) => e.message === 'Projects changed.').length;
+    const before = told();
+    assert.ok(before > 0);
+    for (let i = 0; i < 3; i++) { await f.portfolio.projects(); await turns(3); }
+    assert.equal(told(), before);
     assert.equal((await f.portfolio.projects()).length, 2, 'every later read still lists both');
     await assert.rejects(f.portfolio.rescan(byName.get('locked-managed')!.id), (err: Error) =>
       err.message.startsWith('Yardmaster is not allowed to read that folder.') && !err.message.includes(f.box.root));
