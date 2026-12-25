@@ -835,7 +835,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       hooks: z.boolean().default(true),
       skill: z.boolean().default(true),
     }), async (p) => {
-      const results = await connectAgents(p.agent, { hooks: p.hooks, skill: p.skill });
+      const results = await connectAgents(p.agent === 'all' ? 'all' : [p.agent], { hooks: p.hooks, skill: p.skill });
       const cfg = loadConfig();
       const now = Date.now();
       const machines = coord.listMachines();

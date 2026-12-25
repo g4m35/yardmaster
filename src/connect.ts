@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import * as z from 'zod/v4';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { run, which } from './proc.ts';
@@ -22,7 +23,8 @@ export interface ConnectStep {
   skipped?: string;
 }
 
-function backupAndWriteJson(file: string, update: (cfg: Record<string, unknown>) => void): void {
+/** Returns whether the file changed. An unchanged file is not rewritten, so its backup keeps the state before Yardmaster. */
+function backupAndWriteJson(file: string, update: (cfg: Record<string, unknown>) => void): boolean {
   let cfg: Record<string, unknown> = {};
   if (existsSync(file)) {
     const raw = readFileSync(file, 'utf8');
@@ -31,11 +33,14 @@ function backupAndWriteJson(file: string, update: (cfg: Record<string, unknown>)
     } catch {
       throw new Error(`${file} is not plain JSON (comments?). Add the yardmaster MCP server by hand; see "ym connect --dry-run".`);
     }
-    copyFileSync(file, `${file}.yardmaster-backup`);
   }
+  const before = JSON.stringify(cfg);
   update(cfg);
+  if (JSON.stringify(cfg) === before) return false;
+  if (existsSync(file)) copyFileSync(file, `${file}.yardmaster-backup`);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n');
+  return true;
 }
 
 function mcpServersJson(file: string, agent: string, cmd: string[]): ConnectStep {
@@ -53,10 +58,10 @@ export function connectPlan(agents: string[]): ConnectStep[] {
   for (const agent of agents) {
     switch (agent) {
       case 'claude':
-        steps.push(which('claude') ? { agent, action: 'register MCP server (user scope)', command: ['claude', 'mcp', 'add', 'yardmaster', '-s', 'user', '--', ...cmd] } : { agent, action: '', skipped: 'Claude Code not installed' });
+        steps.push(which('claude') ? { agent, action: 'register MCP server (user scope)', command: ['claude', 'mcp', 'add', 'yardmaster', '-s', 'user', '--', ...cmd] } : { agent, action: '', skipped: 'Claude Code is not installed' });
         break;
       case 'codex':
-        steps.push(which('codex') ? { agent, action: 'register MCP server', command: ['codex', 'mcp', 'add', 'yardmaster', '--', ...cmd] } : { agent, action: '', skipped: 'Codex CLI not installed' });
+        steps.push(which('codex') ? { agent, action: 'register MCP server', command: ['codex', 'mcp', 'add', 'yardmaster', '--', ...cmd] } : { agent, action: '', skipped: 'Codex CLI is not installed' });
         break;
       case 'cursor':
         steps.push(mcpServersJson(join(homedir(), '.cursor', 'mcp.json'), agent, cmd));
@@ -68,49 +73,61 @@ export function connectPlan(agents: string[]): ConnectStep[] {
         steps.push({ agent, action: `add "yardmaster" to mcp in ~/.config/opencode/opencode.json`, file: join(homedir(), '.config', 'opencode', 'opencode.json'), command: cmd });
         break;
       default:
-        steps.push({ agent, action: '', skipped: `don't know how to connect "${agent}"` });
+        steps.push({ agent, action: '', skipped: `Yardmaster cannot connect "${agent}" by itself` });
     }
   }
   return steps;
 }
 
-export async function applyConnect(steps: ConnectStep[]): Promise<{ step: ConnectStep; ok: boolean; detail: string }[]> {
-  const out: { step: ConnectStep; ok: boolean; detail: string }[] = [];
-  for (const step of steps) {
-    if (step.skipped) {
-      out.push({ step, ok: false, detail: step.skipped });
-      continue;
-    }
-    try {
-      if ((step.agent === 'claude' || step.agent === 'codex') && step.command) {
-        // Re-running connect should be harmless: remove a previous registration first.
-        await run(step.command[0]!, step.agent === 'claude' ? ['mcp', 'remove', 'yardmaster', '-s', 'user'] : ['mcp', 'remove', 'yardmaster'], { timeoutMs: 30_000 }).catch(() => undefined);
-        const r = await run(step.command[0]!, step.command.slice(1), { timeoutMs: 30_000 });
-        out.push({ step, ok: r.code === 0, detail: (r.stdout || r.stderr).trim().split('\n').pop() ?? '' });
-      } else if (step.agent === 'opencode' && step.file && step.command) {
-        backupAndWriteJson(step.file, (cfg) => {
-          const mcp = (cfg.mcp ?? {}) as Record<string, unknown>;
-          mcp.yardmaster = { type: 'local', command: step.command, enabled: true };
-          cfg.mcp = mcp;
-          cfg.$schema ??= 'https://opencode.ai/config.json';
-        });
-        out.push({ step, ok: true, detail: `updated ${step.file}` });
-      } else if (step.file && step.command) {
-        backupAndWriteJson(step.file, (cfg) => {
-          const servers = (cfg.mcpServers ?? {}) as Record<string, unknown>;
-          servers.yardmaster = { command: step.command![0], args: step.command!.slice(1) };
-          cfg.mcpServers = servers;
-        });
-        out.push({ step, ok: true, detail: `updated ${step.file}` });
-      }
-    } catch (err) {
-      out.push({ step, ok: false, detail: (err as Error).message });
-    }
-  }
-  return out;
+/** The command an agent has registered for Yardmaster's tools, or null when it has none that can be read. */
+function registeredCommand(agent: string, home = homedir()): string[] | null {
+  if (agent === 'codex') return codexCommand(home);
+  const [file, key] = agent === 'opencode' ? [join(home, '.config', 'opencode', 'opencode.json'), 'mcp']
+    : [join(home, ...(agent === 'claude' ? ['.claude.json'] : agent === 'cursor' ? ['.cursor', 'mcp.json'] : ['.gemini', 'settings.json'])), 'mcpServers'];
+  const entry = ServerEntry.safeParse((readJsonSafe(file)?.[key] as Record<string, unknown> | undefined)?.yardmaster);
+  return entry.success ? [entry.data.command, entry.data.args ?? []].flat() : null;
 }
 
-function shQuote(p: string): string {
+const ServerEntry = z.object({ command: z.union([z.string(), z.array(z.string())]), args: z.array(z.string()).optional() });
+
+/** Codex writes plain quoted strings, which read the same in TOML and JSON. Anything else counts as unreadable. */
+function codexCommand(home: string): string[] | null {
+  const file = join(home, '.codex', 'config.toml');
+  if (!existsSync(file)) return null;
+  const section = readFileSync(file, 'utf8').split(/^\[mcp_servers\.yardmaster\]\s*$/m)[1]?.split(/^\[/m)[0] ?? '';
+  const command = /^command\s*=\s*(".*")\s*$/m.exec(section)?.[1];
+  const args = /^args\s*=\s*(\[[\s\S]*?\])\s*$/m.exec(section)?.[1];
+  if (!command) return null;
+  try {
+    return z.array(z.string()).parse([JSON.parse(command), ...(args ? JSON.parse(args) as unknown[] : [])]);
+  } catch {
+    return null;
+  }
+}
+
+/** Registers one agent. Returns the file it changed, or null when it was already connected with this command. */
+async function applyStep(step: ConnectStep): Promise<string | null> {
+  const command = step.command!;
+  if (step.agent === 'claude' || step.agent === 'codex') {
+    const wanted = command.slice(command.indexOf('--') + 1);
+    if (JSON.stringify(registeredCommand(step.agent)) === JSON.stringify(wanted)) return null;
+    // Neither client replaces an existing registration, so remove a different one first.
+    await run(command[0]!, step.agent === 'claude' ? ['mcp', 'remove', 'yardmaster', '-s', 'user'] : ['mcp', 'remove', 'yardmaster'], { timeoutMs: 30_000 }).catch(() => undefined);
+    const r = await run(command[0]!, command.slice(1), { timeoutMs: 30_000 });
+    if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().split('\n').pop() || `${command[0]} mcp add failed`);
+    return step.agent === 'claude' ? join(homedir(), '.claude.json') : join(homedir(), '.codex', 'config.toml');
+  }
+  const changed = backupAndWriteJson(step.file!, (cfg) => {
+    const key = step.agent === 'opencode' ? 'mcp' : 'mcpServers';
+    const servers = (cfg[key] ?? {}) as Record<string, unknown>;
+    servers.yardmaster = step.agent === 'opencode' ? { type: 'local', command, enabled: true } : { command: command[0], args: command.slice(1) };
+    cfg[key] = servers;
+    if (step.agent === 'opencode') cfg.$schema ??= 'https://opencode.ai/config.json';
+  });
+  return changed ? step.file! : null;
+}
+
+export function shQuote(p: string): string {
   return /^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`;
 }
 
@@ -161,9 +178,9 @@ export function isOurHookGroup(group: unknown): boolean {
   return Array.isArray(hooks) && hooks.length > 0 && hooks.every((h) => typeof h.command === 'string' && OUR_HOOK.test(h.command));
 }
 
-export function installHooks(agent: 'claude' | 'codex'): string {
+function writeHooks(agent: 'claude' | 'codex'): { file: string; changed: boolean } {
   const { file, hooks } = hookPlan(agent);
-  backupAndWriteJson(file, (cfg) => {
+  const changed = backupAndWriteJson(file, (cfg) => {
     const existing = (cfg.hooks ?? {}) as Record<string, unknown[]>;
     for (const [event, groups] of Object.entries(hooks)) {
       // Re-running connect replaces our entries and leaves everyone else's alone.
@@ -171,18 +188,30 @@ export function installHooks(agent: 'claude' | 'codex'): string {
     }
     cfg.hooks = existing;
   });
-  return file;
+  return { file, changed };
+}
+
+export function installHooks(agent: 'claude' | 'codex'): string {
+  return writeHooks(agent).file;
 }
 
 /** Install the Yardmaster skill where each agent discovers skills. */
 export function installSkill(): string[] {
+  return writeSkill().dirs;
+}
+
+function writeSkill(): { dirs: string[]; changed: string[] } {
   const text = readAsset('SKILL.md', inSea ? [] : [fileURLToPath(new URL('../skills/yardmaster/SKILL.md', import.meta.url))]);
   const targets = [join(homedir(), '.claude', 'skills', 'yardmaster'), join(homedir(), '.agents', 'skills', 'yardmaster')];
+  const changed: string[] = [];
   for (const dir of targets) {
+    const file = join(dir, 'SKILL.md');
+    if (existsSync(file) && readFileSync(file, 'utf8') === text) continue;
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'SKILL.md'), text);
+    writeFileSync(file, text);
+    changed.push(file);
   }
-  return targets;
+  return { dirs: targets, changed };
 }
 
 function readJsonSafe(file: string): Record<string, unknown> | null {
@@ -336,6 +365,11 @@ export function inspectAgents(opts: { home?: string; availableRunners?: string[]
     },
   ];
 
+  for (const agent of agents) {
+    const program = agent.mcpConfigured ? registeredCommand(agent.id, home)?.[0] : undefined;
+    agent.mcpCommandMissing = Boolean(program && !which(program));
+  }
+
   const snippets: OnboardingSnippets = {
     agentPrompt: agentPrompt(),
     quickCli: QUICK_CLI,
@@ -371,48 +405,72 @@ export function inspectAgents(opts: { home?: string; availableRunners?: string[]
   };
 }
 
-/** Connect one or all detected agents (MCP + skill + optional hooks) and return structured outcomes. */
-export async function connectAgents(
-  target: OnboardingAgentId | 'all',
-  opts: { hooks?: boolean; skill?: boolean } = {},
-): Promise<ConnectActionResult[]> {
-  const agents: OnboardingAgentId[] = target === 'all'
-    ? (['claude', 'codex', 'cursor', 'opencode', 'gemini'] as OnboardingAgentId[]).filter((x) => {
-        if (x === 'cursor') return which('cursor-agent') !== null || existsSync(join(homedir(), '.cursor'));
-        if (x === 'gemini') return which('gemini') !== null;
-        if (x === 'opencode') return which('opencode') !== null;
-        return true;
-      })
-    : [target];
+const ALL_AGENTS: OnboardingAgentId[] = ['claude', 'codex', 'cursor', 'opencode', 'gemini'];
 
-  const steps = connectPlan(agents);
-  const applied = await applyConnect(steps);
-  const results: ConnectActionResult[] = applied.map((r) => ({
-    agent: r.step.agent,
-    ok: r.ok,
-    detail: r.detail || (r.ok ? 'Connected' : 'Skipped'),
-  }));
+export const isKnownAgent = (name: string): name is OnboardingAgentId => (ALL_AGENTS as string[]).includes(name);
 
+/** The coding agents installed on this computer that Yardmaster can connect. */
+export function installedAgents(): OnboardingAgentId[] {
+  return ALL_AGENTS.filter((x) => x === 'cursor' ? which('cursor-agent') !== null || existsSync(join(homedir(), '.cursor')) : which(x) !== null);
+}
+
+const hookTargets = (agents: string[]) => (['claude', 'codex'] as const).filter((x) => agents.includes(x) && which(x));
+
+export interface ConnectOptions { hooks?: boolean; skill?: boolean }
+
+/** Connect agents (tools, skill and, where supported, hooks). The CLI, `ym start` and the dashboard all come through here. */
+export async function connectAgents(target: 'all' | string[], opts: ConnectOptions = {}): Promise<ConnectActionResult[]> {
+  const agents = target === 'all' ? installedAgents() : target;
+  const results: ConnectActionResult[] = [];
+  const attempt = async (agent: string, work: () => Promise<{ detail: string; changed: string[] }>) => {
+    try { results.push({ agent, ok: true, ...(await work()) }); }
+    catch (err) { results.push({ agent, ok: false, detail: (err as Error).message }); }
+  };
+  for (const step of connectPlan(agents)) {
+    await attempt(step.agent, async () => {
+      if (step.skipped) throw new Error(step.skipped);
+      const file = await applyStep(step);
+      return file ? { detail: 'Connected', changed: [file] } : { detail: 'Already connected', changed: [] };
+    });
+  }
+  // Nothing to teach when no agent was connected.
+  if (!results.some((r) => r.ok)) return results;
   if (opts.skill !== false) {
-    try {
-      const dirs = installSkill();
-      results.push({ agent: 'skill', ok: true, detail: `Installed in ${dirs.length} skill locations` });
-    } catch (err) {
-      results.push({ agent: 'skill', ok: false, detail: (err as Error).message });
-    }
+    await attempt('skill', async () => {
+      const { dirs, changed } = writeSkill();
+      return { detail: `${changed.length ? 'Installed' : 'Already installed'} in ${dirs.length} skill folders`, changed };
+    });
   }
-
   if (opts.hooks !== false) {
-    const hookTargets = (['claude', 'codex'] as const).filter((x) => agents.includes(x) && which(x));
-    for (const t of hookTargets) {
-      try {
-        const file = installHooks(t);
-        results.push({ agent: `${t}-hooks`, ok: true, detail: `Hooks written to ${file}` });
-      } catch (err) {
-        results.push({ agent: `${t}-hooks`, ok: false, detail: (err as Error).message });
-      }
+    for (const t of hookTargets(agents)) {
+      await attempt(`${t}-hooks`, async () => {
+        const { file, changed } = writeHooks(t);
+        return { detail: `${changed ? 'Hooks written to' : 'Hooks already in'} ${file}`, changed: changed ? [file] : [] };
+      });
     }
   }
-
   return results;
+}
+
+/** What connecting would change, for --dry-run. */
+export function connectPreview(target: 'all' | string[], opts: ConnectOptions = {}): string[] {
+  const agents = target === 'all' ? installedAgents() : target;
+  const lines = connectPlan(agents).map((s) => (s.skipped ? `${s.agent}: ${s.skipped}` : `${s.agent}: ${s.action}\n    ${s.command?.join(' ') ?? ''}`));
+  if (opts.skill !== false) lines.push('skill: copy the Yardmaster skill to ~/.claude/skills and ~/.agents/skills');
+  if (opts.hooks !== false) for (const t of hookTargets(agents)) lines.push(`${t} hooks: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse in ${hookPlan(t).file}`);
+  return lines;
+}
+
+/** For an agent Yardmaster has no recipe for: everything it needs to use Yardmaster anyway. */
+export function manualConnect(): string {
+  const cmd = [...selfCommand(), 'mcp'];
+  return [
+    'If your agent supports MCP servers, add this to its MCP settings:',
+    JSON.stringify({ mcpServers: { yardmaster: { command: cmd[0], args: cmd.slice(1) } } }, null, 2),
+    '',
+    'Put this in the AGENTS.md of your project, so the agent knows how to use it:',
+    AGENTS_MD,
+    '',
+    'Any agent that can run shell commands can also use the tools right away: ym call yard_status',
+  ].join('\n');
 }

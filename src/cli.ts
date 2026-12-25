@@ -26,7 +26,7 @@ import { connectWorker, fleetClient, joinFleet, isLoopbackHub, normalizeHubUrl, 
 import { resolveEffort, describeEffort } from './effort.ts';
 import { Semaphore } from './runner.ts';
 import { httpTransport } from './transport.ts';
-import { applyConnect, connectPlan, hookPlan, installHooks, installSkill, selfCommand } from './connect.ts';
+import { connectAgents, connectPreview, isKnownAgent, manualConnect, selfCommand } from './connect.ts';
 import { HOOK_EVENTS, runHook } from './hook.ts';
 import { hookClient, hubCredential } from './hookclient.ts';
 import { creatorPrompt, loadPlugins, scaffoldPlugin, testPlugin } from './plugins.ts';
@@ -876,24 +876,19 @@ async function cmdWorker(a: Args) {
 }
 
 async function cmdConnect(a: Args) {
-  const which_ = a._[1] ?? 'all';
-  const agents = which_ === 'all' ? ['claude', 'codex', 'cursor', 'opencode', 'gemini'].filter((x) => x !== 'cursor' || which('cursor-agent') || existsSync(join(process.env.HOME ?? '', '.cursor'))).filter((x) => x !== 'gemini' || which('gemini')).filter((x) => x !== 'opencode' || which('opencode')) : which_.split(',');
-  const steps = connectPlan(agents);
+  const target = a._[1] && a._[1] !== 'all' ? a._[1].split(',').map((s) => s.trim()).filter(Boolean) : 'all';
   // Hooks are the zero-token part (file reservations, the edit guard, a session briefing): on unless asked not to.
-  const withHooks = !a.flags['no-hooks'];
-  const hookTargets = (['claude', 'codex'] as const).filter((x) => agents.includes(x) && which(x));
-  if (a.flags['dry-run']) {
-    for (const s of steps) console.log(s.skipped ? dim(`- ${s.agent}: ${s.skipped}`) : `- ${bold(s.agent)}: ${s.action}\n    ${dim(s.command?.join(' ') ?? '')}`);
-    console.log(`- ${bold('skill')}: copy the Yardmaster skill to ~/.claude/skills and ~/.agents/skills`);
-    if (withHooks) for (const t of hookTargets) console.log(`- ${bold(`${t} hooks`)}: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse in ${hookPlan(t).file}`);
-    return;
-  }
-  for (const r of await applyConnect(steps)) console.log(r.ok ? green(`✔ ${r.step.agent}: ${r.detail || 'connected'}`) : dim(`- ${r.step.agent}: ${r.detail}`));
-  if (!a.flags['no-skill']) console.log(green(`✔ skill installed: ${installSkill().join(', ')}`));
-  if (withHooks) {
-    for (const t of hookTargets) console.log(green(`✔ ${t} hooks: ${installHooks(t)}`) + (t === 'codex' ? dim('  (approve them once with /hooks in Codex)') : ''));
-  } else console.log(dim('Hooks skipped (--no-hooks). Without them agents reserve files and see the board only through tool calls.'));
-  console.log(dim('\nRestart open agent sessions to load the new tools. T3 Code picks these up through its Claude Code and Codex agents.'));
+  const opts = { hooks: !a.flags['no-hooks'], skill: !a.flags['no-skill'] };
+  if (a.flags['dry-run']) return console.log(connectPreview(target, opts).map((l) => `- ${l}`).join('\n'));
+  const results = await connectAgents(target, opts);
+  if (!results.length) return console.log(yellow('No coding agents found. Install Claude Code, Codex, OpenCode, Cursor CLI or Gemini CLI, then run ym connect again.'));
+  for (const r of results) console.log(r.ok ? green(`✔ ${r.agent}: ${r.detail}`) : yellow(`✖ ${r.agent}: ${r.detail}`));
+  if (target !== 'all' && target.some((x) => !isKnownAgent(x))) console.log(`\n${manualConnect()}`);
+  if (results.some((r) => !r.ok)) process.exitCode = 1;
+  if (!results.some((r) => r.ok)) return;
+  if (!opts.hooks) console.log(dim('Hooks skipped (--no-hooks). Without them agents reserve files and see the board only through tool calls.'));
+  else if (results.some((r) => r.agent === 'codex-hooks' && r.ok)) console.log('In Codex, type /hooks and approve Yardmaster if you have not yet.');
+  console.log(dim('Restart open agent sessions to load the tools. In Claude Code, "claude --continue" keeps the conversation. T3 Code uses its Claude Code and Codex agents.'));
 }
 
 /** The hub for an agent's tools: the configured one, else the local one, started quietly if needed. */

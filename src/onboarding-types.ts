@@ -5,6 +5,8 @@ export interface AgentConnectionState {
   name: string;
   installed: boolean;
   mcpConfigured: boolean;
+  /** Registered with a command that no longer exists, for example after a Node upgrade. */
+  mcpCommandMissing?: boolean;
   hooksSupported: boolean;
   hooksConfigured: boolean;
   canRunTasks: boolean;
@@ -49,4 +51,6 @@ export interface ConnectActionResult {
   agent: string;
   ok: boolean;
   detail: string;
+  /** Files this step wrote. Empty or absent when everything was already in place. */
+  changed?: string[];
 }
