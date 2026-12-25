@@ -8,7 +8,7 @@ import { git } from '../git.ts';
 import type { DiscoveredFolder, PortfolioProject, StackScan, VercelLink } from '../portfolio-types.ts';
 import type { Project } from '../types.ts';
 import { repoName } from './github.ts';
-import { folderLabel, folderProblem, gone, notAllowed, safeProjectPath } from './roots.ts';
+import { folderLabel, folderProblem, gone, isSystemError, notAllowed, safeProjectPath } from './roots.ts';
 import { scanStack, vercelLinkIn } from './stack.ts';
 
 interface Row {
@@ -46,14 +46,16 @@ const StoredStack = z.object({
   files: z.array(z.string()), unreadable: z.array(z.string()), truncated: z.boolean(), scannedAt: z.number(),
 });
 
-function toProject(row: Row, home: string | undefined): PortfolioProject {
+function toProject(row: Row, home: string | undefined, stackProblem?: string): PortfolioProject {
   return {
     id: row.id, name: row.name, path: row.path, pathLabel: row.path === null ? null : folderLabel(row.path, home), repo: row.repo,
     vercel: parseJson<VercelLink>(row.vercel, VercelLinkSchema),
     yardProjectId: row.yard_project_id, addedAt: row.added_at, stack: parseJson<StackScan>(row.stack, StoredStack),
+    ...(stackProblem && row.stack === null ? { stackProblem } : {}),
   };
 }
 
+const FOLDER_GONE = 'This project\'s folder is no longer there.';
 const newId = () => `pp-${randomBytes(6).toString('hex')}`;
 
 /** A folder that went away or cannot be looked at since it was listed is simply not suggested. */
@@ -88,8 +90,9 @@ export class ProjectRegistry {
   /** Managed projects waiting for their first scan, and those already tried while this hub runs. */
   private readonly toScan: string[] = [];
   private readonly tried = new Set<string>();
+  private readonly scanProblems = new Map<string, string>();
   private scanTimer: NodeJS.Immediate | null = null;
-  /** A stack was stored since the queue last drained. */
+  /** A stack or a new reason was stored since the queue last drained. */
   private scannedAny = false;
   private stopped = false;
 
@@ -214,30 +217,46 @@ export class ProjectRegistry {
    * Best effort: a folder that is gone, that the hub may not read, or that fails in any other way leaves the project
    * listed with no stack, and "Scan again" says why. A scan that failed with the folder still there is tried again at
    * the next sync (once per sync, so never in a loop); a folder that is gone is not. A project hidden while it waited
-   * is skipped. Returns whether a stack was stored.
+   * is skipped. Returns whether the page has something new to show: a stack, or a reason it does not have yet.
    */
   private firstScan(id: string): boolean {
     const row = this.db.prepare('SELECT path, repo FROM portfolio_projects WHERE id = ? AND hidden = 0 AND stack IS NULL').get(id) as { path: string | null; repo: string | null } | undefined;
-    if (!row?.path || !existsSync(row.path)) return false;
+    if (!row?.path) return false;
+    if (!existsSync(row.path)) return this.setScanProblem(id, FOLDER_GONE);
     let stack: StackScan;
     try {
       stack = scanStack(row.path, row.repo);
-    } catch {
+    } catch (err) {
       this.tried.delete(id);
-      return false;
+      // The scan's own errors are already sentences for the page; a system error's text would name the absolute path.
+      return this.setScanProblem(id, (isSystemError(err) || !(err instanceof Error) ? folderProblem(err) : err).message);
     }
+    this.scanProblems.delete(id);
     return Number(this.db.prepare('UPDATE portfolio_projects SET stack = ?, updated_at = ? WHERE id = ? AND stack IS NULL')
       .run(JSON.stringify(stack), Date.now(), id).changes) > 0;
   }
 
+  /** Whether the reason is new. The same failure at every read must stay quiet, or telling the page would make it read again. */
+  private setScanProblem(id: string, problem: string): boolean {
+    if (this.scanProblems.get(id) === problem) return false;
+    this.scanProblems.set(id, problem);
+    return true;
+  }
+
+  /** A folder that has come back (an unplugged drive, say) is not scanned again by itself, but it is not gone either. */
+  private scanProblem(row: Row): string | undefined {
+    const problem = this.scanProblems.get(row.id);
+    return problem === FOLDER_GONE && row.path && existsSync(row.path) ? undefined : problem;
+  }
+
   list(): PortfolioProject[] {
     return (this.db.prepare('SELECT * FROM portfolio_projects WHERE hidden = 0 ORDER BY name COLLATE NOCASE, added_at').all() as unknown as Row[])
-      .map((row) => toProject(row, this.opts.home));
+      .map((row) => toProject(row, this.opts.home, this.scanProblem(row)));
   }
 
   get(id: string): PortfolioProject | null {
     const row = this.db.prepare('SELECT * FROM portfolio_projects WHERE id = ? AND hidden = 0').get(id) as Row | undefined;
-    return row ? toProject(row, this.opts.home) : null;
+    return row ? toProject(row, this.opts.home, this.scanProblem(row)) : null;
   }
 
   require(id: string): PortfolioProject {
