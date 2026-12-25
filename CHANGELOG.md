@@ -26,6 +26,13 @@
 - Before holding a push over the Actions budget, the check asks GitHub.com whether the repository is public now.
 - Usage from another GitHub host can no longer overwrite cached GitHub.com usage.
 
+### First steps
+- A check that cannot run because its program is missing stops the task before an agent is paid for, and says what to install. `ym doctor` finds this too.
+- When an agent is not signed in or not installed, the message ends with the command that tries the task again.
+- `ym status` says why a queued task is waiting.
+- The short summary of a failed check starts with the failure instead of npm's own lines.
+- `ym setup` prints less, and `ym demo` leaves nothing behind when it stops.
+
 ### Fixes
 - A task held because a Git or copy process could not be confirmed stopped now says which command and why. A slow process listing is checked again before the task is held.
 - Evidence from tests on a phone or simulator no longer keeps the phone's identifiers or your declared credentials in file and folder names, or in output past the recording limits. [docs/DEVICES.md](docs/DEVICES.md) lists what is not covered.
