@@ -442,8 +442,13 @@ Something that cannot be made safe (unreadable, for example) is removed. If that
 fails too, it stays on disk and out of the record. Either way the summary says so
 and a run that would have passed is `unknown`; a failed check stays `failed`. The
 same holds when `device-evidence.json` itself cannot be saved, or when a tool moved
-the evidence folder or put a link or another folder in its place. What stands
-there then is not read, changed or removed, and no files are listed.
+the evidence folder or put a link or another folder in its place. No files are
+listed then, and the contents of what stands there are not read, changed or removed.
+A link or file left in place of the folder is renamed to
+`<request-id>-replaced-<uuid>` and kept as it was, unscrubbed.
+
+When the evidence folder cannot be written at all, the command reports an error
+instead of a result. That is never a pass.
 
 Not covered:
 
@@ -458,6 +463,7 @@ Not covered:
   app's own log. Extended file attributes are not examined.
 - The location of the evidence folder itself (`YARDMASTER_HOME`), simulator IDs, and
   the project folder and check context that `result.json` records as they are.
+  `device-evidence.json` also records the project and task ids as they are.
 - Output a tool saves elsewhere, including an evidence folder it moved away.
 - A run whose Yardmaster process is killed before the pass, or a tool process that
   could not be confirmed stopped and keeps writing. The first leaves no device
