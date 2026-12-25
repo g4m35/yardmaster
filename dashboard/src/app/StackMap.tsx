@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, Boxes, Database, GitBranch, Globe, Pause, Play, Plug, RefreshCw, Rocket, Server, X } from 'lucide-react';
 import { Button } from '@/components/arc/button/button';
 import { EmptyState } from '@/components/arc/empty-state/empty-state';
@@ -125,7 +125,10 @@ export function StackMap({
   });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [scan, runScan] = useAction();
+  const [scan, runScan, resetScan] = useAction();
+  // A background scan that worked since replaces the owner's failed one, so its error must not stay.
+  const scannedAt = project.stack?.scannedAt;
+  useEffect(() => { resetScan(); }, [scannedAt, resetScan]);
 
   const stack = project.stack;
   const services = stack?.services ?? [];
