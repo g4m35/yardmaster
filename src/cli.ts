@@ -1071,7 +1071,7 @@ async function cmdMcp(a: Args) {
   const client = await agentClient(a);
   // Loaded only for the tools: the MCP SDK is the slowest import, and every other command skips it.
   const { runMcp } = await import('./mcp.ts');
-  await runMcp(client);
+  await runMcp(client, { noHub: process.env.YARDMASTER_HUB || await runningHubUrl() ? null : joinedNotice() });
 }
 
 async function cmdCall(a: Args) {

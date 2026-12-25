@@ -243,9 +243,9 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
   return handlers;
 }
 
-export function buildMcpServer(ctx: Ctx): McpServer {
+export function buildMcpServer(ctx: Ctx, instructions = INSTRUCTIONS): McpServer {
   const handlers = buildTools(ctx);
-  const server = new McpServer({ name: 'yardmaster', version: VERSION }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: 'yardmaster', version: VERSION }, { instructions });
 
   // The SDK's overloads cannot infer through a generic schema parameter; the schema still validates every call at runtime.
   const register = server.registerTool.bind(server) as unknown as (
@@ -285,7 +285,8 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   return server;
 }
 
-export async function runMcp(client: Client, opts: { cwd?: string } = {}): Promise<void> {
+/** `noHub` is why there is no hub here. Every tool then answers with it, and there is nothing to register with. */
+export async function runMcp(client: Client, opts: { cwd?: string; noHub?: string | null } = {}): Promise<void> {
   const requestedCwd = opts.cwd ?? process.cwd();
   const cwd = await repoRoot(requestedCwd).catch(() => null) ?? requestedCwd;
   const taskId = process.env.YARDMASTER_TASK_ID;
@@ -294,8 +295,8 @@ export async function runMcp(client: Client, opts: { cwd?: string } = {}): Promi
   const fallback = `mcp-${randomUUID()}`;
   const ctx: Ctx = { client, cwd, identity: taskId ?? '', agentName, claims: new Map(), claimOwners: new Map(),
     sessions: new Map(), profile: process.env.YARDMASTER_MCP_PROFILE === 'minimal' ? 'minimal' : 'full' };
-  const server = buildMcpServer(ctx);
-  if (!taskId) {
+  const server = buildMcpServer(ctx, opts.noHub ?? INSTRUCTIONS);
+  if (!taskId && !opts.noHub) {
     const nameNow = () => mcpSessionName(fallback, claudeSession, server.server.getClientVersion()?.name);
     ctx.sessionName = nameNow;
     const register = async () => {

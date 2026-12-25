@@ -10,6 +10,7 @@ import { parseJoinLink } from '../src/join-link.ts';
 import { machineChannel, MachineChannel } from '../src/machine-channel.ts';
 import { machineRoute } from '../src/machine-gateway.ts';
 import { generateKey, publicBytes } from '../src/noise.ts';
+import { fetchFromHub } from '../src/transport.ts';
 import { joinedWorld } from './joined-harness.ts';
 import { sh, until } from './helpers.ts';
 
@@ -150,7 +151,8 @@ test('a large download is held to the window by a slow reader, arrives whole, an
   }
   t.diagnostic(`download: ${(read / 1048576).toFixed(1)} MB in ${Math.round(performance.now() - started)} ms, at most ${(most / 1024).toFixed(0)} KB waiting for the reader`);
   assert.equal(read, Number(res.headers.get('content-length')));
-  assert.ok(most <= 1024 * 1024 * 1.02, `${most} bytes were waiting`);
+  // The window, one part just handed over, and what sealing adds.
+  assert.ok(most <= 1024 * 1024 + 128 * 1024, `${most} bytes were waiting`);
 
   const second = await get();
   const body = second.body!.getReader();
@@ -198,4 +200,26 @@ test('neither a paired phone nor a joined computer can add a computer or remove 
   const refused = await w.relay.fetch('/api/rpc/fleet.invite', { method: 'POST', body: '{}' });
   assert.equal(refused.status, 403);
   assert.equal((await w.hub.client['fleet.devices']({})).invitations.length, 1);
+});
+
+test('a clone that is ahead of the hub downloads only what is new, each time', async (t) => {
+  const w = await joinedWorld(t);
+  const m = await joined(w);
+  writeFileSync(join(w.repo, 'big.bin'), randomBytes(2_000_000));
+  sh(w.repo, 'git', ['add', '-A']); sh(w.repo, 'git', ['commit', '-qm', 'big']);
+  await w.hub.integrator.head(w.project.id);
+  const copy = w.clone('ahead');
+  writeFileSync(join(copy, 'local.txt'), 'only here');
+  sh(copy, 'git', ['add', '-A']); sh(copy, 'git', ['commit', '-qm', 'only here']);
+  const sizes: number[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { const res = await real(url, init); if (/base-bundle/.test(String(url))) sizes.push(Number(res.headers.get('content-length'))); return res; };
+  t.after(() => { globalThis.fetch = real; });
+  for (const n of [1, 2]) {
+    const tip = 'refs/heads/yardmaster/integration';
+    sh(w.repo, 'git', ['update-ref', tip, sh(w.repo, 'git', ['commit-tree', `${tip}^{tree}`, '-p', tip, '-m', `new ${n}`])]);
+    await fetchFromHub({ url: m.hub, token: m.token, hubKey: m.key }, w.project.id, copy, AbortSignal.timeout(20_000));
+  }
+  assert.equal(sh(copy, 'git', ['log', '-1', '--format=%s', 'refs/yardmaster/hub/yardmaster/integration']), 'new 2');
+  assert.ok(sizes.length === 2 && sizes.every((size) => size < 5_000), `downloaded ${sizes.join(', ')} bytes`);
 });

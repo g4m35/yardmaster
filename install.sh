@@ -2,8 +2,9 @@
 # Installs the standalone Yardmaster binary (no Node or npm needed). Anything after "--" is run with it:
 #   curl -fsSL https://raw.githubusercontent.com/g4m35/yardmaster/main/install.sh | sh
 #   curl -fsSL https://raw.githubusercontent.com/g4m35/yardmaster/main/install.sh | sh -s -- start
+#   curl -fsSL https://raw.githubusercontent.com/g4m35/yardmaster/main/install.sh | sh -s -- start --join 'LINK'
 # Options: YARDMASTER_VERSION=v0.9.6 (default: latest), YARDMASTER_INSTALL_DIR=~/bin (default: ~/.local/bin),
-#   YARDMASTER_UPDATE=1 (replace an install whose hub is running)
+#   YARDMASTER_UPDATE=1 (replace an install whose hub or worker is running)
 set -eu
 
 repo="g4m35/yardmaster"
@@ -36,6 +37,9 @@ asset() {
 
 is_yardmaster() { "$1" help 2> /dev/null < /dev/null | grep -q Yardmaster; }
 hub_runs() { "$1" hub status 2> /dev/null < /dev/null | grep -q "Hub running"; }
+knows() { "$1" help 2> /dev/null < /dev/null | grep -q -- "$2"; }
+# On a joined computer. Versions that do not know the question would start a worker instead of answering it.
+worker_runs() { knows "$1" "  ym leave " && "$1" worker status 2> /dev/null < /dev/null | grep -Eq "Taking tasks|Not connected"; }
 version_of() { "$1" --version 2> /dev/null < /dev/null; }
 
 # Whether version $1 is older than $2.
@@ -67,6 +71,11 @@ keep_existing() {
     echo "Update the hub and its other machines together, when no work is running: curl -fsSL $script | YARDMASTER_UPDATE=1 sh"
     return 0
   fi
+  if [ -z "$update" ] && worker_runs "$1"; then
+    echo "Yardmaster $have is installed and takes tasks for your hub, so it was not replaced with $want."
+    echo "To update it when no work is running: curl -fsSL $script | YARDMASTER_UPDATE=1 sh && $1 worker restart"
+    return 0
+  fi
   echo "Updating Yardmaster $have to $want."
   return 1
 }
@@ -93,6 +102,7 @@ install_binary() {
   rm -rf "$tmp"
   echo "Installed Yardmaster $installed in $dir"
   if hub_runs "$dir/ym"; then echo "The running hub still uses the version before. When no work is running, run: $dir/ym hub restart"; fi
+  if worker_runs "$dir/ym"; then echo "This computer still takes tasks with the version before. When no work is running, run: $dir/ym worker restart"; fi
 }
 
 # In a function, so a download of this script that breaks off runs nothing.
@@ -105,9 +115,13 @@ main() {
   if [ ! -x "$ym" ] || ! keep_existing "$ym"; then install_binary; fi
 
   if [ $# -gt 0 ]; then
-    if [ "$1" = start ] && ! "$ym" help < /dev/null | grep -q "  ym start "; then
-      if [ "$ym" = "$dir/ym" ]; then update_command="curl -fsSL $script | YARDMASTER_UPDATE=1 sh -s -- $*"; else update_command="$npm_install && ym $*"; fi
-      fail "This version does not have \"ym start\". Update it first: $update_command"
+    wanted="  ym start "
+    asked="$*"
+    # Quoted, because the link holds a character some shells give a meaning.
+    for word in "$@"; do if [ "$word" = --join ]; then wanted=" --join "; asked="$(printf "'%s' " "$@")"; fi; done
+    if [ "$1" = start ] && ! knows "$ym" "$wanted"; then
+      if [ "$ym" = "$dir/ym" ]; then update_command="curl -fsSL $script | YARDMASTER_UPDATE=1 sh -s -- $asked"; else update_command="$npm_install && ym $asked"; fi
+      fail "This version cannot do that yet. Update it first: $update_command"
     fi
     # Standard input is this script, so the command must not read it.
     "$ym" "$@" < /dev/null
