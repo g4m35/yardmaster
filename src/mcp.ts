@@ -329,7 +329,7 @@ function fieldsOf(tool: Tool): string {
     const inside = field.items?.properties ? `${name}: [{ ${fields(field.items)} }]` : name;
     return s.required?.includes(name) ? inside : `[${inside}]`;
   }).join(', ');
-  return fields(z.toJSONSchema(tool.schema, { io: 'input', unrepresentable: 'any' }) as FieldSchema);
+  return fields(z.toJSONSchema(tool.schema, { io: 'input', unrepresentable: 'any' }) as unknown as FieldSchema);
 }
 
 /** The tools `ym call` offers, one line each with their fields (optional ones in brackets). */

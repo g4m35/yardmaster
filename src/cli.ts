@@ -799,7 +799,7 @@ async function cmdStart(a: Args) {
   const known = ['agent', 'no-hooks', 'no-service', 'no-project', 'dry-run', 'json', 'repo'];
   const unknown = Object.keys(a.flags).find((name) => !known.includes(name));
   if (unknown || a._.length > 1) die(`Unknown option ${unknown ? `--${unknown}` : a._[1]}. ${usage}`);
-  const agents = a.flags.agent === undefined || a.flags.agent === 'all' ? 'all' : list(a, 'agent') ?? [];
+  const agents: 'all' | string[] = a.flags.agent === undefined || a.flags.agent === 'all' ? 'all' : list(a, 'agent') ?? [];
   const other = agents === 'all' ? undefined : agents.length ? agents.find((x) => !isKnownAgent(x)) : '';
   if (other !== undefined) die(other ? `ym start cannot connect "${other}". Run "ym connect ${other}" to see how to add it by hand.` : `Name the agents after --agent. ${usage}`);
   if (process.env.YARDMASTER_TASK_ID) die('This is a background task. It is already connected.');
@@ -889,7 +889,7 @@ async function cmdWorker(a: Args) {
 }
 
 async function cmdConnect(a: Args) {
-  const target = a._[1] && a._[1] !== 'all' ? a._[1].split(',').map((s) => s.trim()).filter(Boolean) : 'all';
+  const target: 'all' | string[] = a._[1] && a._[1] !== 'all' ? a._[1].split(',').map((s) => s.trim()).filter(Boolean) : 'all';
   // Hooks are the zero-token part (file reservations, the edit guard, a session briefing): on unless asked not to.
   const opts = { hooks: !a.flags['no-hooks'], skill: !a.flags['no-skill'] };
   if (a.flags['dry-run']) return console.log(connectPreview(target, opts).map((l) => `- ${l}`).join('\n'));

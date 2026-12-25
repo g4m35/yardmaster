@@ -1,50 +1,125 @@
 #!/bin/sh
-# Installs the standalone Yardmaster binary (no Node or npm needed).
+# Installs the standalone Yardmaster binary (no Node or npm needed). Anything after "--" is run with it:
 #   curl -fsSL https://raw.githubusercontent.com/g4m35/yardmaster/main/install.sh | sh
-# Options: YARDMASTER_VERSION=v0.9.6 (default: latest), YARDMASTER_INSTALL_DIR=~/bin (default: ~/.local/bin)
+#   curl -fsSL https://raw.githubusercontent.com/g4m35/yardmaster/main/install.sh | sh -s -- start
+# Options: YARDMASTER_VERSION=v0.9.6 (default: latest), YARDMASTER_INSTALL_DIR=~/bin (default: ~/.local/bin),
+#   YARDMASTER_UPDATE=1 (replace an install whose hub is running)
 set -eu
 
 repo="g4m35/yardmaster"
-case "$(uname -s)" in
-  Darwin) os=darwin ;;
-  Linux) os=linux ;;
-  *) echo "Yardmaster's binary supports macOS and Linux. On other systems, install with Node 22.16+: npm install -g github:g4m35/yardmaster" >&2; exit 1 ;;
-esac
-case "$(uname -m)" in
-  arm64 | aarch64) arch=arm64 ;;
-  x86_64 | amd64) arch=x64 ;;
-  *) echo "Unsupported CPU $(uname -m). Install with Node 22.16+: npm install -g github:g4m35/yardmaster" >&2; exit 1 ;;
-esac
-if [ "$os" = darwin ] && [ "$arch" = x64 ]; then
-  echo "There is no Intel Mac build yet. Install with Node 22.16+: npm install -g github:g4m35/yardmaster" >&2
-  exit 1
-fi
-
-name="yardmaster-$os-$arch"
+script="https://raw.githubusercontent.com/$repo/main/install.sh"
+npm_install="npm install -g https://github.com/$repo/releases/latest/download/yardmaster.tgz"
 version="${YARDMASTER_VERSION:-latest}"
-if [ "$version" = latest ]; then base="https://github.com/$repo/releases/latest/download"; else base="https://github.com/$repo/releases/download/$version"; fi
 dir="${YARDMASTER_INSTALL_DIR:-$HOME/.local/bin}"
-tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+update="${YARDMASTER_UPDATE:-}"
+tmp=""
 
-echo "Downloading $name ($version)..."
-curl -fsSL "$base/$name" -o "$tmp/ym"
-curl -fsSL "$base/$name.sha256" -o "$tmp/ym.sha256"
+fail() { echo "$1" >&2; exit 1; }
 
-expected="$(cut -d' ' -f1 "$tmp/ym.sha256")"
-if command -v sha256sum > /dev/null 2>&1; then actual="$(sha256sum "$tmp/ym" | cut -d' ' -f1)"; else actual="$(shasum -a 256 "$tmp/ym" | cut -d' ' -f1)"; fi
-if [ "$expected" != "$actual" ]; then
-  echo "Checksum mismatch; not installing. Expected $expected, got $actual." >&2
-  exit 1
-fi
+# Prints the release asset for this computer.
+asset() {
+  case "$(uname -s)" in
+    Darwin) os=darwin ;;
+    Linux) os=linux ;;
+    *) fail "The Yardmaster binary supports macOS and Linux. Here, install Node 22.16 or later and run: $npm_install && ym start" ;;
+  esac
+  case "$(uname -m)" in
+    arm64 | aarch64) arch=arm64 ;;
+    x86_64 | amd64) arch=x64 ;;
+    *) fail "There is no Yardmaster binary for a $(uname -m) processor. Install Node 22.16 or later and run: $npm_install && ym start" ;;
+  esac
+  if [ "$os-$arch" = darwin-x64 ]; then
+    fail "There is no Yardmaster binary for Intel Macs. Install Node 22.16 or later and run: $npm_install && ym start"
+  fi
+  echo "yardmaster-$os-$arch"
+}
 
-mkdir -p "$dir"
-mv "$tmp/ym" "$dir/ym"
-chmod +x "$dir/ym"
-ln -sf ym "$dir/yardmaster"
-echo "Installed $("$dir/ym" --version) to $dir/ym"
-case ":$PATH:" in
-  *":$dir:"*) ;;
-  *) echo "Add it to your PATH:  echo 'export PATH=\"$dir:\$PATH\"' >> ~/.zshrc  (or ~/.bashrc for bash; then open a new terminal)" ;;
-esac
-echo "Try it:  ym demo"
+is_yardmaster() { "$1" help 2> /dev/null < /dev/null | grep -q Yardmaster; }
+hub_runs() { "$1" hub status 2> /dev/null < /dev/null | grep -q "Hub running"; }
+version_of() { "$1" --version 2> /dev/null < /dev/null; }
+
+# Whether version $1 is older than $2.
+older() {
+  awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, /[.-]/); split(b, y, /[.-]/); for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 < y[i] + 0); exit 1 }'
+}
+
+# The version this run would install, without downloading it.
+wanted_version() {
+  if [ "$version" != latest ]; then echo "${version#v}"; return; fi
+  latest="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest")" || return 1
+  echo "${latest##*/v}"
+}
+
+# Says why the install at $1 stays, or returns 1 when it should be replaced.
+keep_existing() {
+  have="$(version_of "$1")" || return 1
+  if [ "$1" != "$dir/ym" ]; then
+    echo "Yardmaster $have is already installed at $1. To update it, run: $npm_install"
+    return 0
+  fi
+  want="$(wanted_version)" || { echo "Yardmaster $have is already installed. Could not look up the newest version."; return 0; }
+  if [ "$have" = "$want" ] || { [ "$version" = latest ] && ! older "$have" "$want"; }; then
+    echo "Yardmaster $have is already installed."
+    return 0
+  fi
+  if [ -z "$update" ] && hub_runs "$1"; then
+    echo "Yardmaster $have is installed and its hub is running, so it was not replaced with $want."
+    echo "Update the hub and its other machines together, when no work is running: curl -fsSL $script | YARDMASTER_UPDATE=1 sh"
+    return 0
+  fi
+  echo "Updating Yardmaster $have to $want."
+  return 1
+}
+
+install_binary() {
+  name="$(asset)"
+  if [ "$version" = latest ]; then base="https://github.com/$repo/releases/latest/download"; else base="https://github.com/$repo/releases/download/$version"; fi
+  mkdir -p "$dir"
+  # Inside the install folder: some systems refuse to run programs from /tmp, and a rename here replaces ym in one step.
+  tmp="$(mktemp -d "$dir/.ym-install.XXXXXX")"
+  trap 'rm -rf "$tmp"' EXIT
+
+  echo "Downloading $name ($version)..."
+  curl -fsSL "$base/$name" -o "$tmp/ym"
+  curl -fsSL "$base/$name.sha256" -o "$tmp/ym.sha256"
+  expected="$(cut -d' ' -f1 "$tmp/ym.sha256")"
+  if command -v sha256sum > /dev/null 2>&1; then actual="$(sha256sum "$tmp/ym" | cut -d' ' -f1)"; else actual="$(shasum -a 256 "$tmp/ym" | cut -d' ' -f1)"; fi
+  [ "$expected" = "$actual" ] || fail "Checksum mismatch; not installing. Expected $expected, got $actual."
+
+  chmod +x "$tmp/ym"
+  installed="$("$tmp/ym" --version < /dev/null)" || fail "The Yardmaster binary cannot run on this computer, so it was not installed. This is usual on Alpine and other Linux systems without glibc. Install Node 22.16 or later and run: $npm_install && ym start"
+  mv "$tmp/ym" "$dir/ym"
+  ln -sf ym "$dir/yardmaster"
+  rm -rf "$tmp"
+  echo "Installed Yardmaster $installed in $dir"
+  if hub_runs "$dir/ym"; then echo "The running hub still uses the version before. When no work is running, run: $dir/ym hub restart"; fi
+}
+
+# In a function, so a download of this script that breaks off runs nothing.
+main() {
+  ym="$dir/ym"
+  if [ ! -x "$ym" ]; then
+    found="$(command -v ym || true)"
+    if [ -n "$found" ] && is_yardmaster "$found"; then ym="$found"; fi
+  fi
+  if [ ! -x "$ym" ] || ! keep_existing "$ym"; then install_binary; fi
+
+  if [ $# -gt 0 ]; then
+    if [ "$1" = start ] && ! "$ym" help < /dev/null | grep -q "  ym start "; then
+      fail "This version does not have \"ym start\". Update it first: curl -fsSL $script | YARDMASTER_UPDATE=1 sh -s -- $*"
+    fi
+    # Standard input is this script, so the command must not read it.
+    "$ym" "$@" < /dev/null
+    exit $?
+  fi
+  case ":$PATH:" in
+    *":$dir:"*) ;;
+    *) if [ "$ym" = "$dir/ym" ]; then echo "To type ym in a terminal, add this to your shell profile: export PATH=\"$dir:\$PATH\""; fi ;;
+  esac
+  echo
+  echo "Paste this into your coding agent to finish the setup:"
+  echo
+  "$ym" prompt < /dev/null 2> /dev/null || echo "Set up Yardmaster in this project with ym setup, then use it for jobs with two or more separate parts."
+}
+
+main "$@"

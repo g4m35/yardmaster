@@ -85,11 +85,10 @@ export function connectPlan(agents: string[]): ConnectStep[] {
 }
 
 /** The command an agent has registered for Yardmaster's tools, or null when it has none that can be read. */
-function registeredCommand(agent: string, home = homedir()): string[] | null {
+function registeredCommand(agent: OnboardingAgentId, home = homedir()): string[] | null {
   if (agent === 'codex') return codexCommand(home);
-  const [file, key] = agent === 'opencode' ? [join(home, '.config', 'opencode', 'opencode.json'), 'mcp']
-    : [join(home, ...(agent === 'claude' ? ['.claude.json'] : agent === 'cursor' ? ['.cursor', 'mcp.json'] : ['.gemini', 'settings.json'])), 'mcpServers'];
-  const entry = ServerEntry.safeParse((readJsonSafe(file)?.[key] as Record<string, unknown> | undefined)?.yardmaster);
+  const file = { claude: '.claude.json', cursor: '.cursor/mcp.json', gemini: '.gemini/settings.json', opencode: '.config/opencode/opencode.json' }[agent];
+  const entry = ServerEntry.safeParse((readJsonSafe(join(home, file))?.[agent === 'opencode' ? 'mcp' : 'mcpServers'] as Record<string, unknown> | undefined)?.yardmaster);
   return entry.success ? [entry.data.command, entry.data.args ?? []].flat() : null;
 }
 
