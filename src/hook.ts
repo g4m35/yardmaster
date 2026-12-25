@@ -148,9 +148,9 @@ export async function preEdit(input: HookInput, client: ClientFactory): Promise<
   const otherwise = 'work on something else for now, or ask the user. The yard_who and yard_send tools help coordinate.';
   if (!other.toolSession) return { code: 2, stderr: `${blocked} ${otherwise[0]!.toUpperCase()}${otherwise.slice(1)}` };
   const mine = other.detail.startsWith('task ')
-    ? 'A Yardmaster tool session in this folder took that task. If you took it, hand it in with yard_finish_task, then edit.'
+    ? 'A Yardmaster tool session in this folder took that task. If that is you (for example before /clear) and the work is committed, hand it in with yard_finish_task. If not, call yard_finish_task with outcome "failed", then edit, or let a background agent do it with yard_control retry.'
     : 'That is a Yardmaster tool session in this folder. If that is you (for example before /clear), call yard_release_files, then edit.';
-  return { code: 2, stderr: `${blocked} ${mine} If not, ${otherwise}` };
+  return { code: 2, stderr: `${blocked} ${mine} If it is not you, ${otherwise}` };
 }
 
 /** Reserve what this session just edited, so background agents leave it alone. No tool call, no tokens. */

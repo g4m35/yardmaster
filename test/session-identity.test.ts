@@ -16,8 +16,8 @@ const SESSION_ENV = ['YARDMASTER_SESSION', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_PRO
 async function withClient(clientName: string, run: (f: {
   repo: string; coord: Coordinator; projectId: string;
   call: (name: string, args: Record<string, unknown>) => Promise<string>;
-  edit: (sessionId: string) => Promise<{ code: number; stderr?: string }>;
-  reserveByEdit: (sessionId: string) => Promise<unknown>;
+  /** `shellSession` is the CLAUDE_CODE_SESSION_ID the hook runs with; Claude Code sets it to the hook's own id. */
+  edit: (sessionId: string, shellSession?: string) => Promise<{ code: number; stderr?: string }>;
 }) => Promise<void>, opts: { mcpSession?: string; cwd?: string } = {}): Promise<void> {
   const before = Object.fromEntries(SESSION_ENV.map((k) => [k, process.env[k]]));
   for (const k of SESSION_ENV) delete process.env[k];
@@ -35,8 +35,8 @@ async function withClient(clientName: string, run: (f: {
   const b: Wire = wire(() => a);
   await server.connect(a as never);
   await mcp.connect(b as never);
-  const hook = async (event: string, sessionId: string) => {
-    process.env.CLAUDE_CODE_SESSION_ID = sessionId;
+  const hook = async (event: string, sessionId: string, shellSession = sessionId) => {
+    process.env.CLAUDE_CODE_SESSION_ID = shellSession;
     try {
       return await runHook(event, JSON.stringify({ cwd: box.repo, session_id: sessionId, tool_name: 'Edit', tool_input: { file_path: join(box.repo, 'src/a.ts') } }), async () => api);
     } finally { delete process.env.CLAUDE_CODE_SESSION_ID; }
@@ -44,7 +44,7 @@ async function withClient(clientName: string, run: (f: {
   try {
     await run({ repo: box.repo, coord, projectId: project.id,
       call: async (name, args) => ((await mcp.callTool({ name, arguments: args })).content as { text: string }[]).map((c) => c.text).join('\n'),
-      edit: (id) => hook('pre-edit', id), reserveByEdit: (id) => hook('post-edit', id) });
+      edit: (id, shellSession) => hook('pre-edit', id, shellSession) });
   } finally {
     await mcp.close(); await server.close(); coord.db.close();
     for (const k of SESSION_ENV) if (before[k] === undefined) delete process.env[k]; else process.env[k] = before[k];
@@ -79,12 +79,17 @@ test('after /clear the block says how to release the reservation, and releasing 
   });
 });
 
-test('after /clear a taken task says to hand it in', async () => {
+test('after /clear the block on a taken task names a way out that works, in one step', async () => {
   await withClient('claude-code', async (f) => {
     const task = f.coord.addTasks(f.projectId, [{ title: 'Change file a', files: ['src/a.ts'] }], 'test').created[0]!;
     await f.call('yard_take_task', { id: task.id });
-    await f.call('yard_release_files', {});
-    assert.match((await f.edit('claude-session-after-clear')).stderr!, /If you took it, hand it in with yard_finish_task/);
+    const blocked = (await f.edit('claude-session-after-clear')).stderr!;
+    assert.match(blocked, /task "Change file a"/, 'names the task, not only the reservation that came with it');
+    assert.match(blocked, /committed.*yard_finish_task.*outcome "failed", then edit.*yard_control retry/s);
+    await f.call('yard_finish_task', { id: task.id, summary: 'Not started; the chat was cleared', outcome: 'failed' });
+    assert.equal((await f.edit('claude-session-after-clear')).code, 0);
+    await f.call('yard_control', { id: task.id, action: 'retry' });
+    assert.equal(f.coord.getTask(task.id)!.status, 'queued', 'or a background agent can do it');
   });
 });
 
@@ -95,7 +100,15 @@ test('another client started from a Claude Code shell does not inherit its ident
   });
 });
 
-test('hooks use the shared identity only when the session id is their own, and YARDMASTER_SESSION wins', async () => {
+test('a hook that inherited another session id keeps its own identity', async () => {
+  await withClient('claude-code', async (f) => {
+    await f.call('yard_claim_files', { patterns: ['src/a.ts'] });
+    assert.equal((await f.edit('codex-session', 'claude-session-1')).code, 2);
+    assert.equal((await f.edit('claude-session-1')).code, 0);
+  });
+});
+
+test('YARDMASTER_SESSION wins, and a client that has not introduced itself gets its own name', () => {
   assert.equal(mcpSessionName('f', 'id', undefined), 'f');
   const before = process.env.YARDMASTER_SESSION;
   process.env.YARDMASTER_SESSION = 'chosen';
