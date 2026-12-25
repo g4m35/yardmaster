@@ -7,6 +7,8 @@ import { agentExecutable, detectAgents, registerAdapter } from '../src/adapters/
 import { commandAdapter } from '../src/adapters/builtin.ts';
 import { resolveConfig } from '../src/config.ts';
 import { which } from '../src/proc.ts';
+import { describeConnection, inspectAgents } from '../src/connect.ts';
+import { sandboxWarning } from '../src/start.ts';
 import { sh, tempDir } from './helpers.ts';
 
 function fixture() {
@@ -43,7 +45,7 @@ test('doctor distinguishes pre-init, registration and readiness without changing
   f.commit();
   const before = f.cli(0, 'doctor');
   assert.match(before, /run ym init/);
-  assert.match(before, /Local setup is not ready/);
+  assert.match(before, /Not ready\. Fix these/);
   assert.match(before, /install and enable/);
   assert.match(before, /add a test command/);
   assert.match(before, /Cost coverage:/);
@@ -88,7 +90,9 @@ test('strict doctor requires an enabled executable, routing and meaningful check
   f.strict('review_policy');
   f.configure({ verify, agents: { codex: { command: 'codex' } } });
   f.strict();
-  assert.match(f.cli(0, 'doctor'), /Local setup checks passed/);
+  const ready = f.cli(0, 'doctor');
+  assert.match(ready, /\nReady\. Worth fixing:\n  Codex CLI: not connected\. Run: ym connect codex\n/);
+  assert.match(ready, /\nSign-in was not tested: [^\n]*\n$/);
   assert.ok(!existsSync(join(f.repo, 'agent-ran')) && !existsSync(join(f.repo, 'check-ran')));
 });
 
@@ -130,4 +134,24 @@ test('doctor plans service-only verification and rejects invalid configuration w
   assert.ok(!existsSync(join(f.repo, 'agent-ran')));
   f.configure({ verify: 'private command' });
   f.strict('invalid_config');
+});
+
+test('doctor says when Claude Code background agents on Linux have no sandbox, and only then', () => {
+  const config = resolveConfig([{}]);
+  const has = (...programs: string[]) => (p: string) => programs.includes(p);
+  assert.match(sandboxWarning(config, 'linux', has('claude'))!, /run without a sandbox.*Install bubblewrap/);
+  assert.equal(sandboxWarning(config, 'linux', has('claude', 'bwrap')), null);
+  assert.equal(sandboxWarning(config, 'linux', has('codex')), null);
+  assert.equal(sandboxWarning(config, 'darwin', has('claude')), null);
+  assert.equal(sandboxWarning(resolveConfig([{ agents: { claude: { sandbox: { enabled: false } } } }]), 'linux', has('claude')), null, 'turned off on purpose');
+});
+
+test('each agent is described by what is missing', () => {
+  const codex = inspectAgents({ home: tempDir('ym-describe-') }).agents.find((a) => a.id === 'codex')!;
+  assert.match(describeConnection(codex).text, /^not connected\. Run: ym connect codex/);
+  assert.match(describeConnection({ ...codex, mcpConfigured: true }).text, /hooks not installed/);
+  assert.match(describeConnection({ ...codex, mcpConfigured: true, mcpCommandMissing: true }).text, /no longer there/);
+  const done = describeConnection({ ...codex, mcpConfigured: true, hooksConfigured: true });
+  assert.ok(done.ok);
+  assert.match(done.text, /approve them with \/hooks/);
 });

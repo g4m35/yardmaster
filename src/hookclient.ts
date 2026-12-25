@@ -3,9 +3,15 @@ import { join } from 'node:path';
 import type { Client } from './api.ts';
 import { remoteClient } from './rpc.ts';
 import { isLoopbackHub, isThisMachineAddress, loadWorkerCredential, normalizeHubUrl, type PrivateTransport } from './fleet-client.ts';
+import { sha1 } from './text.ts';
 import { machineId, paths, yardHome } from './paths.ts';
 
-/** Only an explicitly shared name links a native hook and MCP connection; a common folder proves no identity. */
+/** The name one Claude Code session's hooks, tools and shell commands share. */
+export function claudeSessionName(id: string): string {
+  return `claude-${sha1(id).slice(0, 16)}`;
+}
+
+/** An explicitly shared name always wins; a common folder proves no identity. */
 export function nativeSessionName(fallback: string): string {
   return process.env.YARDMASTER_SESSION || fallback;
 }
