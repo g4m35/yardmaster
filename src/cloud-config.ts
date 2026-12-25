@@ -39,6 +39,7 @@ export function normalizeCloudUrl(raw: string): string {
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) {
     throw new Error('Cloud relay URL must use https:// (http:// is allowed only for local loopback testing).');
   }
+  if (parsed.hostname === 'your-relay') throw new Error('Replace YOUR-RELAY with the address of your own relay.');
   if (parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== '/') {
     throw new Error('Cloud relay URL must be a plain origin with no path, query, fragment, or credentials.');
   }
@@ -54,19 +55,25 @@ export function codeLookupHash(code: string): string {
   return createHash('sha256').update(`ym-cloud-code-v1:${code.trim()}`).digest('hex');
 }
 
+/** The hub's identity on its relay, or null when the file does not hold a usable one. */
+function savedIdentity(file: string): Pick<CloudConfig, 'hubId' | 'hubSecret'> | null {
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<CloudConfig>;
+    if (typeof raw.hubId !== 'string' || typeof raw.hubSecret !== 'string') return null;
+    return /^[a-z0-9-]{8,64}$/.test(raw.hubId) && raw.hubSecret.length >= 24 ? { hubId: raw.hubId, hubSecret: raw.hubSecret } : null;
+  } catch {
+    return null;
+  }
+}
+
 export function readCloudConfig(): CloudConfig | null {
   const file = cloudConfigPath();
   if (!existsSync(file)) return null;
   try {
     const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<CloudConfig>;
-    if (typeof raw.url !== 'string' || typeof raw.hubId !== 'string' || typeof raw.hubSecret !== 'string') return null;
-    if (!/^[a-z0-9-]{8,64}$/.test(raw.hubId) || raw.hubSecret.length < 24) return null;
-    return {
-      enabled: Boolean(raw.enabled),
-      url: normalizeCloudUrl(raw.url),
-      hubId: raw.hubId,
-      hubSecret: raw.hubSecret,
-    };
+    const identity = savedIdentity(file);
+    if (typeof raw.url !== 'string' || !identity) return null;
+    return { enabled: Boolean(raw.enabled), url: normalizeCloudUrl(raw.url), ...identity };
   } catch {
     return null;
   }
@@ -86,17 +93,17 @@ export function writeCloudConfig(cfg: CloudConfig): CloudConfig {
   return normalized;
 }
 
-export function ensureCloudConfig(url = DEFAULT_CLOUD_URL): CloudConfig {
+/** Turns cloud access on. Without an address it keeps the relay already set, and only a new hub gets the default one. */
+export function ensureCloudConfig(url?: string): CloudConfig {
   const existing = readCloudConfig();
-  if (existing) {
-    return writeCloudConfig({ ...existing, enabled: true, url: normalizeCloudUrl(url) });
-  }
-  return writeCloudConfig({
-    enabled: true,
-    url: normalizeCloudUrl(url),
-    hubId: 'hub-' + randomBytes(8).toString('hex'),
-    hubSecret: 'ymcs_' + randomBytes(32).toString('base64url'),
-  });
+  if (existing) return writeCloudConfig({ ...existing, enabled: true, url: url === undefined ? existing.url : normalizeCloudUrl(url) });
+  const file = cloudConfigPath();
+  const identity = existsSync(file) ? savedIdentity(file) : { hubId: 'hub-' + randomBytes(8).toString('hex'), hubSecret: 'ymcs_' + randomBytes(32).toString('base64url') };
+  // A new identity would sign out every paired device, so a damaged file is never replaced silently.
+  if (!identity) throw new Error(`${file} cannot be read. Restore it, or move it away to connect as a new hub and pair your devices again.`);
+  // The saved address could not be read, and it may have been this person's own relay: never swap it for the default.
+  if (url === undefined && existsSync(file)) throw new Error(`The relay address in ${file} cannot be read. Give it again: ym cloud setup --url https://YOUR-RELAY`);
+  return writeCloudConfig({ enabled: true, url: normalizeCloudUrl(url ?? DEFAULT_CLOUD_URL), ...identity });
 }
 
 export function disableCloudConfig(): CloudConfig | null {

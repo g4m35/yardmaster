@@ -13,7 +13,7 @@ import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, writeProjectC
 import { agentExecutable, detectAgents, getAdapter } from './adapters/index.ts';
 import { clearHubInfo, Hub, readHubInfo, readNotices, writeHubInfo } from './hub.ts';
 import { ACCESS_CODE_MIN_LEN, accessCodeProblem, DashboardSessions } from './dashboard-session.ts';
-import { DEFAULT_CLOUD_URL, disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
+import { disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
 import { createCleanupSession, type CleanPlan } from './janitor.ts';
 import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, revParse } from './git.ts';
 import { isAlive, missingProgram, run, which } from './proc.ts';
@@ -1454,7 +1454,8 @@ async function cmdDemo(a: Args) {
 async function cmdCloud(a: Args) {
   const sub = a._[1] ?? 'status';
   if (sub === 'setup' || sub === 'on') {
-    const url = flag(a, 'url') ?? DEFAULT_CLOUD_URL;
+    const url = flag(a, 'url');
+    if ('url' in a.flags && !url) die('Give the address after --url: ym cloud setup --url https://YOUR-RELAY');
     const code = flag(a, 'code');
     // A refused, empty or missing code must not leave remote access switched on without one.
     const problem = 'code' in a.flags ? accessCodeProblem(code ?? '') : null;

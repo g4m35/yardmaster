@@ -63,6 +63,8 @@ npm run relay:deploy
 ym cloud setup --url https://YOUR-RELAY --code "..."
 ```
 
+Yardmaster remembers the address, so later `ym cloud setup` commands keep your relay.
+
 ## Without a relay
 
 For private HTTPS pairing without a relay, see [FLEET.md](FLEET.md).
