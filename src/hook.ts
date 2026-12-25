@@ -4,7 +4,7 @@ import type { Client } from './api.ts';
 import { mainRepoRoot, projectIdFor, repoRoot } from './git.ts';
 import { paths, machineId } from './paths.ts';
 import { clip, sha1 } from './text.ts';
-import { nativeSessionName } from './hookclient.ts';
+import { claudeSessionName, nativeSessionName } from './hookclient.ts';
 
 /**
  * Hooks are the cheapest way to coordinate an interactive agent: they run outside the model, so they cost no
@@ -102,7 +102,10 @@ async function context(input: HookInput, client: ClientFactory) {
   const { info, c } = await repoInfo(cwd, client);
   if (!info.managed || !info.checkout || !info.root || !info.projectId || !c) return null;
   const { checkout, root, projectId } = info;
-  const sessionName = nativeSessionName(`hook-${sha1(input.session_id ?? String(process.ppid)).slice(0, 8)}`);
+  // Claude Code gives its tools the same id. A different client started from its shell inherits the variable but reports
+  // its own session id here, so it keeps its own identity.
+  const claude = input.session_id && process.env.CLAUDE_CODE_SESSION_ID === input.session_id;
+  const sessionName = nativeSessionName(claude ? claudeSessionName(input.session_id!) : `hook-${sha1(input.session_id ?? String(process.ppid)).slice(0, 8)}`);
   const sessionId = await c['session.register']({ name: sessionName, agent: 'hooked-agent', projectId, cwd, machineId: machineId() });
   return { c, cwd, checkout, root, projectId, sessionName, sessionId };
 }
@@ -141,7 +144,13 @@ export async function preEdit(input: HookInput, client: ClientFactory): Promise<
   // Registration returns the exact project/machine identity; other sessions in this folder remain independent.
   const other = await ctx.c['hook.check']({ projectId: ctx.projectId, paths: rel, cwd: ctx.cwd, sessionId: ctx.sessionId });
   if (!other) return { code: 0 };
-  return { code: 2, stderr: `Yardmaster: ${other.path} is being changed by ${other.holder} (${other.detail}). Work on something else for now, or ask the user. The yard_who and yard_send tools help coordinate.` };
+  const blocked = `Yardmaster: ${other.path} is being changed by ${other.holder} (${other.detail}).`;
+  const otherwise = 'work on something else for now, or ask the user. The yard_who and yard_send tools help coordinate.';
+  if (!other.toolSession) return { code: 2, stderr: `${blocked} ${otherwise[0]!.toUpperCase()}${otherwise.slice(1)}` };
+  const mine = other.detail.startsWith('task ')
+    ? 'A Yardmaster tool session in this folder took that task. If you took it, hand it in with yard_finish_task, then edit.'
+    : 'That is a Yardmaster tool session in this folder. If that is you (for example before /clear), call yard_release_files, then edit.';
+  return { code: 2, stderr: `${blocked} ${mine} If not, ${otherwise}` };
 }
 
 /** Reserve what this session just edited, so background agents leave it alone. No tool call, no tokens. */

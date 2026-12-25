@@ -3,13 +3,14 @@ import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
 import { relative } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import type { Client } from './api.ts';
 import { mainRepoRoot, projectIdFor, repoRoot } from './git.ts';
 import { NewTaskSchema } from './types.ts';
 import { clip, formatUsd } from './text.ts';
 import { machineId } from './paths.ts';
 import { VERSION } from './version.ts';
-import { nativeSessionName } from './hookclient.ts';
+import { claudeSessionName, nativeSessionName } from './hookclient.ts';
 import { evidenceLine } from './device-evidence.ts';
 import { describeOwned } from './leases.ts';
 
@@ -29,16 +30,39 @@ type Ctx = {
   client: Client; cwd: string; identity: string; agentName: string | null; profile?: 'full' | 'minimal';
   claims?: Map<string, number>; claimOwners?: Map<string, string>;
   claimSources?: Map<string, string>;
-  /** Present for interactive connections, whose canonical identity is registered separately for each project. */
-  sessionName?: string;
+  /**
+   * Present for interactive connections, whose canonical identity is registered separately for each project. A function
+   * when the name depends on which client connected, which is only known once it has introduced itself.
+   */
+  sessionName?: string | (() => string);
   sessions?: Map<string | null, SessionRegistration>;
 };
 
+const sessionNameOf = (ctx: Ctx): string | undefined => (typeof ctx.sessionName === 'function' ? ctx.sessionName() : ctx.sessionName);
+
+/**
+ * The identity of an interactive MCP connection. Claude Code starts its MCP servers with the id its hooks get, so both
+ * can share one identity. The id is also inherited by any other client started from a Claude Code shell, so it counts
+ * only when the connected client says it is Claude Code.
+ */
+export function mcpSessionName(fallback: string, claudeSession: string | undefined, client: string | undefined): string {
+  return nativeSessionName(claudeSession && /^claude/i.test(client ?? '') ? claudeSessionName(claudeSession) : fallback);
+}
+
+/** The checkout a call is about: the folder it names, else where this server runs, else the folder Claude Code opened. */
+async function checkoutFor(ctx: Ctx, repo?: string): Promise<string | null> {
+  const inside = async (path: string) => (existsSync(path) ? await repoRoot(path) : null);
+  if (repo) return await inside(repo);
+  // The working folder comes first: in a linked worktree the project folder would be the wrong checkout. A background
+  // task never falls back to it, because its own copy is the only one it may touch.
+  const opened = process.env.YARDMASTER_TASK_ID ? undefined : process.env.CLAUDE_PROJECT_DIR;
+  return (await inside(ctx.cwd)) ?? (opened ? await inside(opened) : null);
+}
+
 async function projectId(ctx: Ctx, repo?: string): Promise<{ id: string; root: string; identity: string; checkout: string }> {
-  const cwd = await repoRoot(repo ?? ctx.cwd);
-  if (!cwd) throw new Error(`${repo ?? ctx.cwd} is not inside a git repository.`);
-  const root = await mainRepoRoot(cwd);
-  if (!root) throw new Error(`${cwd} is not inside a git repository.`);
+  const cwd = await checkoutFor(ctx, repo);
+  const root = cwd && await mainRepoRoot(cwd);
+  if (!cwd || !root) throw new Error('I could not tell which project you mean. Call this again with repo set to the full path of the project folder.');
   const id = await projectIdFor(root);
   try {
     await ctx.client['project.resolve']({ projectId: id });
@@ -46,8 +70,9 @@ async function projectId(ctx: Ctx, repo?: string): Promise<{ id: string; root: s
     await ctx.client['project.register']({ cwd: root });
   }
   let identity = ctx.identity;
-  if (ctx.sessionName) {
-    identity = await ctx.client['session.register']({ name: ctx.sessionName, agent: ctx.agentName, projectId: id, cwd, machineId: machineId() });
+  const sessionName = sessionNameOf(ctx);
+  if (sessionName) {
+    identity = await ctx.client['session.register']({ name: sessionName, agent: ctx.agentName, projectId: id, cwd, machineId: machineId() });
     (ctx.sessions ??= new Map()).set(id, { identity, cwd });
   }
   return { id, root, identity, checkout: cwd };
@@ -65,7 +90,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   const claimOwners = ctx.claimOwners ??= new Map<string, string>();
   const claimSources = ctx.claimSources ??= new Map<string, string>();
   const server = new McpServer({ name: 'yardmaster', version: VERSION }, { instructions: INSTRUCTIONS });
-  const repoArg = { repo: z.string().optional().describe('Path inside the repo; defaults to the current directory.') };
+  const repoArg = { repo: z.string().optional().describe('Full path of the project folder. Needed only if a call cannot find the project.') };
 
   // The SDK's overloads cannot infer through a generic schema parameter; the schema still validates every call at runtime.
   const register = server.registerTool.bind(server) as unknown as (
@@ -193,7 +218,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   });
 
   tool('yard_control', 'retry, cancel, stop, approve (merge), prioritize, or redirect a task (redirect needs a note: what to do differently; retry takes an optional note for the next attempt).', z.object({ id: z.string(), action: z.enum(['retry', 'cancel', 'stop', 'approve', 'prioritize', 'redirect']), note: z.string().max(2000).optional() }), async (a) => {
-    const t = await ctx.client['task.control']({ id: a.id, action: a.action, by: ctx.identity, note: a.note });
+    const t = await ctx.client['task.control']({ id: a.id, action: a.action, by: ctx.identity || 'agent', note: a.note });
     return `${t.id} is now ${t.status}.`;
   });
 
@@ -239,18 +264,26 @@ export async function runMcp(client: Client, opts: { cwd?: string } = {}): Promi
   const cwd = await repoRoot(requestedCwd).catch(() => null) ?? requestedCwd;
   const taskId = process.env.YARDMASTER_TASK_ID;
   const agentName = process.env.YARDMASTER_AGENT ?? null;
-  const sessionName = nativeSessionName(`mcp-${randomUUID()}`);
+  const claudeSession = process.env.CLAUDE_CODE_SESSION_ID;
+  const fallback = `mcp-${randomUUID()}`;
   const ctx: Ctx = { client, cwd, identity: taskId ?? '', agentName, claims: new Map(), claimOwners: new Map(),
-    sessionName: taskId ? undefined : sessionName, sessions: new Map(), profile: process.env.YARDMASTER_MCP_PROFILE === 'minimal' ? 'minimal' : 'full' };
+    sessions: new Map(), profile: process.env.YARDMASTER_MCP_PROFILE === 'minimal' ? 'minimal' : 'full' };
+  const server = buildMcpServer(ctx);
   if (!taskId) {
-    const root = await mainRepoRoot(cwd).catch(() => null);
-    let pid: string | null = null;
-    if (root) pid = await projectIdFor(root).catch(() => null);
-    ctx.identity = await client['session.register']({ name: sessionName, agent: agentName, projectId: pid, cwd, machineId: machineId() });
-    ctx.sessions!.set(pid, { identity: ctx.identity, cwd });
+    const nameNow = () => mcpSessionName(fallback, claudeSession, server.server.getClientVersion()?.name);
+    ctx.sessionName = nameNow;
+    const register = async () => {
+      const root = await mainRepoRoot(cwd).catch(() => null);
+      const pid = root ? await projectIdFor(root).catch(() => null) : null;
+      ctx.identity = await client['session.register']({ name: nameNow(), agent: agentName, projectId: pid, cwd, machineId: machineId() });
+      ctx.sessions!.set(pid, { identity: ctx.identity, cwd });
+    };
+    // Until the client has introduced itself, a Claude Code session id may belong to a different client that inherited it.
+    if (claudeSession && nameNow() === fallback) server.server.oninitialized = () => void register().catch(() => undefined);
+    else await register();
     setInterval(() => {
       for (const [projectId, session] of ctx.sessions!) {
-        void client['session.register']({ name: sessionName, agent: agentName, projectId, cwd: session.cwd, machineId: machineId() }).catch(() => undefined);
+        void client['session.register']({ name: nameNow(), agent: agentName, projectId, cwd: session.cwd, machineId: machineId() }).catch(() => undefined);
         const claims = [...ctx.claims!].filter(([id]) => ctx.claimOwners!.get(id) === session.identity).map(([taskId, generation]) => ({ taskId, generation }));
         if (claims.length) void client['session.heartbeat']({ sessionId: session.identity, claims }).then((results) => {
           for (const r of results) if (!r.renewed) { ctx.claims!.delete(r.taskId); ctx.claimOwners!.delete(r.taskId); ctx.claimSources?.delete(r.taskId); }
@@ -258,6 +291,5 @@ export async function runMcp(client: Client, opts: { cwd?: string } = {}): Promi
       }
     }, 60_000).unref();
   }
-  const server = buildMcpServer(ctx);
   await server.connect(new StdioServerTransport());
 }

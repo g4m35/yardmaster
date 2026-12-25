@@ -277,6 +277,17 @@ export function boardText(coord: Coordinator, projectId?: string | null, supervi
   return lines.join('\n');
 }
 
+/**
+ * Whether a holder is a tool connection working in the caller's folder, which may be the caller under an older session
+ * id. This only shapes the message: the edit stays blocked, and releasing works only for the connection that holds it.
+ */
+function isToolSessionHere(coord: Coordinator, holder: string, caller: string, cwd: string): boolean {
+  const find = (id: string) => coord.db.prepare('SELECT name, cwd, machine_id FROM sessions WHERE id = ?').get(id) as { name: string; cwd: string | null; machine_id: string | null } | undefined;
+  const other = find(holder);
+  if (!other?.cwd || other.name.startsWith('hook-') || other.machine_id !== find(caller)?.machine_id) return false;
+  return `${cwd}/`.startsWith(`${other.cwd}/`) || `${other.cwd}/`.startsWith(`${cwd}/`);
+}
+
 export function buildMethods(coord: Coordinator, hooks: HubHooks) {
   const artifactDiffs = new ArtifactDiffCache();
   const scopedLessons = (projectId: string, raw: unknown): string[] => {
@@ -576,7 +587,8 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       if (!holders.length) return null;
       // A folder is shared workspace, not proof that two native clients are the same session.
       const registered = coord.db.prepare('SELECT id FROM sessions WHERE id = ? AND project_id = ?').get(p.sessionId, p.projectId);
-      return holders.find((h) => !registered || h.holder !== p.sessionId) ?? null;
+      const held = holders.find((h) => !registered || h.holder !== p.sessionId);
+      return held ? { ...held, toolSession: isToolSessionHere(coord, held.holder, p.sessionId, p.cwd) } : null;
     }),
     'hook.reserve': method(z.object({ projectId: Id, sessionName: Id, cwd: z.string(), paths: z.array(z.string()).min(1).max(50), machineId: z.string().nullish() }), (p) => {
       const sessionId = coord.registerSession(p.sessionName, 'hooked-agent', p.projectId, p.cwd, p.machineId ?? null);
