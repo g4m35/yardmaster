@@ -536,6 +536,7 @@ test('a missing check program is named only when it is certain', () => {
 test('the summary of a failed check starts with the failure, not with runner output around it', () => {
   const output = ['npm notice run test', 'npm notice run node --test', '✖ price (0.25ms)', 'ℹ tests 1', 'ℹ pass 0', 'ℹ fail 1', 'ℹ duration_ms 33.3', '', 'Error: expected 10, got 12'].join('\n');
   assert.equal(withoutRunnerNoise(output), '✖ price (0.25ms)\nℹ fail 1\n\nError: expected 10, got 12');
+  assert.equal(withoutRunnerNoise('\n> test\n> node --test\n\n✖ price\n> kept, it is part of the failure'), '✖ price\n> kept, it is part of the failure');
   assert.equal(withoutRunnerNoise('npm warn deprecated x'), 'npm warn deprecated x', 'the only output there is stays');
-  assert.equal(withoutRunnerNoise('> 3 is not a number\n# tests are broken'), '> 3 is not a number\n# tests are broken');
+  assert.equal(withoutRunnerNoise('3 > 2 is false\n# tests are broken'), '3 > 2 is false\n# tests are broken');
 });

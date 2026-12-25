@@ -812,8 +812,8 @@ async function cmdSetup(a: Args) {
   if (!root) die('Run setup inside a git repository with a first commit.');
   if (a.flags['dry-run']) console.log(`Setup plan for ${root}: ym init (register repo; create ${PROJECT_CONFIG_FILE} only when absent).`);
   else await cmdInit(a);
-  console.log('Keep using your editor/native agent. Choose which client receives Yardmaster MCP tools, skill and optional hooks.');
   if (!selected && process.stdin.isTTY && process.stdout.isTTY && !a.flags['dry-run']) {
+    console.log('\nYour coding agent can use Yardmaster from inside its own app. You keep using it as before.');
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     try { selected = (await rl.question(`Connect which agent? ${choices.join(' / ')} [none]: `)).trim() || 'none'; }
     finally { rl.close(); }
@@ -822,11 +822,9 @@ async function cmdSetup(a: Args) {
   if (selected && selected !== 'none') {
     await cmdConnect({ ...a, _: ['connect', selected] });
   } else {
-    console.log('No native client settings changed. Preview: ym connect codex --dry-run (or claude, cursor, opencode, gemini).');
-    console.log('Connect your chosen client explicitly: ym connect codex. Use --no-hooks to skip native hooks.');
+    console.log('No native client settings changed. To see what connecting changes first: ym connect codex --dry-run');
   }
-  console.log('Open the local owner dashboard: ym dashboard. Diagnose checks and connected-client coverage: ym doctor.');
-  console.log('For another machine: configure HTTPS or an encrypted private overlay, then ym pair invite --project ID. See docs/FLEET.md.');
+  console.log('Open the dashboard: ym dashboard');
 }
 
 async function cmdWorker(a: Args) {
