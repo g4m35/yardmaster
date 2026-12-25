@@ -414,6 +414,10 @@ test('a managed folder Yardmaster may not list is still listed beside a healthy 
     const byName = new Map(f.portfolio.registry.list().map((p) => [p.name, p]));
     assert.ok(byName.get('healthy-managed')?.stack, 'the readable project is scanned');
     assert.equal(byName.get('locked-managed')?.stack, null, 'the unreadable one is listed with no stack');
+    const problem = byName.get('locked-managed')?.stackProblem ?? '';
+    assert.match(problem, /^Yardmaster is not allowed to read that folder\./, 'the page can say why without another scan');
+    assert.ok(!problem.includes(f.box.root));
+    assert.equal(byName.get('healthy-managed')?.stackProblem, undefined);
     assert.equal((await f.portfolio.projects()).length, 2, 'every later read still lists both');
     await assert.rejects(f.portfolio.rescan(byName.get('locked-managed')!.id), (err: Error) =>
       err.message.startsWith('Yardmaster is not allowed to read that folder.') && !err.message.includes(f.box.root));
@@ -421,7 +425,9 @@ test('a managed folder Yardmaster may not list is still listed beside a healthy 
     chmodSync(lockedDir, 0o755);
     await f.portfolio.projects();
     await turns(3);
-    assert.ok(f.portfolio.registry.list().find((p) => p.name === 'locked-managed')?.stack, 'the folder is scanned once it can be read');
+    const readable = f.portfolio.registry.list().find((p) => p.name === 'locked-managed');
+    assert.ok(readable?.stack, 'the folder is scanned once it can be read');
+    assert.equal(readable.stackProblem, undefined);
   } finally {
     chmodSync(lockedDir, 0o755);
     f.close();

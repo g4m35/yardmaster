@@ -397,7 +397,7 @@ function StackBlock({ project, offline }: { project: PortfolioProject; offline: 
   return (
     <Block id="pp-stack-h" title={<Term word="stack" standalone>Stack</Term>} count={stack?.services.length}>
       {!services.length && !project.path ? <p className={styles.note}>The stack is read from a project folder. This project was added by its GitHub repository only.</p>
-        : !services.length ? <p className={styles.note}>{stack ? 'Nothing was detected in this folder.' : 'This folder has not been scanned yet.'}</p>
+        : !services.length ? <p className={styles.note}>{stack ? 'Nothing was detected in this folder.' : project.stackProblem ?? 'This folder has not been scanned yet.'}</p>
         : showLayers ? (
           <div className={styles.deployments}>
             {grouped.map((group) => (
