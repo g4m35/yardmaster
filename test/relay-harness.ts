@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -102,7 +103,20 @@ export async function relayModule(): Promise<RelayModule> {
   return await import(path) as RelayModule;
 }
 
+/**
+ * The relay hashes codes with WebCrypto, which Node runs on its thread pool. The tests move a mocked clock after a fixed
+ * number of turns, so on a busy machine the answer could come too late. Here it is ready at once.
+ */
+function hashAtOnce(): void {
+  const digest = (_algorithm: AlgorithmIdentifier, data: BufferSource): Promise<ArrayBuffer> => {
+    const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+    return Promise.resolve(new Uint8Array(createHash('sha256').update(bytes).digest()).buffer);
+  };
+  Object.defineProperty(globalThis.crypto.subtle, 'digest', { configurable: true, value: digest });
+}
+
 export function installRuntime(): void {
+  hashAtOnce();
   Object.assign(globalThis, {
     WebSocketPair: class { constructor() { return Object.fromEntries(FakeSocket.pair().entries()); } },
     WebSocketRequestResponsePair: AutoResponse,
