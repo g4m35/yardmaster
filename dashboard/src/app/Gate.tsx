@@ -1,10 +1,13 @@
-import { useRef, type FormEvent } from 'react';
+import { useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { Accordion } from '@/components/arc/accordion/accordion';
 import { Button } from '@/components/arc/button/button';
 import { CopyButton } from '@/components/arc/copy-button/copy-button';
 import { Input } from '@/components/arc/input/input';
-import type { HubState } from '@/lib/store';
+import { remoteProblem } from '@/lib/connection';
+import { pairLink, suggestedDeviceName } from '@/lib/pair-link';
+import { HubError, type HubState } from '@/lib/store';
 import { useAction } from './action';
-import { useStore } from './hub';
+import { useHub, useStore } from './hub';
 import styles from './Gate.module.css';
 
 export function Gate({ auth }: { auth: HubState['auth'] }) {
@@ -22,40 +25,80 @@ export function Gate({ auth }: { auth: HubState['auth'] }) {
   );
 }
 
+/** The first screen on a phone or another computer. It names the hub computer, because the person is not at it. */
 function PairingGate({ auth }: { auth: HubState['auth'] }) {
+  return (
+    <main className={styles.gate}>
+      <h1 className={styles.title}>Open your dashboard</h1>
+      {auth === 'checking' ? <p role="status">Checking this device…</p> : auth === 'unavailable' ? <Unavailable /> : <PairingForm ended={auth === 'expired'} />}
+    </main>
+  );
+}
+
+function Unavailable() {
   const store = useStore();
-  const code = useRef<HTMLInputElement>(null);
-  const label = useRef<HTMLInputElement>(null);
+  const problem = useHub((s) => s.problem) ?? 'server';
+  const [state, run] = useAction();
+  const { title, text } = remoteProblem(problem, null);
+  return (
+    <>
+      <p role="status"><strong className={styles.problem}>{title}.</strong> {text}</p>
+      <Button loading={state.status === 'pending'} onClick={() => void run(() => store.restoreDeviceSession())}>Try again</Button>
+    </>
+  );
+}
+
+function PairingForm({ ended }: { ended: boolean }) {
+  const store = useStore();
+  const linked = useSyncExternalStore(pairLink.subscribe, pairLink.get);
+  const codeInput = useRef<HTMLInputElement>(null);
+  const [typed, setTyped] = useState('');
+  const [name, setName] = useState(suggestedDeviceName);
   const [state, run] = useAction();
   const pending = state.status === 'pending';
+  const code = linked ?? typed;
+  const edit = (value: string) => { if (linked) pairLink.forget(); setTyped(value); };
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending || !code.current || !label.current) return;
-    const value = code.current.value.trim();
-    code.current.value = '';
-    const name = label.current.value.trim();
-    void run(() => store.pairDevice(value, name)).then(paired => { if (!paired) code.current?.focus(); });
+    if (pending) return;
+    void run(async () => {
+      try {
+        await store.pairDevice(code.trim(), name.trim());
+        pairLink.forget();
+      } catch (err) {
+        // Refused: the code is wrong or used up. After any other failure it still works, so it stays filled in.
+        if (err instanceof HubError && err.status === 403) edit('');
+        throw err;
+      }
+    }).then((paired) => { if (!paired) codeInput.current?.focus(); });
   }
 
   return (
-    <main className={styles.gate}>
-      <h1 className={styles.title}>Pair this device</h1>
-      {auth === 'checking' ? <p role="status">Checking device access…</p>
-        : auth === 'unavailable' ? <>
-          <p>The private dashboard is unreachable. Check your private network connection.</p>
-          <Button onClick={() => void store.restoreDeviceSession()}>Try again</Button>
-        </> : <>
-          {auth === 'expired' && <p role="status">Your device access ended. Enter your access code or a new pairing code to reconnect.</p>}
-          <p>Enter your hub’s personal access code (<code>ym cloud code "..."</code>) or a one-time pairing code (<code>ym cloud invite</code>).</p>
-          <form className={styles.form} autoComplete="off" onSubmit={submit}>
-            <Input ref={label} label="Device name" maxLength={80} placeholder="My phone or laptop" required />
-            <Input ref={code} label="Pairing code" type="password" autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={64} placeholder="Your access code or ymdi_... invite" required />
-            {state.status === 'error' && <p role="alert" className={styles.error}>{state.error}</p>}
-            <Button type="submit" loading={pending}>Pair device</Button>
-          </form>
-          <p className={styles.note}>New hub? On the hub computer, run <code>ym cloud setup --url https://YOUR-RELAY --code "your-code"</code> with the address of your relay.</p>
-        </>}
-    </main>
+    <>
+      {ended && <p role="status">This device’s access has ended. Enter a code to pair it again.</p>}
+      <p>{linked ? 'Your code is filled in. Check the name, then pair this device.' : 'Pair this device once to see and manage your work from here.'}</p>
+      <form className={styles.form} autoComplete="off" onSubmit={submit}>
+        <Input ref={codeInput} label="Your code" description="A one-time code, or the access code you chose" type="password" autoComplete="off" autoCapitalize="none"
+          spellCheck={false} maxLength={64} required value={code} onChange={(event) => edit(event.target.value)} />
+        <Input label="Device name" description="How this device appears in your list" maxLength={80} placeholder="My phone" required
+          value={name} onChange={(event) => setName(event.target.value)} />
+        {state.status === 'error' && <p role="alert" className={styles.error}>{state.error}</p>}
+        <Button type="submit" loading={pending}>Pair this device</Button>
+      </form>
+      <div className={styles.help}>
+        <Accordion defaultOpen={-1} items={[{ title: 'Where do I get a code?', content: <CodeHelp /> }]} />
+      </div>
+    </>
+  );
+}
+
+function CodeHelp() {
+  return (
+    <div className={styles.commands}>
+      <p>Run one of these on your hub computer, the one where Yardmaster runs.</p>
+      <p><code>ym cloud invite</code> shows a QR code and a link that work once, for 10 minutes.</p>
+      <p><code>ym cloud code "..."</code> sets an access code you can use again.</p>
+    </div>
   );
 }

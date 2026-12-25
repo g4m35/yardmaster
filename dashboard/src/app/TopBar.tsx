@@ -88,7 +88,7 @@ function DeviceControl() {
       </PopoverTrigger>
       <PopoverContent className={styles.pause} align="end" aria-label="Paired device">
         <p className={styles.pauseTitle}>{device.label}</p>
-        <p className={styles.pauseText}>Signing out forgets this device. You’ll need a new code to pair again.</p>
+        <p className={styles.pauseText}>Signing out forgets this device. You need a code to pair it again.</p>
         {state.status === 'error' && <p role="alert" className={styles.pauseError}>{state.error}</p>}
         <Button size="sm" loading={state.status === 'pending'} onClick={() => void run(() => store.signOutDevice())}>Sign out</Button>
       </PopoverContent>
@@ -97,13 +97,14 @@ function DeviceControl() {
 }
 
 function LiveStatus() {
+  const remote = useStore().mode === 'device';
   const link = useHub(linkOf);
   const boardAt = useHub((s) => s.boardAt);
   const now = useNow(1000);
-  const detail = link === 'stale' && boardAt !== null ? `Updated ${roughAgo(boardAt, Math.max(now, boardAt))}` : link === 'offline' && boardAt ? `Since ${when(boardAt, now)}` : '';
+  const detail = link === 'stale' && boardAt !== null ? `Updated ${roughAgo(boardAt, Math.max(now, boardAt))}` : link === 'offline' && boardAt ? `Last updated ${when(boardAt, now)}` : '';
   return (
     <span className={styles.live} role="status" aria-live="polite">
-      <Badge size="sm" dot tone={link === 'live' ? 'success' : link === 'stale' ? 'warning' : link === 'offline' ? 'danger' : 'neutral'}>{LINK_TEXT[link]}</Badge>
+      <Badge size="sm" dot tone={link === 'live' ? 'success' : link === 'stale' ? 'warning' : link === 'offline' ? 'danger' : 'neutral'}>{link === 'stale' && remote ? 'Reconnecting' : LINK_TEXT[link]}</Badge>
       {detail && <span className={styles.age}>{detail}</span>}
     </span>
   );

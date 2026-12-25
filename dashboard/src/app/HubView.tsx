@@ -28,7 +28,6 @@ export function HubView() {
       <Connections />
       <Cleanup />
       <Licenses />
-      <p className={styles.privacy}>For remote access, use private HTTPS or an encrypted network.</p>
     </div>
   );
 }
@@ -100,7 +99,7 @@ interface CloudStatusView {
 function RemoteAccess() {
   const store = useStore();
   const offline = useHub((s) => linkOf(s) === 'offline');
-  const [cloud, setCloud] = useState<CloudStatusView | null>(null);
+  const [cloud, setCloud] = useState<CloudStatusView | null | undefined>(undefined);
   const isLocal = typeof window !== 'undefined' && (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
 
   useEffect(() => {
@@ -108,49 +107,61 @@ function RemoteAccess() {
     let live = true;
     store.rpc<CloudStatusView>('cloud.status', {}).then(
       (res) => { if (live && res && typeof res === 'object') setCloud(res); },
-      () => { /* Older hubs without cloud.status keep static guidance. */ },
+      () => { if (live) setCloud((last) => last ?? null); /* Older hubs cannot say; the steps below still apply. */ },
     );
     return () => { live = false; };
   }, [store, offline]);
 
-  // A hub that has a relay keeps it; a new one must be told which to use.
-  const setup = `ym cloud setup ${cloud?.url ? '' : '--url https://YOUR-RELAY '}--code "your-secret-code"`;
   return (
     <Section
       id="remote-h"
-      title="Always-on remote access"
-      description="Connect this hub to your own relay to view projects, approve merges and queue AI tasks from any phone or laptop with your access code."
+      title="Remote access"
+      description="Open this dashboard on your phone or another computer."
     >
       <div className={styles.card}>
         <div className={styles.itemHead}>
-          <span className={styles.name}>
-            {cloud?.enabled
-              ? (cloud.connected ? 'Connected to Always-On Cloud' : 'Always-On Cloud (connecting)')
-              : (isLocal ? 'Localhost mode' : 'Paired remote HTTPS session')}
-          </span>
-          <Badge size="sm" dot tone={cloud?.connected ? 'success' : cloud?.enabled ? 'warning' : isLocal ? 'neutral' : 'success'}>
-            {cloud?.connected ? '24/7 Live' : cloud?.enabled ? 'Reconnecting' : isLocal ? 'Local only' : 'Paired'}
-          </Badge>
-          {cloud?.hasAccessCode && <Badge size="sm" tone="info">Custom code active</Badge>}
+          <span className={styles.name}>{cloud === undefined || (cloud?.url && cloud.enabled) ? 'Your dashboard link' : isLocal ? 'Only this computer can open the dashboard' : 'This device is paired'}</span>
+          <RemoteState cloud={cloud} offline={offline} isLocal={isLocal} />
         </div>
-        {cloud?.url && (
-          <p className={styles.note}>
-            Always-on URL:{' '}
-            <a className={styles.link} href={cloud.url} target="_blank" rel="noreferrer noopener">{cloud.url}</a>
-            {cloud.lastError ? ` · ${cloud.lastError}` : ''}
-          </p>
+        {cloud?.url && cloud.enabled && (
+          <p><a className={styles.link} href={cloud.url} target="_blank" rel="noreferrer noopener">{cloud.url}</a></p>
         )}
-        <div className={styles.connect}>
-          <p>1. {cloud?.url ? 'Turn on cloud access or change your access code' : 'Connect your hub to your relay'} (the code needs at least 12 characters):</p>
-          <span className={styles.command}><code>{setup}</code><CopyButton value={setup} label="Copy cloud setup command" iconOnly /></span>
-        </div>
-        <div className={styles.connect}>
-          <p>2. Rotate your personal code or mint a 10-minute one-time pairing code:</p>
-          <span className={styles.command}><code>ym cloud invite</code><CopyButton value="ym cloud invite" label="Copy invite command" iconOnly /></span>
-        </div>
+        {cloud?.enabled && !cloud.connected && !offline && cloud.lastError && <p className={styles.note}>{cloud.lastError}</p>}
+        <p className={styles.note}>
+          The link opens at any time. Live data and work need your hub computer to be awake with Yardmaster running.
+          To have both around the clock, run the hub on a computer that stays on, such as a home server or a VPS.
+        </p>
+        {cloud !== undefined && !cloud?.enabled && (cloud?.url
+          ? <Command text="Turn it on again:" command="ym cloud setup" label="Copy setup command" />
+          : <Command text="Connect your hub to your relay:" command="ym cloud setup --url https://YOUR-RELAY" label="Copy setup command" />)}
+        <Command text="Add a phone or computer with a QR code and a link that work once:" command="ym cloud invite" label="Copy invite command" />
+        <Command text="Choose or change an access code you can use again (12 characters or more):" command={'ym cloud code "..."'} label="Copy access code command" />
+        <p className={styles.note}>
+          Run these on your hub computer. A new access code does not sign out paired devices: see them with <code>ym dashboard devices</code> and
+          remove one with <code>ym dashboard revoke</code>.
+        </p>
       </div>
     </Section>
   );
+}
+
+function Command({ text, command, label }: { text: string; command: string; label: string }) {
+  return (
+    <div className={styles.connect}>
+      <p>{text}</p>
+      <span className={styles.command}><code>{command}</code><CopyButton value={command} label={label} iconOnly /></span>
+    </div>
+  );
+}
+
+/** What was read before the hub went away is history, so nothing here says On while the page is offline. */
+function RemoteState({ cloud, offline, isLocal }: { cloud: CloudStatusView | null | undefined; offline: boolean; isLocal: boolean }) {
+  const [tone, text]: [BadgeTone, string] = offline ? ['neutral', 'Unknown while offline']
+    : cloud === undefined ? ['neutral', 'Checking']
+      : cloud?.connected ? ['success', 'On']
+        : cloud?.enabled ? ['warning', 'Reconnecting']
+          : isLocal ? ['neutral', 'Off'] : ['success', 'On'];
+  return <Badge size="sm" dot={!offline} tone={tone}>{text}</Badge>;
 }
 
 function Machines({ machines }: { machines: Machine[] }) {
