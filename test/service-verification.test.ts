@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { sandbox, sh } from './helpers.ts';
@@ -13,6 +13,7 @@ import { loadConfig } from '../src/config.ts';
 import { Hub } from '../src/hub.ts';
 import { openDb } from '../src/db.ts';
 import { runAttempt, Semaphore } from '../src/runner.ts';
+import { serviceReceipt } from '../src/service-receipts.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { beginService } from '../src/service-holds.ts';
 import { loadPluginFile } from '../src/plugins.ts';
@@ -295,4 +296,19 @@ test('a durable pending service survives hub restart and blocks another worker u
     hub.coord.control(task.id, 'retry', 'test');
     assert.equal(hub.coord.claimNext({ machineId: 'm-new', agents: ['mock'], repos: { [project.id]: s.repo }, runningByAgent: {} })?.task.id, task.id);
   } finally { await hub.integrator.stop(); db.close(); }
+});
+
+test('a receipt is not written into a folder swapped in meanwhile, and a failed write leaves no temporary file', () => {
+  const s = sandbox(), outside = join(s.home, 'outside');
+  mkdirSync(outside); writeFileSync(join(outside, 'result.json'), 'mine');
+  // toJSON runs between creating the temporary file and the final rename.
+  const during = (act: () => void) => ({ result: { toJSON() { act(); return {}; } } });
+  const failed = serviceReceipt(randomUUID(), {});
+  assert.throws(() => failed.finish(during(() => { throw new Error('cannot serialize'); })), /cannot serialize/);
+  assert.deepEqual(readdirSync(failed.directory), ['result.json']);
+  assert.equal(JSON.parse(readFileSync(failed.file, 'utf8')).state, 'running');
+  const swapped = serviceReceipt(randomUUID(), {});
+  assert.throws(() => swapped.finish(during(() => { renameSync(swapped.directory, `${swapped.directory}-moved`); symlinkSync(outside, swapped.directory); })), /receipt folder was replaced/);
+  assert.deepEqual(readdirSync(outside), ['result.json']);
+  assert.equal(readFileSync(join(outside, 'result.json'), 'utf8'), 'mine');
 });

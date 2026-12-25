@@ -173,17 +173,17 @@ export async function runService(capability: string, input: unknown, services: S
       execution, result: { ...run.result, summary: redactValue(run.result.summary, secrets) as string,
         data: redactValue(run.result.data, secrets), artifacts: run.result.artifacts.map(file => redactValue(file, secrets) as string) } });
   }
+  // The two device providers get every declared name and redact their own evidence. A second pass over it here would
+  // rewrite file paths and statuses that only happen to contain a value, so the stored copy would not match the files.
   if (simulatorOperation(provider, op)) {
-    const run = await runAppleSimulator(AppleSimulatorOptionsSchema.parse(request.options), { cwd: options.cwd, env: childEnv,
+    const run = await runAppleSimulator(AppleSimulatorOptionsSchema.parse({ ...request.options, requiredEnv: op.requiredEnv }), { cwd: options.cwd, env: childEnv,
       evidenceDir: receipt.directory, input, requestId, context: options.context ?? {}, signal: options.signal, onSpawn });
-    return finish({ apiVersion: 1, requestId, provider, capability, dispatched: run.dispatched, execution: run.execution,
-      result: { ...run.result, summary: redactValue(run.result.summary, secrets) as string, data: redactValue(run.result.data, secrets) } });
+    return finish({ apiVersion: 1, requestId, provider, capability, dispatched: run.dispatched, execution: run.execution, result: run.result });
   }
   if (physicalOperation(provider, op)) {
-    const run = await runAppleDevice(AppleDeviceOptionsSchema.parse(request.options), { cwd: options.cwd, env: childEnv,
+    const run = await runAppleDevice(AppleDeviceOptionsSchema.parse({ ...request.options, requiredEnv: op.requiredEnv }), { cwd: options.cwd, env: childEnv,
       evidenceDir: receipt.directory, input, requestId, context: options.context ?? {}, signal: options.signal, onSpawn });
-    return finish({ apiVersion: 1, requestId, provider, capability, dispatched: run.dispatched, execution: run.execution,
-      result: { ...run.result, summary: redactValue(run.result.summary, secrets) as string, data: redactValue(run.result.data, secrets) } });
+    return finish({ apiVersion: 1, requestId, provider, capability, dispatched: run.dispatched, execution: run.execution, result: run.result });
   }
   let stdout = '';
   let outputBytes = 0;
