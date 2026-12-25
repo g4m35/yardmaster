@@ -29,7 +29,7 @@
 ### First steps
 - A check that cannot run because its program is missing stops the task before an agent is paid for, and says what to install. `ym doctor` finds this too.
 - When an agent is not signed in or not installed, the message ends with the command that tries the task again.
-- `ym status` says why a queued task is waiting.
+- `ym status` says why a queued task cannot start, for example when no coding agent is installed.
 - The short summary of a failed check starts with the failure instead of npm's own lines.
 - `ym setup` prints less, and `ym demo` leaves nothing behind when it stops.
 

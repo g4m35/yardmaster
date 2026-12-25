@@ -58,8 +58,9 @@ export function errorFingerprint(output: string): string {
  * a person sees starts with what went wrong. Output that is nothing but such lines is kept whole.
  */
 export function withoutRunnerNoise(output: string): string {
-  // npm repeats the script it runs in "> " lines before anything else.
-  const kept = output.replace(/^(?:\s*\n|> .*\n)+/, '').split('\n').filter(line => !/^\s*(?:npm (?:notice|warn)\b|> \S+@\S+ |ℹ (?:tests|suites|pass|cancelled|skipped|todo|duration_ms) |# (?:tests|suites|pass|cancelled|skipped|todo|duration_ms) \d)/i.test(line));
+  // npm starts with exactly two "> " lines, the script's name and its command, then a blank line. Gradle's "> Task"
+  // lines look alike and can name the failure.
+  const kept = output.replace(/^\s*> (?!Task |Configure )\S.*\n> .*\n\s*\n/, '').split('\n').filter(line => !/^\s*(?:npm (?:notice|warn)\b|(?:ℹ|#) (?:(?:tests|suites|pass|duration_ms) [\d.]+|(?:cancelled|skipped|todo) 0)\s*$)/i.test(line));
   return kept.some(line => line.trim()) ? kept.join('\n') : output;
 }
 
