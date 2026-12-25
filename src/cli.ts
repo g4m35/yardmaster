@@ -15,7 +15,7 @@ import { clearHubInfo, Hub, readHubInfo, readNotices, writeHubInfo } from './hub
 import { ACCESS_CODE_MIN_LEN, accessCodeProblem, DashboardSessions } from './dashboard-session.ts';
 import { disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
 import { createCleanupSession, type CleanPlan } from './janitor.ts';
-import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, revParse } from './git.ts';
+import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, requireFullHistory, revParse } from './git.ts';
 import { isAlive, missingProgram, run, which } from './proc.ts';
 import { ago, clip, formatUsd, taskTitle } from './text.ts';
 import { STATUS_LABEL, type Task } from './types.ts';
@@ -754,6 +754,9 @@ async function cmdPair(a: Args) {
     const hub = remote ?? die('ym pair join CODE --hub https://hub-host:7777');
     // Validate before reading or creating any local identity files.
     normalizeHubUrl(hub, { privateNetwork });
+    // The code works once, so find out first that this clone could never match the project.
+    const here = await mainRepoRoot(process.cwd());
+    if (here) await requireFullHistory(here);
     workerCredentialDirectory();
     const result = await joinFleet({ hub, code: a._[2] ?? flag(a, 'code') ?? '', machineId: machineId(), projectId: flag(a, 'project'), privateNetwork });
     console.log(green(`✔ Paired ${hostname()} for project ${result.identity.projectId}. Credential saved privately; expires ${new Date(result.identity.expiresAt).toISOString()}.`));
@@ -840,7 +843,11 @@ async function cmdWorker(a: Args) {
   }
   if (!flag(a, 'token') && !process.env.YARDMASTER_TOKEN) workerCredentialDirectory();
   const id = machineId();
-  const { hub, token, client, identity } = await connectWorker({ hub: inputHub, token: flag(a, 'token') ?? process.env.YARDMASTER_TOKEN, machineId: id, projectIds: Object.keys(repos), privateNetwork });
+  const { hub, token, client, identity } = await connectWorker({ hub: inputHub, token: flag(a, 'token') ?? process.env.YARDMASTER_TOKEN, machineId: id, projectIds: Object.keys(repos), privateNetwork }).catch(async (err: unknown) => {
+    // A partial clone looks like a different project; say that instead of "no credential".
+    for (const root of Object.values(repos)) await requireFullHistory(root);
+    throw err;
+  });
   if (identity.kind === 'owner') console.log(yellow('Privileged legacy owner channel: this explicit token grants full hub administration. Prefer ym pair invite/join for workers.'));
   for (const projectId of Object.keys(repos)) {
     if (identity.kind === 'worker') await client['task.list']({ projectId });
