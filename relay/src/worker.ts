@@ -8,12 +8,22 @@ export interface Env {
 }
 
 const COOKIE_NAME = '__Host-yardmaster-device';
+/** Set by the entry Worker on every hub connection, so a client can never supply it. */
+const CLIENT_IP_HEADER = 'x-ym-client-ip';
 const HUB_ID_RE = /^[a-z0-9-]{8,64}$/;
 const CODE_HASH_RE = /^[a-f0-9]{64}$/;
 const TOKEN_RE = /^ymds_[A-Za-z0-9_-]{43}$/;
 const RPC_TIMEOUT_MS = 28_000;
 const RATE_WINDOW_MS = 5 * 60_000;
 const RATE_MAX_PAIR_PER_IP = 15;
+/** One access code and a few open invitations; more only helps someone reserving codes in bulk. */
+const MAX_CODES_PER_HUB = 16;
+const REGISTER_WINDOW_MS = 60 * 60_000;
+/** New codes one address may register in an hour, over all its hubs. Codes a hub already holds are free to renew. */
+const REGISTER_MAX_PER_IP = 20;
+const RENEW_EVERY_MS = 24 * 60 * 60_000;
+/** A code whose hub has not renewed it for this long can be taken over, so a lost hub never blocks its owner's code. */
+const CODE_OWNER_TTL_MS = 30 * 24 * 60 * 60_000;
 
 function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
@@ -69,13 +79,29 @@ function sameOriginCheck(req: Request, origin: string, requireOrigin: boolean): 
   return supplied === null ? !requireOrigin : supplied === origin;
 }
 
+/** The codes a hub sent, bounded so they fit on its socket's attachment; undefined when it sent none at all. */
+function savedCodes(value: unknown): string[] | undefined {
+  return Array.isArray(value) ? value.filter((h): h is string => typeof h === 'string' && CODE_HASH_RE.test(h)).slice(0, MAX_CODES_PER_HUB) : undefined;
+}
+
+/** One household or attacker usually controls a whole IPv6 /64, so its addresses share one limit. */
+function rateKey(ip: string): string {
+  if (!ip.includes(':')) return ip;
+  const [head = '', tail] = ip.toLowerCase().split('::');
+  const left = head.split(':').filter(Boolean);
+  const right = (tail ?? '').split(':').filter(Boolean);
+  const groups = tail === undefined ? left : [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, '')).join(':');
+}
+
 /**
  * Global code-lookup directory (SQLite Durable Object).
  * Maps sha256("ym-cloud-code-v1:" + code) -> hubId without ever storing plaintext codes,
- * and enforces per-IP rate limiting on pairing attempts.
+ * and enforces per-IP rate limiting on pairing attempts. A code belongs to the hub that registered it first, so another
+ * hub that learns or guesses it cannot receive that owner's pairings. A refusal is silent and counts like a registration,
+ * so registering codes neither tells a hub which ones are taken nor lets it try many.
  */
 export class CodeDirectoryDO extends DurableObject<Env> {
-  private readonly rateBuckets = new Map<string, number[]>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -87,48 +113,67 @@ export class CodeDirectoryDO extends DurableObject<Env> {
           updated_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_code_routes_hub ON code_routes(hub_id);
+        CREATE TABLE IF NOT EXISTS attempts (
+          bucket TEXT NOT NULL,
+          item TEXT NOT NULL,
+          expires_at INTEGER NOT NULL,
+          PRIMARY KEY (bucket, item)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_attempts_expiry ON attempts(expires_at);
       `);
     });
+  }
+
+  /**
+   * Counts one attempt unless the bucket is full. Kept in storage because this object is unloaded after a few quiet
+   * seconds, which would reset a limit held in memory. The same item counts once until it expires.
+   */
+  private allow(bucket: string, item: string, limit: number, windowMs: number, now: number): boolean {
+    const sql = this.ctx.storage.sql;
+    sql.exec('DELETE FROM attempts WHERE expires_at <= ?', now);
+    const rows = sql.exec<{ item: string }>('SELECT item FROM attempts WHERE bucket = ?', bucket).toArray();
+    if (rows.some((row) => row.item === item)) return true;
+    if (rows.length >= limit) return false;
+    sql.exec('INSERT INTO attempts (bucket, item, expires_at) VALUES (?, ?, ?)', bucket, item, now + windowMs);
+    return true;
   }
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === 'POST' && url.pathname === '/sync') {
-      const body = await request.json() as { hubId?: string; codeHashes?: unknown };
+      const body = await request.json() as { hubId?: string; codeHashes?: unknown; ip?: string };
       if (!body.hubId || !HUB_ID_RE.test(body.hubId) || !Array.isArray(body.codeHashes)) {
         return json({ ok: false, error: 'Invalid sync payload.' }, 400);
       }
-      const valid = [...new Set(body.codeHashes.filter((h): h is string => typeof h === 'string' && CODE_HASH_RE.test(h)))].slice(0, 64);
+      const { hubId } = body;
+      const sql = this.ctx.storage.sql;
+      const wanted = new Set(body.codeHashes.filter((h): h is string => typeof h === 'string' && CODE_HASH_RE.test(h)).slice(0, MAX_CODES_PER_HUB));
       const now = Date.now();
-      this.ctx.storage.sql.exec('DELETE FROM code_routes WHERE hub_id = ?', body.hubId);
-      for (const h of valid) {
-        this.ctx.storage.sql.exec(
-          'INSERT OR REPLACE INTO code_routes (code_hash, hub_id, updated_at) VALUES (?, ?, ?)',
-          h, body.hubId, now,
-        );
+      const held = new Set(sql.exec<{ code_hash: string }>('SELECT code_hash FROM code_routes WHERE hub_id = ?', hubId).toArray().map((row) => row.code_hash));
+      for (const h of held) if (!wanted.has(h)) sql.exec('DELETE FROM code_routes WHERE code_hash = ?', h);
+      sql.exec('UPDATE code_routes SET updated_at = ? WHERE hub_id = ?', now, hubId);
+      const bucket = 'register ' + (body.ip ? rateKey(body.ip) : hubId);
+      for (const h of wanted) {
+        if (held.has(h) || !this.allow(bucket, `${hubId} ${h}`, REGISTER_MAX_PER_IP, REGISTER_WINDOW_MS, now)) continue;
+        const owner = sql.exec<{ updated_at: number }>('SELECT updated_at FROM code_routes WHERE code_hash = ? LIMIT 1', h).toArray()[0];
+        if (owner && now - owner.updated_at < CODE_OWNER_TTL_MS) continue;
+        sql.exec('INSERT OR REPLACE INTO code_routes (code_hash, hub_id, updated_at) VALUES (?, ?, ?)', h, hubId, now);
       }
-      return json({ ok: true, count: valid.length });
+      return json({ ok: true });
     }
 
     if (request.method === 'POST' && url.pathname === '/lookup') {
       const body = await request.json() as { codeHash?: string; ip?: string };
-      const ip = body.ip || 'unknown';
-      const now = Date.now();
-      const bucket = (this.rateBuckets.get(ip) ?? []).filter((ts) => now - ts < RATE_WINDOW_MS);
-      if (bucket.length >= RATE_MAX_PAIR_PER_IP) {
-        this.rateBuckets.set(ip, bucket);
+      // Every attempt counts, found or not: a found code may belong to the caller's own hub, which would make guessing free.
+      if (!this.allow('pair ' + rateKey(body.ip || 'unknown'), crypto.randomUUID(), RATE_MAX_PAIR_PER_IP, RATE_WINDOW_MS, Date.now())) {
         return json({ ok: false, error: 'Too many pairing attempts. Wait a few minutes and try again.' }, 429);
       }
       if (!body.codeHash || !CODE_HASH_RE.test(body.codeHash)) {
-        bucket.push(now);
-        this.rateBuckets.set(ip, bucket);
         return json({ ok: false, error: 'Code not recognized.' }, 404);
       }
       const rows = this.ctx.storage.sql.exec<{ hub_id: string }>('SELECT hub_id FROM code_routes WHERE code_hash = ? LIMIT 1', body.codeHash).toArray();
       const hubId = rows[0]?.hub_id ?? null;
       if (!hubId) {
-        bucket.push(now);
-        this.rateBuckets.set(ip, bucket);
         return json({ ok: false, error: 'No online hub matches that code.' }, 404);
       }
       return json({ ok: true, hubId });
@@ -185,6 +230,11 @@ export class HubRelayDO extends DurableObject<Env> {
     return null;
   }
 
+  private async sync(hubId: string, codeHashes: string[], ip: string | undefined): Promise<void> {
+    const dir = this.env.CODE_DIRECTORY.get(this.env.CODE_DIRECTORY.idFromName('global'));
+    await dir.fetch('https://internal/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ hubId, codeHashes, ip }) });
+  }
+
   private async readMeta(): Promise<HubMeta | null> {
     return (await this.ctx.storage.get<HubMeta>('meta')) ?? null;
   }
@@ -234,7 +284,7 @@ export class HubRelayDO extends DurableObject<Env> {
       const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
       // Tag as 'unauthed' until the first auth message succeeds; then store auth metadata in attachment.
       this.ctx.acceptWebSocket(server, ['hub']);
-      server.serializeAttachment({ authed: false, hubId: url.pathname.slice('/relay/hub/'.length) });
+      server.serializeAttachment({ authed: false, hubId: url.pathname.slice('/relay/hub/'.length), ip: request.headers.get(CLIENT_IP_HEADER) ?? undefined });
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -317,12 +367,20 @@ export class HubRelayDO extends DurableObject<Env> {
       return;
     }
 
+    const attachment = (ws.deserializeAttachment() as { authed?: boolean; hubId?: string; ip?: string; renewedAt?: number; codeHashes?: string[] } | null) ?? {};
+
     if (msg.type === 'ping') {
       ws.send(JSON.stringify({ type: 'pong' }));
+      // A tunnel can stay up for weeks without a new sync; its codes must not lapse meanwhile.
+      const now = Date.now();
+      if (attachment.authed && attachment.hubId && now - (attachment.renewedAt ?? 0) >= RENEW_EVERY_MS) {
+        ws.serializeAttachment({ ...attachment, renewedAt: now });
+        // The whole sync, so a code the hourly limit held back is tried again. A socket accepted by an older relay has
+        // no saved codes; it renews at its next sync.
+        if (attachment.codeHashes) await this.sync(attachment.hubId, attachment.codeHashes, attachment.ip);
+      }
       return;
     }
-
-    const attachment = (ws.deserializeAttachment() as { authed?: boolean; hubId?: string } | null) ?? {};
 
     if (msg.type === 'auth') {
       const hubId = typeof msg.hubId === 'string' ? msg.hubId : '';
@@ -353,16 +411,11 @@ export class HubRelayDO extends DurableObject<Env> {
         lastSeenAt: Date.now(),
       };
       await this.ctx.storage.put('meta', meta);
-      ws.serializeAttachment({ authed: true, hubId });
-      if (Array.isArray(msg.codeHashes)) {
-        const dir = this.env.CODE_DIRECTORY.get(this.env.CODE_DIRECTORY.idFromName('global'));
-        await dir.fetch('https://internal/sync', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ hubId, codeHashes: msg.codeHashes }),
-        });
-      }
+      const codeHashes = savedCodes(msg.codeHashes);
+      ws.serializeAttachment({ authed: true, hubId, ip: attachment.ip, renewedAt: Date.now(), codeHashes });
+      // Answered before the sync, so the time it takes says nothing about whether a code was free.
       ws.send(JSON.stringify({ type: 'auth_ok' }));
+      if (codeHashes) await this.sync(hubId, codeHashes, attachment.ip);
       return;
     }
 
@@ -372,12 +425,9 @@ export class HubRelayDO extends DurableObject<Env> {
     }
 
     if (msg.type === 'codes' && Array.isArray(msg.codeHashes) && attachment.hubId) {
-      const dir = this.env.CODE_DIRECTORY.get(this.env.CODE_DIRECTORY.idFromName('global'));
-      await dir.fetch('https://internal/sync', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ hubId: attachment.hubId, codeHashes: msg.codeHashes }),
-      });
+      const codeHashes = savedCodes(msg.codeHashes) ?? [];
+      ws.serializeAttachment({ ...attachment, codeHashes, renewedAt: Date.now() });
+      await this.sync(attachment.hubId, codeHashes, attachment.ip);
       return;
     }
 
@@ -432,7 +482,10 @@ export default {
       const hubId = decodeURIComponent(url.pathname.slice('/relay/hub/'.length));
       if (!HUB_ID_RE.test(hubId)) return json({ ok: false, error: 'Invalid hub id.' }, 400);
       const stub = env.HUB_RELAY.get(env.HUB_RELAY.idFromName(hubId));
-      return stub.fetch(request);
+      const headers = new Headers(request.headers);
+      const ip = request.headers.get('cf-connecting-ip');
+      if (ip) headers.set(CLIENT_IP_HEADER, ip); else headers.delete(CLIENT_IP_HEADER);
+      return stub.fetch(new Request(request, { headers }));
     }
 
     // 2. Public health check
