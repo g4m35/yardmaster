@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Remote access
+- Your dashboard link stays live through the relay. New events and what each agent is doing arrive within seconds, and the page no longer switches between live and reconnecting.
+- When your hub computer is asleep or offline, a paired device shows its last saved board, with its time and the computer's name, clearly marked as not live. It updates by itself when the computer is back.
+- Add a phone with one scan: `ym cloud invite` prints a link that works once, and a QR code in a terminal. The page fills in the code and a name; you press **Pair this device**.
+- A device you use stays paired: its 30 days start again about once a day, for up to 180 days. A session length you chose is kept. `ym dashboard devices` shows when each device was last used.
+- The hub reconnects as soon as the computer wakes, and within a minute after a network change; the relay answers at once when the computer is away.
+- An open page uses far fewer requests, a hidden one uses none, and the relay sleeps between updates. [docs/CLOUD.md](docs/CLOUD.md) lists what counts toward Cloudflare's free plan.
+- Messages on a phone name the computer to look at. The dashboard says plainly that live data and work need the hub computer awake, and how to run it on a computer that stays on.
+- Update the relay and the hub together to get this: run `npm run relay:deploy` again. Different versions keep working together.
+
 ## 0.13.0
 
 ### Use Yardmaster from any device
