@@ -841,13 +841,16 @@ export async function processStartTime(pid: number): Promise<number | null> {
 
 /** Shell words that are not programs, so their absence from PATH says nothing. */
 const SHELL_WORDS = new Set(['cd', 'test', 'export', 'set', 'unset', 'source', 'eval', 'exec', 'command', 'type', 'ulimit', 'umask', 'wait', 'trap', 'if', 'for', 'while', 'until', 'case', 'time',
-  'true', 'false', 'echo', 'printf', 'read', 'shift', 'exit', 'return', 'function', 'select', 'let', 'local', 'declare', 'alias']);
+  'true', 'false', 'echo', 'printf', 'read', 'shift', 'exit', 'return', 'function', 'select', 'let', 'local', 'declare', 'alias',
+  'pushd', 'popd', 'dirs', 'shopt', 'hash', 'builtin', 'jobs', 'kill', 'times']);
 
 /**
  * The program a shell command starts with, when it is certain that this machine cannot find it. Null whenever there is
- * doubt: a path, a shell word, a quoted or computed name, or a command that sets its own PATH.
+ * doubt: a path, a shell word, a quoted or computed name, a command that sets its own PATH, or anything after which the
+ * whole command can still pass (`||`, `;`, a pipe, `&`, a subshell).
  */
 export function missingProgram(command: string): string | null {
+  if (/[|;()\n`]/.test(command) || /&/.test(command.replaceAll('&&', ''))) return null;
   const words = command.trim().split(/\s+/);
   while (/^[A-Za-z_]\w*=[^'"`$\\]*$/.test(words[0] ?? '')) if (words.shift()!.startsWith('PATH=')) return null;
   const name = words[0] ?? '';

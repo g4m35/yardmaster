@@ -370,12 +370,6 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
     throw new Error('Task lifetime stopped before preparation.');
   }
 
-  // A check this machine cannot start would fail every attempt, and no agent can fix that: say so before paying for one.
-  if (!task.allow_no_changes) for (const command of [...verifyCommands(task, config), ...config.verifyQuick]) {
-    const program = missingProgram(command);
-    if (program) return finishNeedsHuman(ctx, `The check \`${clip(command, 120)}\` cannot run because \`${program}\` was not found on this machine. No agent was started. Install ${program}, or change the command in yardmaster.json. If it is already installed, stop Yardmaster and start it again from a terminal that finds it (ym hub stop, then ym hub start). Then run ym retry ${task.id}.`, runId);
-  }
-
   // Only ever reuse a worktree that is ours: under our root and linked to this repo.
   const defaultPath = worktreePathFor(config, ctx.project, task.id);
   const ourRoot = dirname(defaultPath);
@@ -451,6 +445,13 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
       await api['run.update']({ runId, patch: { phase: 'prepare', pid: null, proc_started: null } });
       if (r.code !== 0) return finishNeedsHuman(ctx, `Worktree setup \`${command}\` failed:\n${tail(r.stdout, 20, 1500)}`);
     }
+  }
+
+  // A check this machine cannot start fails every attempt, and no agent can fix that: say so before paying for one, but
+  // after the project's own setup, which may install it. Only the checks this attempt runs, for any changed file.
+  if (!task.allow_no_changes) for (const command of taskChecks(task, config, ['changed-file'])) {
+    const program = missingProgram(command);
+    if (program) return finishNeedsHuman(ctx, `The check \`${clip(command, 120)}\` cannot run because \`${program}\` was not found on this machine. It stopped before the agent ran, so nothing was spent. Install ${program}, or change the command in yardmaster.json. If it is already installed, stop Yardmaster and start it again from a terminal that finds it (ym hub stop, then ym hub start). Then run ym retry ${task.id}.`, runId);
   }
 
   const context = await api['task.context']({ id: task.id });

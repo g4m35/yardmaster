@@ -1414,6 +1414,8 @@ async function cmdDashboard(a: Args) {
 /** An isolated sandbox with a fake agent, so anyone can see how Yardmaster behaves without spending tokens. */
 async function cmdDemo(a: Args) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'yardmaster-demo-')));
+  // Everything the demo makes is in this folder, so nothing is left behind, a demo that could not start included.
+  process.on('exit', () => { try { rmSync(base, { recursive: true, force: true, maxRetries: 3 }); } catch { /* Only temporary files. */ } });
   process.env.YARDMASTER_HOME = join(base, 'home');
   process.env.YARDMASTER_ENABLE_MOCK = '1';
   mkdirSync(process.env.YARDMASTER_HOME, { recursive: true });
@@ -1444,8 +1446,7 @@ async function cmdDemo(a: Args) {
   ], 'demo');
   writeHubInfo(url);
   console.log(`${bold('Yardmaster demo')} running with a fake agent (no tokens spent).\n  Dashboard: ${cyan(`${url}/#token=${hub.token}`)}\n  Repo:      ${repo}\n  Press Ctrl+C to stop.`);
-  // Everything the demo made is in its own temporary folder, so nothing is left behind.
-  const stop = () => void hub.stop().then(() => { rmSync(base, { recursive: true, force: true }); process.exit(0); });
+  const stop = () => void hub.stop().then(() => process.exit(0));
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
 }

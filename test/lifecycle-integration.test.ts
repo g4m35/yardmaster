@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { sandbox, until } from './helpers.ts';
+import { sandbox, tempDir, until } from './helpers.ts';
 import { Hub } from '../src/hub.ts';
 import { openDb } from '../src/db.ts';
 import { loadConfig } from '../src/config.ts';
@@ -91,11 +91,21 @@ test('a check whose program is missing stops the task before any agent starts, a
     const outcome = await runAttempt({ ...s.ctx, task: { ...s.ctx.task, verify: ['no-such-check-program --all'] }, api: s.hub.client });
     assert.equal(outcome.status, 'needs_human');
     const task = s.hub.coord.getTask(s.task.id)!;
-    assert.match(task.attention!, /`no-such-check-program` was not found on this machine\. No agent was started\./);
+    assert.match(task.attention!, /`no-such-check-program` was not found on this machine\. It stopped before the agent ran/);
     assert.match(task.attention!, new RegExp(`ym retry ${task.id}`));
-    assert.equal(task.worktree, null);
+    assert.equal(existsSync(join(task.worktree!, 'result.txt')), false, 'the agent did not run');
     assert.equal(s.hub.coord.eventsSince(0, s.project.id, 100, task.id).some(e => e.kind === 'task.retry'), false);
   } finally { s.db.close(); }
+});
+
+test('a check whose program the project setup installs is not refused', async () => {
+  const bin = tempDir('ym-setup-bin-'), tool = join(bin, 'ym-installed-check'), path = process.env.PATH;
+  const s = await fixture({ worktree: { warmStart: 'off', setup: [`printf '#!/bin/sh\\nexit 0\\n' > '${tool}' && chmod +x '${tool}'`] } });
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    const outcome = await runAttempt({ ...s.ctx, task: { ...s.ctx.task, verify: ['ym-installed-check'] }, api: s.hub.client });
+    assert.equal(outcome.status, 'ready', s.hub.coord.getTask(s.task.id)!.attention ?? '');
+  } finally { process.env.PATH = path; s.db.close(); }
 });
 
 test('PID registration rejection reaps the coding process and closes the attempt naturally', async () => {
