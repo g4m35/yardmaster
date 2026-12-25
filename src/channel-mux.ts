@@ -12,7 +12,7 @@ const HEADER = 7;
 const MAX_FRAME = MAX_PLAIN - HEADER;
 const CREDIT_STEP = WINDOW / 4;
 /** Small frames wait this long for company: one message wakes a sleeping relay, and so do ten. */
-const GATHER_MS = 8;
+const GATHER_MS = 3;
 
 const OPEN = 1, HEAD = 2, DATA = 3, END = 4, CREDIT = 5, RESET = 6, NUDGE = 7;
 

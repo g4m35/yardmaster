@@ -57,7 +57,11 @@ export class WorkerHost {
       this.timer = setInterval(() => void this.directBeat(), DIRECT_BEAT_MS);
       return;
     }
-    for (const { loop } of this.projects) loop.onWork = () => this.schedule(SOON_MS);
+    for (const { loop } of this.projects) loop.onWork = (what) => {
+      // The place that is free now may be what another project was waiting for.
+      if (what === 'ended' && this.projects.length > 1) this.look = true;
+      this.schedule(SOON_MS);
+    };
     this.letGo = channel.hold({
       onConnected: () => { this.sayOnce('Connected to your hub.'); this.look = true; this.beatNow(); },
       onLost: (err) => this.sayOnce(err.message),

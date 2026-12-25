@@ -55,8 +55,7 @@ export class WorkerLoop {
   private readonly slots: MachineSlots;
   private readonly pace: Pace | undefined;
   private readonly partial: boolean;
-  /** Called when a task starts or ends here. */
-  onWork: (() => void) | null = null;
+  onWork: ((what: 'started' | 'ended') => void) | null = null;
   /** How long the hub may go without hearing from this computer, when that is not a few seconds. */
   beatSec: number | undefined;
   readonly active = new Map<string, Active>();
@@ -355,8 +354,9 @@ export class WorkerLoop {
     } catch (err) {
       if (abort.signal.aborted || this.stopped) return;
       if (err instanceof HubUnreachable) {
-        // A hub that sleeps says nothing about this work, so waiting for it does not use up the tries.
-        artifact.retryAt = Date.now() + 5_000; artifact.error = err.message; this.journal.save();
+        // A hub that sleeps says nothing about this work, so waiting for it does not use up the tries. The next look for
+        // work comes only once the hub answers again.
+        artifact.retryAt = 0; artifact.error = err.message; this.journal.save();
         return;
       }
       artifact.failures++; artifact.retryAt = Date.now() + Math.min(60_000, 1000 * 2 ** (artifact.failures - 1)); artifact.error = (err as Error).message;
@@ -402,7 +402,7 @@ export class WorkerLoop {
     let pendingStop: { reason: StopReason; message: string } | null = null;
     entry.stop = (reason, message) => { pendingStop = { reason, message }; };
     this.active.set(task.id, entry);
-    this.onWork?.();
+    this.onWork?.('started');
     const local = this.local();
     const config = resolveConfig([claim.config, { agents: deepMerge(claim.config.agents, local.agents), worktreeRoot: local.worktreeRoot, effortRouting: local.effortRouting }]);
     const repoPath = this.repos()[project.id]!;
@@ -433,8 +433,9 @@ export class WorkerLoop {
         await this.client['task.event']({ projectId: task.project_id, taskId: task.id, owner: { generation: task.generation, assignee: task.assignee ?? '' }, level: 'error', kind: 'worker.error', message: `${this.name}: ${(err as Error).message}` }).catch(() => undefined);
       } finally {
         this.active.delete(task.id);
-        this.onWork?.();
-        void this.tick();
+        this.onWork?.('ended');
+        // A hub that cannot be reached now is asked again with the next report.
+        void this.tick().catch(() => undefined);
       }
     })();
   }
