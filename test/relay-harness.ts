@@ -28,45 +28,55 @@ export class FakeSocket extends EventTarget {
   tags: string[] = [];
   repliedAt: Date | null = null;
   sent: string[] = [];
-  onText: ((text: string) => void) | null = null;
-  onClose: ((code: number) => void) | null = null;
-  private early: string[] = [];
-  private closedWith: number | null = null;
+  /** Bytes of the binary messages sent, which are too many to keep. */
+  sentBytes = 0;
+  /** Lets a test change, drop or repeat what this end sends, as whoever runs the relay could. */
+  alter: ((data: ArrayBuffer) => ArrayBuffer[]) | null = null;
+  onText: ((data: string | ArrayBuffer) => void) | null = null;
+  onClose: ((code: number, reason?: string) => void) | null = null;
+  private early: (string | ArrayBuffer)[] = [];
+  private closedWith: { code: number; reason?: string } | null = null;
 
   serializeAttachment(value: unknown) { this.attachment = structuredClone(value); }
   deserializeAttachment() { return structuredClone(this.attachment); }
 
-  send(text: string) {
+  send(data: string | ArrayBuffer | Uint8Array) {
     if (this.readyState !== FakeSocket.OPEN) throw new Error('The socket is closed.');
-    this.sent.push(text);
-    if (!this.dead) queueMicrotask(() => this.peer.receive(text));
+    if (typeof data === 'string') {
+      this.sent.push(data);
+      if (!this.dead) queueMicrotask(() => this.peer.receive(data));
+      return;
+    }
+    const copy = new Uint8Array(data instanceof ArrayBuffer ? data.slice(0) : data).buffer as ArrayBuffer;
+    this.sentBytes += copy.byteLength;
+    if (!this.dead) for (const part of this.alter ? this.alter(copy) : [copy]) queueMicrotask(() => this.peer.receive(part));
   }
 
-  private receive(text: string) {
+  private receive(data: string | ArrayBuffer) {
     if (this.readyState !== FakeSocket.OPEN || this.dead) return;
-    if (this.onText) this.onText(text);
-    else this.early.push(text);
+    if (this.onText) this.onText(data);
+    else this.early.push(data);
   }
 
   /** Attaches the reader and hands it what arrived before. */
-  listen(onText: (text: string) => void, onClose: (code: number) => void) {
+  listen(onText: (data: string | ArrayBuffer) => void, onClose: (code: number, reason?: string) => void) {
     this.onText = onText;
     this.onClose = onClose;
     for (const text of this.early.splice(0)) onText(text);
-    if (this.closedWith !== null) onClose(this.closedWith);
+    if (this.closedWith !== null) onClose(this.closedWith.code, this.closedWith.reason);
   }
 
-  close(code = 1005, _reason?: string) {
+  close(code = 1005, reason?: string) {
     if (this.readyState !== FakeSocket.OPEN) return;
     this.readyState = FakeSocket.CLOSED;
-    if (!this.dead) queueMicrotask(() => this.peer.closed(code));
+    if (!this.dead) queueMicrotask(() => this.peer.closed(code, reason));
   }
 
-  private closed(code: number) {
+  private closed(code: number, reason?: string) {
     if (this.dead) return;
     if (this.readyState === FakeSocket.OPEN) this.readyState = FakeSocket.CLOSED;
-    if (this.onClose) this.onClose(code);
-    else this.closedWith = code;
+    if (this.onClose) this.onClose(code, reason);
+    else this.closedWith = { code, reason };
   }
 
   static pair(): [FakeSocket, FakeSocket] {
@@ -87,7 +97,7 @@ class RelayResponse extends Response {
 
 interface RelayObject {
   fetch(request: Request): Promise<Response>;
-  webSocketMessage(ws: FakeSocket, text: string): Promise<void>;
+  webSocketMessage(ws: FakeSocket, data: string | ArrayBuffer): Promise<void>;
   webSocketClose(ws: FakeSocket): Promise<void>;
   alarm(): Promise<void>;
 }
@@ -147,7 +157,7 @@ export class HubObject {
     },
   };
 
-  private message(ws: FakeSocket, text: string) {
+  private message(ws: FakeSocket, text: string | ArrayBuffer) {
     if (this.auto?.request === text) {
       ws.repliedAt = new Date();
       ws.send(this.auto.response);
@@ -169,11 +179,15 @@ export class HubObject {
 }
 
 export interface Relay {
+  /** The object of the first hub that used this relay. */
   hub: HubObject;
+  hubs: Map<string, HubObject>;
   requests: string[];
   fetch(path: string, init?: RequestInit): Promise<RelayResponse>;
   /** Opens the hub's tunnel, as `new WebSocket(url)` does. */
   openHub(url: string): WebSocket;
+  /** A joined computer's `WebSocket`, which names no origin and holds no cookie. */
+  openMachine(url: string, headers?: Record<string, string>): WebSocket;
   /** The browser's `WebSocket`, with the page's cookie and origin. */
   openPage(url: string): WebSocket;
   cookie: string;
@@ -187,11 +201,11 @@ function browserSocket(connect: () => Promise<FakeSocket | null>, name: string, 
   let inner: FakeSocket | null = null;
   let state: number = FakeSocket.CONNECTING;
   Object.defineProperty(facade, 'readyState', { get: () => inner?.readyState ?? state });
-  const closed = (code: number) => {
+  const closed = (code: number, reason = '') => {
     state = FakeSocket.CLOSED;
-    facade.dispatchEvent(Object.assign(new Event('close'), { code }));
+    facade.dispatchEvent(Object.assign(new Event('close'), { code, reason }));
   };
-  facade.send = (text: string) => inner!.send(text);
+  facade.send = (data: string | Uint8Array) => inner!.send(data);
   facade.close = (code?: number) => {
     if (inner) { const socket = inner; socket.close(code); if (!socket.dead) queueMicrotask(() => closed(code ?? 1005)); }
     else state = FakeSocket.CLOSED;
@@ -202,7 +216,7 @@ function browserSocket(connect: () => Promise<FakeSocket | null>, name: string, 
     inner = socket;
     opened(socket);
     facade.dispatchEvent(new Event('open'));
-    socket.listen((text) => facade.dispatchEvent(Object.assign(new Event('message'), { data: text })), closed);
+    socket.listen((data) => facade.dispatchEvent(Object.assign(new Event('message'), { data })), closed);
   }, () => { facade.dispatchEvent(new Event('error')); closed(1006); });
   facade.toString = () => name;
   return facade as unknown as WebSocket;
@@ -221,12 +235,17 @@ export async function startRelay(): Promise<Relay> {
   const toRequest = (url: string | Request, init?: RequestInit) => url instanceof Request ? url : new Request(url, init);
   const env = {
     CODE_DIRECTORY: { idFromName: () => 'global', get: () => ({ fetch: (url: string, init: RequestInit) => directory.fetch(toRequest(url, init)) }) },
-    HUB_RELAY: { idFromName: () => 'hub', get: () => ({ fetch: (url: string | Request, init?: RequestInit) => hub.run((object) => object.fetch(toRequest(url, init))) }) },
+    HUB_RELAY: { idFromName: (name: string) => name, get: (name: string) => ({ fetch: (url: string | Request, init?: RequestInit) => objectFor(name).run((object) => object.fetch(toRequest(url, init))) }) },
     ASSETS: { fetch: async () => new Response('asset') },
   };
   const hub: HubObject = new HubObject(module, env);
+  const hubs = new Map<string, HubObject>();
+  const objectFor = (name: string) => {
+    if (!hubs.has(name)) hubs.set(name, hubs.size ? new HubObject(module, env) : hub);
+    return hubs.get(name)!;
+  };
   const relay: Relay = {
-    hub, requests: [], cookie: '',
+    hub, hubs, requests: [], cookie: '',
     fetch: async (path, init = {}) => {
       relay.requests.push(path);
       const headers = new Headers(init.headers);
@@ -244,6 +263,10 @@ export async function startRelay(): Promise<Relay> {
       const res = await module.default.fetch(new Request(url.replace(/^ws/, 'http'), { headers: { upgrade: 'websocket', 'cf-connecting-ip': '192.0.2.1' } }), env) as RelayResponse;
       return res.webSocket;
     }, 'hub'),
+    openMachine: (url, headers = {}) => browserSocket(async () => {
+      const res = await module.default.fetch(new Request(url.replace(/^ws/, 'http'), { headers: { upgrade: 'websocket', 'cf-connecting-ip': '192.0.2.77', ...headers } }), env) as RelayResponse;
+      return res.webSocket;
+    }, 'machine'),
     openPage: (url) => browserSocket(async () => {
       relay.requests.push(new URL(url, RELAY_ORIGIN).pathname);
       const headers = { upgrade: 'websocket', origin: RELAY_ORIGIN, 'sec-fetch-site': 'same-origin', cookie: relay.cookie };
