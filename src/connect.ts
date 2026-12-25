@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { run, which } from './proc.ts';
 import { inSea, readAsset } from './assets.ts';
+import { AGENTS_MD, INSTALL_CLI, QUICK_CLI, agentPrompt } from './onboarding-text.ts';
 import type { AgentConnectionState, ConnectActionResult, OnboardingAgentId, OnboardingSnippets } from './onboarding-types.ts';
 
 /** How agents should launch us: absolute paths, so it works regardless of the agent's PATH. */
@@ -336,16 +337,9 @@ export function inspectAgents(opts: { home?: string; availableRunners?: string[]
   ];
 
   const snippets: OnboardingSnippets = {
-    agentPrompt: [
-      'Set up Yardmaster (ym) for this repository and connect my coding agents:',
-      '1. Check `ym --version`. If missing, install it with: curl -fsSL https://raw.githubusercontent.com/g4m35/yardmaster/main/install.sh | sh',
-      '2. Ensure the local hub is running: `ym hub status || ym hub start`',
-      '3. Register this repository so AI tasks can run in isolated worktrees: `ym init`',
-      '4. Connect my installed coding agents (MCP tools, skill, and file-lock hooks): `ym connect all`',
-      '5. Run `ym doctor` and report back which agents are ready and whether any step failed.',
-    ].join('\n'),
-    quickCli: 'ym init && ym connect all && ym doctor',
-    installCli: 'curl -fsSL https://raw.githubusercontent.com/g4m35/yardmaster/main/install.sh | sh',
+    agentPrompt: agentPrompt(),
+    quickCli: QUICK_CLI,
+    installCli: INSTALL_CLI,
     mcpJson: standardMcpJson,
     repoConfigJson: JSON.stringify({
       preset: 'balanced',
@@ -359,13 +353,7 @@ export function inspectAgents(opts: { home?: string; availableRunners?: string[]
         requireApproval: true,
       },
     }, null, 2),
-    agentsMd: [
-      '## Yardmaster multi-agent coordination',
-      '- Use `yard_add_tasks` to fan out independent work across isolated worktrees (always pass specific `files` globs so agents never collide).',
-      '- Call `yard_wait` on returned task ids instead of polling `yard_status`.',
-      '- Before editing shared files directly, reserve them with `yard_claim_files` (automatic when Yardmaster hooks are installed).',
-      '- Save repo gotchas and required build steps with `yard_learn` so future tasks inherit them.',
-    ].join('\n'),
+    agentsMd: AGENTS_MD,
     ciWorkflow: [
       '# Run local checks once per tree before every git push:',
       'ym ci init',
