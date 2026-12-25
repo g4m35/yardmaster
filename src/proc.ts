@@ -839,6 +839,21 @@ export async function processStartTime(pid: number): Promise<number | null> {
   return Number.isNaN(t) ? null : t;
 }
 
+/** Shell words that are not programs, so their absence from PATH says nothing. */
+const SHELL_WORDS = new Set(['cd', 'test', 'export', 'set', 'unset', 'source', 'eval', 'exec', 'command', 'type', 'ulimit', 'umask', 'wait', 'trap', 'if', 'for', 'while', 'until', 'case', 'time',
+  'true', 'false', 'echo', 'printf', 'read', 'shift', 'exit', 'return', 'function', 'select', 'let', 'local', 'declare', 'alias']);
+
+/**
+ * The program a shell command starts with, when it is certain that this machine cannot find it. Null whenever there is
+ * doubt: a path, a shell word, a quoted or computed name, or a command that sets its own PATH.
+ */
+export function missingProgram(command: string): string | null {
+  const words = command.trim().split(/\s+/);
+  while (/^[A-Za-z_]\w*=[^'"`$\\]*$/.test(words[0] ?? '')) if (words.shift()!.startsWith('PATH=')) return null;
+  const name = words[0] ?? '';
+  return /^[A-Za-z0-9][\w.+-]*$/.test(name) && !SHELL_WORDS.has(name) && !which(name) ? name : null;
+}
+
 export function which(cmd: string): string | null {
   if (cmd.includes('/')) return existsSync(cmd) ? cmd : null;
   const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];

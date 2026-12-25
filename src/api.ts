@@ -234,7 +234,7 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
   const now = Date.now();
   const machines = coord.listMachines();
   const active = tasks.filter(t => !TERMINAL_STATUSES.includes(t.status) && t.status !== 'needs_human')
-    .map(t => boardTask(coord, t, now));
+    .map(t => boardTask(coord, t, now, machines));
   const queue = queueLimit ? boardQueue(coord, scope, queueLimit, null, machines) : null;
   const visibleQueue = new Set(queue?.items.map(t => t.id));
   const projects = coord.listProjects();

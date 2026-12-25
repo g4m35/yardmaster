@@ -53,6 +53,15 @@ export function errorFingerprint(output: string): string {
   return sha1(normalized).slice(0, 16);
 }
 
+/**
+ * Check output without the lines a package manager or test runner prints around the real failure, so the short summary
+ * a person sees starts with what went wrong. Output that is nothing but such lines is kept whole.
+ */
+export function withoutRunnerNoise(output: string): string {
+  const kept = output.split('\n').filter(line => !/^\s*(?:npm (?:notice|warn)\b|> \S+@\S+ |ℹ (?:tests|suites|pass|cancelled|skipped|todo|duration_ms) |# (?:tests|suites|pass|cancelled|skipped|todo|duration_ms) \d)/i.test(line));
+  return kept.some(line => line.trim()) ? kept.join('\n') : output;
+}
+
 export function tail(s: string, lines: number, maxChars = 4000): string {
   const out = s.split('\n').slice(-lines).join('\n');
   return out.length > maxChars ? out.slice(-maxChars) : out;

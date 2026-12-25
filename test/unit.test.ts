@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { inferScope, matches, patternsOverlap, scopesOverlap } from '../src/scope.ts';
 import { findCycle } from '../src/graph.ts';
 import { Watchdog } from '../src/watchdog.ts';
-import { errorFingerprint, jaccard, wordSet } from '../src/text.ts';
+import { errorFingerprint, jaccard, withoutRunnerNoise, wordSet } from '../src/text.ts';
 import { chooseAgent, escalate, inferTier, isSmallCheckedTask } from '../src/router.ts';
 import { agentSettings, resolveConfig, unknownSettings } from '../src/config.ts';
 import { spawn } from 'node:child_process';
@@ -23,7 +23,7 @@ import { planGoal } from '../src/planner.ts';
 import { createServer } from 'node:http';
 import { remoteClient, RPC_TIMEOUT_MS, rpcDeadline } from '../src/rpc.ts';
 import { acquireHubLock, HubAlreadyRunning } from '../src/hublock.ts';
-import { cleanEnv } from '../src/proc.ts';
+import { cleanEnv, missingProgram } from '../src/proc.ts';
 import { dispatch } from '../src/api.ts';
 import { yardHome } from '../src/paths.ts';
 
@@ -523,4 +523,19 @@ test('the owner can widen the files a stopped task may change; finished work and
     coord.updateTask(finished!.id, { status: 'done' });
     await assert.rejects(dispatch(methods, 'task.setScope', { id: finished!.id, scope: ['c/**'] }), /is done; its files can no longer change/);
   } finally { db.close(); }
+});
+
+test('a missing check program is named only when it is certain', () => {
+  assert.equal(missingProgram('no-such-program test'), 'no-such-program');
+  assert.equal(missingProgram('CI=1 FORCE_COLOR=0 no-such-program'), 'no-such-program');
+  for (const command of ['git status', 'cd app && no-such-program', './scripts/check.sh', '"$TOOL" run', 'PATH=/opt/tools no-such-program', '(no-such-program)', '$(which x) y', 'exit 1', '']) {
+    assert.equal(missingProgram(command), null, command);
+  }
+});
+
+test('the summary of a failed check starts with the failure, not with runner output around it', () => {
+  const output = ['npm notice run test', 'npm notice run node --test', '✖ price (0.25ms)', 'ℹ tests 1', 'ℹ pass 0', 'ℹ fail 1', 'ℹ duration_ms 33.3', '', 'Error: expected 10, got 12'].join('\n');
+  assert.equal(withoutRunnerNoise(output), '✖ price (0.25ms)\nℹ fail 1\n\nError: expected 10, got 12');
+  assert.equal(withoutRunnerNoise('npm warn deprecated x'), 'npm warn deprecated x', 'the only output there is stays');
+  assert.equal(withoutRunnerNoise('> 3 is not a number\n# tests are broken'), '> 3 is not a number\n# tests are broken');
 });

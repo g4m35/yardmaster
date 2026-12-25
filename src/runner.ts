@@ -12,7 +12,7 @@ import { rememberChecked } from './ci/verified.ts';
 import { cleanEnv, startOwnedProcess, runShell, type OwnedProcess } from './proc.ts';
 import { escalate } from './router.ts';
 import { inScope, matches } from './scope.ts';
-import { activityText, clip, errorFingerprint, formatUsd, tail } from './text.ts';
+import { activityText, clip, errorFingerprint, formatUsd, tail, withoutRunnerNoise } from './text.ts';
 import type { Project, Task } from './types.ts';
 import { askingTail, Watchdog, type Verdict } from './watchdog.ts';
 import type { Client } from './api.ts';
@@ -21,7 +21,7 @@ import { changedLineCount, formatIssues, runReview, shouldReview } from './revie
 import { siblingWorktrees, warmStart } from './warmstart.ts';
 import { emptyUsage, UsageMeter, UsageReporter } from './usage.ts';
 import { routeEffort, routedEffortOf } from './jev.ts';
-import { withProcessScope, UtilityProcessError, currentProcessScopeSignal } from './proc.ts';
+import { withProcessScope, UtilityProcessError, currentProcessScopeSignal, missingProgram } from './proc.ts';
 import { EffortPolicyError, launchEffort, launchIdentity } from './effort.ts';
 import { verifyArtifact as runVerify, hasVerification, serviceVerificationHooks } from './verification.ts';
 import { boundEvidence } from './device-evidence.ts';
@@ -368,6 +368,12 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   if (prepareState.status !== 'running' || prepareState.generation !== task.generation || prepareState.assignee !== task.assignee) {
     ctx.stopTask?.(prepareState.status === 'canceled' ? 'canceled' : 'lost', 'Claim changed before preparation.');
     throw new Error('Task lifetime stopped before preparation.');
+  }
+
+  // A check this machine cannot start would fail every attempt, and no agent can fix that: say so before paying for one.
+  if (!task.allow_no_changes) for (const command of [...verifyCommands(task, config), ...config.verifyQuick]) {
+    const program = missingProgram(command);
+    if (program) return finishNeedsHuman(ctx, `The check \`${clip(command, 120)}\` cannot run because \`${program}\` was not found on this machine. No agent was started. Install ${program}, or change the command in yardmaster.json. If it is already installed, stop Yardmaster and start it again from a terminal that finds it (ym hub stop, then ym hub start). Then run ym retry ${task.id}.`, runId);
   }
 
   // Only ever reuse a worktree that is ours: under our root and linked to this repo.
@@ -772,14 +778,14 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   if (code !== 0 || resultOk === false) {
     await finishRun('failed');
     const kind = adapter.classifyFailure?.(`${failureText}\n${lastText}`) ?? null;
-    if (kind === 'auth') return finishNeedsHuman(ctx, `${adapter.label} is not signed in on this machine. ${adapter.setupHint ?? ''}`, undefined, totals);
+    if (kind === 'auth') return finishNeedsHuman(ctx, `${adapter.label} is not signed in on this machine. ${adapter.setupHint ?? ''} Then run ym retry ${task.id}.`, undefined, totals);
     if (kind === 'rate_limit') {
       const wait = config.retry.backoffSeconds * 1000 * Math.max(1, task.attempts) * 3;
       await event(ctx, 'warn', 'task.rate_limited', `${adapter.label} hit a usage limit. Trying again in ${Math.round(wait / 1000)}s.`);
       await update(ctx, { status: 'queued', attempts: Math.max(0, task.attempts - 1), not_before: Date.now() + wait, assignee: null, machine_id: null, lease_until: null });
       return { status: 'queued', message: 'rate limited' };
     }
-    if (code === 127 || /ENOENT|command not found/i.test(failureText)) return finishNeedsHuman(ctx, `${adapter.label} is not installed on this machine. ${adapter.setupHint ?? ''}`, undefined, totals);
+    if (code === 127 || /ENOENT|command not found/i.test(failureText)) return finishNeedsHuman(ctx, `${adapter.label} is not installed on this machine. ${adapter.setupHint ?? ''} Then run ym retry ${task.id}.`, undefined, totals);
     const reason = clip(tail(failureText || lastText, 12), 900).trim();
     return retryOrStop(ctx, totals, reason ? `The agent exited with an error: ${reason}` : 'The agent exited with an error and gave no reason. Its activity log shows what it did last.', errorFingerprint(failureText || lastText));
   }
@@ -930,7 +936,7 @@ async function acceptArtifact(ctx: RunContext, wt: string, baseSha: string, file
       await finishRun('failed');
       log.push(`verify failed`);
       if (result.serviceStatus === 'unknown') return finishNeedsHuman(ctx, result.output, runId);
-      return artifactFailure(`Checks failed (\`${result.command}\`):\n${tail(result.output, 40, 2500)}`, errorFingerprint(result.output), { backoff: false });
+      return artifactFailure(`Checks failed (\`${result.command}\`):\n${tail(withoutRunnerNoise(result.output), 40, 2500)}`, errorFingerprint(result.output), { backoff: false });
     }
     log.push('verify passed');
     await api['run.update']({ runId, patch: { phase: 'collect', pid: null, proc_started: null } });
