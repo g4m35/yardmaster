@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { createInterface as createLineReader } from 'node:readline';
 import { homedir as homedirPath, hostname, networkInterfaces, tmpdir } from 'node:os';
@@ -16,7 +16,7 @@ import { ACCESS_CODE_MIN_LEN, accessCodeProblem, DashboardSessions } from './das
 import { disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
 import { createCleanupSession, type CleanPlan } from './janitor.ts';
 import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, requireFullHistory, revParse } from './git.ts';
-import { isAlive, missingProgram, run, which } from './proc.ts';
+import { missingProgram, run, signInVariables, which } from './proc.ts';
 import { ago, clip, formatUsd, taskTitle } from './text.ts';
 import { STATUS_LABEL, type Task } from './types.ts';
 import { FLAG_LABEL, STAGE_LABEL } from './features-types.ts';
@@ -26,13 +26,15 @@ import { connectWorker, fleetClient, joinFleet, isLoopbackHub, normalizeHubUrl, 
 import { resolveEffort, describeEffort } from './effort.ts';
 import { Semaphore } from './runner.ts';
 import { httpTransport } from './transport.ts';
-import { connectAgents, connectPreview, isKnownAgent, manualConnect, selfCommand } from './connect.ts';
+import { connectAgents, connectPreview, installedAgents, isKnownAgent, manualConnect, shQuote, ymCommand } from './connect.ts';
 import { HOOK_EVENTS, runHook } from './hook.ts';
 import { hookClient, hubCredential } from './hookclient.ts';
 import { creatorPrompt, loadPlugins, scaffoldPlugin, testPlugin } from './plugins.ts';
 import { PlanError, planGoal } from './planner.ts';
 import { BUILD, VERSION } from './version.ts';
-import { serviceFiles, installService, uninstallService } from './service.ts';
+import { serviceFiles, serviceStatus, uninstallService } from './service.ts';
+import { ensureService, runningHubUrl, startHubInBackground, stopHub } from './hub-process.ts';
+import { hubEnvFile, loadHubEnv, readHubEnv } from './hub-env.ts';
 import { inSea } from './assets.ts';
 import { runMockAgent } from './mockagent.ts';
 import { runLocalAgent } from './local-agent.ts';
@@ -109,37 +111,6 @@ function die(msg: string): never {
 }
 
 // ---------- hub discovery ----------
-
-async function hubAlive(url: string): Promise<boolean> {
-  try {
-    const r = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(1500) });
-    return r.ok && ((await r.json()) as { name?: string }).name === 'yardmaster';
-  } catch {
-    return false;
-  }
-}
-
-async function runningHubUrl(): Promise<string | null> {
-  const info = readHubInfo();
-  if (info && isAlive(info.pid) && (await hubAlive(info.url))) return info.url;
-  return null;
-}
-
-async function startHubInBackground(extra: string[] = []): Promise<string> {
-  const existing = await runningHubUrl();
-  if (existing) return existing;
-  const log = openSync(paths.hubLog(), 'a');
-  const [cmd, ...pre] = selfCommand();
-  const child = spawn(cmd!, [...pre, 'hub', 'run', ...extra], { detached: true, stdio: ['ignore', log, log], env: process.env });
-  child.unref();
-  closeSync(log);
-  for (let i = 0; i < 50; i++) {
-    await new Promise((r) => setTimeout(r, 200));
-    const url = await runningHubUrl();
-    if (url) return url;
-  }
-  die(`The hub did not start. See ${paths.hubLog()}`);
-}
 
 /** Remote hub if configured, the local running hub if any, otherwise direct database access. */
 async function getClient(a: Args, opts: { needHub?: boolean } = {}): Promise<Client> {
@@ -627,19 +598,45 @@ async function cmdFeatures(a: Args) {
   }
 }
 
+/** The step that puts sign-in variables where a hub without the user's shell profile finds them. Names only. */
+function missingSignInStep(): string | null {
+  const saved = readHubEnv();
+  const missing = signInVariables(installedAgents()).filter((name) => !(name in saved));
+  if (!missing.length) return null;
+  const file = shQuote(hubEnvFile());
+  return `The hub service does not see ${missing.join(', ')}, so agents that sign in with ${missing.length === 1 ? 'it' : 'them'} would fail. To save ${missing.length === 1 ? 'it' : 'them'} in a file only you can read: (umask 077; env | grep -E '^(${missing.join('|')})=' >> ${file}) && ${ymCommand()} hub restart`;
+}
+
 async function cmdService(a: Args) {
   const sub = a._[1] ?? 'status';
-  const files = serviceFiles(flag(a, 'host'), flag(a, 'port'));
+  const at = { host: flag(a, 'host'), port: flag(a, 'port') };
   if (sub === 'install') {
-    if (a.flags['dry-run']) return console.log(`${bold(files.path)}\n${files.content}`);
-    await installService(files);
-    return console.log(green(`✔ The hub now starts at login and restarts if it crashes (${files.path}).`) + dim('\n  Stop it for good with: ym service uninstall'));
+    if (a.flags['dry-run']) {
+      const files = serviceFiles(at);
+      return console.log(`${bold(files.path)}\n${files.content}`);
+    }
+    readHubEnv(); // An unsafe file would keep the new service from starting; say so before changing anything.
+    const kept = await ensureService(at, { reinstall: true });
+    if (kept.by === 'background') {
+      console.log(yellow(`✖ The service is not installed: ${kept.why}.`));
+      console.log(`The hub runs in the background for now, at ${kept.url}. It stops when this computer or container stops.\nIn a container, make "ym hub run" its main process.`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(green(`✔ The hub runs at ${kept.url}, starts at login and restarts if it crashes.`) + dim('\n  Stop it for good with: ym service uninstall'));
+    for (const step of [kept.lingerCommand && `This computer stops the hub when you log out. To keep it running: ${kept.lingerCommand}`, missingSignInStep()]) if (step) console.log(yellow(`! ${step}`));
+    return;
   }
   if (sub === 'uninstall') {
-    await uninstallService(files);
+    await uninstallService();
     return console.log(green('✔ Removed the hub service. Start it by hand with "ym hub start" when needed.'));
   }
-  console.log(existsSync(files.path) ? green(`● Installed: ${files.path}`) : dim('Not installed. Run "ym service install" to keep the hub running in the background.'));
+  if (sub !== 'status') die('ym service install [--host H] [--port P] | uninstall | status');
+  const st = await serviceStatus();
+  if (st.otherHome) return console.log(yellow(`The service on this account runs the hub for ${st.otherHome}, not for ${paths.home()}.`));
+  if (!st.installed) return console.log(dim('Not installed. Run "ym service install" to keep the hub running in the background.'));
+  console.log(st.running ? green(`● Installed and running (pid ${st.pid ?? 'unknown'})`) : yellow(`○ Installed, but not running. Start it with: ym hub start. Its log: ${paths.hubLog()}`));
+  if (st.lingerCommand) console.log(yellow(`! This computer stops the hub when you log out. To keep it running: ${st.lingerCommand}`));
 }
 
 async function cmdLand(a: Args) {
@@ -700,6 +697,7 @@ async function cmdHub(a: Args) {
   if (flag(a, 'host')) extra.push('--host', flag(a, 'host')!);
   if (flag(a, 'port')) extra.push('--port', flag(a, 'port')!);
   if (sub === 'run') {
+    loadHubEnv();
     const hub = new Hub({ host: flag(a, 'host'), port: flag(a, 'port') ? Number(flag(a, 'port')) : undefined });
     const url = await hub.start();
     writeHubInfo(url);
@@ -718,18 +716,17 @@ async function cmdHub(a: Args) {
     return console.log(green(`✔ Hub running at ${url}`) + dim(`  (logs: ${paths.hubLog()})`));
   }
   if (sub === 'stop' || sub === 'restart') {
-    const info = readHubInfo();
-    if (info && isAlive(info.pid)) {
-      process.kill(info.pid, 'SIGTERM');
-      for (let i = 0; i < 100 && isAlive(info.pid); i++) await new Promise((r) => setTimeout(r, 200));
-      console.log(green('✔ Hub stopped. Running agents were paused and will resume from their worktrees.'));
-    } else console.log(dim('Hub was not running.'));
-    clearHubInfo();
+    const service = await serviceStatus();
+    if (sub === 'restart' && extra.length && service.installed) die(`The hub runs as a service. To change its address: ym service install ${extra.join(' ')}`);
+    console.log(await stopHub() ? green('✔ Hub stopped. Running agents were paused and will resume from their worktrees.') : dim('Hub was not running.'));
     if (sub === 'restart') console.log(green(`✔ Hub running at ${await startHubInBackground(extra)}`));
+    else if (service.installed) console.log(dim('It starts again at your next login. To stop it for good: ym service uninstall'));
     return;
   }
   const url = await runningHubUrl();
-  console.log(url ? green(`● Hub running at ${url}`) : yellow('○ Hub not running. Start it with: ym hub start'));
+  if (url) return console.log(green(`● Hub running at ${url}`));
+  console.log(yellow('○ Hub not running. Start it with: ym hub start'));
+  process.exitCode = 1;
 }
 
 function lanAddresses(): string[] {

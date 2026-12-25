@@ -15,6 +15,11 @@ export function selfCommand(): string[] {
   return [process.execPath, cli];
 }
 
+/** How to type this command in a shell here: `ym` when the shell finds it, else the full path of this install. */
+export function ymCommand(): string {
+  return which('ym') ? 'ym' : selfCommand().map(shQuote).join(' ');
+}
+
 export interface ConnectStep {
   agent: string;
   action: string;

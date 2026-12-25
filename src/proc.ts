@@ -38,6 +38,14 @@ function cloudAuth(agent: string, name: string, env: NodeJS.ProcessEnv): boolean
   return !!env.CLAUDE_CODE_USE_VERTEX && ['GOOGLE_APPLICATION_CREDENTIALS', 'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION'].includes(name);
 }
 
+/** Names of the variables set in `env` that sign these agents in, so a hub that lacks them can say which. */
+export function signInVariables(agents: readonly string[], env: NodeJS.ProcessEnv = process.env): string[] {
+  const switches = agents.includes('claude') ? ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX'] : [];
+  const codex = agents.includes('codex') ? ['CODEX_API_KEY'] : [];
+  return Object.keys(env).filter((name) => env[name] && ([...switches, ...codex].includes(name) ||
+    agents.some((agent) => AGENT_AUTH[agent]?.includes(name) || cloudAuth(agent, name, env)))).sort();
+}
+
 function secretEnv(name: string, value: string): boolean {
   // The name says region/profile/endpoint, but the value can still carry a password (https://user:pass@gateway).
   if (NOT_SECRET.has(name)) return secretUrl(value);
