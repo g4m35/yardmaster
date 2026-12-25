@@ -54,7 +54,7 @@ function PairingGate({ auth }: { auth: HubState['auth'] }) {
             {state.status === 'error' && <p role="alert" className={styles.error}>{state.error}</p>}
             <Button type="submit" loading={pending}>Pair device</Button>
           </form>
-          <p className={styles.note}>New hub? Set up your own relay, then run <code>ym cloud setup --url https://YOUR-RELAY --code "your-code"</code> on the hub computer.</p>
+          <p className={styles.note}>New hub? On the hub computer, run <code>ym cloud setup --url https://YOUR-RELAY --code "your-code"</code> with the address of your relay.</p>
         </>}
     </main>
   );

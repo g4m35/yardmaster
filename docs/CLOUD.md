@@ -6,9 +6,11 @@ Cloud access is off until you turn it on. Your hub must be running and online; t
 
 ## Set up
 
-You run your own relay on Cloudflare. From a clone of the repository, with the Cloudflare `cf` CLI signed in to your account:
+You run your own relay on Cloudflare. From a clone of the repository, with a Cloudflare account:
 
 ```sh
+npm install -g cf
+cf auth login
 npm ci
 npm run relay:deploy
 ```
@@ -18,6 +20,8 @@ It prints the relay's address. On your hub computer, connect to it with your own
 ```sh
 ym cloud setup --url https://YOUR-RELAY --code "..."
 ```
+
+The relay serves its own copy of the dashboard. After you update Yardmaster, pull the repository and run `npm ci` and `npm run relay:deploy` again.
 
 Yardmaster remembers the address, so you give it once. Open it on the other device, then type the code and a device name. To use a one-time code valid for 10 minutes instead:
 

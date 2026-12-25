@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { scryptSync } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { allowsDashboardRpc } from '../src/dashboard-auth.ts';
 import { DashboardSessions } from '../src/dashboard-session.ts';
-import { codeLookupHash, disableCloudConfig, ensureCloudConfig, normalizeCloudUrl, readCloudConfig } from '../src/cloud-config.ts';
+import { cloudConfigPath, codeLookupHash, disableCloudConfig, ensureCloudConfig, normalizeCloudUrl, readCloudConfig } from '../src/cloud-config.ts';
 import { openDb } from '../src/db.ts';
 import { sandbox } from './helpers.ts';
 
@@ -103,6 +104,16 @@ test('cloud setup needs a relay address once, then keeps it', () => {
     assert.deepEqual(ensureCloudConfig(), first, 'turning it on again keeps the relay, the hub id and the secret');
     assert.equal(ensureCloudConfig('https://other.example').url, 'https://other.example');
     assert.equal(readCloudConfig()?.hubId, first.hubId);
+    assert.throws(() => ensureCloudConfig('https://YOUR-RELAY'), /Replace YOUR-RELAY/);
+    assert.equal(readCloudConfig()?.url, 'https://other.example', 'the example address never replaces a real one');
+
+    // A damaged file keeps the hub's identity when it still can, and is never replaced by a new one.
+    writeFileSync(cloudConfigPath(), JSON.stringify({ ...first, url: 'not an address' }));
+    assert.throws(() => ensureCloudConfig(), /address of your relay/);
+    assert.deepEqual(ensureCloudConfig(RELAY), first);
+    writeFileSync(cloudConfigPath(), '{"enabled":true,"hubId":"hub-');
+    assert.throws(() => ensureCloudConfig(RELAY), /cloud\.json cannot be read/);
+    assert.equal(readFileSync(cloudConfigPath(), 'utf8'), '{"enabled":true,"hubId":"hub-');
   } finally {
     if (previous === undefined) delete process.env.YARDMASTER_HOME; else process.env.YARDMASTER_HOME = previous;
   }

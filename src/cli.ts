@@ -1450,6 +1450,9 @@ async function cmdDemo(a: Args) {
   process.on('SIGTERM', stop);
 }
 
+const cloudOffText = (url: string | null) => url ? `Cloud access is off. Run \`ym cloud setup\` to connect to ${url} again.`
+  : 'Cloud access is off. Run `ym cloud setup --url https://YOUR-RELAY` to open the dashboard from any device.';
+
 async function cmdCloud(a: Args) {
   const sub = a._[1] ?? 'status';
   if (sub === 'setup' || sub === 'on') {
@@ -1548,7 +1551,7 @@ async function cmdCloud(a: Args) {
       const st = await client['cloud.status']({});
       if (a.flags.json) return console.log(JSON.stringify(st, null, 2));
       if (!st.enabled) {
-        console.log(dim('Always-on cloud relay is off. Run `ym cloud setup --url https://YOUR-RELAY` to open the dashboard from any device.'));
+        console.log(dim(cloudOffText(st.url)));
         return;
       }
       console.log(`${st.connected ? green('● Connected') : yellow('○ Connecting/offline')}  ${cyan(st.url ?? '')}  ${dim(`(${st.hubId})`)}`);
@@ -1558,7 +1561,7 @@ async function cmdCloud(a: Args) {
     }
     const cfg = readCloudConfig();
     if (a.flags.json) return console.log(JSON.stringify({ enabled: Boolean(cfg?.enabled), connected: false, url: cfg?.url ?? null, hubId: cfg?.hubId ?? null }, null, 2));
-    console.log(cfg?.enabled ? yellow(`○ Configured (${cfg.url}), hub is not running. Start with ym hub start.`) : dim('Always-on cloud relay is off.'));
+    console.log(cfg?.enabled ? yellow(`○ Configured (${cfg.url}), hub is not running. Start with ym hub start.`) : dim(cloudOffText(cfg?.url ?? null)));
     return;
   }
   die(`Unknown cloud command "${sub}". Try: ym cloud setup | code | invite | status | off`);
