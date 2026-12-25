@@ -154,9 +154,11 @@ export function hookCommand(event: string): string {
   const home = process.env.YARDMASTER_HOME ? shQuote(process.env.YARDMASTER_HOME) : '"$HOME/.yardmaster"';
   const target = inSea ? [process.execPath, 'hook', event] : [process.execPath, hookEntry(), event];
   // In plain POSIX sh: skip Yardmaster's own background agents; with a local hub, run only inside managed repos.
+  // A joined computer has no hub, and says so once, when a session starts.
+  const nothingHere = event === 'session-start' ? `[ -f ${home}/hub.json ] || [ -f ${home}/worker.json ] || exit 0` : `[ -f ${home}/hub.json ] || exit 0`;
   const guard = [
     `[ -z "\${YARDMASTER_TASK_ID:-}" ] || exit 0`,
-    `if [ -z "\${YARDMASTER_HUB:-}" ]; then [ -f ${home}/hub.json ] || exit 0; ok=; d="$(pwd -P)"; [ -f ${home}/roots ] && while IFS= read -r p; do case "$d/" in "$p"/*) ok=1; break;; esac; done < ${home}/roots; [ -n "$ok" ] || exit 0; fi`,
+    `if [ -z "\${YARDMASTER_HUB:-}" ]; then ${nothingHere}; ok=; d="$(pwd -P)"; [ -f ${home}/roots ] && while IFS= read -r p; do case "$d/" in "$p"/*) ok=1; break;; esac; done < ${home}/roots; [ -n "$ok" ] || exit 0; fi`,
   ].join('; ');
   return `${guard}; exec ${target.map(shQuote).join(' ')}`;
 }

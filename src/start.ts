@@ -166,13 +166,13 @@ export function sandboxWarning(config: Config, platform: NodeJS.Platform = proce
 }
 
 /** How to put sign-in variables where a hub without the user's shell profile finds them. Names only, never values. */
-export function missingSignInStep(): string | null {
+export function missingSignInStep(what: 'hub' | 'worker' = 'hub'): string | null {
   const saved = readHubEnv();
   const missing = signInVariables(inspectAgents().agents.filter((a) => a.installed).map((a) => a.id)).filter((name) => !(name in saved));
   if (!missing.length) return null;
   // The empty line keeps a last line without a newline from running into the first new one.
-  const save = `(umask 077; { echo; env | grep -E '^(${missing.join('|')})='; } >> ${shQuote(hubEnvFile())}) && ${ymCommand()} hub restart`;
-  return `The hub service cannot see ${missing.join(', ')}, so agents that sign in that way would fail. To save this in a file only you can read: ${save}`;
+  const save = `(umask 077; { echo; env | grep -E '^(${missing.join('|')})='; } >> ${shQuote(hubEnvFile())}) && ${ymCommand()} ${what} restart`;
+  return `The ${what} service cannot see ${missing.join(', ')}, so agents that sign in that way would fail. To save this in a file only you can read: ${save}`;
 }
 
 /** What `ym start` would do, without doing or creating anything. */

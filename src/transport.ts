@@ -36,6 +36,42 @@ function transferSignal(signal?: AbortSignal): AbortSignal {
   return AbortSignal.any([signal, currentProcessScopeSignal(), AbortSignal.timeout(BUNDLE_TIMEOUT_MS)].filter((value): value is AbortSignal => !!value));
 }
 
+const MAX_KNOWN = 8;
+/** Commits here that the hub may have too, so a download holds only what is new even when this clone is ahead. */
+async function knownCommits(repoPath: string): Promise<string[]> {
+  const hubTips = (await git(repoPath, ['for-each-ref', '--format=%(objectname)', '--sort=-committerdate', 'refs/yardmaster/hub'], { allowFail: true })).stdout.split('\n');
+  const upstream = (await git(repoPath, ['merge-base', 'HEAD', 'refs/remotes/origin/HEAD'], { allowFail: true })).stdout;
+  return [...new Set([...hubTips, upstream].map((sha) => sha.trim()).filter((sha) => /^[0-9a-f]{40}$/.test(sha)))].slice(0, MAX_KNOWN);
+}
+
+/** Brings the hub's finished work, with whatever history this copy lacks, into a private ref. Returns that ref. */
+export async function fetchFromHub(hub: { url: string; token: string; hubKey?: string }, projectId: string, repoPath: string, signal: AbortSignal): Promise<string> {
+  signal.throwIfAborted();
+  const have = await revParse(repoPath, 'HEAD');
+  const known = have ? await knownCommits(repoPath) : [];
+  const query = [...(have ? [`have=${have}`] : []), ...(known.length ? [`known=${known.join(',')}`] : [])].join('&');
+  let res: Response;
+  let retries = 0;
+  do {
+    res = await hubFetch(hub.url, `/api/projects/${projectId}/base-bundle${query && `?${query}`}`, { headers: { authorization: `Bearer ${hub.token}` }, signal }, hub.hubKey);
+    if (res.status !== 429) break;
+    await res.body?.cancel();
+    await delay(Math.min(BUNDLE_TIMEOUT_MS, bundleRetryDelay(res.headers.get('retry-after'), retries++)), undefined, { signal });
+  } while (true);
+  if (!res.ok || !res.body) throw new Error(`Hub refused the base bundle (${res.status}).`);
+  const branch = res.headers.get('x-yardmaster-branch') ?? 'yardmaster/integration';
+  const file = join(paths.tmp(), `${shortId('b')}.bundle`);
+  try {
+    await pipeline(Readable.fromWeb(res.body as WebReadableStream<Uint8Array>), createWriteStream(file), { signal });
+    signal.throwIfAborted();
+    // Into a private ref namespace: never overwrites the user's local branches.
+    await git(repoPath, ['fetch', '--no-tags', file, `+refs/heads/${branch}:refs/yardmaster/hub/${branch}`]);
+  } finally {
+    rmSync(file, { force: true });
+  }
+  return `refs/yardmaster/hub/${branch}`;
+}
+
 export function httpTransport(baseUrl: string, token: string, machineId: string, hubKey?: string): BranchTransport {
   const url = baseUrl.replace(/\/$/, '');
   const auth = { authorization: `Bearer ${token}` };
@@ -43,28 +79,7 @@ export function httpTransport(baseUrl: string, token: string, machineId: string,
     hub: url,
     fetchBase(project, repoPath, sha, signal) {
       return transferScope(signal, async () => {
-        const ownedSignal = transferSignal(signal);
-        ownedSignal.throwIfAborted();
-        const have = await revParse(repoPath, 'HEAD');
-        let res: Response;
-        let retries = 0;
-        do {
-          res = await hubFetch(url, `/api/projects/${project.id}/base-bundle${have ? `?have=${have}` : ''}`, { headers: auth, signal: ownedSignal }, hubKey);
-          if (res.status !== 429) break;
-          await res.body?.cancel();
-          await delay(Math.min(BUNDLE_TIMEOUT_MS, bundleRetryDelay(res.headers.get('retry-after'), retries++)), undefined, { signal: ownedSignal });
-        } while (true);
-        if (!res.ok || !res.body) throw new Error(`Hub refused the base bundle (${res.status}).`);
-        const branch = res.headers.get('x-yardmaster-branch') ?? 'yardmaster/integration';
-        const file = join(paths.tmp(), `${shortId('b')}.bundle`);
-        try {
-          await pipeline(Readable.fromWeb(res.body as WebReadableStream<Uint8Array>), createWriteStream(file), { signal: ownedSignal });
-          ownedSignal.throwIfAborted();
-          // Into a private ref namespace: never overwrites the user's local branches.
-          await git(repoPath, ['fetch', '--no-tags', file, `+refs/heads/${branch}:refs/yardmaster/hub/${branch}`]);
-        } finally {
-          rmSync(file, { force: true });
-        }
+        await fetchFromHub({ url, token, hubKey }, project.id, repoPath, transferSignal(signal));
         if (!(await revParse(repoPath, sha))) throw new Error(`Commit ${sha.slice(0, 10)} from the hub is still missing after fetching.`);
       });
     },

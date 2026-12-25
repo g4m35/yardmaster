@@ -87,7 +87,7 @@ export class FakeSocket extends EventTarget {
 }
 
 /** Node refuses to build the 101 answer that carries a socket on Cloudflare. */
-class RelayResponse extends Response {
+export class RelayResponse extends Response {
   readonly webSocket: FakeSocket | null;
   constructor(body?: BodyInit | null, init: ResponseInit & { webSocket?: FakeSocket } = {}) {
     super(body, init.webSocket ? { ...init, status: 200 } : init);
@@ -184,6 +184,8 @@ export interface Relay {
   hubs: Map<string, HubObject>;
   requests: string[];
   fetch(path: string, init?: RequestInit): Promise<RelayResponse>;
+  /** A request as it arrives, for a test that has a real network in front (test/relay-server.ts). */
+  handle(request: Request): Promise<RelayResponse>;
   /** Opens the hub's tunnel, as `new WebSocket(url)` does. */
   openHub(url: string): WebSocket;
   /** A joined computer's `WebSocket`, which names no origin and holds no cookie. */
@@ -259,6 +261,7 @@ export async function startRelay(): Promise<Relay> {
       if (cookie) relay.cookie = /Max-Age=0$/.test(cookie) ? '' : cookie.split(';')[0]!;
       return res;
     },
+    handle: async (request) => await module.default.fetch(request, env) as RelayResponse,
     openHub: (url) => browserSocket(async () => {
       const res = await module.default.fetch(new Request(url.replace(/^ws/, 'http'), { headers: { upgrade: 'websocket', 'cf-connecting-ip': '192.0.2.1' } }), env) as RelayResponse;
       return res.webSocket;

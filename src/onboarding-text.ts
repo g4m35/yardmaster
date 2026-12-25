@@ -17,6 +17,20 @@ export function agentPrompt(): string {
   ].join('\n');
 }
 
+/** The one command that joins another computer. Quoted, because some shells give # a meaning. */
+export const joinCommand = (link: string): string => `${INSTALL_SCRIPT} | sh -s -- start --join '${link}'`;
+
+/** The prompt to paste into a coding agent on the other computer. */
+export function joinPrompt(link: string): string {
+  return [
+    'Join this computer to my Yardmaster hub, so it can run tasks for me. The link in step 1 is private and works once: use it only in that command, and never show or save it.',
+    `1. Go to this computer's copy of my project and run: ${joinCommand(link)}`,
+    '   If there is no copy here, add this to the end of the command: --clone ~/code',
+    '2. Follow the lines under "You still need to". Ask me before anything that needs a password or costs money.',
+    '3. Tell me in plain words what is ready and what I still need to do.',
+  ].join('\n');
+}
+
 export const AGENTS_MD = [
   '## Yardmaster',
   '- A job with two or more separate parts? Call `yard_add_tasks` once with all of them. List the `files` each part changes. Keep one part yourself.',

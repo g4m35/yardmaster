@@ -5,6 +5,7 @@ import { mainRepoRoot, projectIdFor, repoRoot } from './git.ts';
 import { paths, machineId } from './paths.ts';
 import { clip, sha1 } from './text.ts';
 import { claudeSessionName, nativeSessionName } from './hookclient.ts';
+import { joinedNotice } from './joined.ts';
 
 /**
  * Hooks are the cheapest way to coordinate an interactive agent: they run outside the model, so they cost no
@@ -173,6 +174,8 @@ const INTRO = 'Yardmaster coordinates the coding agents on this repo and reserve
 
 /** Session start: a short briefing (board + the repo's most useful lessons). Re-sent after compaction. */
 export async function sessionStart(input: HookInput, client: ClientFactory): Promise<HookResult> {
+  const notice = await client() ? null : joinedNotice();
+  if (notice) return { code: 0, stdout: contextOutput('SessionStart', notice) };
   const ctx = await context(input, client);
   if (!ctx) return { code: 0 };
   const board = await ctx.c['board.text']({ projectId: ctx.projectId });

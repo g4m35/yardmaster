@@ -6,8 +6,8 @@ import { yardHome } from './paths.ts';
 import { run, type RunResult } from './proc.ts';
 
 /**
- * Process supervision for the hub itself: the OS service manager restarts it if it crashes and starts it at
- * login, so agents keep being supervised without anyone keeping a terminal open.
+ * Process supervision for the hub, or for the worker of a joined computer: the OS service manager restarts it if it
+ * crashes and starts it at login, so agents keep being supervised without anyone keeping a terminal open.
  */
 export interface ServiceFiles {
   kind: 'launchd' | 'systemd';
@@ -15,11 +15,17 @@ export interface ServiceFiles {
   content: string;
 }
 
-const LABEL = 'dev.yardmaster.hub';
-const UNIT = 'yardmaster-hub.service';
+export type ServiceRole = 'hub' | 'worker';
+interface Named { label: string; unit: string; command: string[]; log: string; description: string }
+const SERVICES: Record<ServiceRole, Named> = {
+  hub: { label: 'dev.yardmaster.hub', unit: 'yardmaster-hub.service', command: ['hub', 'run'], log: 'hub.log', description: 'Yardmaster hub (coordinates coding agents)' },
+  worker: { label: 'dev.yardmaster.worker', unit: 'yardmaster-worker.service', command: ['worker'], log: 'worker.log', description: 'Yardmaster worker (runs coding agents for your hub)' },
+};
 
 /** What the service code needs from the computer, so tests can stand in for the real service manager. */
 export interface ServiceDeps {
+  /** What the service runs. The hub, unless said otherwise. */
+  role?: ServiceRole;
   platform: NodeJS.Platform;
   home: string;
   /** The account's home folder, where the service manager looks. HOME can point somewhere else. */
@@ -30,14 +36,16 @@ export interface ServiceDeps {
   run: (cmd: string, args: string[]) => Promise<RunResult>;
 }
 
-export function serviceDeps(): ServiceDeps {
+export function serviceDeps(role: ServiceRole = 'hub'): ServiceDeps {
   const account = userInfo();
-  return { platform: process.platform, home: homedir(), accountHome: account.homedir, user: account.username, uid: account.uid, yardHome: resolve(yardHome()), run: (cmd, args) => run(cmd, args) };
+  return { role, platform: process.platform, home: homedir(), accountHome: account.homedir, user: account.username, uid: account.uid, yardHome: resolve(yardHome()), run: (cmd, args) => run(cmd, args) };
 }
 
+const named = (d: ServiceDeps): Named => SERVICES[d.role ?? 'hub'];
+
 const servicePath = (d: ServiceDeps) => (d.platform === 'darwin'
-  ? join(d.home, 'Library', 'LaunchAgents', `${LABEL}.plist`)
-  : join(d.home, '.config', 'systemd', 'user', UNIT));
+  ? join(d.home, 'Library', 'LaunchAgents', `${named(d).label}.plist`)
+  : join(d.home, '.config', 'systemd', 'user', named(d).unit));
 
 function xml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -46,8 +54,8 @@ function xml(s: string): string {
 const unxml = (s: string | undefined) => s?.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
 export function serviceFiles(at: { host?: string; port?: string } = {}, d = serviceDeps()): ServiceFiles {
-  const args = [...selfCommand(), 'hub', 'run', ...(at.host ? ['--host', at.host] : []), ...(at.port ? ['--port', at.port] : [])];
-  const log = join(d.yardHome, 'hub.log');
+  const args = [...selfCommand(), ...named(d).command, ...(at.host ? ['--host', at.host] : []), ...(at.port ? ['--port', at.port] : [])];
+  const log = join(d.yardHome, named(d).log);
   const env: Record<string, string> = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: d.home, YARDMASTER_HOME: d.yardHome };
   if (d.platform === 'darwin') {
     return {
@@ -57,7 +65,7 @@ export function serviceFiles(at: { host?: string; port?: string } = {}, d = serv
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>${LABEL}</string>
+  <key>Label</key><string>${named(d).label}</string>
   <key>ProgramArguments</key>
   <array>
 ${args.map((a) => `    <string>${xml(a)}</string>`).join('\n')}
@@ -81,7 +89,7 @@ ${Object.entries(env).map(([k, v]) => `    <key>${k}</key><string>${xml(v)}</str
     kind: 'systemd',
     path: servicePath(d),
     content: `[Unit]
-Description=Yardmaster hub (coordinates coding agents)
+Description=${named(d).description}
 After=network-online.target
 
 [Service]
@@ -128,7 +136,7 @@ const isOurs = (d: ServiceDeps) => !borrowedHome(d) && installedFor(d) === d.yar
 
 function refuseOtherHome(d: ServiceDeps): void {
   const home = installedFor(d);
-  if (home && home !== d.yardHome) throw new Error(`The service on this account already runs the hub for ${home}. To change it, use that one: YARDMASTER_HOME="${home}" ym service uninstall`);
+  if (home && home !== d.yardHome) throw new Error(`The service on this account already runs the ${d.role ?? 'hub'} for ${home}. To change it, use that one: YARDMASTER_HOME="${home}" ym ${d.role === 'worker' ? 'leave' : 'service uninstall'}`);
 }
 
 export interface ServiceStatus {
@@ -170,13 +178,13 @@ export async function serviceStatus(d = serviceDeps()): Promise<ServiceStatus> {
 }
 
 async function launchdState(d: ServiceDeps): Promise<{ running: boolean; pid: number | null }> {
-  const r = await d.run('launchctl', ['print', `gui/${d.uid}/${LABEL}`]).catch(() => null);
+  const r = await d.run('launchctl', ['print', `gui/${d.uid}/${named(d).label}`]).catch(() => null);
   const pid = r?.code === 0 ? Number(/^\s*pid = (\d+)/m.exec(r.stdout)?.[1] ?? 0) : 0;
   return { running: pid > 0, pid: pid || null };
 }
 
 async function systemdState(d: ServiceDeps): Promise<{ running: boolean; pid: number | null }> {
-  const r = await d.run('systemctl', ['--user', 'show', UNIT, '--property=LoadState,ActiveState,MainPID']).catch(() => null);
+  const r = await d.run('systemctl', ['--user', 'show', named(d).unit, '--property=LoadState,ActiveState,MainPID']).catch(() => null);
   const field = (name: string) => new RegExp(`^${name}=(.*)$`, 'm').exec(r?.stdout ?? '')?.[1];
   const running = r?.code === 0 && field('LoadState') === 'loaded' && field('ActiveState') === 'active';
   return { running, pid: running ? Number(field('MainPID')) || null : null };
@@ -203,12 +211,12 @@ export async function installService(f: ServiceFiles, d = serviceDeps()): Promis
   writeFileSync(f.path, f.content);
   try {
     if (f.kind === 'launchd') {
-      await d.run('launchctl', ['bootout', `gui/${d.uid}/${LABEL}`]).catch(() => undefined);
+      await d.run('launchctl', ['bootout', `gui/${d.uid}/${named(d).label}`]).catch(() => undefined);
       await must(d, 'launchctl', ['bootstrap', `gui/${d.uid}`, f.path]);
     } else {
       await must(d, 'systemctl', ['--user', 'daemon-reload']);
-      await must(d, 'systemctl', ['--user', 'enable', UNIT]);
-      await must(d, 'systemctl', ['--user', 'restart', UNIT]);
+      await must(d, 'systemctl', ['--user', 'enable', named(d).unit]);
+      await must(d, 'systemctl', ['--user', 'restart', named(d).unit]);
     }
   } catch (err) {
     if (previous === null) rmSync(f.path, { force: true });
@@ -224,8 +232,8 @@ export async function startService(d = serviceDeps()): Promise<boolean> {
   if (d.platform === 'darwin') {
     // Already loaded but not running (the hub was stopped by its own signal): bootstrap refuses, kickstart starts it.
     const r = await d.run('launchctl', ['bootstrap', `gui/${d.uid}`, servicePath(d)]);
-    if (r.code !== 0) await must(d, 'launchctl', ['kickstart', `gui/${d.uid}/${LABEL}`]);
-  } else await must(d, 'systemctl', ['--user', 'start', UNIT]);
+    if (r.code !== 0) await must(d, 'launchctl', ['kickstart', `gui/${d.uid}/${named(d).label}`]);
+  } else await must(d, 'systemctl', ['--user', 'start', named(d).unit]);
   return true;
 }
 
@@ -235,13 +243,13 @@ export async function startService(d = serviceDeps()): Promise<boolean> {
  */
 export async function stopService(d = serviceDeps()): Promise<void> {
   if (!isOurs(d)) return;
-  await (d.platform === 'darwin' ? d.run('launchctl', ['bootout', `gui/${d.uid}/${LABEL}`]) : d.run('systemctl', ['--user', 'stop', UNIT])).catch(() => undefined);
+  await (d.platform === 'darwin' ? d.run('launchctl', ['bootout', `gui/${d.uid}/${named(d).label}`]) : d.run('systemctl', ['--user', 'stop', named(d).unit])).catch(() => undefined);
 }
 
 export async function uninstallService(d = serviceDeps()): Promise<void> {
   refuseOtherHome(d);
   if (!isOurs(d)) return;
   await stopService(d);
-  if (d.platform !== 'darwin') await d.run('systemctl', ['--user', 'disable', UNIT]).catch(() => undefined);
+  if (d.platform !== 'darwin') await d.run('systemctl', ['--user', 'disable', named(d).unit]).catch(() => undefined);
   rmSync(servicePath(d), { force: true });
 }

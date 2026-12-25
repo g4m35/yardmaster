@@ -398,6 +398,8 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
     'local.status': method(z.strictObject({}), () => localModelStatus(loadConfig())),
     'local.configure': method(LocalConfigureSchema, async p => localModelStatus(await updateLocalModelConfig(p))),
     'fleet.identity': method(z.object({}), () => ({ kind: 'owner' } as { kind: 'owner' | 'worker'; machineId?: string; projectId?: string; expiresAt?: number })),
+    // The hub answers this for a joined computer, which can end only its own access (src/hub.ts).
+    'fleet.leave': method(z.object({}), (): null => { throw new Error('Only a joined computer can leave a hub.'); }),
     'integration.confirmStopped': method(z.object({ projectId: Id, by: z.string().default('you'), note: z.string().min(12).max(4000) }),
       (p) => coord.confirmIntegrationStopped(p.projectId, p.by, p.note)),
     'integration.adopt': method(z.object({ projectId: Id, head: z.string().regex(/^[a-f0-9]{40,64}$/), by: z.string().default('you'), note: z.string().min(12).max(4000) }), p => {

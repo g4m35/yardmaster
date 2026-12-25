@@ -59,7 +59,15 @@ export class Semaphore {
   }
 }
 
+/**
+ * How often a running attempt talks to a hub behind a relay, where every message wakes the relay. Stops and new
+ * guidance do not wait for this: the hub nudges the computer.
+ */
+export interface Pace { controlMs: number; logMs: number; reportMs: number; overlapMs: number }
+export const RELAY_PACE: Pace = { controlMs: 30_000, logMs: 5_000, reportMs: 5_000, overlapMs: 15_000 };
+
 export interface RunContext {
+  pace?: Pace;
   api: Client;
   machineId: string;
   task: Task;
@@ -214,10 +222,10 @@ class LogBuffer {
   private timer: NodeJS.Timeout;
   private readonly api: Client;
   private readonly runId: string;
-  constructor(api: Client, runId: string) {
+  constructor(api: Client, runId: string, everyMs = 1500) {
     this.api = api;
     this.runId = runId;
-    this.timer = setInterval(() => void this.flush(), 1500);
+    this.timer = setInterval(() => void this.flush(), everyMs);
   }
   push(line: string) {
     this.pending.push(`${new Date().toLocaleTimeString('en-GB', { hour12: false })} ${line}`);
@@ -284,7 +292,7 @@ export async function runAttempt(ctx: RunContext): Promise<RunOutcome> {
       }
     }).catch(() => { if (lease <= Date.now()) stopTask('lost', 'Hub unreachable beyond the claim lease.'); })
       .finally(() => { polling = false; });
-  }, Math.min(250, Math.max(200, ctx.config.liveOverlapIntervalSeconds * 500)));
+  }, ctx.pace?.controlMs ?? Math.min(250, Math.max(200, ctx.config.liveOverlapIntervalSeconds * 500)));
   try {
     const owner = claimOwner(ctx.task);
     const fenced = new Set(['task.update', 'task.completeReport', 'task.usage', 'task.touched', 'task.event', 'run.start', 'run.update', 'run.log', 'run.usage', 'run.utility', 'lesson.outcome']);
@@ -363,7 +371,7 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
     }, async () => {
   ctx = { ...ctx, runId, signal: currentProcessScopeSignal() ?? ctx.signal };
   await ctx.prepareBase?.(ctx.signal);
-  const log = new LogBuffer(api, runId);
+  const log = new LogBuffer(api, runId, ctx.pace?.logMs);
   ctx.cleanup?.(() => log.close());
   await api['run.update']({ runId, patch: { phase: 'prepare' } });
   if (task.native_handoff) return runNativeArtifact(ctx, runId, log, phase, value => { attemptReaped = value; });
@@ -685,20 +693,20 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   });
 
   let lastTouchedCheck = 0;
-  const tickMs = Math.min(2000, Math.max(200, config.liveOverlapIntervalSeconds * 500));
+  const tickMs = ctx.pace?.reportMs ?? Math.min(2000, Math.max(200, config.liveOverlapIntervalSeconds * 500));
+  const overlapMs = Math.max(ctx.pace?.overlapMs ?? 0, config.liveOverlapIntervalSeconds * 1000);
   let ticking: Promise<void> | null = null;
-  const tick = async () => {
-    const v = watchdog.tick();
-    if (v) requestStop(v.kind, v.message);
-    await recordUsage(meter.snapshot()).catch(() => undefined);
+  const reportActivity = async () => {
     const activity = lastActivity;
     const asking = lastAsking;
     const reported = activity + '\n' + asking;
     if (reported !== acknowledgedActivity) {
       await api['run.update']({ runId, patch: { last_activity: activity }, asking }).then(() => { acknowledgedActivity = reported; }).catch(() => undefined);
     }
+  };
+  const checkOverlap = async () => {
     try {
-      if (Date.now() - lastTouchedCheck > config.liveOverlapIntervalSeconds * 1000 && !stop) {
+      if (Date.now() - lastTouchedCheck > overlapMs && !stop) {
         lastTouchedCheck = Date.now();
         const touched = await changedFiles(wt, baseSha!);
         const overlap = await api['task.touched']({ taskId: task.id, runId, files: touched });
@@ -710,6 +718,16 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
     } catch {
       // Hub briefly unreachable: keep working, the lease gives us time.
     }
+  };
+  const tick = async () => {
+    const v = watchdog.tick();
+    if (v) requestStop(v.kind, v.message);
+    const reportUsage = () => recordUsage(meter.snapshot()).catch(() => undefined);
+    // Asked at the same moment, all of it travels in one message.
+    if (ctx.pace) return void await Promise.all([reportUsage(), reportActivity(), log.flush(), checkOverlap()]);
+    await reportUsage();
+    await reportActivity();
+    await checkOverlap();
   };
   const ticker = setInterval(() => {
     if (ticking) return;

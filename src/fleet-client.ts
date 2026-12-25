@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import type { Client } from './api.ts';
 import { hubFetch } from './hub-fetch.ts';
 import { HUB_KEY } from './join-link.ts';
+import { machineId } from './paths.ts';
 import { rpcDeadline } from './rpc.ts';
 
 export interface PrivateTransport {
@@ -54,6 +55,9 @@ export function isLoopbackHub(input: string): boolean {
   return host === 'localhost' || host === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(host);
 }
 
+/** The hub no longer knows this credential: it expired or was revoked, and only a new join link helps. */
+export class AccessEnded extends Error {}
+
 /** Do not follow redirects with invitation codes or bearer credentials. */
 async function request<T>(hub: string, path: string, params: unknown, token: string | undefined, timeoutMs: number, hubKey?: string): Promise<T> {
   const response = await hubFetch(hub, path, {
@@ -62,6 +66,7 @@ async function request<T>(hub: string, path: string, params: unknown, token: str
     body: JSON.stringify(params ?? {}), signal: AbortSignal.timeout(timeoutMs),
   }, hubKey);
   const body = await response.json() as { ok?: boolean; result?: T; error?: string };
+  if (response.status === 401) throw new AccessEnded(body.error ?? 'This computer no longer has access. Pair it again.');
   if (!response.ok || body.ok !== true) throw new Error(body.error ?? `Hub request refused (${response.status}). Pair again if the credential expired or was revoked.`);
   return body.result as T;
 }
@@ -94,7 +99,7 @@ function checkPrivate(path: string, directory: boolean): void {
 }
 
 export function workerCredentialDirectory(): string {
-  const home = resolve(process.env.YARDMASTER_HOME ?? join(homedir(), '.yardmaster'));
+  const home = credentialHome();
   mkdirSync(home, { recursive: true, mode: 0o700 });
   // Unlike the shared home helper, fail closed on existing public paths; do not silently change host settings.
   checkPrivate(home, true);
@@ -161,11 +166,13 @@ export function loadWorkerCredential(hub: string, projectId: string, machineId: 
   return value;
 }
 
+const credentialHome = () => resolve(process.env.YARDMASTER_HOME ?? join(homedir(), '.yardmaster'));
+/** Asked on every command, so a computer that never joined anything must not get files for it. */
+const hasJoins = () => existsSync(join(credentialHome(), 'worker-credentials'));
+
 /** Everything this computer joined, and the files that no longer work (expired, damaged, copied from another computer). */
 export function savedWorkers(machineId: string): { joined: SavedWorkerCredential[]; unusable: { file: string; why: string }[] } {
-  const home = resolve(process.env.YARDMASTER_HOME ?? join(homedir(), '.yardmaster'));
-  // Asked on every command; a computer that never joined anything must not get a folder for it.
-  if (!existsSync(join(home, 'worker-credentials'))) return { joined: [], unusable: [] };
+  if (!hasJoins()) return { joined: [], unusable: [] };
   const dir = workerCredentialDirectory();
   const joined: SavedWorkerCredential[] = [], unusable: { file: string; why: string }[] = [];
   for (const name of readdirSync(dir).filter((f) => f.endsWith('.json')).sort()) {
@@ -180,7 +187,9 @@ export function savedWorkers(machineId: string): { joined: SavedWorkerCredential
 }
 
 /** Only computers that joined with a link know their hub's key; other saved credentials are used by naming the hub. */
-export const joinedByLink = (machineId: string): SavedWorkerCredential[] => savedWorkers(machineId).joined.filter((j) => j.hubKey !== undefined);
+export function joinedByLink(): SavedWorkerCredential[] {
+  return hasJoins() ? savedWorkers(machineId()).joined.filter((j) => j.hubKey !== undefined) : [];
+}
 
 export function forgetWorkerCredential(value: SavedWorkerCredential): void {
   rmSync(workerCredentialPath(value.hub, value.projectId, { privateNetwork: true }), { force: true });

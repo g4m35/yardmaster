@@ -582,6 +582,12 @@ export class Hub {
             if (worker) authorizeWorkerBaseBundle(this.coord, worker, worker.projectId);
             return json(res, 200, { ok: true, result: worker ? { kind: 'worker', machineId: worker.machineId, projectId: worker.projectId, expiresAt: worker.expiresAt } : { kind: 'owner' } });
           }
+          if (method === 'fleet.leave' && worker) {
+            // The one thing a joined computer may end is its own access.
+            this.pairing.revokeCredential({ kind: 'owner', ownerId: worker.ownerId }, worker.credentialId);
+            this.coord.event(worker.projectId, null, 'info', 'machine.left', `${this.coord.getMachine(worker.machineId)?.name ?? worker.machineId} left this hub.`);
+            return json(res, 200, { ok: true, result: null });
+          }
           if (worker) authorizeWorkerRpc(this.coord, worker, method, params);
           const result = await dispatch(worker ? this.workerMethods : this.httpMethods, method, params);
           if (device && !this.dashboardSessions.active(device.deviceId)) return this.dashboardSessionRequired(res);
@@ -602,7 +608,8 @@ export class Hub {
       if (base && req.method === 'GET') {
         const guard = () => { if (worker) authorizeWorkerBaseBundle(this.coord, worker, base[1]!); };
         guard();
-        return await this.sendBaseBundle(res, base[1]!, url.searchParams.get('have'), guard, worker?.machineId);
+        const known = [url.searchParams.get('have') ?? '', ...(url.searchParams.get('known') ?? '').split(',')];
+        return await this.sendBaseBundle(res, base[1]!, known.filter((sha) => /^[0-9a-f]{7,40}$/.test(sha)).slice(0, 9), guard, worker?.machineId);
       }
 
       const up = url.pathname.match(/^\/api\/tasks\/([\w-]+)\/bundle$/);
@@ -724,7 +731,7 @@ export class Hub {
     res.end(serviceWorkerSource(VERSION));
   }
 
-  private async sendBaseBundle(res: ServerResponse, projectId: string, have: string | null, guard: () => void = () => {}, workerId?: string) {
+  private async sendBaseBundle(res: ServerResponse, projectId: string, known: string[], guard: () => void = () => {}, workerId?: string) {
     if (this.baseBundles >= 4 || (workerId && (this.workerBaseBundles.get(workerId) ?? 0) >= 1)) {
       res.setHeader('retry-after', '5');
       return json(res, 429, { ok: false, error: 'Too many outstanding base-bundle downloads. Retry after the current download finishes.' });
@@ -742,7 +749,7 @@ export class Hub {
       await this.integrator.withLock(projectId, async () => {
         if (res.destroyed) throw new Error('Base-bundle download disconnected.');
         const args = ['bundle', 'create', bundleFile, `refs/heads/${branch}`];
-        if (have && /^[0-9a-f]{7,40}$/.test(have) && (await revParse(project.root, have))) args.push(`^${have}`);
+        for (const sha of known) if (await revParse(project.root, sha)) args.push(`^${sha}`);
         const r = await git(project.root, args, { allowFail: true });
         if (r.code !== 0 || !existsSync(bundleFile)) await git(project.root, ['bundle', 'create', bundleFile, `refs/heads/${branch}`]);
       });
