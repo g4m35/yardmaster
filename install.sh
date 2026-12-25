@@ -106,16 +106,18 @@ main() {
 
   if [ $# -gt 0 ]; then
     if [ "$1" = start ] && ! "$ym" help < /dev/null | grep -q "  ym start "; then
-      fail "This version does not have \"ym start\". Update it first: curl -fsSL $script | YARDMASTER_UPDATE=1 sh -s -- $*"
+      if [ "$ym" = "$dir/ym" ]; then update_command="curl -fsSL $script | YARDMASTER_UPDATE=1 sh -s -- $*"; else update_command="$npm_install && ym $*"; fi
+      fail "This version does not have \"ym start\". Update it first: $update_command"
     fi
     # Standard input is this script, so the command must not read it.
     "$ym" "$@" < /dev/null
     exit $?
   fi
-  case ":$PATH:" in
-    *":$dir:"*) ;;
-    *) if [ "$ym" = "$dir/ym" ]; then echo "To type ym in a terminal, add this to your shell profile: export PATH=\"$dir:\$PATH\""; fi ;;
-  esac
+  hash -r
+  # Another program called ym can come first on the PATH.
+  if [ "$ym" = "$dir/ym" ] && [ "$(command -v ym || true)" != "$ym" ]; then
+    echo "To type ym in a terminal, add this to your shell profile: export PATH=\"$dir:\$PATH\""
+  fi
   echo
   echo "Paste this into your coding agent to finish the setup:"
   echo

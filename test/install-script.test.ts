@@ -127,6 +127,26 @@ test('a kept version that does not know the command says to update instead of fa
   assert.equal(c.log(), '');
 });
 
+test('an npm install that does not know the command is told to update with npm, the only thing that works', () => {
+  const c = computer();
+  const npm = join(c.home, 'npm/bin');
+  c.have('0.12.0', { start: false }, npm);
+  const r = c.install(['start', '--agent', 'codex'], { PATH: `${c.bin}:${npm}:/usr/bin:/bin` });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /Update it first: npm install -g \S+yardmaster\.tgz && ym start --agent codex\n$/);
+  assert.doesNotMatch(r.text, /YARDMASTER_UPDATE/);
+});
+
+test('the PATH line is printed whenever typing ym would not run the installed program', () => {
+  const c = computer();
+  const theirs = join(c.home, 'theirs');
+  mkdirSync(theirs);
+  writeFileSync(join(theirs, 'ym'), '#!/bin/sh\necho "yaml manager"\n', { mode: 0o755 });
+  assert.match(c.install([], { PATH: `${c.bin}:${theirs}:${c.dir}:/usr/bin:/bin` }).out, /add this to your shell profile/);
+  assert.doesNotMatch(c.install([], { PATH: `${c.dir}:${c.bin}:${theirs}:/usr/bin:/bin` }).out, /shell profile/);
+  assert.match(c.install().out, /shell profile/);
+});
+
 test('an install from npm is used, not doubled', () => {
   const c = computer();
   const npm = join(c.home, 'npm/bin');
