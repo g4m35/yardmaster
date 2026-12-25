@@ -65,7 +65,7 @@ export interface HubHooks {
   captureNative?: (params: Parameters<typeof submitSessionHandoff>[2]) => Promise<Task>;
   /** One Projects service per hub, shared by its local and HTTP method tables (its caches and chat poller live there). */
   portfolio?: Portfolio;
-  /** Always-on cloud relay controller on the hub. */
+  /** The hub's connection to the relay for remote access. */
   cloud?: {
     status: () => CloudStatus;
     reload: () => CloudStatus;
