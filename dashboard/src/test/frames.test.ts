@@ -5,7 +5,7 @@ const frame = (waitMs: number) => new Promise<boolean>((resolve) => {
   setTimeout(() => resolve(false), waitMs);
 });
 
-// The setup file keeps jsdom's frame interval on real timers; without it this fails, and so does every later dialog close.
+// frames.ts draws frames on real timers; without it this fails, and so does every later dialog close.
 test('animation frames keep running after a test that fakes timers', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
   requestAnimationFrame(() => {});
