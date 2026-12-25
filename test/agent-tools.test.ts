@@ -38,6 +38,10 @@ test('yard_wait returns when any task finishes and names only the unfinished ids
     const problem = await f.call('yard_wait', { ids: [b!.id, c!.id], timeoutSec: 20 });
     assert.match(problem, new RegExp(`Needs a look: ${b!.id}\\.`));
     assert.doesNotMatch(problem, /ym land/);
+    f.coord.updateTask(b!.id, { status: 'ready', attention: 'Waiting for your approval' });
+    const approve = await f.call('yard_wait', { ids: [b!.id, c!.id], timeoutSec: 20 });
+    assert.match(approve, new RegExp(`Waiting for the user: ${b!.id}\\..*only if they agree`));
+    assert.doesNotMatch(approve, /redirect or retry/);
     f.coord.updateTask(c!.id, { status: 'done' });
     assert.doesNotMatch(await f.call('yard_wait', { ids: [c!.id] }), /Still working/);
   } finally { f.coord.db.close(); }

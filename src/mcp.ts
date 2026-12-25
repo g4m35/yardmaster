@@ -131,8 +131,10 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
     const lines = rs.map((t) => `${t.id} [${'label' in t ? t.label : t.status}] ${'summary' in t && t.summary ? clip(t.summary, 200) : ''}${'attention' in t && t.attention ? ` ! ${clip(t.attention, 200)}` : ''}${'waiting' in t && t.waiting ? ` (${t.waiting})` : ''}`);
     const idsWhere = (pred: (t: (typeof rs)[number]) => boolean) => rs.filter(pred).map((t) => t.id).join(', ');
     const working = idsWhere((t) => !t.settled);
-    const trouble = idsWhere((t) => t.settled && !['done', 'canceled', 'missing'].includes(t.status));
+    const trouble = idsWhere((t) => t.settled && !['done', 'canceled', 'missing', 'ready'].includes(t.status));
+    const approval = idsWhere((t) => t.settled && t.status === 'ready');
     if (trouble) lines.push(`Needs a look: ${trouble}. Read yard_task, then yard_control redirect or retry with a note. If it fails again, ask the user.`);
+    if (approval) lines.push(`Waiting for the user: ${approval}. Show them the change, and approve with yard_control only if they agree.`);
     if (working) lines.push(`Still working: ${working}. Call yard_wait again with only these ids.`);
     if (rs.some((t) => t.status === 'done')) lines.push("Finished code is not in the user's branch yet. Tell them what changed, ask, then run `ym land`.");
     return lines.join('\n');

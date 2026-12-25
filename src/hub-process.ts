@@ -102,7 +102,8 @@ export async function ensureService(at: { host?: string; port?: string } = {}, o
   if (hub) await stopHub();
   try {
     await installService(serviceFiles(address));
-    const url = await waitForHub(15);
+    // Recovery after a crash can take longer than a start; only a hub that is not running at all counts as failed.
+    const url = await waitForHub(15) ?? ((await serviceStatus()).running ? await waitForHub(45) : null);
     if (url) return { url, by: 'service', lingerCommand: (await serviceStatus()).lingerCommand };
     await uninstallService();
     throw new Error(`the service did not start the hub, see ${paths.hubLog()}`);
