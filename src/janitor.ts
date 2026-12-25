@@ -13,7 +13,7 @@ import { tx } from './transaction.ts';
 import type { Run } from './types.ts';
 import type { TerminateResult } from './proc.ts';
 import { TERMINAL_STATUSES, type Project, type Task } from './types.ts';
-import { clip } from './text.ts';
+import { clip, keepCause } from './text.ts';
 import { controllerLastSeen } from './controller-activity.ts';
 import { dirBytes, dirOfLogs, findArtifacts, freeGb, gb } from './disk.ts';
 
@@ -425,13 +425,14 @@ function unresolvedClaimRuns(coord: Coordinator, task: Task): Run[] {
     (attached.has(run.id) || ['running', 'lost', 'cleanup_failed'].includes(run.status) || !utilitiesStopped(coord.db, runUtilityKey(run.id))));
 }
 
-function holdUnconfirmedExit(coord: Coordinator, run: Pick<Run, 'id'>, reason: string): boolean {
+function holdUnconfirmedExit(coord: Coordinator, run: Pick<Run, 'id'>, why: string): boolean {
   return tx(coord.db, () => {
     const fresh = coord.getRun(run.id);
     if (!fresh || (!['running', 'lost', 'cleanup_failed'].includes(fresh.status) && utilitiesStopped(coord.db, runUtilityKey(run.id)) &&
         !coord.db.prepare("SELECT 1 FROM budget_reservations WHERE run_id = ? AND state = 'held'").get(run.id))) return false;
     // An exit acknowledgement can arrive while process/utility lookup is awaiting I/O. Never resurrect it.
     if (fresh.pid === null && fresh.phase === null && coord.getMeta(`recovery:${run.id}`) !== 'local_exit_unacknowledged') coord.setMeta(`recovery:${run.id}`, 'local_exit_unacknowledged');
+    const reason = keepCause(why, fresh.stop_reason);
     if (fresh.status !== 'cleanup_failed' || fresh.stop_reason !== reason) coord.updateRun(run.id, { status: 'cleanup_failed', stop_reason: reason });
     return true;
   });

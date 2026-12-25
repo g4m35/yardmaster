@@ -1455,8 +1455,8 @@ async function cmdCloud(a: Args) {
   if (sub === 'setup' || sub === 'on') {
     const url = flag(a, 'url') ?? DEFAULT_CLOUD_URL;
     const code = flag(a, 'code');
-    // A refused code must not leave remote access switched on without one.
-    const problem = code ? accessCodeProblem(code) : null;
+    // A refused, empty or missing code must not leave remote access switched on without one.
+    const problem = 'code' in a.flags ? accessCodeProblem(code ?? '') : null;
     if (problem) die(problem);
     const cfg = ensureCloudConfig(url);
     const hubUrl = await runningHubUrl();

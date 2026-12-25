@@ -8,6 +8,7 @@ import { openDb } from '../src/db.ts';
 import { loadConfig } from '../src/config.ts';
 import { runAttempt, Semaphore, type StopReason } from '../src/runner.ts';
 import { groupAlive } from '../src/proc.ts';
+import { recover } from '../src/janitor.ts';
 import { registerAdapter } from '../src/adapters/index.ts';
 import type { AgentEvent } from '../src/adapters/types.ts';
 import type { Client } from '../src/api.ts';
@@ -77,6 +78,10 @@ test('a task held because a Git process could not be accounted for says why, on 
     const cause = /Cause: git: its exit could not be recorded: fixture hub offline$/;
     assert.match(s.hub.coord.getTask(s.task.id)!.attention!, cause);
     assert.match(s.hub.coord.latestRun(s.task.id)!.stop_reason!, cause);
+    await recover(s.hub.coord, 'm-fixture', new Set());
+    const recovered = s.hub.coord.latestRun(s.task.id)!;
+    assert.equal(recovered.status, 'stopped');
+    assert.match(recovered.stop_reason!, cause, 'recovery keeps the cause');
   } finally { s.db.close(); }
 });
 

@@ -10,7 +10,7 @@ import { applyPolicies } from './policies.ts';
 import { coupling, type ImportGraph } from './imports.ts';
 import { addLesson, widenScope } from './lessons.ts';
 import { fromLiteralPattern, inferScope, literalPattern, normalizePattern, scopesOverlap, validPatterns } from './scope.ts';
-import { clip, sha1, shortId, taskFingerprint } from './text.ts';
+import { clip, keepCause, sha1, shortId, taskFingerprint } from './text.ts';
 import { featureNameKey } from './features-types.ts';
 import { WAITS_ON_OWNER_SQL } from './attention.ts';
 import {
@@ -1153,7 +1153,7 @@ export class Coordinator {
       if (!utilitiesStopped(this.db, runUtilityKey(runId))) throw new Error('Owned utilities still require recovery.');
       const unfinished = ['running', 'lost', 'cleanup_failed'].includes(run.status);
       this.updateRun(runId, { status: unfinished ? 'stopped' : run.status, pid: null, proc_started: null, phase: null,
-        ended_at: run.ended_at ?? Date.now(), stop_reason: unfinished ? 'process recovery confirmed group exit' : run.stop_reason });
+        ended_at: run.ended_at ?? Date.now(), stop_reason: unfinished ? keepCause('process recovery confirmed group exit', run.stop_reason) : run.stop_reason });
       const held = listHeld(this.db).find(r => r.runId === runId);
       if (held) release(this.db, held.id, { kind: 'exited', runId });
       this.setMeta(`recovery:${runId}`, null);

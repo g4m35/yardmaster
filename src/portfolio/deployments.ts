@@ -26,10 +26,13 @@ const short = (value: unknown, max = 300): string => (typeof value === 'string' 
 const PRODUCTION_WORD = /(?:^|[^a-z])(?:prod|production)(?:$|[^a-z])/i;
 // These mark a non-production environment even when "prod" is in the name too. They are whole words, so a project
 // called "devtools" or "testimonials" is not taken for a dev or test environment.
-const NOT_PRODUCTION = new RegExp('(?:^|[^a-z])(?:preview|staging|stage|pre[-_ ]?prod(?:uction)?|non[-_ ]?prod(?:uction)?|dev|development|test|testing|qa'
-  + '|sandbox|canary|uat|e2e|ci|pr|review|demo|beta|alpha|nightly|integration|int|local)(?:$|[^a-z])', 'i');
+const MARKERS = 'preview|staging|stage|pre[-_ ]?prod(?:uction)?|non[-_ ]?prod(?:uction)?|dev|development|test|testing|qa'
+  + '|sandbox|canary|uat|e2e|ci|pr|review|demo|beta|alpha|nightly|integration|int|local';
+const NOT_PRODUCTION = new RegExp(`(?:^|[^a-z])(?:${MARKERS})(?:$|[^a-z])`, 'i');
 /** A name part that says only which kind of environment it is, so the part beside it is the project's name. */
-const KIND_ONLY = /^(?:prod|production|preview|staging|stage|development|dev|test|testing|qa)$/i;
+const KIND_ONLY = new RegExp(`^(?:prod|production|${MARKERS})$`, 'i');
+/** The kinds a host puts before the project's name. */
+const LEADING_KIND = /^(?:prod|production|preview)$/i;
 
 /**
  * The part of the name that says what kind of environment it is. Vercel names a monorepo's environments
@@ -44,9 +47,9 @@ function environmentKind(environment: string): string {
   if (vercel?.[1]) return vercel[1];
   const parts = environment.split(' / ').map((part) => part.trim());
   const [first = '', last = ''] = [parts[0], parts.at(-1)];
-  if (parts.length > 1) return KIND_ONLY.test(first) && !KIND_ONLY.test(last) ? first : last;
+  if (parts.length > 1) return LEADING_KIND.test(first) && !KIND_ONLY.test(last) ? first : last;
   const hyphen = /^(\S+)\s+-\s+(\S.*)$/.exec(environment.trim());
-  return hyphen?.[1] && KIND_ONLY.test(hyphen[1]) && !KIND_ONLY.test(hyphen[2] ?? '') ? hyphen[1] : environment;
+  return hyphen?.[1] && LEADING_KIND.test(hyphen[1]) && !KIND_ONLY.test(hyphen[2] ?? '') ? hyphen[1] : environment;
 }
 
 /**

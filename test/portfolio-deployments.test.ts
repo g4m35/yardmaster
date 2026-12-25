@@ -27,7 +27,7 @@ test('an environment is production when "prod" or "production" is a whole word a
     // " / " separates the project's name from the kind, which comes last.
     'dev-portal / production', 'int-tools / prod',
     // The kind can come first too, with a slash or a plain hyphen, when it is a word of its own.
-    'Production / web', 'prod / review-app', 'Production - web', 'production - demo-site'];
+    'Production / web', 'prod / review-app', 'Production - web', 'production - demo-site', 'beta / web-production'];
   for (const name of yes) assert.equal(isProduction(name), true, name);
   // A longer word holding "prod" is not production, and neither is a name with a non-production word in it.
   const no = ['Preview – productivity', 'Preview – products-api', 'prod-site (Preview)', 'preprod', 'pre-prod', 'non-prod', 'nonprod',
@@ -35,6 +35,7 @@ test('an environment is production when "prod" or "production" is a whole word a
     'canary-production', 'products', 'reproduction', 'github-pages-preview', 'web (Preview)', 'production-site (Preview)',
     'Preview – production-site', 'test – web', 'pre_prod', 'non prod', 'pre-production', 'testing-prod',
     'web / preview', 'prod-site / staging', 'Preview / prod-site', 'Production / staging', 'Preview - production-site', 'Production - staging',
+    'Production / canary', 'Production / uat', 'Production / preprod', 'Production - sandbox',
     // More whole-word markers of a non-production environment.
     'uat', 'prod-uat', 'e2e-production', 'ci-prod', 'pr-42-prod', 'pr123-production', 'review-prod', 'demo-production', 'beta-prod',
     'alpha-production', 'nightly-prod', 'integration-prod', 'prod-int', 'local-prod',
