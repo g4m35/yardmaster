@@ -44,7 +44,7 @@ const RENEW_RETRY_MS = 60 * 60_000;
 /** A code whose hub has not renewed it for this long can be taken over, so a lost hub never blocks its owner's code. */
 const CODE_OWNER_TTL_MS = 30 * 24 * 60 * 60_000;
 
-const UNKNOWN_CODE = 'That code did not work. Check it, or make a new one on your hub computer with ym cloud invite.';
+const UNKNOWN_CODE = 'That code did not work. If you just made it, try again in a minute. If not, check it or make a new one on your hub computer with ym cloud invite.';
 
 function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
@@ -724,11 +724,14 @@ export default {
       if (request.method === 'DELETE') {
         if (cookie) {
           const hub = env.HUB_RELAY.get(env.HUB_RELAY.idFromName(cookie.hubId));
-          await hub.fetch('https://internal/forward', {
+          const fwdRes = await hub.fetch('https://internal/forward', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ type: 'session_delete', token: cookie.token, origin }),
-          }).catch(() => undefined);
+          });
+          const out = await fwdRes.json() as HubRpcResponse;
+          // The hub still has the device paired, so the cookie stays and the person can try again.
+          if (out.status >= 500) return json(out.body, out.status);
         }
         return json({ ok: true, result: null }, 200, { 'set-cookie': clearDeviceCookie() });
       }

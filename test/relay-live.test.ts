@@ -28,7 +28,7 @@ interface PageState {
 }
 interface Page {
   getState(): PageState; start(): void; stop(): void; subscribe(listener: () => void): () => void;
-  pairDevice(code: string, label: string): Promise<void>;
+  pairDevice(code: string, label: string): Promise<void>; signOutDevice(): Promise<void>;
 }
 type PageModule = { HubStore: new (token: null, storage: object, mode: 'device') => Page; linkOf(state: PageState): string };
 
@@ -275,4 +275,36 @@ test('a paired phone in daily use stays paired past 30 days, with its cookie ren
   const again = l.openPage();
   await l.pass(1000);
   assert.ok(again.getState().device!.expiresAt > paired);
+});
+
+test('signing out while the computer is away says so and keeps the device paired; it works once the computer is back', async (t) => {
+  const l = await link(t);
+  const page = await pairedPage(l);
+  const { deviceId } = page.getState().device!;
+  l.hub().stop();
+  await settle();
+  const cookie = l.relay.cookie;
+  await assert.rejects(page.signOutDevice(), /while your hub computer is away.*ym dashboard revoke/);
+  assert.equal(l.relay.cookie, cookie, 'the browser keeps the session, so signing out can be tried again');
+  assert.equal(page.getState().auth, 'ok');
+  assert.equal(l.sessions.active(deviceId), true);
+
+  l.startHub();
+  await l.pass(3000);
+  await page.signOutDevice();
+  assert.equal(l.sessions.active(deviceId), false);
+  assert.equal(l.relay.cookie, '');
+  assert.equal(page.getState().auth, 'missing');
+});
+
+test('a code the relay has not heard of yet works on the next try', async (t) => {
+  const l = await link(t);
+  const page = l.openPage();
+  await settle();
+  const { code } = l.sessions.invite();
+  await assert.rejects(page.pairDevice(code, 'Phone'), /That code did not work\. If you just made it, try again in a minute\./);
+  l.hub().syncCodes();
+  await settle();
+  await page.pairDevice(code, 'Phone');
+  assert.equal(page.getState().auth, 'ok');
 });

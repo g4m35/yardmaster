@@ -330,13 +330,11 @@ export class HubStore {
     const deviceId = this.state.device?.deviceId;
     if (!deviceId) return;
     const session = this.deviceRequests?.signal;
-    let res: Response;
-    try {
-      res = await this.deviceFetch('session', { method: 'DELETE', headers: { 'x-yardmaster-device': deviceId } });
-    } catch {
+    const res = await this.deviceFetch('session', { method: 'DELETE', headers: { 'x-yardmaster-device': deviceId } }).catch(() => null);
+    if (!res || (res.status >= 500 && await problemOf(res) !== 'server')) {
       throw new HubError('Could not sign out while your hub computer is away. Try again when it is back, or remove this device there with ym dashboard revoke.', true);
     }
-    if (!res.ok && res.status !== 401) throw new HubError('Could not sign out. Try again when your hub computer is back.');
+    if (!res.ok && res.status !== 401) throw new HubError('Could not sign out. Try again in a moment.');
     if (!session?.aborted) this.loseAuth('missing');
   }
 
