@@ -616,7 +616,9 @@ test('a long environment name is compared in full, so a production environment a
     assert.ok(long.length > 100);
     assert.equal(graphqlBodies(fake.calls).length, 1);
     const d = section.state === 'ready' ? section.deployments : null;
-    assert.equal(d?.state === 'ready' && d.latestProduction?.environment, long.slice(0, 100));
+    const shown = d?.state === 'ready' ? d.latestProduction?.environment ?? '' : '';
+    assert.equal(shown.length, 100);
+    assert.ok(shown.startsWith(long.slice(0, 91)), 'the name shown is the start of the full name, then its short code');
   } finally {
     fake.restore();
   }

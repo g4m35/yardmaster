@@ -25,14 +25,17 @@ test('an environment is production when "prod" or "production" is a whole word a
     'Production – devtools', 'Production – test-app', 'Production – staging-tools', 'web (Production)', 'preview-tools (Production)',
     'devtools-production', 'testimonials-prod', 'Production (Vercel)', 'Production – review-app', 'demo-site (Production)',
     // " / " separates the project's name from the kind, which comes last.
-    'dev-portal / production', 'int-tools / prod'];
+    'dev-portal / production', 'int-tools / prod',
+    // The kind can come first too, with a slash or a plain hyphen, when it is a word of its own.
+    'Production / web', 'prod / review-app', 'Production - web', 'production - demo-site', 'beta / web-production'];
   for (const name of yes) assert.equal(isProduction(name), true, name);
   // A longer word holding "prod" is not production, and neither is a name with a non-production word in it.
   const no = ['Preview – productivity', 'Preview – products-api', 'prod-site (Preview)', 'preprod', 'pre-prod', 'non-prod', 'nonprod',
     'staging-prod', 'Preview', 'staging', 'stage', 'Preview – web', 'dev-prod', 'development', 'prod-test', 'qa-prod', 'sandbox prod',
     'canary-production', 'products', 'reproduction', 'github-pages-preview', 'web (Preview)', 'production-site (Preview)',
     'Preview – production-site', 'test – web', 'pre_prod', 'non prod', 'pre-production', 'testing-prod',
-    'web / preview', 'prod-site / staging',
+    'web / preview', 'prod-site / staging', 'Preview / prod-site', 'Production / staging', 'Preview - production-site', 'Production - staging',
+    'staging / prod-site', 'dev / production-api', 'Production / canary', 'Production / uat', 'Production / preprod', 'Production - sandbox',
     // More whole-word markers of a non-production environment.
     'uat', 'prod-uat', 'e2e-production', 'ci-prod', 'pr-42-prod', 'pr123-production', 'review-prod', 'demo-production', 'beta-prod',
     'alpha-production', 'nightly-prod', 'integration-prod', 'prod-int', 'local-prod',
@@ -79,12 +82,20 @@ test('production is decided on the full environment name; only the name shown is
   const long = map({ environment: 'a'.repeat(100) + ' (Production)' });
   assert.equal(long.environment?.length, 100);
   assert.equal(long.production, true);
+  // Two long names that differ only at the end stay two environments, so a failed one is not hidden by a live one.
+  const name = (end: string) => 'a'.repeat(120) + end + ' (Production)';
+  const summary = summarizeDeployments('github', [map({ databaseId: 1, environment: name('-one') }), map({ databaseId: 2, environment: name('-two'), state: 'FAILURE', createdAt: at(1) })], NOW);
+  assert.equal(summary.production.length, 2);
+  assert.equal(summary.latestProduction?.state, 'failed');
 });
 
 test('a non-production monorepo environment names its production pair', () => {
   assert.equal(productionCounterpart('Preview – web'), 'Production – web');
   assert.equal(productionCounterpart('staging – docs site'), 'Production – docs site');
   assert.equal(productionCounterpart('web (Preview)'), 'web (Production)');
+  assert.equal(productionCounterpart('Preview / web'), 'Production / web');
+  assert.equal(productionCounterpart('Preview - web'), 'Production - web');
+  assert.equal(productionCounterpart('web / preview'), null);
   assert.equal(productionCounterpart('Production – web'), null);
   assert.equal(productionCounterpart('staging'), null);
 });
@@ -222,6 +233,7 @@ test('the reason gets one fixed sentence per note, never Vercel\'s words or a se
   assert.deepEqual(noteReasons(vercel), [VERCEL_FELL_BACK]);
   assert.deepEqual(noteReasons(`${SOME_RECORDS_UNREAD} ${ENVIRONMENTS_CUT_OFF} ${vercel}`), [VERCEL_FELL_BACK, ENVIRONMENTS_CUT_OFF, SOME_RECORDS_UNREAD]);
   assert.deepEqual(noteReasons(OLDER_PRODUCTION_UNREAD), [OLDER_PRODUCTION_UNREAD]);
+  assert.deepEqual(noteReasons(`${OLDER_PRODUCTION_UNREAD} ${ENVIRONMENTS_CUT_OFF}`), [ENVIRONMENTS_CUT_OFF], 'one sentence about missing production records is enough');
   assert.deepEqual(noteReasons('Something new went wrong. Setting name: X'), ['Some deployment details could not be read.']);
   assert.deepEqual(noteReasons(null), []);
   for (const sentence of [VERCEL_FELL_BACK, OLDER_PRODUCTION_UNREAD, ENVIRONMENTS_CUT_OFF, SOME_RECORDS_UNREAD]) assert.doesNotMatch(sentence, /Setting|[A-Z]{2,}_/);

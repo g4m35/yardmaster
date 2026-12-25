@@ -29,11 +29,11 @@
 /* A link on its own line is a control, so on phones its line is a 40px target. */
 @media (max-width: 639px) { .links > a { display: inline-flex; align-items: center; min-height: 40px; } }
 /*
- * On phones a deployment's title link is a 40px target too, grown in flow (the line gets taller), so it never reaches
+ * On phones the title link of a run, pull request, issue or deployment is a 40px target too, grown in flow (the line gets taller), so it never reaches
  * over the lines above and below. Desktop keeps its density.
  */
 @media (max-width: 639px) {
-  .deployments .itemHead > a, .deployments .buildHead > a { display: inline-flex; align-items: center; min-width: 0; min-height: 40px; padding-block: var(--space-1); }
+  .itemHead > a, .deployments .buildHead > a { display: inline-flex; align-items: center; min-width: 0; min-height: 40px; padding-block: var(--space-1); }
 }
 
 .list {

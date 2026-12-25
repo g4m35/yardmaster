@@ -262,7 +262,7 @@ function MovePiece({ feature: f, list, offline, moved, onMoved }: { feature: Fea
   const store = useStore();
   const tap = useTapSize();
   const pieces = f.pieces.filter((p) => p.stage !== 'dropped');
-  const targets = list.features.filter((o) => o.projectId === f.projectId && o.named && o.id !== f.id);
+  const targets = list.features.filter((o) => o.projectId === f.projectId && o.named && o.id !== f.id && o.stage !== 'finished');
   const [pieceId, setPieceId] = useState(pieces[0]?.taskId ?? '');
   const [target, setTarget] = useState(targets[0]?.id ?? NEW);
   const [name, setName] = useState('');

@@ -93,7 +93,7 @@ export function Answer({ item, primary, disabled }: { item: NeedItem; primary: b
   const key = 'answer:' + item.id;
   const [text, setText] = useDraft(key);
   const [state, run] = useAction();
-  const send = () => { const sent = takeDraft(key); return run(async () => { await store.act('task.control', { id: item.id, action: 'redirect', note: sent.text.trim(), by: 'dashboard' }); clearSent(sent); }); };
+  const send = () => { const sent = takeDraft(key); return run(async () => { await store.act('task.control', { id: item.id, action: 'redirect', note: sent.text.trim(), by: 'dashboard' }); clearSent(sent); featuresOf(store).acted(); }); };
   const running = item.status === 'running';
   // Filled only while it can be pressed: a disabled filled button would be the page's one primary action.
   const off = disabled || !text.trim();
@@ -133,7 +133,7 @@ export function Approve({ item, primary, disabled, onRead, plain = false, screen
       {state.status === 'error' && <Failed error={state.error} />}
       <div className={styles.actions} data-approve-for={item.id}>
         <Button variant={primary && !disabled && !done ? 'primary' : 'secondary'} data-approve={item.id} aria-keyshortcuts="A" disabled={disabled || done} loading={state.status === 'pending'}
-          onClick={() => run(() => store.act('task.control', { id: item.id, action: 'approve', by: 'dashboard', expectedCommit: item.headSha ?? undefined }))}>
+          onClick={() => run(async () => { await store.act('task.control', { id: item.id, action: 'approve', by: 'dashboard', expectedCommit: item.headSha ?? undefined }); featuresOf(store).acted(); })}>
           {plain ? (done ? 'Approved' : 'Approve') : (done ? 'Approved, merging' : 'Approve and merge')}
         </Button>
         {onRead && <Button variant={plain ? 'ghost' : 'secondary'} onClick={onRead}>{plain ? 'See the code changes' : 'Read the change'}</Button>}
@@ -192,6 +192,7 @@ export function Retry({ item, primary, disabled, foldNote = false, onReview }: {
       if (notes) clearSent(sent);
       // Queued again is rework in progress: its feature leaves Needs you now, not at the next read of the list.
       featuresOf(store).retried(item.id);
+      featuresOf(store).acted();
     });
   };
   return (

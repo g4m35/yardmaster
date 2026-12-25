@@ -253,6 +253,9 @@ export class FeatureStore {
     this.set(patch);
   }
 
+  /** An owner's approval, answer or retry changes the numbers, so the next read asks for the scorecard too. */
+  acted() { this.scorecardDue = true; }
+
   /** The owner's Try again was accepted for this piece: its feature leaves Needs you without waiting for the list. */
   retried(taskId: string) {
     this.retriedAt.set(taskId, Date.now());

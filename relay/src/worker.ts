@@ -174,10 +174,13 @@ export class HubRelayDO extends DurableObject<Env> {
     super(ctx, env);
   }
 
+  /**
+   * The hub's tunnel, only once it has proven the hub secret. Anyone can open a socket for a hub id, so an unproven one
+   * must never receive a browser's pairing code or device token.
+   */
   private hubSocket(): WebSocket | null {
-    const sockets = this.ctx.getWebSockets('hub');
-    for (const ws of sockets) {
-      if (ws.readyState === WebSocket.OPEN) return ws;
+    for (const ws of this.ctx.getWebSockets('hub')) {
+      if (ws.readyState === WebSocket.OPEN && (ws.deserializeAttachment() as { authed?: boolean } | null)?.authed) return ws;
     }
     return null;
   }
@@ -238,11 +241,9 @@ export class HubRelayDO extends DurableObject<Env> {
     // 2. Hub online status check
     if (request.method === 'GET' && url.pathname === '/status') {
       const meta = await this.readMeta();
-      const ws = this.hubSocket();
-      const authed = Boolean(ws && (ws.deserializeAttachment() as { authed?: boolean } | null)?.authed);
       return json({
         ok: true,
-        online: authed,
+        online: this.hubSocket() !== null,
         name: meta?.name ?? null,
         version: meta?.version ?? null,
         lastSeenAt: meta?.lastSeenAt ?? null,
