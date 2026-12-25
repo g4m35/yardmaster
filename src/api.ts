@@ -9,7 +9,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileTail } from './file-tail.ts';
 import { checkLiveOverlap, type Coordinator, type TaskPatch } from './coordinator.ts';
-import { ACTIVE_STATUSES, NewTaskSchema, STATUS_LABEL, TASK_STATUSES, TERMINAL_STATUSES, type Machine, type Task, type TaskStatus } from './types.ts';
+import { ACTIVE_STATUSES, isSettled, NewTaskSchema, STATUS_LABEL, TASK_STATUSES, TERMINAL_STATUSES, type Machine, type Task, type TaskStatus } from './types.ts';
 import { paths } from './paths.ts';
 import { clip, formatUsd } from './text.ts';
 import { ArtifactDiffCache, changeSince, mainRepoRoot, revParse } from './git.ts';
@@ -275,6 +275,17 @@ export function boardText(coord: Coordinator, projectId?: string | null, supervi
     lines.push(`- ${t.id} [${t.label}] ${clip(t.title, 60)}${who ? ` (${who})` : ''}${detail ? ` - ${clip(detail, 90)}` : ''}`);
   }
   return lines.join('\n');
+}
+
+/**
+ * Whether a holder is a tool connection working in the caller's folder, which may be the caller under an older session
+ * id. This only shapes the message: the edit stays blocked, and releasing works only for the connection that holds it.
+ */
+function isToolSessionHere(coord: Coordinator, holder: string, caller: string, cwd: string): boolean {
+  const find = (id: string) => coord.db.prepare('SELECT name, cwd, machine_id FROM sessions WHERE id = ?').get(id) as { name: string; cwd: string | null; machine_id: string | null } | undefined;
+  const other = find(holder);
+  if (!other?.cwd || other.name.startsWith('hook-') || other.machine_id !== find(caller)?.machine_id) return false;
+  return `${cwd}/`.startsWith(`${other.cwd}/`) || `${other.cwd}/`.startsWith(`${cwd}/`);
 }
 
 export function buildMethods(coord: Coordinator, hooks: HubHooks) {
@@ -558,13 +569,15 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
         return coord.event(p.projectId, p.taskId, p.level, p.kind, p.message, p.data);
       }),
     ),
-    'task.wait': method(z.object({ ids: z.array(Id).min(1).max(50), timeoutSec: z.number().min(0).max(600).default(60) }), async (p) => {
-      const settled = (t: Task | null) => !t || TERMINAL_STATUSES.includes(t.status) || t.status === 'needs_human' || (t.status === 'ready' && !!t.attention);
+    'task.wait': method(z.object({ ids: z.array(Id).min(1).max(50), timeoutSec: z.number().min(0).max(600).default(60),
+      // 'any' returns at the first finished task, so one slow task never hides the others.
+      until: z.enum(['all', 'any']).default('all') }), async (p) => {
+      const settled = (t: Task | null) => !t || isSettled(t);
       const deadline = Date.now() + p.timeoutSec * 1000;
       for (;;) {
         const tasks = p.ids.map((id) => coord.getTask(id));
-        if (tasks.every(settled) || Date.now() >= deadline) {
-          return tasks.map((t, i) => (t ? { id: t.id, title: t.title, status: t.status, label: STATUS_LABEL[t.status], summary: clip(t.summary, 400), attention: t.attention, waiting: t.status === 'queued' ? coord.blocker(t) : null } : { id: p.ids[i], status: 'missing' }));
+        if ((p.until === 'any' ? tasks.some(settled) : tasks.every(settled)) || Date.now() >= deadline) {
+          return tasks.map((t, i) => (t ? { id: t.id, title: t.title, status: t.status, label: STATUS_LABEL[t.status], summary: clip(t.summary, 400), attention: t.attention, waiting: t.status === 'queued' ? coord.blocker(t) : null } : { id: p.ids[i]!, status: 'missing' as const }));
         }
         await new Promise((r) => setTimeout(r, 1000));
       }
@@ -576,7 +589,10 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       if (!holders.length) return null;
       // A folder is shared workspace, not proof that two native clients are the same session.
       const registered = coord.db.prepare('SELECT id FROM sessions WHERE id = ? AND project_id = ?').get(p.sessionId, p.projectId);
-      return holders.find((h) => !registered || h.holder !== p.sessionId) ?? null;
+      const others = holders.filter((h) => !registered || h.holder !== p.sessionId);
+      // Taking a task also reserves its files. Name the task: releasing the reservation alone would not unblock the edit.
+      const held = others.find((h) => h.holder === others[0]!.holder && h.detail.startsWith('task ')) ?? others[0];
+      return held ? { ...held, toolSession: isToolSessionHere(coord, held.holder, p.sessionId, p.cwd) } : null;
     }),
     'hook.reserve': method(z.object({ projectId: Id, sessionName: Id, cwd: z.string(), paths: z.array(z.string()).min(1).max(50), machineId: z.string().nullish() }), (p) => {
       const sessionId = coord.registerSession(p.sessionName, 'hooked-agent', p.projectId, p.cwd, p.machineId ?? null);
@@ -821,7 +837,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       hooks: z.boolean().default(true),
       skill: z.boolean().default(true),
     }), async (p) => {
-      const results = await connectAgents(p.agent, { hooks: p.hooks, skill: p.skill });
+      const results = await connectAgents(p.agent === 'all' ? 'all' : [p.agent], { hooks: p.hooks, skill: p.skill });
       const cfg = loadConfig();
       const now = Date.now();
       const machines = coord.listMachines();

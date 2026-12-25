@@ -66,6 +66,16 @@ export async function projectIdFor(root: string): Promise<string> {
   throw new Error(`${root} has no commits yet. Make a first commit, then run this again.`);
 }
 
+/**
+ * A shallow clone's oldest visible commit is not the project's first one, so it would get an identity no other clone
+ * shares: a second project on this hub, or a machine that cannot join.
+ */
+export async function requireFullHistory(root: string): Promise<void> {
+  const r = await git(root, ['rev-parse', '--is-shallow-repository'], { allowFail: true });
+  if (r.stdout.trim() !== 'true') return;
+  throw new Error(`${root} has only part of its history (a shallow clone), so Yardmaster cannot tell which project it is. Run "git fetch --unshallow" there, then try again.`);
+}
+
 export async function currentBranch(cwd: string): Promise<string | null> {
   const r = await git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD'], { allowFail: true });
   return r.code === 0 ? r.stdout.trim() : null;
