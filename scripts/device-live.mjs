@@ -65,7 +65,7 @@ const status = await leases(work);
 assert.ok(['normal', 'warn', 'critical'].includes(status.memory.pressure), `macOS memory pressure was read: ${JSON.stringify(status.memory)}`);
 log('memory admission sample', JSON.stringify(status.memory));
 
-// 1. Two projects build at once. A runs acceptance: shell check, then build, lease, install, launch, smoke test,
+// 1. Two projects verify at the same time; builds take turns, since one runs at a time by default. A runs acceptance: shell check, then build, lease, install, launch, smoke test,
 // evidence, release. B asks for a physical device at the same time, which its simulator pass must not satisfy.
 const a = project('project-a'), b = project('project-b');
 writeFileSync(join(work, 'physical.json'), JSON.stringify({ requires: 'physical' }));
@@ -96,11 +96,11 @@ log('physical requirement stays untested:', eb.summary);
 const [x, y] = [e.lease, eb.lease].sort((p, q) => p.acquiredAt - q.acquiredAt);
 assert.ok(x.releasedAt <= y.acquiredAt, `simulator leases overlapped: ${JSON.stringify([x, y])}`);
 
-// 4/5. Contention, cancellation (SIGTERM) and a crashed holder (SIGKILL). Both projects install A's build again and hold
-// their simulator in a test. The second starts while the first holds the only slot, so it must queue until that ends.
-const holder = signal => {
+// 4/5. Contention, cancellation (SIGTERM) and a crashed holder (SIGKILL). A clone of A and a clone of B install their
+// project's earlier build again and hold their simulator in a test. The second starts while the first holds the only slot, so it must queue until that ends.
+const holder = (from, signal) => {
   const marker = join(work, `${signal}.started`);
-  const dir = clone(a, `project-${signal.toLowerCase()}`, config => {
+  const dir = clone(from, `project-${signal.toLowerCase()}`, config => {
     // The waiting test ends by itself if its parent CLI disappears, so a killed holder leaves no process behind.
     config.services.providers['apple-simulator'].options.tests.push({ name: 'hold', runner: 'command',
       command: ['sh', '-c', `touch "${marker}"; while kill -0 $PPID 2>/dev/null; do sleep 1; done`], timeoutMinutes: 20 });
@@ -122,9 +122,9 @@ const released = async ({ signal, dir }, held) => {
   log(`${signal}: owned simulator ${held.owned[0].udid} removed and lease released`);
 };
 
-const canceled = holder('SIGTERM');
+const canceled = holder(a, 'SIGTERM');
 const canceledLease = await holding(canceled);
-const crashed = holder('SIGKILL');
+const crashed = holder(b, 'SIGKILL');
 await until(async () => (await leases(crashed.dir)).leases.some(l => l.pool === 'simulator' && l.state === 'waiting'), 'the second project to queue');
 assert.ok(!existsSync(crashed.marker), 'the queued project has no simulator yet');
 log('contention: the second project is queued while the first holds the slot');
