@@ -1,11 +1,48 @@
 # Changelog
 
-## Unreleased
+## 0.13.0
 
-- Reports distinguish confirmed merges from other completions and flag missing or estimated costs. Hub usage shows how much of today’s work has a recorded cost, including runs that cross midnight. Existing budget limits still apply.
-- Use `ym doctor --strict --json` to catch missing local prerequisites before starting work. The CLI and Hub also report the build revision when available.
+### Use Yardmaster from any device
+- Open your dashboard from a phone or another computer with `ym cloud setup --code "..."`, without opening a port. Cloud access is off by default. Pair with a reusable code or a 10-minute one-time code (`ym cloud invite`), through the project's relay or your own on Cloudflare. [docs/CLOUD.md](docs/CLOUD.md) says what passes through the relay.
+- An access code must be 12 to 64 characters with at least 5 different ones, and cannot be the example code. A shorter code set with a source build before this rule keeps working.
+- The relay only sends browser requests to a hub that has proven its identity, and a code stays with the hub that registered it first. Paired devices can manage work, projects and tasks, but cannot change access codes, create invitations or change the cloud connection.
 
-- Project scans and CSV imports now distinguish subscription names, domains and project files. A renewal named Lawson no longer hides AWS. Combined bills do not get a guessed dashboard link. Suggested links follow a rename. Existing saved links stay intact, including links older versions filled in automatically. You can correct them in Subscriptions.
+### Easier start
+- A new **Connections** page helps you connect installed coding agents (Claude Code, Codex, Cursor, Gemini CLI and OpenCode) with a prompt to paste, one-click setup, or manual config snippets.
+- Turn on AI tasks for a local project in one click.
+- When adding a task in the dashboard, choose which coding agent runs it or start from a task template.
+
+### Bills
+- Project scans and CSV imports tell apart service names, domains and project files, so one renewal name no longer hides another service.
+- Combined bills no longer get a guessed billing link. Suggested links follow a rename. Links already saved stay as they are, including ones an older version filled in; correct them in Subscriptions.
+
+### Usage and cost gaps
+- `ym report` separates confirmed merges from report-only and branch-only completions, and flags missing or estimated costs.
+- Hub usage shows how much of today's work has a recorded cost, including runs that cross midnight. Existing budget limits still apply.
+- `ym doctor --strict --json` catches missing local setup before work starts, and exits with an error when something is missing.
+- `ym version --json` and the hub report the build revision when available.
+
+### CI spending holds
+- Before holding a push over the Actions budget, the check asks GitHub.com whether the repository is public now.
+- Usage from another GitHub host can no longer overwrite cached GitHub.com usage.
+
+### First steps
+- A check that cannot run because its program is missing stops the task before an agent is paid for, and says what to install. `ym doctor` finds this too.
+- When an agent is not signed in or not installed, the message ends with the command that tries the task again.
+- `ym status` says why a queued task cannot start, for example when no coding agent is installed.
+- The short summary of a failed check starts with the failure instead of npm's own lines.
+- `ym setup` prints less, and `ym demo` leaves nothing behind when it stops.
+
+### Fixes
+- A task held because a Git or copy process could not be confirmed stopped now says which command and why. A slow process listing is checked again before the task is held.
+- Evidence from tests on a phone or simulator no longer keeps the phone's identifiers or your declared credentials in file and folder names, or in output past the recording limits. [docs/DEVICES.md](docs/DEVICES.md) lists what is not covered.
+- Deployment environments named "Production / web" or "Production - web" count as production, and two long environment names that differ only at the end stay separate.
+- A simulator screenshot that runs out of time is tried again for longer.
+- On a phone, a waiting task's title and a project's run, pull request and issue links are taller, so they are easier to tap.
+- When a project's folder cannot be scanned, its stack map says why.
+
+### Upgrade notes
+- There is no database change since 0.12.0.
 
 ## 0.12.0
 

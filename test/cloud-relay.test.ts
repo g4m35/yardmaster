@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { scryptSync } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { allowsDashboardRpc } from '../src/dashboard-auth.ts';
 import { DashboardSessions } from '../src/dashboard-session.ts';
-import { codeLookupHash, DEFAULT_CLOUD_URL, normalizeCloudUrl } from '../src/cloud-config.ts';
+import { cloudConfigPath, codeLookupHash, DEFAULT_CLOUD_URL, disableCloudConfig, ensureCloudConfig, normalizeCloudUrl, readCloudConfig } from '../src/cloud-config.ts';
 import { openDb } from '../src/db.ts';
 import { sandbox } from './helpers.ts';
 
@@ -86,4 +87,29 @@ test('normalizeCloudUrl enforces https except loopback test origins', () => {
   assert.equal(normalizeCloudUrl('http://127.0.0.1:8787'), 'http://127.0.0.1:8787');
   assert.throws(() => normalizeCloudUrl('http://example.com'), /https/);
   assert.throws(() => normalizeCloudUrl('https://example.com/path'), /plain origin/);
+});
+
+test('cloud setup keeps a relay once it is set, and only a new hub gets the default one', () => {
+  const box = sandbox();
+  const previous = process.env.YARDMASTER_HOME;
+  process.env.YARDMASTER_HOME = box.home;
+  try {
+    assert.equal(ensureCloudConfig().url, DEFAULT_CLOUD_URL);
+    const own = ensureCloudConfig('https://relay.example/');
+    assert.equal(own.url, 'https://relay.example');
+    disableCloudConfig();
+    assert.deepEqual(ensureCloudConfig(), own, 'turning it on again never moves a hub to the default relay');
+    assert.throws(() => ensureCloudConfig('https://YOUR-RELAY'), /Replace YOUR-RELAY/);
+    assert.equal(readCloudConfig()?.url, own.url);
+
+    // A damaged file never falls back to the default relay or a new identity.
+    writeFileSync(cloudConfigPath(), JSON.stringify({ ...own, url: 'not an address' }));
+    assert.throws(() => ensureCloudConfig(), /relay address in .* cannot be read/);
+    assert.deepEqual(ensureCloudConfig('https://relay.example'), own);
+    writeFileSync(cloudConfigPath(), '{"enabled":true,"hubId":"hub-');
+    assert.throws(() => ensureCloudConfig('https://relay.example'), /cloud\.json cannot be read/);
+    assert.equal(readFileSync(cloudConfigPath(), 'utf8'), '{"enabled":true,"hubId":"hub-');
+  } finally {
+    if (previous === undefined) delete process.env.YARDMASTER_HOME; else process.env.YARDMASTER_HOME = previous;
+  }
 });

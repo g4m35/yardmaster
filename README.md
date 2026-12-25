@@ -4,7 +4,7 @@ Yardmaster runs several coding agents at once (Claude Code, Codex, Cursor, OpenC
 
 It is for developers who already use a coding agent and want to give it parallel work. You drive it from inside your agent or from the terminal, and see everything on one local dashboard. One person runs one private hub; other machines can join it as workers with project-scoped credentials.
 
-**Try it in a few minutes:** [install](#install), then run `ym demo`. It starts a sandbox with a fake agent and spends no tokens. Yardmaster is early software (0.12.0); see [Status](#status) for what is and isn't tested.
+**Try it in a few minutes:** [install](#install), then run `ym demo`. It starts a sandbox with a fake agent and spends no tokens. Yardmaster is early software (0.13.0); see [Status](#status) for what is and isn't tested.
 
 - **Stay where you work.** Yardmaster adds a few tools to your agent over MCP. In Claude Code, Codex, Cursor, OpenCode, Gemini CLI, or T3 Code, say *"split this into parallel tasks with yardmaster"* and keep working.
 - **Coordinate file ownership.** Declared overlapping tasks wait; live checks pause conflicting managed work. Native edit hooks respect each session's reservations. Hooks fail open when the hub is unavailable, and unbridged clients are outside this coordination. Your own branch and checkout are preserved.
@@ -38,7 +38,7 @@ It installs `ym` to `~/.local/bin` and checks the download's SHA-256 checksum.
 npm install -g https://github.com/g4m35/yardmaster/releases/latest/download/yardmaster.tgz
 ```
 
-To pin a version, use that release's file, for example `npm install -g https://github.com/g4m35/yardmaster/releases/download/v0.12.0/yardmaster-0.12.0.tgz`. Each file has a `.sha256` checksum next to it on the release page.
+To pin a version, use that release's file, for example `npm install -g https://github.com/g4m35/yardmaster/releases/download/v0.13.0/yardmaster-0.13.0.tgz`. Each file has a `.sha256` checksum next to it on the release page.
 
 Yardmaster is not on the npm registry, so `npm install -g yardmaster` does not install it (and an unrelated package could take that name). To try a commit that isn't released yet, `npm install -g github:g4m35/yardmaster` builds from source on install, which is slower. See [docs/PUBLISHING.md](docs/PUBLISHING.md).
 
@@ -135,6 +135,17 @@ Clients that load every tool definition up front can set `YARDMASTER_MCP_PROFILE
 Each MCP connection and native hook session has its own project- and machine-scoped identity. Sharing a folder does not grant access to another session's reservations. To deliberately link one native session with its MCP tools, launch that client with a unique `YARDMASTER_SESSION` value inherited by both hooks and MCP; use a different value for every independently editing client. If your client filters the MCP environment, configure it to forward that value as well. Without that explicit link, a reservation created through MCP may block the native hook until it is released.
 
 For native code work, commit the result and pass its local branch to `yard_finish_task`; it enters the same checks/review/integration pipeline. Report-only completion without a branch is limited to tasks explicitly created with `allowNoChanges: true` for research or review.
+
+## Use it from any device
+
+Open your dashboard from a phone or another computer without opening a port. It is off until you turn it on. Your hub stays on your computer and connects out to a relay on Cloudflare, while queued work still runs on your machine.
+
+```sh
+ym cloud setup --code "..."
+ym service install
+```
+
+Open the address it prints on the other device, then enter your code and a device name. You can also run your own relay or pair over private HTTPS without one. [docs/CLOUD.md](docs/CLOUD.md) covers setup, access codes and what passes through the relay.
 
 ## More machines
 
@@ -296,12 +307,13 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). For the research behind it (Ga
 
 ## Status
 
-Early (0.12.0). Tested end to end with deterministic agents and real git repositories, including the CI gate, guard, budget and audit against a mock GitHub API and real git pushes, policies, cross-model review rounds, lessons, critical-path ordering, races, merge trains, import-graph coupling, hooks, the minimal MCP profile, parallel scheduling, scopes, dependencies, loops, budgets, retries, conflicts, edit-time overlap, approval, cleanup safety, two-machine execution (simulated on one host over real HTTP), the MCP server, pause/redirect, supervisor warnings, disk holds and artifact trimming. JEV tests cover routing, fallback, manual effort, retry escalation, shutdown/cancellation and worker-local configuration with fake subprocesses. Earlier releases were smoke-tested with real Claude Code and Codex; this JEV integration has no measured task-level savings claim.
+Early (0.13.0). Tested end to end with deterministic agents and real git repositories, including the CI gate, guard, budget and audit against a mock GitHub API and real git pushes, policies, cross-model review rounds, lessons, critical-path ordering, races, merge trains, import-graph coupling, hooks, the minimal MCP profile, parallel scheduling, scopes, dependencies, loops, budgets, retries, conflicts, edit-time overlap, approval, cleanup safety, two-machine execution (simulated on one host over real HTTP), the MCP server, pause/redirect, supervisor warnings, disk holds and artifact trimming. JEV tests cover routing, fallback, manual effort, retry escalation, shutdown/cancellation and worker-local configuration with fake subprocesses. Earlier releases were smoke-tested with real Claude Code and Codex; this JEV integration has no measured task-level savings claim.
 
 Known gaps:
 
 - The Cursor and Gemini adapters follow their documented stream formats but haven't been run against live sessions yet.
 - Yardmaster is not on the npm registry. Install the standalone binary, or the npm package from the GitHub release with Node (see [Install](#install)).
+- The cloud relay is tested in CI with stand-ins for Cloudflare and the browser, not against a live relay.
 - CI runs on macOS and Linux only. Windows is not tested.
 - Physical-device checks (`apple-device`) are tested against a stand-in `devicectl` in CI and were run by hand on a physical iPhone; CI has no iPhone. XCTest UI tests on a device need someone to enter the device passcode once after each restart. Only the Swift sample is exercised in CI; the Expo/React Native and Flutter recipes in docs/DEVICES.md are documented but not run.
 
