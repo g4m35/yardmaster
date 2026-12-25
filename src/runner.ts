@@ -160,7 +160,7 @@ function buildResumePrompt(ctx: RunContext, extra: { messages: { from: string; b
   const { task, config } = ctx;
   const parts = ['## Continue this task (same worktree, same branch)'];
   if (task.retry_note) parts.push(`What happened since your last turn:\n${task.retry_note}`);
-  if (extra.conflicts.length) parts.push(`First resolve the merge conflict markers in: ${extra.conflicts.join(', ')} (the latest merged work was combined into your branch).`);
+  if (extra.conflicts.length) parts.push(`First resolve the merge conflicts: Git lists ${extra.conflicts.join(', ')} as conflicted, and some may already be resolved (the latest merged work was combined into your branch).`);
   if (extra.messages.length) parts.push(`Notes from teammates:\n${extra.messages.map((m) => `- ${m.from}: ${clip(m.body, 400)}`).join('\n')}`);
   parts.push(doneMeans(task, config));
   if (config.services.verify.length) parts.push(`Yardmaster runs these service acceptance checks after committing your artifact: ${config.services.verify.map(check => check.capability).join(', ')}. Do not start duplicate service jobs yourself.`);
