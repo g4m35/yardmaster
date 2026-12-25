@@ -203,7 +203,7 @@ function buildPrompt(ctx: RunContext, extra: { deps: { id: string; title: string
     parts.push(`## Notes from teammates\n${extra.messages.map((m) => `- ${m.from}: ${clip(m.body, 400)}`).join('\n')}`);
   }
   if (extra.conflicts.length) {
-    parts.push(`## First: resolve merge conflicts\nThe latest merged work was combined into your branch and these files have conflict markers: ${extra.conflicts.join(', ')}. Resolve them, keeping both sides' intent, before continuing.`);
+    parts.push(`## First: resolve merge conflicts\nThe latest merged work was combined into your branch and Git lists these files as conflicted: ${extra.conflicts.join(', ')}. Some may already be resolved. Resolve the rest, keeping both sides' intent, before continuing.`);
   }
   if (task.retry_note) parts.push(`## Notes from the previous attempt or the person supervising\n${task.retry_note}\nYour earlier changes (if any) are still in this worktree. Build on them rather than starting over.`);
   return parts.join('\n\n');
@@ -420,7 +420,7 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
         const merge = await git(wt, ['merge', '--no-edit', ctx.startPoint], { allowFail: true });
         if (merge.code !== 0) conflicts.push(...(await conflictedFiles(wt)));
         baseSha = ctx.startPoint;
-      } else if (!feedback) {
+      } else {
         // An attempt that stopped before its agent ran left the conflict of its own merge for this one.
         conflicts.push(...(await conflictedFiles(wt)));
       }
