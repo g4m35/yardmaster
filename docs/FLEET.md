@@ -1,4 +1,73 @@
-# Private fleet and native-client setup
+# Run tasks on more computers
+
+Your hub (Yardmaster on your main computer) can hand tasks to any other computer you own: a laptop, a desktop, a VPS, a container or a cloud sandbox. Joining takes one command. The other computer connects out through your relay, so nothing needs an open port, a VPN or a certificate.
+
+## Add a computer
+
+1. On your hub computer, turn on remote access once. [CLOUD.md](CLOUD.md) shows how to run a relay.
+2. On your hub computer, run:
+
+   ```sh
+   ym pair invite
+   ```
+
+   It prints a prompt to paste into a coding agent on the other computer, and the same command to run yourself. In the dashboard on your hub computer, **System**, then **Create join link**, gives you both too.
+3. On the other computer, go to its copy of the project and paste it. The command looks like this:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/g4m35/yardmaster/main/install.sh | sh -s -- start --join 'LINK'
+   ```
+
+   With Yardmaster already installed, `ym start --join 'LINK'` is enough. `ym pair join 'LINK'` does the same.
+
+That computer now takes tasks. It keeps doing so after you close the terminal, and after a restart where the system allows a service. Where it does not, as in most containers, the command says so: run `ym start` again after a restart, or make `ym worker` the container's main process.
+
+Keep the link private. It works once, for 10 minutes, and whoever uses it first gets the access.
+
+**No copy of the project there?** Add `--clone ~/code`. Yardmaster makes the copy from your hub, in a folder named after the project, so the computer needs no GitHub access. The copy starts at your hub's finished work and has no `origin`.
+
+**Several projects?** A link covers all projects on your hub, or only those you name: `ym pair invite --project ID,ID`. Run `ym start` in each copy on the other computer. One process serves them all, with one limit on tasks at a time (`maxParallel` in that computer's `~/.yardmaster/config.json`).
+
+**A shallow clone** has only part of the history, so Yardmaster cannot tell which project it is. Run `git fetch --unshallow` first. A link is never used up by a wrong folder.
+
+Each computer needs its own coding agents, installed and signed in.
+
+## Look after joined computers
+
+| Where | Command | What it does |
+|---|---|---|
+| Hub computer | `ym machines` | Lists each computer: system, version, agents, and why it is not starting work. The dashboard shows the same under **System**. |
+| Hub computer | `ym pair list`, `ym pair revoke ID` | Lists access, and ends it for one project. An open connection closes at once. |
+| Joined computer | `ym worker status` | Says whether it takes tasks. |
+| Joined computer | `ym worker stop`, `ym start` | Stops taking tasks, and starts again. |
+| Joined computer | `ym leave` | Stops, and gives up its access. Your project folders stay as they are. |
+
+Keep versions in step: a computer that is older than its hub is marked, with the command that updates it.
+
+The hub computer must be awake. When it sleeps, joined computers stop their current tasks within about 90 seconds, keep the work, and connect again by themselves. Finished work that was not delivered yet is delivered then.
+
+On a joined computer, the Yardmaster tools for agents and commands such as `ym add` do not work yet. They say so and never start a second hub. Add and check tasks on the hub computer or in the dashboard.
+
+## What a joined computer can do
+
+Join only computers you trust, and trust your hub from them:
+
+- **It can read** the code and history of the projects its link covers, and the tasks, prompts and lessons in them. Each project has its own credential, which opens nothing else.
+- **It can deliver** finished work for tasks it was given. Your hub runs the project's checks on that work before merging, so code from a joined computer also runs on your hub computer.
+- **It runs** what your hub sends: coding agents and check commands, as your user on that computer. Whoever controls your hub or a paired device can run code on every joined computer.
+- **It cannot** open the dashboard, add or remove computers, change settings, approve work, or see other projects. Your hub's owner key is refused on this path, even if someone has it.
+
+Credentials last 90 days. Then use a new link.
+
+## What the relay can see
+
+Everything a joined computer and your hub say to each other is encrypted between the two. The join link carries your hub's public key after the `#`, which is never sent to the relay, so the relay cannot pose as your hub.
+
+The relay **can** see the network addresses of both computers, your hub's id, when they talk, and how much. It can block or slow the connection. It **cannot** read or change codes, credentials, prompts, logs or source code. A changed, repeated or missing message ends the connection. [ARCHITECTURE.md](ARCHITECTURE.md#connections-of-joined-computers) describes the encryption. The dashboard on other devices is different: the relay can read that ([CLOUD.md](CLOUD.md#what-passes-through-the-relay)).
+
+# Reference: private networks, limits and recovery
+
+The rest of this page covers hubs reached directly, over HTTPS or a private network, and the rules that apply to every setup.
 
 Yardmaster coordinates one owner's trusted machines through a private hub. Keep using your editor and native agent session; connecting MCP tools and optional hooks lets that session join the workflow. A connection is not permission to scan every native process. The hub registry reports managed runs, observed bridge/hook sessions, stale records and unconnected machine advertisements. Installed/advertised agents are not evidence of active processes. Hosts without a connection remain outside that coverage.
 
@@ -62,9 +131,9 @@ An equivalent private HTTPS proxy must connect directly over loopback, serve the
 
 `GET /api/dashboard/session` returns `{ "ok": true, "result": { "deviceId": "...", "label": "...", "expiresAt": 0 } }` for a valid session. `expiresAt` is in Unix milliseconds. The device ID is nonsecret and unique to the enrollment. The dashboard sends it as `X-Yardmaster-Device` on RPCs, streams and logout so a tab cannot silently switch partitions when its cookie changes. A missing, revoked, expired or mismatched session returns HTTP 401. The event stream can also emit `session-ended` before closing. `DELETE /api/dashboard/session` revokes the current device and clears the cookie. Session and authenticated private HTTPS responses use `Cache-Control: no-store`.
 
-## Pair one worker project
+## Pair one worker project without a relay
 
-1. On the owner hub machine, run `ym init` in the project, then `ym pair invite` (or `ym pair invite --project PROJECT_ID`). Optional `--ttl-ms N` changes invitation lifetime; `--credential-ttl-ms N` changes credential lifetime. The hub validates allowed ranges. Defaults are 10 minutes for the code and 90 days for the credential.
+1. On the owner hub machine, run `ym init` in the project, then `ym pair invite --project PROJECT_ID` and use the code it prints (with a relay it prints a join link instead; `--json` shows both). Optional `--ttl-ms N` changes invitation lifetime; `--credential-ttl-ms N` changes credential lifetime. The hub validates allowed ranges. Defaults are 10 minutes for the code and 90 days for the credential.
 2. Give the one-use code to the intended worker. In a clone sharing the same initial root commit, run `ym pair join CODE --hub https://hub.example`. A shallow clone does not share it: run `git fetch --unshallow` first. Optional `--project PROJECT_ID` additionally checks the returned scope. For HTTP over an encrypted overlay, append `--private-network`.
 3. Run `ym worker --hub https://hub.example --repo /path/to/clone`. The worker uses the saved credential when no `--token` or `YARDMASTER_TOKEN` is present. A scoped channel advertises and claims exactly one project; start a separate channel per project. It validates `fleet.identity` against this machine ID and repo's project ID, then validates project access using `task.list`, never owner-only `project.resolve`.
 4. On the owner, use `ym pair list` (`--json` for metadata), then `ym pair revoke CREDENTIAL_ID` if access should end. `ym pair revoke INVITATION_ID --invitation` invalidates an unused invitation. Future authenticated requests fail after revocation; revocation is not a remote OS process kill and does not erase already downloaded data.

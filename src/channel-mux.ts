@@ -20,7 +20,7 @@ const OPEN = 1, HEAD = 2, DATA = 3, END = 4, CREDIT = 5, RESET = 6, NUDGE = 7;
 
 export interface MuxDeps {
   link: SecureLink;
-  send: (sealed: Buffer) => void;
+  send: (sealed: Buffer<ArrayBuffer>) => void;
   /** The connection broke a rule and must be closed. */
   fail: (reason: string) => void;
   /** Set on the hub only: a machine never answers requests. */

@@ -139,3 +139,29 @@ test('a wrong folder never uses up the link, and says what to do; --clone gets t
   const used = await w.far.ym(['start', '--join', link], w.clone);
   assert.match(used.err, /already used/);
 });
+
+test('a second project is served after ym start in its copy, by the same process kind, and a link can cover just one', { timeout: 150_000 }, async (t) => {
+  const w = await world(t);
+  const second = join(w.root, 'second');
+  sh(w.root, 'git', ['init', '-q', '-b', 'main', second]);
+  writeFileSync(join(second, 'yardmaster.json'), JSON.stringify({ verify: ['true'] }));
+  sh(second, 'git', ['add', '-A']); sh(second, 'git', ['commit', '-qm', 'second']);
+  await w.ok(w.hub.ym(['init'], second));
+  const id = /id (p-[0-9a-f]+)/.exec(await w.ok(w.hub.ym(['init'], w.repo)))![1]!;
+  const only = await w.invite('--project', id);
+  assert.deepEqual((only as unknown as { projects: { name: string }[] }).projects.map((p) => p.name), ['repo']);
+  const { link } = await w.invite();
+  const first = JSON.parse(await w.ok(w.far.ym(['start', '--join', link, '--json'], w.clone))) as JoinResult;
+  assert.ok(first.next.some((s) => /no copy of "second" yet.*--clone/.test(s)), first.next.join('\n'));
+  const copy = join(w.root, 'second-copy');
+  sh(w.root, 'git', ['clone', '-q', '--no-local', second, copy]);
+  const r = JSON.parse(await w.ok(w.far.ym(['start', '--json'], copy))) as JoinResult;
+  assert.deepEqual(r.projects.map((p) => p.folder).sort(), [w.clone, copy].sort());
+  assert.equal(r.worker.connected, true);
+  const { serving, pid } = JSON.parse(readFileSync(join(w.far.ymHome, 'worker.json'), 'utf8')) as { serving: string[]; pid: number };
+  assert.equal(serving.length, 2);
+  await w.ok(w.far.ym(['start'], copy));
+  assert.equal((JSON.parse(readFileSync(join(w.far.ymHome, 'worker.json'), 'utf8')) as { pid: number }).pid, pid, 'nothing new, so nothing restarts');
+  await w.ok(w.far.ym(['worker', 'stop'], copy));
+  assert.equal((await w.far.ym(['worker', 'status'], copy)).code, 1);
+});

@@ -52,6 +52,33 @@ queued ──claim──▶ running ──agent exits──▶ verifying ──c
 - **Fencing**: runners write task state with `updateTaskIfOwner` (attempt number + assignee + running/verifying). Stale runners find out on their next poll and stop without writing. Uploaded bundles are accepted only from the owning machine and only if they contain the exact verified commit, and they land in `refs/yardmaster/incoming/*`, never in a checked-out branch.
 - **Integration lock**: one mutex per project around every operation on the integration worktree; merges use the verified commit SHA; a marker in the database records the pre-merge head so an interrupted merge rolls back exactly; uncommitted changes without that marker are treated as a person's and are never reset.
 
+## Connections of joined computers
+
+A computer that joined with a link talks to its hub through the relay (`src/machine-channel.ts` there, `src/machine-gateway.ts` on the hub, `relay/src/worker.ts` between them).
+
+```
+ym worker ── wss://RELAY/h/HUBID/connect ──> relay ── the hub's own tunnel ──> hub ── loopback HTTP ──> hub's API
+        └────────────── Noise NK, AES-256-GCM ─────────────────┘
+```
+
+**The relay moves bytes.** It gives each socket a random 8-byte channel id, tells the hub's tunnel when a channel opens or closes, and puts the id before each binary message to the hub (and removes it on the way back). It accepts binary messages of 1 to 65,535 bytes, and refuses requests with a `Cookie`, `Origin` or `Sec-Fetch-Site` header, more than 16 open connections or 60 new ones in five minutes from one network (an IPv6 /64 counts as one), and more than 64 channels per hub. Sockets hibernate. A channel ends with the hub's tunnel. Hubs say `features: ["machines"]` when they connect and relays answer with the same, so either side being older gives a message that says what to update.
+
+**Encryption** is `Noise_NK_25519_AESGCM_SHA256`, revision 34 of the [Noise specification](https://noiseprotocol.org/noise.html), written with `node:crypto` only (`src/noise.ts`) and checked against the published cacophony test vector:
+
+- The hub has one long-lived X25519 key in `machine-key` in its owner-only home. The join link carries its public half, and the joined computer keeps that beside its credential.
+- The prologue is `yardmaster-machine/1`, a newline and the hub id, so an answer for another hub or protocol version does not verify.
+- First message, computer to hub: `e, es` with an empty payload. It can be replayed, so it carries nothing. A computer with the wrong hub key gets no further than this, before it sends its code.
+- Second message, hub to computer: `e, ee`, with the hub's version as payload. Both temporary keys are now mixed in, so a hub key stolen later does not open recorded connections.
+- After that, each direction has its own key from HKDF-SHA256 and a counter that starts at 0 and is never sent (96-bit nonce: 32 zero bits, then the counter, big-endian). A message that is changed, repeated, reordered, cut or missing fails to open, and the connection closes.
+
+NK does not identify the computer. The credential does, inside the encrypted connection, exactly as it does over HTTPS. A channel that has not used a valid one-time code or credential within 10 seconds is closed.
+
+**Inside**, each message holds one or more frames: type (1 byte), stream (4), length (2), content (`src/channel-mux.ts`). A stream is one request and its answer. The receiver of a body grants credit as it uses it, so at most 1 MiB per stream is under way. At most 16 streams are open.
+
+**On the hub**, each request must match its own list (`POST /api/pair`, `POST /api/rpc/METHOD`, `GET /api/projects/ID/base-bundle`, `POST /api/tasks/ID/bundle`) and carry a `ymw_` credential that is still valid. Only then is it repeated against the hub's HTTP server on loopback, which applies every check that a direct request gets. The owner token never passes. Revoking a credential closes the channels that used it.
+
+**Little traffic.** The hub nudges a computer when it has work it could start, or when one of its tasks was stopped or changed. An idle computer reports every two minutes and a working one every 25 seconds, within the 90-second claim. Reports from a running task go out together every five seconds. `test/joined-traffic.test.ts` measures about 90 messages an hour idle, for any number of projects, and about 5,500 while a task is constantly reporting.
+
 ## Making agents better (0.2)
 
 - **Policies** (`src/policies.ts`) are applied when a task is created; the matched rule names are stored on the task and shown in `ym show`.

@@ -13,6 +13,21 @@
 - Messages on a phone name the computer to look at. The dashboard says plainly that live data and work need the hub computer awake, and how to run it on a computer that stays on.
 - Update the relay and the hub together to get this: run `npm run relay:deploy` again. Different versions keep working together.
 
+### Run tasks on any computer
+- Add a laptop, a desktop, a VPS or a container with one pasted command. `ym pair invite` on your hub computer prints it, and a prompt for a coding agent. The computer connects out through your relay: no open port, VPN or certificate.
+- It keeps taking tasks after the terminal closes, as a system service where possible, else in the background. The command says which.
+- What a joined computer and your hub say to each other is encrypted between them. The relay sees addresses, sizes and times, never code, prompts or credentials.
+- One link can cover all your projects or some of them (`--project`). One process serves them all, with one limit on tasks at a time.
+- No copy of the project there? `--clone ~/code` makes one from your hub. A shallow clone or a wrong folder gets a clear message, and the link still works.
+- `ym machines` and the System page show each computer's system, version, agents, whether it is older than the hub, and why it is not starting work. The System page on the hub computer can create a join link.
+- `ym worker status`, `stop` and `restart` look after a joined computer, and `ym leave` ends it. `ym worker` alone uses what this computer joined.
+- Revoking a computer's access closes its open connection at once.
+- New work and stop requests reach a joined computer within a second or so. Idle, it sends the relay about 90 messages an hour.
+- Finished work waits for a hub that went away, however long that takes, and is not done twice. A task that ended while the hub was away no longer ends the worker.
+- A computer whose copy is ahead of the hub downloads only new commits instead of the whole history each time.
+- `ym pair invite` now covers every project unless you name one. The database is upgraded, so an older version cannot open it afterwards.
+- Update your relay for this: run `npm run relay:deploy` again.
+
 ### Start with one prompt
 - Paste one prompt into any coding agent and it sets Yardmaster up: it installs `ym`, starts the hub, adds your project and connects your agents. The prompt is at the top of the README, at the end of the installer and on the Connections page. `ym prompt` prints it.
 - `ym start` does the whole setup in one command that you can run again at any time. It says what is ready, what you still need to do, what comes next, and which files it changed. It never asks a question. If another program called `ym` comes first on your PATH, it prints commands with the full path.

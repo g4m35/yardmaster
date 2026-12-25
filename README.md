@@ -32,7 +32,7 @@ It installs `ym`, starts the hub, adds your project and connects the coding agen
 - **Smarter scheduling.** Work on the critical path starts first. Tasks editing files that import each other are warned (or kept apart). Several verified tasks merge together with one check run. Hard tasks can be raced by two agents, and the first verified result wins.
 - **Your rules.** Policies like "anything under `src/auth` uses a strong model, gets reviewed, and needs my approval" or "docs tasks are cheap" apply automatically.
 - **Lighter on CI.** More agents means more pushes, and every push runs your GitHub Actions suite. A git push gate runs your checks once per file tree before anything reaches CI, a workflow guard skips re-testing a tree that already passed, finished agent work ships as one pull request, and pushes to private repos pause before the month's Actions allowance runs out. `ym ci audit` shows where your minutes go.
-- **Many machines.** Run `ym worker` on a laptop, desktop or server and they share one queue. Work moves between them as git bundles, so you don't need GitHub or SSH between them.
+- **Many machines.** Join a laptop, desktop or server with one command, and they share one queue. Work moves between them as git bundles, so you don't need GitHub or SSH between them.
 
 ## Install
 
@@ -178,26 +178,17 @@ Open the relay's address on the other device, then enter your code and a device 
 
 ## More machines
 
-On the owner hub machine, initialize the project and create a short-lived invitation:
+Any other computer (a laptop, a VPS, a container) can run tasks for your hub. With [remote access](docs/CLOUD.md) on, run this on your hub computer:
 
 ```sh
-ym init
-ym pair invite                 # this repo; or --project ID
-ym pair list                   # metadata only
+ym pair invite
 ```
 
-Make the hub reachable through HTTPS (a separately configured TLS proxy) or an existing encrypted private overlay. The built-in server uses HTTP; Yardmaster does not configure DNS, certificates, tunnels, firewall rules or overlays. Keep the default loopback listener for local use; bind a private interface explicitly only when your private access is ready.
+It prints a prompt to paste into a coding agent on the other computer, and the same thing as one command. That computer joins through your relay, with no open port or VPN, and keeps taking tasks after the terminal closes. What the two say to each other is encrypted between them. The link works once, for 10 minutes: keep it private.
 
-On the worker, inside a full clone of the project (a shallow clone cannot be matched to it; run `git fetch --unshallow` first):
+`ym machines` lists your computers, and why one is not starting work. `ym leave` on a joined computer ends it. Each computer keeps its own coding agent logins and settings.
 
-```sh
-ym pair join CODE --hub https://hub.example
-ym worker --hub https://hub.example --repo .
-```
-
-For non-loopback HTTP over an already encrypted overlay, append `--private-network` to **both** commands. HTTP on a plain LAN is not encrypted. Codes are one-use and expire after 10 minutes by default; worker credentials expire after 90 days by default. They bind the declared machine ID to one project, are stored with owner-only permissions under `YARDMASTER_HOME/worker-credentials`, and never contain the hub owner token. Run one worker channel per project. Revoke with `ym pair revoke CREDENTIAL_ID`; revoke an unused invitation with `ym pair revoke INVITATION_ID --invitation`.
-
-Each worker keeps its own provider logins and local configuration. `ym token` deliberately displays the full owner secret for owner administration; do not share it to onboard workers. Explicit `--token` / `YARDMASTER_TOKEN` retains the privileged legacy owner path. The owner dashboard controls connected work; native clients without a bridge/hook are not automatically discovered. See [private fleet setup, scope and recovery](docs/FLEET.md).
+A joined computer can read the projects you invite it to and runs what your hub sends it, so join only computers you trust. [docs/FLEET.md](docs/FLEET.md) has the details, and how to connect over HTTPS or a private network without a relay.
 
 ## iPhone apps and devices
 

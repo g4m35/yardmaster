@@ -93,7 +93,7 @@ export async function ensureWorker(opts: { service: boolean; restart?: boolean }
     if (!current) { await stopWorker(d); await startDetached(); }
     return await connected('background', why);
   }
-  if (current && status.running && status.pid === running.pid && serviceRunsThisInstall(d)) return await connected('service', '', status.lingerCommand);
+  if (current && status.running && status.pid === running?.pid && serviceRunsThisInstall(d)) return await connected('service', '', status.lingerCommand);
   await stopWorker(d);
   try {
     await installService(serviceFiles({}, d), d);

@@ -62,7 +62,7 @@ class Cipher {
     return nonce;
   }
 
-  seal(plain: Uint8Array, bound: Buffer = NOTHING): Buffer {
+  seal(plain: Uint8Array, bound: Buffer = NOTHING): Buffer<ArrayBuffer> {
     const cipher = createCipheriv('aes-256-gcm', this.key, this.nonce());
     cipher.setAAD(bound);
     return Buffer.concat([cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
@@ -93,7 +93,7 @@ export class SecureLink {
     this.in = new Cipher(inbound);
     this.transcript = transcript;
   }
-  seal(plain: Uint8Array): Buffer {
+  seal(plain: Uint8Array): Buffer<ArrayBuffer> {
     if (plain.length > MAX_PLAIN) throw new Error('The message is too long to seal.');
     return this.out.seal(plain);
   }
@@ -136,7 +136,7 @@ interface Fixed { ephemeral?: KeyObject; payload?: Buffer }
 
 /** The machine's side. Nothing secret may go in its first message: anyone who records it can replay it. */
 export class NoiseInitiator {
-  readonly hello: Buffer;
+  readonly hello: Buffer<ArrayBuffer>;
   private readonly transcript: Transcript;
   private readonly ephemeral: KeyObject;
 
@@ -161,7 +161,7 @@ export class NoiseInitiator {
 }
 
 /** The hub's side. Throws when the hello was not made for this key and this prologue. */
-export function answerHello(hubKey: KeyObject, prologue: Buffer, hello: Buffer, fixed: Fixed = {}): { reply: Buffer; link: SecureLink; payload: Buffer } {
+export function answerHello(hubKey: KeyObject, prologue: Buffer, hello: Buffer, fixed: Fixed = {}): { reply: Buffer<ArrayBuffer>; link: SecureLink; payload: Buffer } {
   const transcript = new Transcript(prologue, publicBytes(hubKey));
   const theirs = hello.subarray(0, KEY);
   transcript.mix(theirs);
