@@ -9,7 +9,7 @@ import { appRepo, assertForeignUntouched, BUILD, cli, context, fakeMachine, opti
 import { loadConfig } from '../src/config.ts';
 import { openDb } from '../src/db.ts';
 import { runAppleSimulator } from '../src/device-provider.ts';
-import { artifactSha256, deviceEvidence, DeviceEvidenceSchema, evidenceProblem, fileSha256, redactText, scrubFile, type DeviceEvidence } from '../src/device-evidence.ts';
+import { artifactSha256, captureScreenshot, deviceEvidence, DeviceEvidenceSchema, evidenceProblem, fileSha256, redactText, scrubFile, type DeviceEvidence } from '../src/device-evidence.ts';
 import { ServicesConfigSchema } from '../src/provider-contract.ts';
 import { verifyArtifact } from '../src/verification.ts';
 import { runAttempt, Semaphore } from '../src/runner.ts';
@@ -316,4 +316,19 @@ test('fix 3: evidence from an earlier request for the same commit is neither acc
   assert.match(bindingProblem(e, { requestId: 'r-1', projectId: 'p-this' })!, /names project p-other, not p-this/);
   assert.match(bindingProblem(e, { requestId: 'r-1', taskId: 't-b' })!, /names task t-a, not t-b/);
   assert.equal(bindingProblem(e, { requestId: 'r-1', projectId: 'p-other', taskId: 't-a' }), null);
+});
+
+test('a screenshot that ran out of time is tried again for longer; any other failure is tried again briefly', async () => {
+  const file = join(tempDir('ym-shot-'), 'launch.png');
+  for (const [end, second] of [['timeout', 120_000], ['exit', 20_000]] as const) {
+    const limits: (number | undefined)[] = [];
+    const missing = await captureScreenshot(file, async (target, timeoutMs) => {
+      limits.push(timeoutMs);
+      const ok = limits.length === 2;
+      if (ok) writeFileSync(target, 'image');
+      return { r: { ok, clean: ok, reaped: true, cleanup: '', process: null, code: ok ? 0 : end === 'exit' ? 1 : null, end: ok ? 'exit' : end, stdout: '', stderr: '', durationMs: 0 } };
+    }, () => true, text => text);
+    assert.equal(missing, null);
+    assert.deepEqual(limits, [undefined, second]);
+  }
 });

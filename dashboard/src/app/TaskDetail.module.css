@@ -25,6 +25,7 @@
 .blockTitle { font-size: var(--text-base); font-weight: 500; }
 .prose { white-space: pre-line; overflow-wrap: anywhere; color: var(--text-secondary); }
 .requestActions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.logNote { color: var(--text-secondary); font-size: var(--text-sm); }
 .log {
   margin: 0;
   padding: var(--space-3) var(--space-4);

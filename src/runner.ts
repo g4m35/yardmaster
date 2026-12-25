@@ -817,14 +817,15 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
         ctx.stopTask?.(current.status === 'canceled' ? 'canceled' : 'lost', 'Native handoff no longer owns the artifact verification.');
       }
     }
+    const cause = clip(error.message, 400);
     if (ctx.stopReason?.() && error.result.reaped && attemptReaped) {
       // Expected cancellation is safe only after every child exit is durably acknowledged.
       await api['run.exit']({ runId, taskId: task.id, owner: claimOwner(task), reaped: true });
       throw error;
     }
     attemptReaped = false;
-    await api['run.update']({ runId, patch: { status: 'cleanup_failed', stop_reason: 'Utility process ownership requires recovery.' } }).catch(() => undefined);
-    return finishNeedsHuman(ctx, 'A Git or copy process could not finish its ownership checks. Work is preserved and held for recovery.');
+    await api['run.update']({ runId, patch: { status: 'cleanup_failed', stop_reason: `Utility process ownership requires recovery. Cause: ${cause}` } }).catch(() => undefined);
+    return finishNeedsHuman(ctx, `A Git or copy process could not finish its ownership checks. Work is preserved and held for recovery. Cause: ${cause}`);
   }
 }
 

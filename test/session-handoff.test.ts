@@ -312,7 +312,7 @@ for (const mode of ['cancel', 'deadline']) test(`bounded capture ${mode} stops o
     const started = Date.now();
     const operation = s.submit();
     // Attach rejection handling immediately while observing the in-flight capture.
-    const rejected = assert.rejects(operation, /cancel|abort|deadline|Owned utility|no longer owned/i);
+    const rejected = assert.rejects(operation, /cancel|abort|deadline|timed out|expired or superseded|no longer owned/i);
     await until(() => existsSync(marker), Boolean, 3000, 'capture Git started');
     if (mode === 'cancel') s.coord.control(s.task.id, 'cancel', 'test');
     await rejected;
