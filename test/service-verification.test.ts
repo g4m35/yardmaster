@@ -333,3 +333,18 @@ test('a folder put at the receipt, or taken away again, in the middle of a write
   during(from => from === receipt.file, () => fs.rmSync(receipt.file, { recursive: true }));
   assert.equal(readdirSync(receipt.directory).some(name => name.endsWith('.tmp')), false);
 });
+
+test('a write tried again never follows a folder swapped for a link', () => {
+  const s = sandbox(), outside = join(s.home, 'outside');
+  mkdirSync(join(outside, 'result.json'), { recursive: true });
+  const receipt = serviceReceipt(randomUUID(), {}), rename = fs.renameSync;
+  let swapped = false;
+  fs.renameSync = (from, to) => {
+    if (!swapped && to === receipt.file) { swapped = true; rename(receipt.directory, `${receipt.directory}-moved`); symlinkSync(outside, receipt.directory); }
+    rename(from, to);
+  };
+  syncBuiltinESMExports();
+  try { assert.throws(() => receipt.spawned({ pid: 1, startedAt: 1 }), /receipt folder was replaced/); }
+  finally { fs.renameSync = rename; syncBuiltinESMExports(); }
+  assert.deepEqual(readdirSync(outside), ['result.json']);
+});

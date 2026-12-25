@@ -26,10 +26,11 @@ export function serviceReceipt(requestId: string, metadata: Record<string, unkno
       const fd = openSync(temp, 'wx', 0o600);
       try { writeFileSync(fd, JSON.stringify(value, null, 2) + '\n'); fsyncSync(fd); }
       finally { closeSync(fd); }
-      const now = lstatSync(directory);
-      if (!now.isDirectory() || now.dev !== ours.dev || now.ino !== ours.ino) throw new Error('The receipt folder was replaced while its receipt was being written');
       for (let attempt = 1; ; attempt++) {
         try {
+          // Checked on every attempt, so a retry never follows a link out of this run's folder.
+          const now = lstatSync(directory);
+          if (!now.isDirectory() || now.dev !== ours.dev || now.ino !== ours.ino) throw new Error('The receipt folder was replaced while its receipt was being written');
           if (lstatSync(file, { throwIfNoEntry: false })?.isDirectory()) renameSync(file, join(directory, `displaced-${randomUUID()}`));
           renameSync(temp, file);
           break;
