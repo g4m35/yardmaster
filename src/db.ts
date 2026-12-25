@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { paths } from './paths.ts';
-import { migrationDDL as fleetMigrationDDL } from './pairing.ts';
+import { invitationProjectsDDL, migrationDDL as fleetMigrationDDL } from './pairing.ts';
 import { registryMigrationDDL } from './registry.ts';
 import { tx } from './transaction.ts';
 import { budgetMigrationDDL } from './budgets.ts';
@@ -167,6 +167,7 @@ const MIGRATIONS: (string | ((db: Db) => void))[] = [
   portfolioDismissedMigrationDDL,
   ensureRenewalUrlColumn,
   dashboardSessionRenewalDDL,
+  invitationProjectsDDL,
 ];
 
 export type Db = DatabaseSync;

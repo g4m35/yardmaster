@@ -4,6 +4,7 @@ import type { DashboardSessions } from './dashboard-session.ts';
 import type { RelayFeed } from './event-stream.ts';
 import { readCloudConfig, type CloudConfig, type CloudStatus } from './cloud-config.ts';
 import { dispatch, type Methods } from './api.ts';
+import type { MachineGateway } from './machine-gateway.ts';
 import { VERSION } from './version.ts';
 
 type InboundMessage =
@@ -11,6 +12,8 @@ type InboundMessage =
   | { type: 'auth_err'; error?: string }
   | { type: 'pong' }
   | { type: 'watching'; devices?: unknown }
+  | { type: 'machine_open'; channel?: unknown }
+  | { type: 'machine_close'; channel?: unknown }
   | { type: 'pair'; reqId: string; code: unknown; label: unknown; origin: string }
   | { type: 'session_get'; reqId: string; token: string; origin: string }
   | { type: 'session_delete'; reqId: string; token: string; origin: string }
@@ -21,6 +24,8 @@ export interface RelayClientDeps {
   sessions: DashboardSessions;
   methods: Methods;
   feed: RelayFeed;
+  /** Serves joined computers. Their messages are sealed; this client only carries them. */
+  machines?: MachineGateway;
   onLog?: (level: 'info' | 'warn', message: string) => void;
   /** Tests connect to a relay in memory. */
   openSocket?: (url: string) => WebSocket;
@@ -38,6 +43,9 @@ const RETRY_MAX_MS = 30_000;
 const REFUSED_RETRY_MS = 5 * 60_000;
 /** Relays from before event batches only pass on "something changed". */
 const CHANGE_EVERY_MS = 4_000;
+
+const CHANNEL = /^[0-9a-f]{16}$/;
+const CHANNEL_BYTES = 8;
 
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
 
@@ -64,6 +72,7 @@ export class CloudRelayClient {
   private pingedAt = 0;
   private answered = true;
   private batches = false;
+  private carriesMachines = false;
   /** Devices with a page open. Events are read and sent only while there is one. */
   private watching = new Set<string>();
   private eventSeq = 0;
@@ -101,6 +110,7 @@ export class CloudRelayClient {
     return {
       enabled: Boolean(cfg?.enabled),
       connected: this.connected,
+      machines: this.connected && this.carriesMachines,
       url: cfg?.url ?? null,
       hubId: cfg?.hubId ?? null,
       hasAccessCode: this.deps.sessions.hasAccessCode(),
@@ -141,6 +151,8 @@ export class CloudRelayClient {
     if (this.ticker) { clearInterval(this.ticker); this.ticker = null; }
     this.connected = false;
     this.batches = false;
+    this.carriesMachines = false;
+    this.deps.machines?.detach();
     this.watching.clear();
     if (this.ws) {
       const old = this.ws;
@@ -224,6 +236,7 @@ export class CloudRelayClient {
       this.abandon((err as Error).message);
       return;
     }
+    ws.binaryType = 'arraybuffer';
     this.ws = ws;
     this.ticker = setInterval(() => this.tick(), TICK_MS);
 
@@ -235,6 +248,7 @@ export class CloudRelayClient {
         hubSecret: cfg.hubSecret,
         name: hostname(),
         version: VERSION,
+        features: this.deps.machines ? ['machines'] : [],
         codeHashes: this.deps.sessions.activeLookupHashes(),
       });
     });
@@ -242,9 +256,14 @@ export class CloudRelayClient {
     ws.addEventListener('message', (ev) => {
       if (this.ws !== ws) return;
       this.answered = true;
+      if (typeof ev.data !== 'string') {
+        const message = Buffer.from(ev.data as ArrayBuffer);
+        if (message.length > CHANNEL_BYTES) this.deps.machines?.receive(message.toString('hex', 0, CHANNEL_BYTES), message.subarray(CHANNEL_BYTES));
+        return;
+      }
       let msg: InboundMessage;
       try {
-        msg = JSON.parse(typeof ev.data === 'string' ? ev.data : Buffer.from(ev.data as ArrayBuffer).toString('utf8')) as InboundMessage;
+        msg = JSON.parse(ev.data) as InboundMessage;
       } catch {
         return;
       }
@@ -259,6 +278,15 @@ export class CloudRelayClient {
     ws.addEventListener('error', () => {
       if (this.ws !== ws) return;
       this.lastError = 'The relay could not be reached. Trying again.';
+    });
+  }
+
+  private carryMachines(hubId: string): void {
+    const ws = this.ws;
+    this.deps.machines?.attach({
+      hubId,
+      send: (channel, sealed) => { if (ws?.readyState === WebSocket.OPEN) ws.send(Buffer.concat([Buffer.from(channel, 'hex'), sealed])); },
+      close: (channel, code) => this.send({ type: 'machine_close', channel, code }),
     });
   }
 
@@ -277,6 +305,8 @@ export class CloudRelayClient {
       this.refused = false;
       this.retryMs = RETRY_MIN_MS;
       this.batches = strings(msg.features).includes('events');
+      this.carriesMachines = strings(msg.features).includes('machines');
+      if (this.carriesMachines) this.carryMachines(this.cfg!.hubId);
       this.watch(strings(msg.watching));
       this.deps.onLog?.('info', `Remote access is connected (${this.cfg?.url ?? ''}).`);
       return;
@@ -286,6 +316,12 @@ export class CloudRelayClient {
       this.refused = true;
       this.lastError = msg.error || 'The relay refused this hub.';
       this.deps.onLog?.('warn', `Remote access could not connect: ${this.lastError}`);
+      return;
+    }
+    if (msg.type === 'machine_open' || msg.type === 'machine_close') {
+      if (typeof msg.channel !== 'string' || !CHANNEL.test(msg.channel)) return;
+      if (msg.type === 'machine_open') this.deps.machines?.opened(msg.channel);
+      else this.deps.machines?.closed(msg.channel);
       return;
     }
     if (msg.type === 'watching') {

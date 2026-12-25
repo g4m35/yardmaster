@@ -1,3 +1,4 @@
+import { isOnline } from './machines.ts';
 import type { Coordinator } from './coordinator.ts';
 import { routingFor } from './config.ts';
 import { clip, formatUsd } from './text.ts';
@@ -49,7 +50,7 @@ export class Supervisor {
   private checkInPass(now: number): Warning[] {
     const seen = new Set<string>();
     const keep = (key: string) => seen.add(key);
-    const machines = this.coord.listMachines().filter((m) => now - m.last_seen < 60_000);
+    const machines = this.coord.listMachines().filter((m) => isOnline(m, now));
 
     const queuedIds = new Set<string>();
     for (const project of this.coord.listProjects()) {

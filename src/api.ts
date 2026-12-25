@@ -9,7 +9,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileTail } from './file-tail.ts';
 import { checkLiveOverlap, type Coordinator, type TaskPatch } from './coordinator.ts';
-import { ACTIVE_STATUSES, isSettled, NewTaskSchema, STATUS_LABEL, TASK_STATUSES, TERMINAL_STATUSES, type Machine, type Task, type TaskStatus } from './types.ts';
+import { ACTIVE_STATUSES, isSettled, NewTaskSchema, STATUS_LABEL, TASK_STATUSES, TERMINAL_STATUSES, type Machine, type MachineInfo, type Task, type TaskStatus } from './types.ts';
+import { isOlder, isOnline, mergeInfo } from './machines.ts';
 import { paths } from './paths.ts';
 import { clip, formatUsd } from './text.ts';
 import { ArtifactDiffCache, changeSince, mainRepoRoot, revParse } from './git.ts';
@@ -29,6 +30,7 @@ import type { UsageCoverage } from './features-types.ts';
 import { buildReport } from './report.ts';
 import { addLesson, creditLessons, lessonFromFix, lessonsFor, listLessons, markUsed, renderLessons } from './lessons.ts';
 import { coupling, filesIn } from './imports.ts';
+import { joinLink } from './join-link.ts';
 import { PairingStore } from './pairing.ts';
 import { buildRegistry } from './registry.ts';
 import { literalPattern, normalizePattern } from './scope.ts';
@@ -72,7 +74,11 @@ export interface HubHooks {
     setAccessCode: (code: string) => { updatedAt: number };
     clearAccessCode: () => void;
     invite: (ttlMs?: number) => { id: string; code: string; expiresAt: number };
+    /** Where another computer can reach this hub, with the key it must find there, or why it cannot yet. */
+    joinAddress: () => { hub: string; hubKey: string } | { problem: string };
   };
+  /** Ends open connections that use a revoked credential. */
+  credentialRevoked?: (credentialId: string) => void;
 }
 
 const Id = z.string().min(1);
@@ -147,14 +153,18 @@ function pausedProjects(coord: Coordinator) {
 function queueWaiting(coord: Coordinator, task: Task, now: number, machines: Machine[]): string | null {
   const blocked = coord.blocker(task, now);
   if (blocked || task.native_handoff) return blocked;
-  const online = machines.filter(m => now - m.last_seen < 60_000);
+  const online = machines.filter(m => isOnline(m, now));
   if (!online.length) return 'No worker online. Run ym doctor.';
   const routes = task.agent ? [task.agent] : routingFor(coord.configFor(task.project_id), task.tier);
   const eligible = online.filter(m => m.info.repos?.[task.project_id] && routes.some(a => m.info.agents.includes(a)));
   if (!eligible.length) {
     return 'No coding agent available for this project. Run ym doctor.';
   }
-  if (task.feedback_sha && !eligible.some(m => m.info.reviewFeedback === true)) return 'Waiting for an updated worker to handle review feedback.';
+  if (task.feedback_sha && !eligible.some(m => m.info.reviewFeedback === true)) {
+    return `Waiting for a newer Yardmaster on ${eligible.map(m => m.name).join(', ')}. Update it there to handle review feedback.`;
+  }
+  // Said only when no machine could take it, or it would explain a wait that is about something else.
+  if (eligible.every(m => m.info.holding)) return `${eligible[0]!.name} is not starting new work: ${eligible[0]!.info.holding}.`;
   return null;
 }
 
@@ -252,7 +262,8 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
     dailyBudget: budgetProject ? coord.configFor(budgetProject.id).budget.dailyUsd : null,
     dailyBudgetProject: budgetProject ? { id: budgetProject.id, name: budgetProject.name } : null,
     totalSpent: totals.spent,
-    machines: machines.map((m) => ({ id: m.id, name: m.name, online: now - m.last_seen < 60_000, isHub: m.is_hub, agents: m.info.agents, running: m.info.running, maxParallel: m.info.maxParallel, diskFreeGb: m.info.diskFreeGb ?? null, worktreesGb: m.info.worktreesGb ?? null, loadPerCpu: m.info.loadPerCpu, freeMemMb: m.info.freeMemMb })),
+    machines: machines.map((m) => ({ id: m.id, name: m.name, online: isOnline(m, now), lastSeenAt: m.last_seen, isHub: m.is_hub, agents: m.info.agents, running: m.info.running, maxParallel: m.info.maxParallel, diskFreeGb: m.info.diskFreeGb ?? null, worktreesGb: m.info.worktreesGb ?? null, loadPerCpu: m.info.loadPerCpu, freeMemMb: m.info.freeMemMb,
+      platform: m.info.platform ?? null, version: m.info.version ?? null, outdated: isOlder(m.info.version, VERSION), holding: m.info.holding ?? null })),
     paused: pausedNow(coord, projectId),
     pausedProjects: pausedProjects(coord).filter((p) => !projectId || p.id === projectId),
     warnings: (supervisor?.current(projectId) ?? []).filter(w => !queue || w.kind !== 'queue_stall' || visibleQueue.has(w.taskId ?? '')).map((w) => ({ taskId: w.taskId, message: w.message, since: w.since, kind: w.kind, detail: w.detail ?? null })),
@@ -394,9 +405,23 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       return hooks.adoptIntegration(p.projectId, p.head, p.by, p.note);
     }),
     'registry.list': method(z.object({ projectId: Id.optional(), historyLimit: z.number().int().min(0).max(500).default(100) }), (p) => buildRegistry(coord.db, p)),
-    'fleet.invite': method(z.object({ projectId: Id, ttlMs: z.number().int().optional(), credentialTtlMs: z.number().int().optional() }), (p) => pairing.createInvitation(owner, p)),
+    // Owner-only: neither a paired device nor another machine may add computers that run code for this hub.
+    'fleet.invite': method(z.object({ projectId: Id.optional(), projectIds: z.array(Id).min(1).max(100).optional(), ttlMs: z.number().int().optional(), credentialTtlMs: z.number().int().optional() }), (p) => {
+      const projects = coord.listProjects();
+      const projectIds = p.projectIds ?? (p.projectId ? [p.projectId] : projects.map(project => project.id));
+      if (!projectIds.length) throw new Error('Add a project first: go to its folder on the hub computer and run ym start.');
+      const address = hooks.cloud?.joinAddress() ?? { problem: 'Start Yardmaster first: ym hub start' };
+      const made = pairing.createInvitation(owner, { projectIds, ttlMs: p.ttlMs, credentialTtlMs: p.credentialTtlMs });
+      return { ...made, projects: projects.filter(project => projectIds.includes(project.id)).map(project => ({ id: project.id, name: project.name })),
+        link: 'problem' in address ? null : joinLink({ ...address, code: made.code }), linkProblem: 'problem' in address ? address.problem : null };
+    }),
     'fleet.devices': method(z.object({}), () => ({ credentials: pairing.listCredentials(owner), invitations: pairing.listInvitations(owner) })),
-    'fleet.revoke': method(z.object({ id: Id, invitation: z.boolean().default(false) }), (p) => p.invitation ? pairing.revokeInvitation(owner, p.id) : pairing.revokeCredential(owner, p.id)),
+    'fleet.revoke': method(z.object({ id: Id, invitation: z.boolean().default(false) }), (p) => {
+      if (p.invitation) return pairing.revokeInvitation(owner, p.id);
+      const revoked = pairing.revokeCredential(owner, p.id);
+      if (revoked) hooks.credentialRevoked?.(p.id);
+      return revoked;
+    }),
     'project.register': method(z.object({ cwd: z.string() }), (p) => coord.registerProject(p.cwd)),
     'project.resolve': method(z.object({ cwd: z.string().optional(), projectId: z.string().optional() }), (p) => resolveProject(p.cwd, p.projectId)),
     'project.list': method(z.object({}), () => coord.listProjects()),
@@ -650,7 +675,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       z.object({ id: Id, name: z.string(), info: z.record(z.string(), z.unknown()), running: z.array(z.object({ taskId: Id, generation: Generation.optional(), runId: z.string().nullish() })).default([]) }),
       (p) => {
         if (p.running.some((r) => !r.generation)) throw new Error('Heartbeat requires a valid claim generation. Upgrade the worker and reclaim the task.');
-        coord.heartbeatMachine(p.id, p.name, p.info as never, false);
+        coord.heartbeatMachine(p.id, p.name, mergeInfo(coord.getMachine(p.id)?.info, p.info as unknown as MachineInfo), false);
         return {
           controls: p.running.map((r) => {
             const renewed = coord.renewLease(r.taskId, p.id, r.generation);
@@ -814,7 +839,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       const cfg = loadConfig();
       const now = Date.now();
       const machines = coord.listMachines();
-      const online = machines.filter((m) => now - m.last_seen < 60_000);
+      const online = machines.filter((m) => isOnline(m, now));
       const localRunners = detectAgents(cfg);
       const availableRunners = [...new Set([...localRunners, ...online.flatMap((m) => m.info.agents)])];
       const inspected = inspectAgents({ availableRunners });
@@ -841,7 +866,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       const cfg = loadConfig();
       const now = Date.now();
       const machines = coord.listMachines();
-      const online = machines.filter((m) => now - m.last_seen < 60_000);
+      const online = machines.filter((m) => isOnline(m, now));
       const localRunners = detectAgents(cfg);
       const availableRunners = [...new Set([...localRunners, ...online.flatMap((m) => m.info.agents)])];
       const inspected = inspectAgents({ availableRunners });

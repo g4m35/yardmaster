@@ -174,6 +174,14 @@ export interface MachineInfo {
   freeMemMb: number;
   platform: string;
   version: string;
+  /** Why it is not starting new work, or null. Missing from older versions. */
+  holding?: string | null;
+  /** The longest it goes between reports, when that is not a few seconds. */
+  beatSec?: number;
+  /** This report covers one of the projects the computer serves (src/machines.ts). */
+  partial?: boolean;
+  /** When each project was last reported. Kept by the hub, never taken from a report. */
+  seen?: Record<string, number>;
 }
 
 export interface Machine {

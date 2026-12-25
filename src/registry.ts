@@ -1,3 +1,4 @@
+import { onlineWindowMs } from './machines.ts';
 import type { Db } from './db.ts';
 import { utilities, runUtilityKey, PENDING_UTILITY_SQL, UnreadableUtilityScopeError, type UtilityRecord } from './utility-records.ts';
 
@@ -140,9 +141,10 @@ export function buildRegistry(db: Db, options: {
     if (m) machineMap.set(m.id, m);
     return m ?? null;
   };
+  const patience = (m: MachineRow) => { const { beatSec } = json(m.info); return typeof beatSec === 'number' && beatSec > 0 ? Math.max(staleAfter, onlineWindowMs({ beatSec })) : staleAfter; };
   function base(machineId: string | null): Pick<RegistryEntry, 'machineId' | 'machineName' | 'online'> {
     const machine = machineById(machineId);
-    const f = freshness(machine ? number(machine.last_seen) : null, now, staleAfter);
+    const f = freshness(machine ? number(machine.last_seen) : null, now, machine ? patience(machine) : staleAfter);
     return { machineId, machineName: machine ? text(machine.name) : null,
       online: f.freshness === 'unknown' ? null : f.freshness === 'fresh' };
   }
@@ -200,7 +202,7 @@ export function buildRegistry(db: Db, options: {
     const agents = Array.isArray(info.agents) ? info.agents.slice(0, 100) : [];
     for (const agent of new Set(agents.filter((a): a is string => typeof a === 'string' && a.length > 0 && a.length <= 200))) {
       if (connected.has(JSON.stringify([m.id, agent]))) continue;
-      const lastSeenAt = number(m.last_seen); const f = freshness(lastSeenAt, now, staleAfter);
+      const lastSeenAt = number(m.last_seen); const f = freshness(lastSeenAt, now, patience(m));
       entries.push({ id: `installed:${m.id}:${agent}`, source: 'machine-advertisement', state: 'unconnected', agent,
         model: null, role: null, phase: null, effort: null, cache: { readTokens: null, writeTokens: null },
         ...base(m.id), projectId, taskId: null, runId: null, sessionId: null, generation: null, pid: null, processStartedAt: null,

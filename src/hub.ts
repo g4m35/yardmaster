@@ -38,6 +38,11 @@ import { DashboardSessions } from './dashboard-session.ts';
 import { allowsDashboardRpc, dashboardCookie, dashboardOrigin, DashboardPairInput, dashboardToken, directDashboardOrigin,
   isLoopbackAddress, isPrivateDashboardRequest, sameDashboardOrigin } from './dashboard-auth.ts';
 import { CloudRelayClient } from './relay-client.ts';
+import { MachineGateway } from './machine-gateway.ts';
+import { pendingFor } from './machines.ts';
+import { hubKey } from './hub-identity.ts';
+import { publicBytes } from './noise.ts';
+import { relayAddress } from './join-link.ts';
 
 const BRANCH_RE = /^yardmaster\/t-[a-z0-9]+$/;
 const MAX_BUNDLE_BYTES = 2e9;
@@ -75,6 +80,9 @@ export class Hub {
   private readonly pairing: PairingStore;
   private readonly dashboardSessions: DashboardSessions;
   private readonly cloudRelay: CloudRelayClient;
+  /** Computers that joined through the relay. */
+  private readonly machines: MachineGateway;
+  private reviewTimer: NodeJS.Timeout | null = null;
   private readonly privateDashboardOrigin: string | undefined;
   private baseBundles = 0;
   private readonly workerBaseBundles = new Map<string, number>();
@@ -147,12 +155,27 @@ export class Hub {
           this.cloudRelay.syncCodes();
           return inv;
         },
+        joinAddress: () => {
+          const { enabled, connected, machines, url, hubId, lastError } = this.cloudRelay.status();
+          if (!enabled || !url || !hubId) return { problem: 'Remote access is off. Turn it on with ym cloud setup, then other computers can join from anywhere.' };
+          if (!connected) return { problem: `Your hub has not reached the relay yet. ${lastError ?? 'Try again in a minute.'}` };
+          if (!machines) return { problem: 'Your relay is too old to add computers. Update it from your copy of the Yardmaster repository: git pull, npm ci, npm run relay:deploy.' };
+          return { hub: relayAddress(url, hubId), hubKey: publicBytes(hubKey()).toString('base64url') };
+        },
       },
+      credentialRevoked: (id) => this.machines.revoked(id),
     };
     this.methods = buildMethods(this.coord, hooks);
     this.httpMethods = buildMethods(this.coord, { ...hooks, externalWorker: true });
     this.workerMethods = { ...this.httpMethods, 'events.since': workerEventsSince(this.coord) };
+    this.machines = new MachineGateway({
+      key: hubKey, version: VERSION, authenticate: (token) => this.pairing.authenticate(token),
+      local: (path, init) => fetch(this.url + path, init),
+      pending: (machineId, projectIds) => pendingFor(this.coord, machineId, projectIds),
+      onLeft: (machineId) => { if (this.coord.db.isOpen) this.coord.machineLeft(machineId); },
+    });
     this.cloudRelay = new CloudRelayClient({
+      machines: this.machines,
       sessions: this.dashboardSessions,
       methods: this.httpMethods,
       feed: new RelayFeed(this.coord.db),
@@ -220,6 +243,8 @@ export class Hub {
         else json(res, 500, { ok: false, error: 'Request failed.' });
       });
     });
+    // Node's five minutes for a whole request would cut a large branch from a slow connection.
+    this.server.requestTimeout = BUNDLE_DEADLINE_MS + 60_000;
     await new Promise<void>((resolve, reject) => {
       this.server!.once('error', reject);
       this.server!.listen(port, host, () => resolve());
@@ -275,12 +300,20 @@ export class Hub {
    */
   kick(): void {
     this.cloudRelay.notifyChange();
+    this.reviewMachines();
     if (this.kickTimer || !this.server || this.captureAbort.signal.aborted) return;
     this.kickTimer = setTimeout(() => {
       this.kickTimer = null;
       this.trackBackground(this.react());
     }, 15);
     this.kickTimer.unref();
+  }
+
+  /** After this computer had its turn: what is left is for the others. */
+  private reviewMachines(): void {
+    if (!this.machines.size || this.reviewTimer || this.captureAbort.signal.aborted) return;
+    this.reviewTimer = setTimeout(() => { this.reviewTimer = null; this.machines.review(); }, 250);
+    this.reviewTimer.unref();
   }
 
   private async react(): Promise<void> {
@@ -356,6 +389,8 @@ export class Hub {
       for (const p of this.coord.listProjects()) if (existsSync(p.root)) void this.integrator.step(p.id);
       if (n % 4 === 0) await recover(this.coord, this.machineId, new Set([...this.worker.active.keys(), ...this.nativeCaptures.keys()]));
       if (this.captureAbort.signal.aborted) return;
+      // Work can also become ready with time alone, such as a retry that waited.
+      if (n % 4 === 0) this.reviewMachines();
       if (n % 7 === 0) this.supervisor.check();
       if (n % 40 === 0) this.trackBackground(this.reapDeviceLeases(), 'Device lease cleanup error');
       if (n % 20 === 1) this.trackBackground(this.refreshGraphs());
@@ -434,6 +469,7 @@ export class Hub {
     for (const t of this.timers) clearInterval(t);
     this.coord.onChange = null;
     if (this.kickTimer) clearTimeout(this.kickTimer);
+    if (this.reviewTimer) clearTimeout(this.reviewTimer);
     this.worker.stopAll('shutdown', 'Yardmaster is shutting down');
     await Promise.all([this.worker.drain(), this.integrator.stop(), Promise.allSettled([...this.nativeCaptures.values()]), Promise.allSettled([...this.background])]);
     await new Promise<void>((r) => (this.server ? this.server.close(() => r()) : r()));
@@ -505,8 +541,8 @@ export class Hub {
       }
       if (req.method === 'POST' && url.pathname === '/api/pair') {
         try {
-          const input = JSON.parse((await readBody(req, 2048)).toString('utf8')) as { code: string; machineId: string };
-          const result = this.pairing.redeemInvitation(input.code, input.machineId);
+          const input = JSON.parse((await readBody(req, 2048)).toString('utf8')) as { code: string; machineId: string; preview?: unknown };
+          const result = input.preview === true ? this.pairing.previewInvitation(input.code) : this.pairing.redeemInvitation(input.code, input.machineId);
           res.setHeader('cache-control', 'no-store');
           return json(res, 200, { ok: true, result });
         } catch { return json(res, 403, { ok: false, error: 'Pairing code is invalid, expired, revoked or already used. Create a new invitation on the owner hub.' }); }

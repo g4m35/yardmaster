@@ -15,6 +15,8 @@ export interface CloudConfig {
 export interface CloudStatus {
   enabled: boolean;
   connected: boolean;
+  /** Whether other computers can join through this relay. Missing from older hubs. */
+  machines?: boolean;
   url: string | null;
   hubId: string | null;
   hasAccessCode: boolean;

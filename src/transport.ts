@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
+import { hubFetch } from './hub-fetch.ts';
 import { git, revParse } from './git.ts';
 import { paths } from './paths.ts';
 import { shortId } from './text.ts';
@@ -35,7 +36,7 @@ function transferSignal(signal?: AbortSignal): AbortSignal {
   return AbortSignal.any([signal, currentProcessScopeSignal(), AbortSignal.timeout(BUNDLE_TIMEOUT_MS)].filter((value): value is AbortSignal => !!value));
 }
 
-export function httpTransport(baseUrl: string, token: string, machineId: string): BranchTransport {
+export function httpTransport(baseUrl: string, token: string, machineId: string, hubKey?: string): BranchTransport {
   const url = baseUrl.replace(/\/$/, '');
   const auth = { authorization: `Bearer ${token}` };
   return {
@@ -48,7 +49,7 @@ export function httpTransport(baseUrl: string, token: string, machineId: string)
         let res: Response;
         let retries = 0;
         do {
-          res = await fetch(`${url}/api/projects/${project.id}/base-bundle${have ? `?have=${have}` : ''}`, { headers: auth, redirect: 'error', signal: ownedSignal });
+          res = await hubFetch(url, `/api/projects/${project.id}/base-bundle${have ? `?have=${have}` : ''}`, { headers: auth, signal: ownedSignal }, hubKey);
           if (res.status !== 429) break;
           await res.body?.cancel();
           await delay(Math.min(BUNDLE_TIMEOUT_MS, bundleRetryDelay(res.headers.get('retry-after'), retries++)), undefined, { signal: ownedSignal });
@@ -80,14 +81,13 @@ export function httpTransport(baseUrl: string, token: string, machineId: string)
           const head = (await revParse(repoPath, `refs/heads/${branch}`)) ?? '';
           if (head !== task.head_sha || branch !== task.branch) throw new Error('Local branch moved since verification; upload refused.');
           const q = new URLSearchParams({ branch, machine: machineId, head, generation: String(task.generation) });
-          const res = await fetch(`${url}/api/tasks/${task.id}/bundle?${q}`, {
+          const res = await hubFetch(url, `/api/tasks/${task.id}/bundle?${q}`, {
             method: 'POST',
-            redirect: 'error',
             headers: { ...auth, 'content-type': 'application/octet-stream', 'content-length': String(statSync(file).size) },
             body: Readable.toWeb(createReadStream(file)) as unknown as BodyInit,
             duplex: 'half',
             signal: ownedSignal,
-          } as RequestInit & { duplex: 'half' });
+          } as RequestInit & { duplex: 'half' }, hubKey);
           const body = (await res.json()) as { ok: boolean; error?: string; result?: { head?: string } };
           if (!res.ok || !body.ok) throw new Error(body.error ?? `upload failed (${res.status})`);
           if (body.result?.head !== task.head_sha) throw new Error('Hub did not acknowledge the accepted commit.');

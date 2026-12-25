@@ -1,3 +1,4 @@
+import { isOnline } from './machines.ts';
 import { RunPatchSchema, TouchedSchema, LessonsSchema, PhasesSchema, VerdictSchema } from './run-schema.ts';
 import type * as z from 'zod/v4';
 import { parseHandoff, type NativeHandoff } from './handoff.ts';
@@ -352,7 +353,7 @@ export class Coordinator {
 
   /** Distinct agents for a race, from the tier's preference list, preferring ones some online machine has. */
   private raceAgents(cfg: Config, tier: Tier, n: number, forced: string | null): (string | null)[] {
-    const online = new Set(this.listMachines().filter((m) => Date.now() - m.last_seen < 120_000).flatMap((m) => m.info.agents));
+    const online = new Set(this.listMachines().filter((m) => Date.now() - m.last_seen < 120_000 || isOnline(m)).flatMap((m) => m.info.agents));
     const prefs = routingFor(cfg, tier).filter((a) => online.has(a));
     const pool = forced ? [forced, ...prefs.filter((a) => a !== forced)] : prefs;
     return Array.from({ length: n }, (_, i) => pool[i] ?? null);
@@ -936,7 +937,7 @@ export class Coordinator {
       const allowance = this.displayAllowance({ taskId: task.id, taskCapUsd: task.budget_usd, dailyCapUsd: config.budget.dailyUsd });
       if (allowance.availableUsd !== null && allowance.availableUsd < .01) {
         const canRunLocally = !task.agent && config.agents.local?.enabled && routingFor(config, task.tier).includes('local') &&
-          this.listMachines().some(m => now - m.last_seen < 60_000 && m.info.repos[task.project_id] && m.info.agents.includes('local'));
+          this.listMachines().some(m => isOnline(m, now) && m.info.repos[task.project_id] && m.info.agents.includes('local'));
         if (!canRunLocally) return describeBudgetHold(allowance);
       }
     }
@@ -974,7 +975,7 @@ export class Coordinator {
           const home = this.getMachine(prev.machine_id);
           const cfg = this.configFor(task.project_id);
           const wanted = task.agent ? [task.agent] : routingFor(cfg, task.tier);
-          const homeCanRun = home && now - home.last_seen < 60_000 && home.info.repos?.[task.project_id] && home.info.running < home.info.maxParallel && home.info.agents.some((a) => wanted.includes(a));
+          const homeCanRun = home && isOnline(home, now) && home.info.repos?.[task.project_id] && home.info.running < home.info.maxParallel && home.info.agents.some((a) => wanted.includes(a));
           // Only wait for the home machine while it could actually take the retry; otherwise start fresh here.
           if (homeCanRun && (!task.feedback_sha || home?.info.reviewFeedback === true)) continue;
         }
@@ -1454,6 +1455,14 @@ export class Coordinator {
       `INSERT INTO machines (id, name, info, last_seen, is_hub) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET name = excluded.name, info = excluded.info, last_seen = excluded.last_seen, is_hub = MAX(machines.is_hub, excluded.is_hub)`,
     ).run(id, name, JSON.stringify(info), Date.now(), isHub ? 1 : 0);
+  }
+
+  /** Its connection closed, so the hub need not wait for a report that may be minutes away. */
+  machineLeft(id: string): void {
+    const machine = this.getMachineUncached(id);
+    if (!machine?.info.beatSec) return;
+    this.db.prepare('UPDATE machines SET info = ? WHERE id = ?').run(JSON.stringify({ ...machine.info, beatSec: 0 }), id);
+    this.invalidate();
   }
 
   getMachine(id: string): Machine | null {

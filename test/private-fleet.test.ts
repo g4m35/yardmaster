@@ -81,6 +81,27 @@ test('redemption is exactly once across independent connections and a database r
   } finally { secondDb?.close(); if (f.db.isOpen) f.db.close(); }
 });
 
+test('one code can cover several projects, with a credential for each, and can be looked at without using it', () => {
+  const f = fixture();
+  try {
+    const invite = f.store.createInvitation(owner, { projectIds: ['p-one', 'p-two', 'p-one'] });
+    assert.deepEqual(invite.invitation.projectIds, ['p-one', 'p-two']);
+    assert.deepEqual(f.store.previewInvitation(invite.code).projects.map((p) => [p.id, p.base]), [['p-one', 'main'], ['p-two', 'main']]);
+    const { grants, identity } = f.store.redeemInvitation(invite.code, 'm-many');
+    assert.deepEqual(grants.map((g) => [g.identity.projectId, g.project.name]), [['p-one', 'p-one'], ['p-two', 'p-two']]);
+    assert.equal(identity.projectId, 'p-one', 'an older computer gets the first project');
+    const [one, two] = grants.map((g) => f.store.authenticate(g.token)!);
+    assert.throws(() => authorizeWorkerRpc(f.coord, one!, 'task.list', { projectId: 'p-two' }), 'each credential opens its own project only');
+    authorizeWorkerRpc(f.coord, two!, 'task.list', { projectId: 'p-two' });
+    f.store.revokeCredential(owner, grants[0]!.credential.id);
+    assert.deepEqual(grants.map((g) => f.store.authenticate(g.token) !== null), [false, true]);
+    assert.throws(() => f.store.previewInvitation(invite.code), 'a used code shows nothing');
+    assert.throws(() => f.store.createInvitation(owner, { projectIds: [] }));
+    assert.throws(() => f.store.createInvitation(owner, { projectIds: ['p-one', 'missing'] }));
+    assert.deepEqual(f.store.listInvitations(owner).map((i) => i.projectIds.length).sort(), [1, 2]);
+  } finally { f.db.close(); }
+});
+
 test('invitation/token expiry and revocation reject the boundary timestamp and replay', () => {
   const f = fixture();
   try {

@@ -198,7 +198,8 @@ export class Mux {
     this.timer ??= setTimeout(() => this.flush(), GATHER_MS);
   }
 
-  private flush(): void {
+  /** Sends what is waiting for company now. */
+  flush(): void {
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     if (!this.outbox.length || this.closed) return;
     const message = Buffer.concat(this.outbox);

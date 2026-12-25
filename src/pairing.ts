@@ -21,28 +21,35 @@ CREATE TABLE fleet_credentials (
 CREATE INDEX fleet_credentials_owner ON fleet_credentials(owner_id, created_at DESC);
 `;
 
+/** Every project an invitation covers, as a JSON list. Empty on invitations from before, which cover `project_id`. */
+export const invitationProjectsDDL = 'ALTER TABLE fleet_invitations ADD COLUMN project_ids TEXT;';
+
 export interface OwnerIdentity { kind: 'owner'; ownerId: string }
 /** Construct only from authenticate(), never from request JSON. This is a bearer principal, not a sandbox. */
 export interface WorkerIdentity {
   kind: 'worker'; credentialId: string; ownerId: string; projectId: string; machineId: string; expiresAt: number;
 }
 export interface InvitationMetadata {
-  id: string; ownerId: string; projectId: string; createdAt: number; expiresAt: number;
+  id: string; ownerId: string; projectId: string; projectIds: string[]; createdAt: number; expiresAt: number;
   redeemedAt: number | null; revokedAt: number | null;
 }
+export interface InvitedProject { id: string; name: string; base: string }
+/** Access to one project. An invitation for several projects gives one of these for each, so revoking stays per project. */
+export interface Grant { token: string; identity: WorkerIdentity; credential: CredentialMetadata; project: InvitedProject }
 export interface CredentialMetadata {
   id: string; ownerId: string; projectId: string; machineId: string; createdAt: number;
   expiresAt: number; revokedAt: number | null;
 }
 interface InvitationRow {
   id: string; owner_id: string; project_id: string; code_hash: string; created_at: number;
-  expires_at: number; credential_ttl_ms: number; redeemed_at: number | null; revoked_at: number | null;
+  expires_at: number; credential_ttl_ms: number; redeemed_at: number | null; revoked_at: number | null; project_ids: string | null;
 }
 interface CredentialRow {
   id: string; owner_id: string; project_id: string; machine_id: string; token_hash: string;
   created_at: number; expires_at: number; revoked_at: number | null;
 }
 const DAY = 86_400_000;
+const MAX_INVITED_PROJECTS = 100;
 function fail(): never { throw new Error('Worker access denied'); }
 function id(value: unknown): string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9:_.-]{0,199}$/.test(value)) fail();
@@ -65,8 +72,9 @@ function metadata(row: CredentialRow): CredentialMetadata {
   return { id: row.id, ownerId: row.owner_id, projectId: row.project_id, machineId: row.machine_id,
     createdAt: row.created_at, expiresAt: row.expires_at, revokedAt: row.revoked_at };
 }
+const invitedProjects = (row: InvitationRow): string[] => row.project_ids ? JSON.parse(row.project_ids) as string[] : [row.project_id];
 function invitationMetadata(row: InvitationRow): InvitationMetadata {
-  return { id: row.id, ownerId: row.owner_id, projectId: row.project_id, createdAt: row.created_at,
+  return { id: row.id, ownerId: row.owner_id, projectId: row.project_id, projectIds: invitedProjects(row), createdAt: row.created_at,
     expiresAt: row.expires_at, redeemedAt: row.redeemed_at, revokedAt: row.revoked_at };
 }
 function identity(row: CredentialRow): WorkerIdentity {
@@ -87,42 +95,62 @@ export class PairingStore {
   private owner(actor: OwnerIdentity): void {
     if (actor?.kind !== 'owner' || typeof actor.ownerId !== 'string' || !equal(id(actor.ownerId), this.ownerId)) fail();
   }
-  createInvitation(actor: OwnerIdentity, options: { projectId: string; ttlMs?: number; credentialTtlMs?: number }): { code: string; invitation: InvitationMetadata } {
+  createInvitation(actor: OwnerIdentity, options: { projectIds: string[]; ttlMs?: number; credentialTtlMs?: number } | { projectId: string; ttlMs?: number; credentialTtlMs?: number }): { code: string; invitation: InvitationMetadata } {
     this.owner(actor);
-    const projectId = id(options.projectId);
-    if (!this.db.prepare('SELECT 1 FROM projects WHERE id = ?').get(projectId)) fail();
+    const projectIds = [...new Set(('projectIds' in options ? options.projectIds : [options.projectId]).map(id))];
+    const [projectId] = projectIds;
+    if (!projectId || projectIds.length > MAX_INVITED_PROJECTS || projectIds.some((p) => !this.project(p))) fail();
     const now = timestamp(this.now());
     const ttl = integer(options.ttlMs ?? 10 * 60_000, 1000, DAY);
     const credentialTtl = integer(options.credentialTtlMs ?? 90 * DAY, 1000, 365 * DAY);
     const code = `ymi_${randomBytes(32).toString('base64url')}`;
     const row: InvitationRow = { id: `invite-${randomUUID()}`, owner_id: this.ownerId, project_id: projectId,
-      code_hash: hash(code), created_at: now, expires_at: timestamp(now + ttl), credential_ttl_ms: credentialTtl, redeemed_at: null, revoked_at: null };
+      code_hash: hash(code), created_at: now, expires_at: timestamp(now + ttl), credential_ttl_ms: credentialTtl, redeemed_at: null, revoked_at: null,
+      project_ids: JSON.stringify(projectIds) };
     this.db.prepare(`INSERT INTO fleet_invitations
-      (id, owner_id, project_id, code_hash, created_at, expires_at, credential_ttl_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-      .run(row.id, row.owner_id, row.project_id, row.code_hash, row.created_at, row.expires_at, credentialTtl);
+      (id, owner_id, project_id, code_hash, created_at, expires_at, credential_ttl_ms, project_ids) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(row.id, row.owner_id, row.project_id, row.code_hash, row.created_at, row.expires_at, credentialTtl, row.project_ids);
     return { code, invitation: invitationMetadata(row) };
   }
-  /** A successful transaction consumes the invitation. Lost responses require a new invitation, never replay. */
-  redeemInvitation(code: string, machineId: string): { token: string; identity: WorkerIdentity; credential: CredentialMetadata } {
+  private project(projectId: string): InvitedProject | null {
+    return (this.db.prepare('SELECT id, name, base_branch AS base FROM projects WHERE id = ?').get(projectId) as unknown as InvitedProject | undefined) ?? null;
+  }
+  /** The invitation a code still opens, with the projects that still exist. */
+  private open(code: string, now: number): { row: InvitationRow; projects: InvitedProject[] } {
     const validCode = secret(code, 'ymi_'); if (!validCode) fail();
+    const row = this.db.prepare('SELECT * FROM fleet_invitations WHERE code_hash = ?').get(hash(validCode)) as unknown as InvitationRow | undefined;
+    if (!row || !equal(row.code_hash, hash(validCode)) || row.owner_id !== this.ownerId || row.revoked_at !== null ||
+        row.redeemed_at !== null || !Number.isSafeInteger(row.expires_at) || row.expires_at <= now || row.created_at > now) fail();
+    const projects = invitedProjects(row).flatMap((p) => this.project(p) ?? []);
+    if (!projects.length) fail();
+    return { row, projects };
+  }
+  /** What a code would give, without using it, so a computer in the wrong folder keeps its one-time code. */
+  previewInvitation(code: string): { projects: InvitedProject[] } {
+    return { projects: this.open(code, timestamp(this.now())).projects };
+  }
+  /** A successful transaction consumes the invitation. Lost responses require a new invitation, never replay. */
+  redeemInvitation(code: string, machineId: string): Grant & { grants: Grant[] } {
     id(machineId);
     return tx(this.db, () => {
       const now = timestamp(this.now());
-      const row = this.db.prepare('SELECT * FROM fleet_invitations WHERE code_hash = ?').get(hash(validCode)) as unknown as InvitationRow | undefined;
-      if (!row || !equal(row.code_hash, hash(validCode)) || row.owner_id !== this.ownerId || row.revoked_at !== null ||
-          row.redeemed_at !== null || !Number.isSafeInteger(row.expires_at) || row.expires_at <= now ||
-          row.created_at > now || !this.db.prepare('SELECT 1 FROM projects WHERE id = ?').get(row.project_id)) fail();
+      const { row, projects } = this.open(code, now);
       const changed = this.db.prepare('UPDATE fleet_invitations SET redeemed_at = ? WHERE id = ? AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?')
         .run(now, row.id, now);
       if (Number(changed.changes) !== 1) fail();
-      const token = `ymw_${randomBytes(32).toString('base64url')}`;
-      const credential: CredentialRow = { id: `worker-${randomUUID()}`, owner_id: row.owner_id, project_id: row.project_id,
-        machine_id: machineId, token_hash: hash(token), created_at: now,
-        expires_at: timestamp(now + integer(row.credential_ttl_ms, 1000, 365 * DAY)), revoked_at: null };
-      this.db.prepare(`INSERT INTO fleet_credentials (id, owner_id, project_id, machine_id, token_hash, created_at, expires_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)`).run(credential.id, credential.owner_id, credential.project_id, machineId, credential.token_hash, now, credential.expires_at);
-      return { token, identity: identity(credential), credential: metadata(credential) };
+      const grants = projects.map((project) => this.grant(row, project, machineId, now));
+      // The first one also stands alone, for computers whose version knows only one project per code.
+      return { ...grants[0]!, grants };
     });
+  }
+  private grant(row: InvitationRow, project: InvitedProject, machineId: string, now: number): Grant {
+    const token = `ymw_${randomBytes(32).toString('base64url')}`;
+    const credential: CredentialRow = { id: `worker-${randomUUID()}`, owner_id: row.owner_id, project_id: project.id,
+      machine_id: machineId, token_hash: hash(token), created_at: now,
+      expires_at: timestamp(now + integer(row.credential_ttl_ms, 1000, 365 * DAY)), revoked_at: null };
+    this.db.prepare(`INSERT INTO fleet_credentials (id, owner_id, project_id, machine_id, token_hash, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(credential.id, credential.owner_id, credential.project_id, machineId, credential.token_hash, now, credential.expires_at);
+    return { token, identity: identity(credential), credential: metadata(credential), project };
   }
   authenticate(token: string): WorkerIdentity | null {
     const validToken = secret(token, 'ymw_'); if (!validToken) return null;
