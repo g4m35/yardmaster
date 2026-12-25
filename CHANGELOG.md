@@ -3,7 +3,7 @@
 ## 0.13.0
 
 ### Use Yardmaster from any device
-- Open your dashboard from a phone or another computer with `ym cloud setup --code "..."`, without opening a port. Cloud access is off by default. Pair with a reusable code or a 10-minute one-time code (`ym cloud invite`), through the project's relay or your own on Cloudflare. [docs/CLOUD.md](docs/CLOUD.md) says what passes through the relay.
+- Open your dashboard from a phone or another computer with `ym cloud setup --url https://YOUR-RELAY --code "..."`, without opening a port. Cloud access is off by default. Pair with a reusable code or a 10-minute one-time code (`ym cloud invite`), through a relay you run on Cloudflare. [docs/CLOUD.md](docs/CLOUD.md) says what passes through the relay.
 - An access code must be 12 to 64 characters with at least 5 different ones, and cannot be the example code. A shorter code set with a source build before this rule keeps working.
 - The relay only sends browser requests to a hub that has proven its identity, and a code stays with the hub that registered it first. Paired devices can manage work, projects and tasks, but cannot change access codes, create invitations or change the cloud connection.
 

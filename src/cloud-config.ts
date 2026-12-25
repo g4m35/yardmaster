@@ -3,9 +3,6 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { dirname, join } from 'node:path';
 import { paths } from './paths.ts';
 
-/** Default hosted Always-On Yardmaster Relay & Dashboard origin (Cloudflare Workers + Durable Objects). */
-export const DEFAULT_CLOUD_URL = 'https://yardmaster-cloud.private-intake.workers.dev';
-
 export interface CloudConfig {
   enabled: boolean;
   url: string;
@@ -86,11 +83,11 @@ export function writeCloudConfig(cfg: CloudConfig): CloudConfig {
   return normalized;
 }
 
-export function ensureCloudConfig(url = DEFAULT_CLOUD_URL): CloudConfig {
+/** Turns cloud access on. Without an address it keeps the relay already set; there is no default one. */
+export function ensureCloudConfig(url?: string): CloudConfig {
   const existing = readCloudConfig();
-  if (existing) {
-    return writeCloudConfig({ ...existing, enabled: true, url: normalizeCloudUrl(url) });
-  }
+  if (existing) return writeCloudConfig({ ...existing, enabled: true, url: url === undefined ? existing.url : normalizeCloudUrl(url) });
+  if (url === undefined) throw new Error('Give the address of your relay: ym cloud setup --url https://YOUR-RELAY. docs/CLOUD.md says how to run one.');
   return writeCloudConfig({
     enabled: true,
     url: normalizeCloudUrl(url),

@@ -13,7 +13,7 @@ import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, writeProjectC
 import { agentExecutable, detectAgents, getAdapter } from './adapters/index.ts';
 import { clearHubInfo, Hub, readHubInfo, readNotices, writeHubInfo } from './hub.ts';
 import { ACCESS_CODE_MIN_LEN, accessCodeProblem, DashboardSessions } from './dashboard-session.ts';
-import { DEFAULT_CLOUD_URL, disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
+import { disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
 import { createCleanupSession, type CleanPlan } from './janitor.ts';
 import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, revParse } from './git.ts';
 import { isAlive, run, which } from './proc.ts';
@@ -194,7 +194,7 @@ ${bold('Get started')}
   ym status                    what's happening (--watch, --all, --json)
   ym features [--project ID]   each feature, how far along it is, and what needs you (--json)
   ym dashboard                 open the live dashboard
-  ym cloud setup [--code "..."]  connect this hub to the always-on cloud dashboard (24/7 any-device access)
+  ym cloud setup --url https://YOUR-RELAY [--code "..."]  open the dashboard from any device through your own relay
   ym cloud code "<your-code>"    set or rotate your access code (12 characters or more) for pairing any device
   ym cloud invite                create a 10-minute one-time pairing code
   ym cloud status | off          check or disconnect the always-on cloud relay
@@ -1453,7 +1453,8 @@ async function cmdDemo(a: Args) {
 async function cmdCloud(a: Args) {
   const sub = a._[1] ?? 'status';
   if (sub === 'setup' || sub === 'on') {
-    const url = flag(a, 'url') ?? DEFAULT_CLOUD_URL;
+    const url = flag(a, 'url');
+    if ('url' in a.flags && !url) die('Give the address after --url: ym cloud setup --url https://YOUR-RELAY');
     const code = flag(a, 'code');
     // A refused, empty or missing code must not leave remote access switched on without one.
     const problem = 'code' in a.flags ? accessCodeProblem(code ?? '') : null;
@@ -1547,7 +1548,7 @@ async function cmdCloud(a: Args) {
       const st = await client['cloud.status']({});
       if (a.flags.json) return console.log(JSON.stringify(st, null, 2));
       if (!st.enabled) {
-        console.log(dim('Always-on cloud relay is off. Run `ym cloud setup` to enable 24/7 any-device access.'));
+        console.log(dim('Always-on cloud relay is off. Run `ym cloud setup --url https://YOUR-RELAY` to open the dashboard from any device.'));
         return;
       }
       console.log(`${st.connected ? green('● Connected') : yellow('○ Connecting/offline')}  ${cyan(st.url ?? '')}  ${dim(`(${st.hubId})`)}`);

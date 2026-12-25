@@ -6,16 +6,23 @@ Cloud access is off until you turn it on. Your hub must be running and online; t
 
 ## Set up
 
-On your hub computer, set your own access code and turn on cloud access:
+You run your own relay on Cloudflare. From a clone of the repository, with the Cloudflare `cf` CLI signed in to your account:
 
 ```sh
-ym cloud setup --code "..."
+npm ci
+npm run relay:deploy
 ```
 
-Open the address it prints on the other device, then type the code and a device name. To use a one-time code valid for 10 minutes instead:
+It prints the relay's address. On your hub computer, connect to it with your own access code:
 
 ```sh
-ym cloud setup
+ym cloud setup --url https://YOUR-RELAY --code "..."
+```
+
+Yardmaster remembers the address, so you give it once. Open it on the other device, then type the code and a device name. To use a one-time code valid for 10 minutes instead:
+
+```sh
+ym cloud setup --url https://YOUR-RELAY
 ym cloud invite
 ```
 
@@ -51,17 +58,7 @@ A paired device can view and manage work, projects and tasks, connect a coding a
 
 Your browser connects to the relay over HTTPS, and your hub connects to the relay over a separate encrypted connection. It is not end-to-end encrypted. Dashboard requests and answers, the access code when it is typed, and the device's sign-in token pass through the relay in readable form.
 
-The relay stores a random hub id, a hash of the hub's secret, the computer's name, the Yardmaster version, when the hub was last seen, and hashes of the active codes. The hub stores a salted hash of the access code and the same lookup hash the relay gets. By default, the relay is run by the Yardmaster project. If you do not want that, run your own or pair without one.
-
-## Run your own relay
-
-From a clone of the repository, with the Cloudflare `cf` CLI signed in:
-
-```sh
-npm ci
-npm run relay:deploy
-ym cloud setup --url https://YOUR-RELAY --code "..."
-```
+The relay stores a random hub id, a hash of the hub's secret, the computer's name, the Yardmaster version, when the hub was last seen, and hashes of the active codes. The hub stores a salted hash of the access code and the same lookup hash the relay gets. Whoever runs a relay can read what passes through it, so use only your own or one run by someone you trust.
 
 ## Without a relay
 

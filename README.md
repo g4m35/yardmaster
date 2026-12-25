@@ -138,14 +138,14 @@ For native code work, commit the result and pass its local branch to `yard_finis
 
 ## Use it from any device
 
-Open your dashboard from a phone or another computer without opening a port. It is off until you turn it on. Your hub stays on your computer and connects out to a relay on Cloudflare, while queued work still runs on your machine.
+Open your dashboard from a phone or another computer without opening a port. It is off until you turn it on. Your hub stays on your computer and connects out to a relay you run on Cloudflare, while queued work still runs on your machine.
 
 ```sh
-ym cloud setup --code "..."
+ym cloud setup --url https://YOUR-RELAY --code "..."
 ym service install
 ```
 
-Open the address it prints on the other device, then enter your code and a device name. You can also run your own relay or pair over private HTTPS without one. [docs/CLOUD.md](docs/CLOUD.md) covers setup, access codes and what passes through the relay.
+Open the relay's address on the other device, then enter your code and a device name. You can also pair over private HTTPS without a relay. [docs/CLOUD.md](docs/CLOUD.md) covers setting up the relay, access codes and what passes through the relay.
 
 ## More machines
 
