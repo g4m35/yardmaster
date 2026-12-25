@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import { HubStore } from '@/lib/store';
-import { board, fakeHub } from '@/test/fixtures';
+import { board, fakeHub, registry } from '@/test/fixtures';
 import { App } from './App';
 import { HubContext } from './hub';
 import { pairLink, suggestedDeviceName } from '@/lib/pair-link';
@@ -227,4 +227,16 @@ test('while the computer is away the page shows the saved board, its time and th
   expect(await screen.findByText('studio.local is offline')).toBeTruthy();
   expect(screen.getByText(/Not live: this is your board as of \d/)).toBeTruthy();
   expect(document.body.textContent).not.toMatch(/this computer|ym doctor|private network/);
+});
+
+test('a paired device cannot add a machine; it says where to do that', async () => {
+  location.hash = '#/system';
+  const { hub } = page(true);
+  hub.respond((m) => m === 'board.status' ? board() : m === 'events.since' ? [] : m === 'registry.list' ? registry([]) : { hubError: 'Unknown method' });
+  try {
+    const heading = await screen.findByRole('heading', { name: 'Add a machine' });
+    expect(heading.parentElement!.textContent).toMatch(/Only the hub computer can add machines.*ym pair invite/);
+    expect(screen.queryByRole('button', { name: 'Create join link' })).toBeNull();
+    expect(hub.calls.some((c) => c.method === 'fleet.invite')).toBe(false);
+  } finally { location.hash = ''; }
 });

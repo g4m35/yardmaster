@@ -61,6 +61,21 @@ export interface Machine {
   maxParallel: number;
   diskFreeGb?: number | null;
   worktreesGb?: number | null;
+  /** The rest is missing from older hubs. */
+  lastSeenAt?: number;
+  platform?: string | null;
+  version?: string | null;
+  outdated?: boolean;
+  /** Why it is not starting new work. */
+  holding?: string | null;
+}
+
+/** What the hub made for another computer. Without a link, `linkProblem` says what is missing. */
+export interface MachineInvite {
+  link: string | null;
+  linkProblem: string | null;
+  projects: { id: string; name: string }[];
+  invitation: { expiresAt: number };
 }
 
 export interface Warning { taskId: string | null; message: string; since?: number; kind?: WarningKind; detail?: string | null }

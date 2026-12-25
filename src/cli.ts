@@ -32,7 +32,7 @@ import { resolveEffort, describeEffort } from './effort.ts';
 import { RELAY_PACE, Semaphore } from './runner.ts';
 import { httpTransport } from './transport.ts';
 import { connectAgents, connectPreview, describeConnection, inspectAgents, isKnownAgent, manualConnect } from './connect.ts';
-import { agentPrompt, joinCommand, joinPrompt } from './onboarding-text.ts';
+import { agentPrompt, joinCommand, joinPrompt, UPDATE_JOINED } from './onboarding-text.ts';
 import { missingSignInStep, previewStart, registerRepo, renderStart, runStart, sandboxWarning } from './start.ts';
 import { HOOK_EVENTS, runHook } from './hook.ts';
 import { hookClient, hubCredential } from './hookclient.ts';
@@ -96,8 +96,6 @@ const looksLikeOption = (arg: string) => arg === '--' || /^--[A-Za-z][\w-]*(=|$)
 const flag = (a: Args, k: string) => (typeof a.flags[k] === 'string' ? (a.flags[k] as string) : undefined);
 const list = (a: Args, k: string) => flag(a, k)?.split(',').map((s) => s.trim()).filter(Boolean);
 
-/** Brings a joined computer to the version of its hub. */
-const UPDATE_JOINED = 'curl -fsSL https://raw.githubusercontent.com/g4m35/yardmaster/main/install.sh | YARDMASTER_UPDATE=1 sh && ym worker restart';
 const CONNECTED = 'Connected to your hub.';
 
 // ---------- output helpers ----------

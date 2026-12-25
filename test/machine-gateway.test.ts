@@ -188,3 +188,14 @@ test('the hub\'s key is private to its owner, survives restarts, and is never re
   assert.equal(readFileSync(file, 'utf8'), 'broken');
   writeFileSync(file, saved);
 });
+
+test('neither a paired phone nor a joined computer can add a computer or remove one', async (t) => {
+  const w = await joinedWorld(t);
+  const m = await joined(w);
+  for (const method of ['fleet.invite', 'fleet.revoke', 'fleet.devices'] as const) await assert.rejects(m.client[method]({ id: 'x' } as never), /denied/, method);
+  const { code } = await w.hub.client['cloud.invite']({});
+  await until(async () => (await w.relay.fetch('/api/dashboard/pair', { method: 'POST', body: JSON.stringify({ code, label: 'Phone' }) })).status, (s) => s === 200, 5000, 'the phone to pair');
+  const refused = await w.relay.fetch('/api/rpc/fleet.invite', { method: 'POST', body: '{}' });
+  assert.equal(refused.status, 403);
+  assert.equal((await w.hub.client['fleet.devices']({})).invitations.length, 1);
+});

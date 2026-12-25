@@ -17,6 +17,9 @@ export function agentPrompt(): string {
   ].join('\n');
 }
 
+/** Brings a joined computer to its hub's version. */
+export const UPDATE_JOINED = `${INSTALL_SCRIPT} | YARDMASTER_UPDATE=1 sh && ym worker restart`;
+
 /** The one command that joins another computer. Quoted, because some shells give # a meaning. */
 export const joinCommand = (link: string): string => `${INSTALL_SCRIPT} | sh -s -- start --join '${link}'`;
 
