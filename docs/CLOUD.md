@@ -29,6 +29,8 @@ ym service install
 
 A new access code must be 12 to 64 characters long, use at least 5 different characters, and not be the example code. A few unrelated words work well. A shorter code set with a source build before this rule keeps working; replace it with `ym cloud code "..."`. Replacing or clearing a code does not sign out paired devices.
 
+A code belongs to the first hub that uses it. If you reinstall Yardmaster and the hub gets a new id, your old code can stay with the old hub for up to 30 days: choose a new code, or use `ym cloud invite`. Pairing stops for a few minutes after 15 attempts from one network.
+
 ## Manage access and devices
 
 A device stays paired for 30 days by default. Run these on the hub computer:

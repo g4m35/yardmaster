@@ -5,7 +5,7 @@
 ### Use Yardmaster from any device
 - Open your dashboard from a phone or another computer with `ym cloud setup --code "..."`, without opening a port. Cloud access is off by default. Pair with a reusable code or a 10-minute one-time code (`ym cloud invite`), through the project's relay or your own on Cloudflare. [docs/CLOUD.md](docs/CLOUD.md) says what passes through the relay.
 - An access code must be 12 to 64 characters with at least 5 different ones, and cannot be the example code. A shorter code set with a source build before this rule keeps working.
-- The relay only sends browser requests to a hub that has proven its identity. Paired devices can manage work, projects and tasks, but cannot change access codes, create invitations or change the cloud connection.
+- The relay only sends browser requests to a hub that has proven its identity, and a code stays with the hub that registered it first. Paired devices can manage work, projects and tasks, but cannot change access codes, create invitations or change the cloud connection.
 
 ### Easier start
 - A new **Connections** page helps you connect installed coding agents (Claude Code, Codex, Cursor, Gemini CLI and OpenCode) with a prompt to paste, one-click setup, or manual config snippets.
@@ -28,6 +28,7 @@
 
 ### Fixes
 - A task held because a Git or copy process could not be confirmed stopped now says which command and why. A slow process listing is checked again before the task is held.
+- Evidence from tests on a phone or simulator no longer keeps the phone's identifiers or your declared credentials in file and folder names, or in output past the recording limits. [docs/DEVICES.md](docs/DEVICES.md) lists what is not covered.
 - Deployment environments named "Production / web" or "Production - web" count as production, and two long environment names that differ only at the end stay separate.
 - Feature numbers refresh right after you approve, answer or retry a task.
 - A simulator screenshot that runs out of time is tried again for longer.
