@@ -569,13 +569,15 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
         return coord.event(p.projectId, p.taskId, p.level, p.kind, p.message, p.data);
       }),
     ),
-    'task.wait': method(z.object({ ids: z.array(Id).min(1).max(50), timeoutSec: z.number().min(0).max(600).default(60) }), async (p) => {
+    'task.wait': method(z.object({ ids: z.array(Id).min(1).max(50), timeoutSec: z.number().min(0).max(600).default(60),
+      // 'any' returns at the first finished task, so one slow task never hides the others.
+      until: z.enum(['all', 'any']).default('all') }), async (p) => {
       const settled = (t: Task | null) => !t || TERMINAL_STATUSES.includes(t.status) || t.status === 'needs_human' || (t.status === 'ready' && !!t.attention);
       const deadline = Date.now() + p.timeoutSec * 1000;
       for (;;) {
         const tasks = p.ids.map((id) => coord.getTask(id));
-        if (tasks.every(settled) || Date.now() >= deadline) {
-          return tasks.map((t, i) => (t ? { id: t.id, title: t.title, status: t.status, label: STATUS_LABEL[t.status], summary: clip(t.summary, 400), attention: t.attention, waiting: t.status === 'queued' ? coord.blocker(t) : null } : { id: p.ids[i], status: 'missing' }));
+        if ((p.until === 'any' ? tasks.some(settled) : tasks.every(settled)) || Date.now() >= deadline) {
+          return tasks.map((t, i) => (t ? { id: t.id, title: t.title, status: t.status, label: STATUS_LABEL[t.status], summary: clip(t.summary, 400), attention: t.attention, waiting: t.status === 'queued' ? coord.blocker(t) : null, settled: settled(t) } : { id: p.ids[i]!, status: 'missing' as const, settled: true }));
         }
         await new Promise((r) => setTimeout(r, 1000));
       }

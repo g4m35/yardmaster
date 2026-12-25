@@ -169,7 +169,7 @@ export async function postEdit(input: HookInput, client: ClientFactory): Promise
   return { code: 0 };
 }
 
-const INTRO = 'Yardmaster coordinates the coding agents on this repo. Files you edit are reserved for you automatically. To run work in parallel, use yard_add_tasks (give each task the files it will change) and yard_wait. yard_status shows what everyone is doing.';
+const INTRO = 'Yardmaster coordinates the coding agents on this repo and reserves files you edit. Separate parts? yard_add_tasks, keep one part, yard_wait, tell the user, ask, then run `ym land`. No yard_ tools? Use `ym call`.';
 
 /** Session start: a short briefing (board + the repo's most useful lessons). Re-sent after compaction. */
 export async function sessionStart(input: HookInput, client: ClientFactory): Promise<HookResult> {

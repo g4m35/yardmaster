@@ -889,21 +889,34 @@ async function cmdConnect(a: Args) {
   console.log(dim('\nRestart open agent sessions to load the new tools. T3 Code picks these up through its Claude Code and Codex agents.'));
 }
 
+/** The hub for an agent's tools: the configured one, else the local one, started quietly if needed. */
+async function agentClient(a: Args): Promise<Client> {
+  if (flag(a, 'hub') ?? process.env.YARDMASTER_HUB) return await getClient(a);
+  // Inside a background task the hub is whoever launched it; never start a stray one (on a remote worker there is
+  // no local hub, and the agent's tools then just say so).
+  if (process.env.YARDMASTER_TASK_ID && !(await runningHubUrl())) die('No Yardmaster hub on this machine for this background task.');
+  const url = (await runningHubUrl()) ?? (await startHubInBackground());
+  return remoteClient(url, hubToken(), { ownerLocal: true });
+}
+
 async function cmdMcp(a: Args) {
-  // The MCP server needs a hub to run background work; start one quietly if needed.
-  const remote = flag(a, 'hub') ?? process.env.YARDMASTER_HUB;
-  let client: Client;
-  if (remote) client = await getClient(a);
-  else {
-    // Inside a background task the hub is whoever launched it; never start a stray one (on a remote worker there is
-    // no local hub, and the agent's tools then just say so).
-    if (process.env.YARDMASTER_TASK_ID && !(await runningHubUrl())) die('No Yardmaster hub on this machine for this background task.');
-    const url = (await runningHubUrl()) ?? (await startHubInBackground());
-    client = remoteClient(url, hubToken(), { ownerLocal: true });
-  }
-  // Loaded only for this command: the MCP SDK is the slowest import, and every other command skips it.
+  const client = await agentClient(a);
+  // Loaded only for the tools: the MCP SDK is the slowest import, and every other command skips it.
   const { runMcp } = await import('./mcp.ts');
   await runMcp(client);
+}
+
+async function cmdCall(a: Args) {
+  const { callTool, describeTools } = await import('./mcp.ts');
+  const [, tool, json = ''] = a._;
+  if (!tool) return console.log(`Use the Yardmaster tools from the shell: ym call <tool> '<json>'  (or - to read the JSON from stdin)\n\n${describeTools()}`);
+  if (a._.length > 3) die('Put the JSON in one quoted argument, or use - and send it on stdin.');
+  let input = json;
+  if (json === '-') {
+    input = '';
+    for await (const chunk of process.stdin) input += chunk;
+  }
+  console.log(await callTool(await agentClient(a), tool, input, { cwd: process.cwd(), session: flag(a, 'session') }));
 }
 
 async function cmdHook(a: Args) {
@@ -1608,6 +1621,7 @@ async function main() {
     case 'worker': return cmdWorker(a);
     case 'connect': return cmdConnect(a);
     case 'mcp': return cmdMcp(a);
+    case 'call': return cmdCall(a);
     case 'hook': return cmdHook(a);
     case 'plugin': return cmdPlugin(a);
     case 'providers': return cmdProviders(a);

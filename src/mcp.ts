@@ -20,10 +20,11 @@ import { describeOwned } from './leases.ts';
  * coordination tools. Outputs are short plain text on purpose: every token here is paid for by the user.
  */
 
-const INSTRUCTIONS = `Yardmaster coordinates several coding agents on one repo so they don't collide.
-- Big or parallelizable request? Split it with yard_add_tasks (give each task the files it will touch), then yard_wait.
-- Before editing shared files yourself, call yard_claim_files (automatic when Yardmaster hooks are installed).
-- yard_status shows what everyone is doing and anything that needs the user. yard_learn saves repo knowledge for future agents.`;
+export const INSTRUCTIONS = `Yardmaster runs other coding agents on this project in their own copies and checks their work.
+- Two or more separate parts? yard_add_tasks once, listing the files each changes. Keep one part yourself.
+- yard_wait for the rest. On a problem: yard_task, then yard_control redirect with a note.
+- Tell the user what changed, ask, then run \`ym land\`. Until then it is not in their branch.
+- yard_learn saves what the next agent should know.`;
 
 type SessionRegistration = { identity: string; cwd: string };
 type Ctx = {
@@ -85,48 +86,56 @@ async function projectIdOnly(ctx: Ctx, repo?: string): Promise<string> {
 const text = (s: string) => ({ content: [{ type: 'text' as const, text: s }] });
 const fail = (err: unknown) => ({ content: [{ type: 'text' as const, text: `Error: ${(err as Error).message}` }], isError: true });
 
-export function buildMcpServer(ctx: Ctx): McpServer {
+export interface Tool {
+  description: string;
+  schema: z.ZodObject;
+  run: (args: unknown) => Promise<string>;
+  readOnly: boolean;
+}
+
+/** Every tool by name. The MCP server and `ym call` both use this, so they accept and do the same things. */
+export function buildTools(ctx: Ctx): Map<string, Tool> {
   const claims = ctx.claims ?? new Map<string, number>();
   const claimOwners = ctx.claimOwners ??= new Map<string, string>();
   const claimSources = ctx.claimSources ??= new Map<string, string>();
-  const server = new McpServer({ name: 'yardmaster', version: VERSION }, { instructions: INSTRUCTIONS });
-  const repoArg = { repo: z.string().optional().describe('Full path of the project folder. Needed only if a call cannot find the project.') };
+  const repoArg = { repo: z.string().optional().describe('Full path of the project folder, if a call asks for it.') };
 
-  // The SDK's overloads cannot infer through a generic schema parameter; the schema still validates every call at runtime.
-  const register = server.registerTool.bind(server) as unknown as (
-    name: string,
-    config: { description: string; inputSchema: z.ZodObject; annotations?: Record<string, boolean> },
-    cb: (args: unknown) => Promise<unknown>,
-  ) => void;
-  const handlers = new Map<string, { description: string; schema: z.ZodObject; run: (args: unknown) => Promise<string>; readOnly: boolean }>();
+  const handlers = new Map<string, Tool>();
   const READ_ONLY = new Set(['yard_status', 'yard_wait', 'yard_task', 'yard_who', 'yard_inbox', 'yard_devices']);
   const tool = <S extends z.ZodObject>(name: string, description: string, schema: S, run: (args: z.infer<S>) => Promise<string>) => {
     handlers.set(name, { description, schema, run: (a) => run(a as z.infer<S>), readOnly: READ_ONLY.has(name) });
   };
 
-  tool('yard_status', 'What every agent is doing on this repo, what is waiting and why, and what needs the user.', z.object(repoArg), async (a) => {
+  tool('yard_status', 'What every agent is doing here, what is waiting and why, and what needs the user.', z.object(repoArg), async (a) => {
     const p = await projectId(ctx, a.repo);
     return await ctx.client['board.text']({ projectId: p.id });
   });
 
   tool(
     'yard_add_tasks',
-    'Queue work for background agents. Each task runs in its own worktree; tasks with overlapping "files" never run at once; "after" orders them. Use "key" to reference tasks in the same call. ' +
-      'Always give every task a "feature" and an "outcome", written for a non-technical owner in outcome language: "feature" names what a person will be able to do (for example "Renters can pay a deposit"), and tasks that build the same thing share the same feature name; "outcome" is one sentence on what the owner will see when it is finished. Never use words like PR, CI, merge or refactor in them.',
+    'Queue work for background agents. Use it when a request has two or more parts in different files. Each task runs in its own copy; tasks with overlapping "files" never run at once; "after" orders them; "key" names a task for "after". ' +
+      'The other agent cannot see this chat, so "prompt" must hold everything it needs. Give every task a "feature" (what a person will be able to do, for example "Renters can pay a deposit"; the same name for tasks that build the same thing) and an "outcome" (one sentence on what the owner will see), in plain words, never PR, CI, merge or refactor.',
     z.object({ tasks: z.array(NewTaskSchema).min(1).max(30), ...repoArg }),
     async (a) => {
       const p = await projectId(ctx, a.repo);
       const r = await ctx.client['task.add']({ projectId: p.id, tasks: a.tasks, createdBy: p.identity });
       const lines = r.created.map((t) => `+ ${t.id} ${clip(t.title, 70)} [${t.tier}${t.scope.length ? `; ${t.scope.join(', ')}` : ''}]`);
       for (const d of r.duplicates) lines.push(`= skipped "${clip(d.title, 50)}": same as ${d.existing}`);
-      lines.push(`Use yard_wait with these ids to get results.`);
+      lines.push('Do your own part, then call yard_wait with these ids.');
       return lines.join('\n');
     },
   );
 
-  tool('yard_wait', 'Wait (up to timeoutSec) until tasks finish or need attention. Cheaper than polling.', z.object({ ids: z.array(z.string()).min(1).max(30), timeoutSec: z.number().min(1).max(300).default(120) }), async (a) => {
-    const rs = await ctx.client['task.wait']({ ids: a.ids, timeoutSec: a.timeoutSec });
-    return rs.map((t) => `${t.id} [${'label' in t ? t.label : t.status}] ${'summary' in t && t.summary ? clip(t.summary, 200) : ''}${'attention' in t && t.attention ? ` ! ${clip(t.attention, 200)}` : ''}${'waiting' in t && t.waiting ? ` (${t.waiting})` : ''}`).join('\n');
+  tool('yard_wait', 'Wait until any task finishes or needs help. Then call again with only the ids it lists as still working.', z.object({ ids: z.array(z.string()).min(1).max(30), timeoutSec: z.number().min(1).max(300).default(50) }), async (a) => {
+    const rs = await ctx.client['task.wait']({ ids: a.ids, timeoutSec: a.timeoutSec, until: 'any' });
+    const lines = rs.map((t) => `${t.id} [${'label' in t ? t.label : t.status}] ${'summary' in t && t.summary ? clip(t.summary, 200) : ''}${'attention' in t && t.attention ? ` ! ${clip(t.attention, 200)}` : ''}${'waiting' in t && t.waiting ? ` (${t.waiting})` : ''}`);
+    const idsWhere = (pred: (t: (typeof rs)[number]) => boolean) => rs.filter(pred).map((t) => t.id).join(', ');
+    const working = idsWhere((t) => !t.settled);
+    const trouble = idsWhere((t) => t.settled && !['done', 'canceled', 'missing'].includes(t.status));
+    if (trouble) lines.push(`Needs a look: ${trouble}. Read yard_task, then yard_control redirect or retry with a note. If it fails again, ask the user.`);
+    if (working) lines.push(`Still working: ${working}. Call yard_wait again with only these ids.`);
+    if (rs.some((t) => t.status === 'done')) lines.push("Finished code is not in the user's branch yet. Tell them what changed, ask, then run `ym land`.");
+    return lines.join('\n');
   });
 
   tool('yard_task', 'Details for one task: status, why it is waiting, summary, last error, branch.', z.object({ id: z.string() }), async (a) => {
@@ -153,7 +162,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       evidence.length ? evidence.join('\n') : 'No device evidence recorded yet.'].join('\n');
   });
 
-  tool('yard_claim_files', 'Reserve files/globs before you edit them so background agents and other sessions stay away. Returns who holds them if taken.', z.object({ patterns: z.array(z.string()).min(1), reason: z.string().optional(), minutes: z.number().min(1).max(480).default(30), ...repoArg }), async (a) => {
+  tool('yard_claim_files', 'Reserve files before you edit them. Only needed when hooks do not reserve them for you. Says who holds them if taken.', z.object({ patterns: z.array(z.string()).min(1), reason: z.string().optional(), minutes: z.number().min(1).max(480).default(30), ...repoArg }), async (a) => {
     const p = await projectId(ctx, a.repo);
     const patterns = a.patterns.map((x) => (x.startsWith('/') ? relative(p.root, x) : x));
     const r = await ctx.client['lock.claim']({ projectId: p.id, holder: p.identity, patterns, reason: a.reason ?? null, ttlMinutes: a.minutes });
@@ -173,7 +182,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     return r.length ? r.map((h) => `${h.path}: ${h.holder} (${h.detail})`).join('\n') : 'Nobody. Free to edit.';
   });
 
-  tool('yard_take_task', 'Take a queued task to do yourself, or take a native task needing changes again by its id (next best queued task if no id).', z.object({ id: z.string().optional(), ...repoArg }), async (a) => {
+  tool('yard_take_task', 'Do a queued task yourself in this chat (the next one if no id), or take back one of yours that needs changes.', z.object({ id: z.string().optional(), ...repoArg }), async (a) => {
     const p = await projectId(ctx, a.repo);
     const t = await ctx.client['session.claim']({ sessionId: p.identity, projectId: p.id, taskId: a.id });
     if (!t) return 'Nothing is ready to take right now.';
@@ -217,7 +226,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     return msgs.length ? msgs.map((m) => `${m.from}: ${m.body}`).join('\n') : 'No new notes.';
   });
 
-  tool('yard_control', 'retry, cancel, stop, approve (merge), prioritize, or redirect a task (redirect needs a note: what to do differently; retry takes an optional note for the next attempt).', z.object({ id: z.string(), action: z.enum(['retry', 'cancel', 'stop', 'approve', 'prioritize', 'redirect']), note: z.string().max(2000).optional() }), async (a) => {
+  tool('yard_control', 'Steer a task. redirect (needs a note) when it goes the wrong way; retry (optional note) when it failed; approve merges it and needs the user\'s yes; also stop, cancel, prioritize.', z.object({ id: z.string(), action: z.enum(['retry', 'cancel', 'stop', 'approve', 'prioritize', 'redirect']), note: z.string().max(2000).optional() }), async (a) => {
     const t = await ctx.client['task.control']({ id: a.id, action: a.action, by: ctx.identity || 'agent', note: a.note });
     return `${t.id} is now ${t.status}.`;
   });
@@ -227,6 +236,20 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     const l = await ctx.client['lesson.add']({ projectId: p.id, text: a.text, files: a.files, source: 'agent', taskId: process.env.YARDMASTER_TASK_ID ?? null });
     return l ? 'Saved. Related tasks will be briefed with it.' : 'Too short to be useful; add a bit more detail.';
   });
+
+  return handlers;
+}
+
+export function buildMcpServer(ctx: Ctx): McpServer {
+  const handlers = buildTools(ctx);
+  const server = new McpServer({ name: 'yardmaster', version: VERSION }, { instructions: INSTRUCTIONS });
+
+  // The SDK's overloads cannot infer through a generic schema parameter; the schema still validates every call at runtime.
+  const register = server.registerTool.bind(server) as unknown as (
+    name: string,
+    config: { description: string; inputSchema: z.ZodObject; annotations?: Record<string, boolean> },
+    cb: (args: unknown) => Promise<unknown>,
+  ) => void;
 
   if (ctx.profile === 'minimal') {
     // One tool for clients that load every definition up front: a few hundred tokens instead of a dozen schemas.
@@ -292,4 +315,43 @@ export async function runMcp(client: Client, opts: { cwd?: string } = {}): Promi
     }, 60_000).unref();
   }
   await server.connect(new StdioServerTransport());
+}
+
+/** These keep their claim in the connection's memory, and each shell command is a new process. */
+const CONNECTION_ONLY = new Set(['yard_take_task', 'yard_finish_task']);
+/** A reservation belongs to a name, so the next command must be able to use the same one. */
+const NEEDS_NAME = new Set(['yard_claim_files', 'yard_release_files']);
+
+function fieldsOf(tool: Tool): string {
+  const schema = z.toJSONSchema(tool.schema, { io: 'input', unrepresentable: 'any' }) as { properties?: Record<string, unknown>; required?: string[] };
+  return Object.keys(schema.properties ?? {}).map((k) => (schema.required?.includes(k) ? k : `[${k}]`)).join(', ');
+}
+
+/** The tools `ym call` offers, one line each with their fields (optional ones in brackets). */
+export function describeTools(): string {
+  const tools = buildTools({ client: {} as Client, cwd: '', identity: '', agentName: null });
+  return [...tools].filter(([name]) => !CONNECTION_ONLY.has(name))
+    .map(([name, t]) => `${name} { ${fieldsOf(t)} }\n    ${t.description}`).join('\n');
+}
+
+/** Run one tool for a shell command, with the schemas and handlers the MCP server uses. */
+export async function callTool(client: Client, tool: string, json: string, opts: { cwd: string; session?: string }): Promise<string> {
+  const name = tool.startsWith('yard_') ? tool : `yard_${tool}`;
+  const taskId = process.env.YARDMASTER_TASK_ID;
+  // Codex started from a Claude Code shell inherits that session's id; it must not act as that session.
+  const claude = process.env.CODEX_THREAD_ID ? undefined : process.env.CLAUDE_CODE_SESSION_ID;
+  const own = process.env.YARDMASTER_SESSION || opts.session || (claude && claudeSessionName(claude));
+  const ctx: Ctx = { client, cwd: opts.cwd, identity: taskId ?? '', agentName: process.env.YARDMASTER_AGENT ?? null,
+    sessionName: taskId ? undefined : own || 'ym-call' };
+  const handler = buildTools(ctx).get(name);
+  if (!handler) throw new Error(`No tool called ${name}. Run "ym call" to list them.`);
+  if (CONNECTION_ONLY.has(name)) throw new Error(`${name} works only through the connected tools, because the claim belongs to that connection. Restart your agent to load them. To give work to a background agent now, use yard_add_tasks.`);
+  if (NEEDS_NAME.has(name) && !own && !taskId) throw new Error(`Pick a name for yourself and use it every time, so the reservation stays yours: ym call ${name} '...' --session my-name`);
+  let input: unknown;
+  try { input = json.trim() ? JSON.parse(json) : {}; }
+  catch (err) { throw new Error(`The input is not valid JSON: ${(err as Error).message}`); }
+  const parsed = handler.schema.safeParse(input);
+  if (!parsed.success) throw new Error(`${z.prettifyError(parsed.error)}\n${name} takes { ${fieldsOf(handler)} }`);
+  if (ctx.sessionName) ctx.identity = await client['session.register']({ name: sessionNameOf(ctx)!, agent: ctx.agentName, projectId: null, cwd: opts.cwd, machineId: machineId() });
+  return await handler.run(parsed.data);
 }
