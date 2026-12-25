@@ -60,6 +60,20 @@ test('a timed-out wait says which ids to wait on again, and other callers still 
   } finally { f.coord.db.close(); }
 });
 
+test('yard_wait knows a finished task on a hub that still runs the version before', async () => {
+  const f = await local();
+  try {
+    // The 0.13.0 reply: the same fields, and nothing that says whether a task has settled.
+    const reply = (id: string, status: string, label: string, attention: string | null = null) => ({ id, title: id, status, label, summary: null, attention, waiting: null });
+    const older = { ...f.client, 'task.wait': async () => [reply('t-1', 'done', 'Done'), reply('t-2', 'needs_human', 'Needs you', 'Which one?'), reply('t-3', 'failed', 'Failed'),
+      reply('t-4', 'ready', 'Ready to merge', 'Waiting for your approval'), reply('t-5', 'ready', 'Ready to merge'), reply('t-6', 'running', 'Working'), { id: 't-7', status: 'missing' }] } as unknown as typeof f.client;
+    const out = await buildTools({ client: older, cwd: f.repo, identity: 'tester', agentName: null }).get('yard_wait')!.run({ ids: ['t-1'], timeoutSec: 1 });
+    assert.match(out, /Still working: t-5, t-6\./);
+    assert.match(out, /Needs a look: t-2, t-3\./);
+    assert.match(out, /Waiting for the user: t-4\./);
+  } finally { f.coord.db.close(); }
+});
+
 test('the guidance agents load covers the whole loop and costs no more than before', async () => {
   const f = await local();
   try {

@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import type { Client } from './api.ts';
 import { mainRepoRoot, projectIdFor, repoRoot } from './git.ts';
-import { NewTaskSchema } from './types.ts';
+import { isSettled, NewTaskSchema } from './types.ts';
 import { clip, formatUsd } from './text.ts';
 import { machineId } from './paths.ts';
 import { VERSION } from './version.ts';
@@ -130,9 +130,10 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
     const rs = await ctx.client['task.wait']({ ids: a.ids, timeoutSec: a.timeoutSec, until: 'any' });
     const lines = rs.map((t) => `${t.id} [${'label' in t ? t.label : t.status}] ${'summary' in t && t.summary ? clip(t.summary, 200) : ''}${'attention' in t && t.attention ? ` ! ${clip(t.attention, 200)}` : ''}${'waiting' in t && t.waiting ? ` (${t.waiting})` : ''}`);
     const idsWhere = (pred: (t: (typeof rs)[number]) => boolean) => rs.filter(pred).map((t) => t.id).join(', ');
-    const working = idsWhere((t) => !t.settled);
-    const trouble = idsWhere((t) => t.settled && !['done', 'canceled', 'missing', 'ready'].includes(t.status));
-    const approval = idsWhere((t) => t.settled && t.status === 'ready');
+    // Worked out here and not by the hub, which can still run the version before this one.
+    const working = idsWhere((t) => !isSettled(t));
+    const trouble = idsWhere((t) => ['needs_human', 'failed'].includes(t.status));
+    const approval = idsWhere((t) => t.status === 'ready' && isSettled(t));
     if (trouble) lines.push(`Needs a look: ${trouble}. Read yard_task, then yard_control redirect or retry with a note. If it fails again, ask the user.`);
     if (approval) lines.push(`Waiting for the user: ${approval}. Show them the change, and approve with yard_control only if they agree.`);
     if (working) lines.push(`Still working: ${working}. Call yard_wait again with only these ids.`);
