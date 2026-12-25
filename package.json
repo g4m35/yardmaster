@@ -57,6 +57,7 @@
   ],
   "dependencies": {
     "@modelcontextprotocol/server": "^2.5.0",
+    "qr": "^0.7.2",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },

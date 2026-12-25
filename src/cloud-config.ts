@@ -32,15 +32,15 @@ export function normalizeCloudUrl(raw: string): string {
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error('Cloud relay URL must be a valid https:// address.');
+    throw new Error('The relay address must be a valid https:// address.');
   }
   const loopback = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]';
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) {
-    throw new Error('Cloud relay URL must use https:// (http:// is allowed only for local loopback testing).');
+    throw new Error('The relay address must use https:// (http:// is allowed only for local loopback testing).');
   }
   if (parsed.hostname === 'your-relay') throw new Error('Replace YOUR-RELAY with the address of your own relay.');
   if (parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== '/') {
-    throw new Error('Cloud relay URL must be a plain origin with no path, query, fragment, or credentials.');
+    throw new Error('The relay address must be a plain origin with no path, query, fragment or credentials.');
   }
   return parsed.origin;
 }
@@ -92,7 +92,7 @@ export function writeCloudConfig(cfg: CloudConfig): CloudConfig {
   return normalized;
 }
 
-/** Turns cloud access on. Without an address it keeps the relay already set; there is no default one. */
+/** Turns remote access on. Without an address it keeps the relay already set; there is no default one. */
 export function ensureCloudConfig(url?: string): CloudConfig {
   const existing = readCloudConfig();
   if (existing) return writeCloudConfig({ ...existing, enabled: true, url: url === undefined ? existing.url : normalizeCloudUrl(url) });

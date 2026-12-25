@@ -194,10 +194,10 @@ ${bold('Get started')}
   ym status                    what's happening (--watch, --all, --json)
   ym features [--project ID]   each feature, how far along it is, and what needs you (--json)
   ym dashboard                 open the live dashboard
-  ym cloud setup --url https://YOUR-RELAY [--code "..."]  open the dashboard from any device through your own relay
-  ym cloud code "<your-code>"    set or rotate your access code (12 characters or more) for pairing any device
-  ym cloud invite                create a 10-minute one-time pairing code
-  ym cloud status | off          check or disconnect the always-on cloud relay
+  ym cloud setup --url https://YOUR-RELAY [--code "..."]  remote access: open the dashboard from any device through your relay
+  ym cloud invite                pair a phone or computer: a QR code and a link that work once, for 10 minutes
+  ym cloud code "<your-code>"    set or change an access code you can use again (12 characters or more)
+  ym cloud status | off          check remote access, or turn it off
   ym dashboard invite          create a one-use code for a second browser (on the hub)
   ym dashboard devices         list browser devices and outstanding invitations
   ym dashboard revoke ID       revoke a browser device (add --invitation for a code)
@@ -1382,6 +1382,8 @@ async function cmdDashboard(a: Args) {
         const ttl = (name: string) => a.flags[name] === undefined ? undefined : Number(flag(a, name) ?? NaN);
         const invite = sessions.invite({ ttlMs: ttl('ttl-ms'), sessionTtlMs: ttl('session-ttl-ms') });
         console.log(`One-use dashboard code: ${invite.code}`);
+        const origin = loadConfig().hub.dashboardOrigin;
+        if (origin) await showPairingLink(origin.replace(/\/$/, ''), invite.code);
         console.log(`Invitation ${invite.id} expires ${new Date(invite.expiresAt).toISOString()}.`);
         console.log('Open the private HTTPS dashboard on the second device and enter the code and a device name.');
       } else if (sub === 'devices') {
@@ -1451,8 +1453,29 @@ async function cmdDemo(a: Args) {
   process.on('SIGTERM', stop);
 }
 
-const cloudOffText = (url: string | null) => url ? `Cloud access is off. Run \`ym cloud setup\` to connect to ${url} again.`
-  : 'Cloud access is off. Run `ym cloud setup --url https://YOUR-RELAY` to open the dashboard from any device.';
+const cloudOffText = (url: string | null) => url ? `Remote access is off. Run \`ym cloud setup\` to connect to ${url} again.`
+  : 'Remote access is off. Run `ym cloud setup --url https://YOUR-RELAY` to open the dashboard from any device.';
+const NEEDS_HUB = 'The link opens at any time. Live data and work need this computer awake with Yardmaster running.';
+
+/** A person at a terminal gets a picture to scan. A program, or an agent, gets the link alone. */
+async function showPairingLink(address: string, code: string): Promise<void> {
+  const { pairingLink, terminalQr } = await import('./pairing-link.ts');
+  const link = pairingLink(address, code);
+  console.log(`Open this link on the phone or computer you want to add:\n  ${cyan(link)}`);
+  if (!process.stdout.isTTY) return;
+  const picture = terminalQr(link);
+  const width = [...picture.split('\n', 1)[0]!.replace(/\x1b\[[\d;]*m/g, '')].length;
+  if ((process.stdout.columns ?? 80) >= width) console.log(`Or scan it with the phone's camera:\n\n${picture}`);
+}
+
+/** Waits a few seconds, because the hub connects to its relay in the background. */
+async function relayStatus(client: Client): Promise<Awaited<ReturnType<Client['cloud.status']>>> {
+  for (let tries = 0; ; tries++) {
+    const status = await client['cloud.status']({});
+    if (status.connected || !status.enabled || tries >= 16) return status;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
 
 async function cmdCloud(a: Args) {
   const sub = a._[1] ?? 'status';
@@ -1465,30 +1488,29 @@ async function cmdCloud(a: Args) {
     if (problem) die(problem);
     const cfg = ensureCloudConfig(url);
     const hubUrl = await runningHubUrl();
+    let status: Awaited<ReturnType<typeof relayStatus>> | null = null;
     if (hubUrl) {
       const client = remoteClient(hubUrl, hubToken(), { ownerLocal: true });
       if (code) await client['cloud.setAccessCode']({ code });
       await client['cloud.reload']({});
+      status = await relayStatus(client);
     } else if (code) {
       const db = openDb();
       try { new DashboardSessions(db).setAccessCode(code); }
       finally { db.close(); }
     }
-    console.log(green(`✔ Always-on cloud relay enabled`) + dim(` (${cfg.hubId})`));
-    console.log(`Dashboard URL: ${cyan(cfg.url)}`);
-    if (code) {
-      console.log(green('✔ Custom access code saved.') + dim(' Open the Dashboard URL on any device and enter your code to pair.'));
-    } else {
-      console.log(dim(`Next: set your own access code with ${cyan('ym cloud code "your-secret-code"')} or create a one-time invite with ${cyan('ym cloud invite')}.`));
-    }
-    if (!hubUrl) {
-      console.log(dim(`Start the hub (or install as a 24/7 background service): ${cyan('ym hub start')} or ${cyan('ym service install')}`));
-    }
+    if (status?.connected) console.log(green('✔ Remote access is on.'));
+    else if (status) console.log(yellow(`○ Remote access is set up, but your hub has not reached the relay yet. ${status.lastError ?? ''}`.trim()) + '\nCheck again with ym cloud status.');
+    else console.log(yellow('○ Remote access is set up. Start Yardmaster to use it: ym hub start'));
+    console.log(`Your dashboard link: ${cyan(cfg.url)}`);
+    if (code) console.log('Your access code is saved. Open the link on any device and type the code.');
+    console.log(`${code ? 'Or add' : 'Next: add'} a phone with a QR code: ${cyan('ym cloud invite')}`);
+    console.log(dim(`${NEEDS_HUB} To keep it running in the background: ym service install`));
     return;
   }
   if (sub === 'code') {
     const code = a._.slice(2).join(' ').trim();
-    if (!code) die(`Provide your access code (at least ${ACCESS_CODE_MIN_LEN} characters): ym cloud code "my-secret-code"`);
+    if (!code) die(`Give the code you want, at least ${ACCESS_CODE_MIN_LEN} characters: ym cloud code "..."`);
     const problem = accessCodeProblem(code);
     if (problem) die(problem);
     const hubUrl = await runningHubUrl();
@@ -1501,8 +1523,9 @@ async function cmdCloud(a: Args) {
       finally { db.close(); }
     }
     const cfg = readCloudConfig();
-    console.log(green('✔ Access code saved (hashed with scrypt; plaintext is never stored).'));
-    if (cfg?.enabled) console.log(`Open ${cyan(cfg.url)} on any device and enter your code to pair.`);
+    console.log(green('✔ Access code saved.') + dim(' Only a salted hash of it is stored.'));
+    if (cfg?.enabled) console.log(`Open ${cyan(cfg.url)} on any device and type the code.`);
+    console.log(dim('Paired devices stay signed in. See them with ym dashboard devices; remove one with ym dashboard revoke ID.'));
     return;
   }
   if (sub === 'clear-code') {
@@ -1515,24 +1538,31 @@ async function cmdCloud(a: Args) {
       try { new DashboardSessions(db).clearAccessCode(); }
       finally { db.close(); }
     }
-    console.log(green('✔ Access code cleared. Existing paired devices stay valid until revoked.'));
+    console.log(green('✔ Access code removed. Paired devices stay signed in until you revoke them.'));
     return;
   }
   if (sub === 'invite') {
-    const ttlMinutes = flag(a, 'ttl') ? Number(flag(a, 'ttl')) : 10;
+    const ttlMinutes = Number(flag(a, 'ttl') ?? 10);
+    if (!Number.isInteger(ttlMinutes) || ttlMinutes < 1 || ttlMinutes > 60) die('Give --ttl as whole minutes, from 1 to 60.');
+    const cfg = readCloudConfig();
+    const address = cfg?.enabled ? cfg.url : loadConfig().hub.dashboardOrigin?.replace(/\/$/, '');
+    if (!address) die(cloudOffText(cfg?.url ?? null));
     const hubUrl = await runningHubUrl();
-    let inv: { id: string; code: string; expiresAt: number };
-    if (hubUrl) {
-      const client = remoteClient(hubUrl, hubToken(), { ownerLocal: true });
-      inv = await client['cloud.invite']({ ttlMinutes });
-    } else {
+    const client = hubUrl ? remoteClient(hubUrl, hubToken(), { ownerLocal: true }) : null;
+    let code: string;
+    if (client) code = (await client['cloud.invite']({ ttlMinutes })).code;
+    else {
       const db = openDb();
-      try { inv = new DashboardSessions(db).invite({ ttlMs: ttlMinutes * 60_000 }); }
+      try { code = new DashboardSessions(db).invite({ ttlMs: ttlMinutes * 60_000 }).code; }
       finally { db.close(); }
     }
-    const cfg = readCloudConfig();
-    if (cfg?.enabled) console.log(`Dashboard URL: ${cyan(cfg.url)}`);
-    console.log(`One-time pairing code (valid ${ttlMinutes}m): ${bold(inv.code)}`);
+    await showPairingLink(address, code);
+    console.log(`It works once, for ${ttlMinutes} minute${ttlMinutes === 1 ? '' : 's'}. To type it instead, open ${cyan(address)} and enter: ${bold(code)}`);
+    if (!client) console.log(yellow('Yardmaster is not running, so the link will not work yet. Start it: ym hub start'));
+    else if (cfg?.enabled) {
+      const status = await relayStatus(client);
+      if (!status.connected) console.log(yellow(`Your hub has not reached the relay, so the link will not work yet. ${status.lastError ?? ''}`.trim()) + '\nCheck with ym cloud status.');
+    }
     return;
   }
   if (sub === 'off' || sub === 'disable') {
@@ -1542,7 +1572,7 @@ async function cmdCloud(a: Args) {
       const client = remoteClient(hubUrl, hubToken(), { ownerLocal: true });
       await client['cloud.reload']({});
     }
-    console.log(green('✔ Always-on cloud relay disconnected.'));
+    console.log(green('✔ Remote access is off.'));
     return;
   }
   if (sub === 'status') {
@@ -1555,14 +1585,15 @@ async function cmdCloud(a: Args) {
         console.log(dim(cloudOffText(st.url)));
         return;
       }
-      console.log(`${st.connected ? green('● Connected') : yellow('○ Connecting/offline')}  ${cyan(st.url ?? '')}  ${dim(`(${st.hubId})`)}`);
-      console.log(`Access code: ${st.hasAccessCode ? green('configured') : dim('not set (run ym cloud code "...")')}`);
-      if (st.lastError) console.log(yellow(`Last error: ${st.lastError}`));
+      console.log(`${st.connected ? green('● Remote access is on') : yellow('○ Remote access is reconnecting')}  ${cyan(st.url ?? '')}  ${dim(`(${st.hubId})`)}`);
+      if (st.lastError) console.log(yellow(st.lastError));
+      console.log(`Access code: ${st.hasAccessCode ? green('set') : dim('not set (add a device with ym cloud invite)')}`);
+      console.log(dim(NEEDS_HUB));
       return;
     }
     const cfg = readCloudConfig();
     if (a.flags.json) return console.log(JSON.stringify({ enabled: Boolean(cfg?.enabled), connected: false, url: cfg?.url ?? null, hubId: cfg?.hubId ?? null }, null, 2));
-    console.log(cfg?.enabled ? yellow(`○ Configured (${cfg.url}), hub is not running. Start with ym hub start.`) : dim(cloudOffText(cfg?.url ?? null)));
+    console.log(cfg?.enabled ? yellow(`○ Remote access is set up (${cfg.url}), but Yardmaster is not running. Start it: ym hub start`) : dim(cloudOffText(cfg?.url ?? null)));
     return;
   }
   die(`Unknown cloud command "${sub}". Try: ym cloud setup | code | invite | status | off`);
