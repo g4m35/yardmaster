@@ -55,7 +55,7 @@ const evidence = async (cwd) => json((await ym(cwd, ['devices', 'evidence', '--j
 const leases = async (cwd) => json((await ym(cwd, ['devices', 'status', '--json']).done).out);
 const until = async (fn, label, timeoutMs = 20 * 60_000) => {
   const deadline = Date.now() + timeoutMs;
-  while (!fn()) { if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`); await new Promise(r => setTimeout(r, 500)); }
+  while (!await fn()) { if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`); await new Promise(r => setTimeout(r, 500)); }
 };
 const owned = () => simulators().filter(d => d.name.startsWith('ym-'));
 
@@ -65,7 +65,7 @@ const status = await leases(work);
 assert.ok(['normal', 'warn', 'critical'].includes(status.memory.pressure), `macOS memory pressure was read: ${JSON.stringify(status.memory)}`);
 log('memory admission sample', JSON.stringify(status.memory));
 
-// 1. Two projects, one simulator slot. A runs acceptance: shell check, then build, lease, install, launch, smoke test,
+// 1. Two projects build at once. A runs acceptance: shell check, then build, lease, install, launch, smoke test,
 // evidence, release. B asks for a physical device at the same time, which its simulator pass must not satisfy.
 const a = project('project-a'), b = project('project-b');
 writeFileSync(join(work, 'physical.json'), JSON.stringify({ requires: 'physical' }));
@@ -92,13 +92,13 @@ const eb = (await evidence(b)).find(x => x.commit === git(b, 'rev-parse', 'HEAD'
 assert.equal(eb.status.simulator, 'passed'); assert.equal(eb.status.physical, 'untested'); assert.equal(eb.status.overall, 'unknown');
 log('physical requirement stays untested:', eb.summary);
 
-// 3. The two simulator windows did not overlap.
+// 3. The two simulator windows did not overlap, whichever build finished first.
 const [x, y] = [e.lease, eb.lease].sort((p, q) => p.acquiredAt - q.acquiredAt);
 assert.ok(x.releasedAt <= y.acquiredAt, `simulator leases overlapped: ${JSON.stringify([x, y])}`);
-log(`contention: second holder waited ${Math.round(y.waitedMs / 1000)} s in the queue`);
 
-// 4/5. Cancellation (SIGTERM) and a crashed holder (SIGKILL) while a test holds the simulator. Both install A's build again.
-for (const signal of ['SIGTERM', 'SIGKILL']) {
+// 4/5. Contention, cancellation (SIGTERM) and a crashed holder (SIGKILL). Both projects install A's build again and hold
+// their simulator in a test. The second starts while the first holds the only slot, so it must queue until that ends.
+const holder = signal => {
   const marker = join(work, `${signal}.started`);
   const dir = clone(a, `project-${signal.toLowerCase()}`, config => {
     // The waiting test ends by itself if its parent CLI disappears, so a killed holder leaves no process behind.
@@ -106,27 +106,44 @@ for (const signal of ['SIGTERM', 'SIGKILL']) {
       command: ['sh', '-c', `touch "${marker}"; while kill -0 $PPID 2>/dev/null; do sleep 1; done`], timeoutMinutes: 20 });
     return config;
   });
-  const run = ym(dir, ['verify', '--json']);
+  return { signal, marker, dir, run: ym(dir, ['verify', '--json']) };
+};
+/** Waits until this holder's test has its simulator, and gives the lease. */
+const holding = async ({ signal, marker, dir }) => {
   await until(() => existsSync(marker), `${signal} holder to start its test`);
   const held = (await leases(dir)).leases.find(l => l.pool === 'simulator' && l.state === 'held');
   assert.ok(held?.owned[0]?.udid, 'the lease recorded the simulator it created');
   assert.ok(simulators().some(d => d.udid === held.owned[0].udid && d.state === 'Booted'));
-  run.child.kill(signal);
-  await run.done;
-  if (signal === 'SIGKILL') {
-    assert.ok(simulators().some(d => d.udid === held.owned[0].udid), 'a crashed holder leaves its simulator for the reaper');
-    const reaped = json((await ym(dir, ['devices', 'reap', '--json']).done).out);
-    assert.deepEqual(reaped.map(r => `${r.pool}:${r.outcome}`), ['simulator:released']);
-  }
-  else {
-    const canceled = (await evidence(dir)).find(x => x.commit === git(dir, 'rev-parse', 'HEAD'));
-    assert.equal(canceled.artifact.source, 'reused', 'the same fingerprint reuses the verified build');
-    assert.equal(canceled.artifact.sha256, e.artifact.sha256);
-  }
+  return held;
+};
+const released = async ({ signal, dir }, held) => {
   assert.ok(!simulators().some(d => d.udid === held.owned[0].udid), `${signal}: the owned simulator is gone`);
-  assert.equal((await leases(dir)).leases.length, 0, `${signal}: no lease remains`);
+  assert.ok(!(await leases(dir)).leases.some(l => l.id === held.id), `${signal}: its lease is gone`);
   log(`${signal}: owned simulator ${held.owned[0].udid} removed and lease released`);
-}
+};
+
+const canceled = holder('SIGTERM');
+const canceledLease = await holding(canceled);
+const crashed = holder('SIGKILL');
+await until(async () => (await leases(crashed.dir)).leases.some(l => l.pool === 'simulator' && l.state === 'waiting'), 'the second project to queue');
+assert.ok(!existsSync(crashed.marker), 'the queued project has no simulator yet');
+log('contention: the second project is queued while the first holds the slot');
+
+canceled.run.child.kill('SIGTERM');
+await canceled.run.done;
+const record = (await evidence(canceled.dir)).find(item => item.commit === git(canceled.dir, 'rev-parse', 'HEAD'));
+assert.equal(record.artifact.source, 'reused', 'the same fingerprint reuses the verified build');
+assert.equal(record.artifact.sha256, e.artifact.sha256);
+await released(canceled, canceledLease);
+
+const crashedLease = await holding(crashed);
+crashed.run.child.kill('SIGKILL');
+await crashed.run.done;
+assert.ok(simulators().some(d => d.udid === crashedLease.owned[0].udid), 'a crashed holder leaves its simulator for the reaper');
+const reaped = json((await ym(crashed.dir, ['devices', 'reap', '--json']).done).out);
+assert.deepEqual(reaped.map(item => `${item.pool}:${item.outcome}`), ['simulator:released']);
+await released(crashed, crashedLease);
+assert.equal((await leases(a)).leases.length, 0, 'no lease remains');
 
 const after = simulators().filter(d => !d.name.startsWith('ym-'));
 assert.deepEqual(after.map(d => `${d.udid}:${d.state}`).sort(), before.map(d => `${d.udid}:${d.state}`).sort(), 'pre-existing simulators are unchanged');
