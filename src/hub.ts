@@ -29,7 +29,7 @@ import { notify } from './notify.ts';
 import { shortId } from './text.ts';
 import type { YardEvent } from './types.ts';
 import { BUILD, VERSION } from './version.ts';
-import { EventStream } from './event-stream.ts';
+import { EventStream, RelayFeed } from './event-stream.ts';
 import { submitSessionHandoff } from './handoff.ts';
 import { PairingStore, authorizeWorkerRpc, authorizeWorkerBaseBundle, authorizeWorkerUpload, type WorkerIdentity } from './pairing.ts';
 import { Portfolio } from './portfolio/service.ts';
@@ -154,6 +154,7 @@ export class Hub {
     this.cloudRelay = new CloudRelayClient({
       sessions: this.dashboardSessions,
       methods: this.httpMethods,
+      feed: new RelayFeed(this.coord.db),
       onLog: (level, message) => this.coord.event(null, null, level, 'cloud.relay', message),
     });
     this.client = localClient(this.methods);

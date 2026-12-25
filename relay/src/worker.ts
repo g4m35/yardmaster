@@ -13,7 +13,25 @@ const CLIENT_IP_HEADER = 'x-ym-client-ip';
 const HUB_ID_RE = /^[a-z0-9-]{8,64}$/;
 const CODE_HASH_RE = /^[a-f0-9]{64}$/;
 const TOKEN_RE = /^ymds_[A-Za-z0-9_-]{43}$/;
+/** The page waits 10 seconds for a session check or a pairing, so those must be answered before that. */
+const ACCESS_TIMEOUT_MS = 8_000;
 const RPC_TIMEOUT_MS = 28_000;
+/** Exactly what every hub version sends, so the platform can answer it while this object sleeps. */
+const PING = '{"type":"ping"}';
+const PONG = '{"type":"pong"}';
+/** A hub pings every 25 seconds. After one missed ping, answers are awaited only briefly; after two, it counts as offline. */
+const HUB_QUIET_MS = 35_000;
+const HUB_SILENT_MS = 60_000;
+/** Older pages drop a stream after five seconds without bytes. */
+const STREAM_KEEPALIVE_MS = 2_500;
+/** Hubs from before event batches announce every change on its own; pages hear about them at most this often. */
+const CHANGE_EVERY_MS = 4_000;
+const MAX_EVENTS_PER_BATCH = 200;
+/** Close codes a page understands. The page reads the board to learn why its hub is away. */
+const CLOSE_SESSION_ENDED = 4401;
+const CLOSE_HUB_AWAY = 4503;
+/** Tells a page that this relay offers the socket stream; a page opened straight from a hub never sees it. */
+const LIVE_HEADER = { 'x-yardmaster-live': 'socket' };
 const RATE_WINDOW_MS = 5 * 60_000;
 const RATE_MAX_PAIR_PER_IP = 15;
 /** One access code and a few open invitations; more only helps someone reserving codes in bulk. */
@@ -22,8 +40,11 @@ const REGISTER_WINDOW_MS = 60 * 60_000;
 /** New codes one address may register in an hour, over all its hubs. Codes a hub already holds are free to renew. */
 const REGISTER_MAX_PER_IP = 20;
 const RENEW_EVERY_MS = 24 * 60 * 60_000;
+const RENEW_RETRY_MS = 60 * 60_000;
 /** A code whose hub has not renewed it for this long can be taken over, so a lost hub never blocks its owner's code. */
 const CODE_OWNER_TTL_MS = 30 * 24 * 60 * 60_000;
+
+const UNKNOWN_CODE = 'That code did not work. Check it, or make a new one on your hub computer with ym cloud invite.';
 
 function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
@@ -66,6 +87,12 @@ function parseDeviceCookie(req: Request): { hubId: string; token: string } | nul
 
 function makeDeviceCookie(hubId: string, token: string, maxAge: number): string {
   return `${COOKIE_NAME}=${hubId}.${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`;
+}
+
+/** A new or renewed session sends its cookie; the hub decides when. */
+function deviceHeaders(hubId: string, out: HubRpcResponse): Record<string, string> {
+  return out.setCookieToken && out.maxAge && TOKEN_RE.test(out.setCookieToken)
+    ? { ...LIVE_HEADER, 'set-cookie': makeDeviceCookie(hubId, out.setCookieToken, out.maxAge) } : LIVE_HEADER;
 }
 
 function clearDeviceCookie(): string {
@@ -166,15 +193,15 @@ export class CodeDirectoryDO extends DurableObject<Env> {
       const body = await request.json() as { codeHash?: string; ip?: string };
       // Every attempt counts, found or not: a found code may belong to the caller's own hub, which would make guessing free.
       if (!this.allow('pair ' + rateKey(body.ip || 'unknown'), crypto.randomUUID(), RATE_MAX_PAIR_PER_IP, RATE_WINDOW_MS, Date.now())) {
-        return json({ ok: false, error: 'Too many pairing attempts. Wait a few minutes and try again.' }, 429);
+        return json({ ok: false, error: 'Too many tries. Wait five minutes and try again.' }, 429);
       }
       if (!body.codeHash || !CODE_HASH_RE.test(body.codeHash)) {
-        return json({ ok: false, error: 'Code not recognized.' }, 404);
+        return json({ ok: false, error: UNKNOWN_CODE }, 404);
       }
       const rows = this.ctx.storage.sql.exec<{ hub_id: string }>('SELECT hub_id FROM code_routes WHERE code_hash = ? LIMIT 1', body.codeHash).toArray();
       const hubId = rows[0]?.hub_id ?? null;
       if (!hubId) {
-        return json({ ok: false, error: 'No online hub matches that code.' }, 404);
+        return json({ ok: false, error: UNKNOWN_CODE }, 404);
       }
       return json({ ok: true, hubId });
     }
@@ -182,6 +209,41 @@ export class CodeDirectoryDO extends DurableObject<Env> {
     return json({ ok: false, error: 'Not found' }, 404);
   }
 }
+
+/** Why a hub could not answer. Pages get this code and a general sentence, never details: the relay cannot check a device while its hub is away. */
+type HubProblem = 'hub_offline' | 'hub_timeout' | 'hub_disconnected';
+
+const PROBLEM_TEXT: Record<HubProblem, string> = {
+  hub_offline: 'Your hub computer is offline. It may be asleep, or Yardmaster is not running there.',
+  hub_timeout: 'Your hub computer did not answer in time. Try again in a moment.',
+  hub_disconnected: 'Your hub computer went offline before it answered. Try again when it is back.',
+};
+
+class HubUnavailable extends Error {
+  readonly code: HubProblem;
+  constructor(code: HubProblem) { super(PROBLEM_TEXT[code]); this.code = code; }
+}
+
+function unavailable(err: unknown): { ok: false; code: HubProblem; error: string } {
+  const code = err instanceof HubUnavailable ? err.code : 'hub_disconnected';
+  return { ok: false, code, error: PROBLEM_TEXT[code] };
+}
+
+/** What the relay remembers about a hub's tunnel. `authedAt` and `alarm` are missing on one accepted by an earlier relay. */
+interface HubAttachment {
+  authed?: boolean;
+  hubId?: string;
+  ip?: string;
+  authedAt?: number;
+  /** The last ping that reached this object instead of being answered by the platform. */
+  pingedAt?: number;
+  codeHashes?: string[];
+  alarm?: boolean;
+}
+
+interface PageAttachment { deviceId: string }
+
+interface PageStream { controller: ReadableStreamDefaultController<Uint8Array>; deviceId: string; end(): void }
 
 interface PendingRpc {
   resolve: (value: HubRpcResponse) => void;
@@ -206,26 +268,49 @@ interface HubMeta {
 }
 
 /**
- * Per-hub Durable Object with WebSocket Hibernation API.
- * Maintains the hub's outbound WSS tunnel, forwards authenticated browser RPCs/pairing,
- * and broadcasts real-time hub events to connected browser SSE streams.
+ * Per-hub Durable Object on the WebSocket Hibernation API. It holds the hub's outgoing tunnel, passes browser requests
+ * through it, and sends the hub's events to the pages that are open. Pages use hibernating sockets too, so the object
+ * sleeps between events; only a page from before them holds it awake with an event stream.
  */
 export class HubRelayDO extends DurableObject<Env> {
   private readonly pending = new Map<string, PendingRpc>();
-  private readonly streams = new Set<ReadableStreamDefaultController<Uint8Array>>();
+  private readonly streams = new Set<PageStream>();
   private readonly encoder = new TextEncoder();
+  private changeTimer: ReturnType<typeof setTimeout> | null = null;
+  private changedAt = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
+    // A sleeping tunnel survives a relay update. One accepted by an earlier relay counted on its pings to renew codes.
+    const adopted = this.hubTunnels().filter(({ attachment }) => attachment.authed && !attachment.alarm);
+    if (adopted.length) void this.ctx.blockConcurrencyWhile(async () => {
+      for (const { ws, attachment } of adopted) ws.serializeAttachment({ ...attachment, alarm: true });
+      await this.ctx.storage.setAlarm(Date.now() + RENEW_EVERY_MS);
+    });
+  }
+
+  private hubTunnels(): { ws: WebSocket; attachment: HubAttachment }[] {
+    return this.ctx.getWebSockets('hub').map((ws) => ({ ws, attachment: (ws.deserializeAttachment() as HubAttachment | null) ?? {} }));
+  }
+
+  /** How long a tunnel has been silent. One with no record at all came from an earlier relay and is trusted until its next ping. */
+  private quietFor(ws: WebSocket, attachment: HubAttachment): number {
+    const answered = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0;
+    const heard = Math.max(answered, attachment.pingedAt ?? 0, attachment.authedAt ?? 0);
+    return heard ? Date.now() - heard : 0;
   }
 
   /**
    * The hub's tunnel, only once it has proven the hub secret. Anyone can open a socket for a hub id, so an unproven one
-   * must never receive a browser's pairing code or device token.
+   * must never receive a browser's pairing code or device token. A silent one belongs to a computer that is asleep or
+   * has changed networks, and would only make the browser wait.
    */
-  private hubSocket(): WebSocket | null {
-    for (const ws of this.ctx.getWebSockets('hub')) {
-      if (ws.readyState === WebSocket.OPEN && (ws.deserializeAttachment() as { authed?: boolean } | null)?.authed) return ws;
+  private hubSocket(): { ws: WebSocket; quiet: number } | null {
+    for (const { ws, attachment } of this.hubTunnels()) {
+      if (ws.readyState !== WebSocket.OPEN || !attachment.authed) continue;
+      const quiet = this.quietFor(ws, attachment);
+      if (quiet < HUB_SILENT_MS) return { ws, quiet };
     }
     return null;
   }
@@ -240,51 +325,142 @@ export class HubRelayDO extends DurableObject<Env> {
   }
 
   private forwardToHub(payload: Record<string, unknown>): Promise<HubRpcResponse> {
-    const ws = this.hubSocket();
-    if (!ws) {
-      return Promise.reject(new Error('Your Yardmaster hub is currently offline. Check that ym hub is running and connected to the cloud relay.'));
-    }
+    const hub = this.hubSocket();
+    if (!hub) return Promise.reject(new HubUnavailable('hub_offline'));
     const reqId = crypto.randomUUID();
     return new Promise<HubRpcResponse>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(reqId);
-        reject(new Error('Your Yardmaster hub did not respond in time.'));
-      }, RPC_TIMEOUT_MS);
+        reject(new HubUnavailable('hub_timeout'));
+      }, payload.type === 'rpc' && hub.quiet < HUB_QUIET_MS ? RPC_TIMEOUT_MS : ACCESS_TIMEOUT_MS);
       this.pending.set(reqId, { resolve, reject, timer });
       try {
-        ws.send(JSON.stringify({ ...payload, reqId }));
-      } catch (err) {
+        hub.ws.send(JSON.stringify({ ...payload, reqId }));
+      } catch {
         clearTimeout(timer);
         this.pending.delete(reqId);
-        reject(err as Error);
+        reject(new HubUnavailable('hub_disconnected'));
       }
     });
   }
 
-  private broadcastSse(chunk: string): void {
-    const bytes = this.encoder.encode(chunk);
-    for (const ctrl of [...this.streams]) {
-      try {
-        ctrl.enqueue(bytes);
-      } catch {
-        this.streams.delete(ctrl);
-      }
+  // ---------- open pages ----------
+
+  private pageSockets(except?: WebSocket): { ws: WebSocket; deviceId: string }[] {
+    return this.ctx.getWebSockets('page').filter((ws) => ws !== except && ws.readyState === WebSocket.OPEN)
+      .flatMap((ws) => {
+        const page = ws.deserializeAttachment() as PageAttachment | null;
+        return page ? [{ ws, deviceId: page.deviceId }] : [];
+      });
+  }
+
+  private watching(except?: WebSocket): string[] {
+    return [...new Set([...this.pageSockets(except), ...this.streams].map((page) => page.deviceId))];
+  }
+
+  /** The hub sends events only while a page is open, so an unwatched relay sleeps. */
+  private tellHubWhoWatches(except?: WebSocket): void {
+    try { this.hubSocket()?.ws.send(JSON.stringify({ type: 'watching', devices: this.watching(except) })); } catch { /* Its close handler follows. */ }
+  }
+
+  private toPages(message: object, frames: string): void {
+    const text = JSON.stringify(message);
+    for (const { ws } of this.pageSockets()) try { ws.send(text); } catch { /* Its close handler follows. */ }
+    if (!frames) return;
+    const bytes = this.encoder.encode(frames);
+    for (const stream of [...this.streams]) try { stream.controller.enqueue(bytes); } catch { stream.end(); }
+  }
+
+  /** Ends a revoked or expired device's pages at once, as the hub's own stream does. */
+  private endSession(deviceId: string): void {
+    for (const page of this.pageSockets()) if (page.deviceId === deviceId) page.ws.close(CLOSE_SESSION_ENDED, 'session ended');
+    for (const stream of [...this.streams]) {
+      if (stream.deviceId !== deviceId) continue;
+      try { stream.controller.enqueue(this.encoder.encode('event: session-ended\ndata: {}\n\n')); } catch { /* Already gone. */ }
+      stream.end();
     }
+  }
+
+  private announceChange(): void {
+    this.changeTimer = null;
+    this.changedAt = Date.now();
+    // An older page reads the board on refresh and the activity feed on hello.
+    this.toPages({ type: 'changed' }, 'event: refresh\ndata: {}\n\nevent: hello\ndata: {}\n\n');
+  }
+
+  private acceptPage(deviceId: string): Response {
+    const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
+    this.ctx.acceptWebSocket(server, ['page']);
+    server.serializeAttachment({ deviceId } satisfies PageAttachment);
+    server.send(JSON.stringify({ type: 'hello' }));
+    this.tellHubWhoWatches();
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** A browser cannot read the status of a refused upgrade, so the reason travels as a close code. */
+  private refusePage(code: number, reason: string): Response {
+    const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
+    this.ctx.acceptWebSocket(server, ['refused']);
+    server.close(code, reason);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private openStream(deviceId: string): Response {
+    let page: PageStream | null = null;
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        const keepalive = setInterval(() => {
+          try { controller.enqueue(this.encoder.encode(': keepalive\n\n')); } catch { page?.end(); }
+        }, STREAM_KEEPALIVE_MS);
+        page = { controller, deviceId, end: () => {
+          clearInterval(keepalive);
+          if (!this.streams.delete(page!)) return;
+          try { controller.close(); } catch { /* The browser closed it first. */ }
+          this.tellHubWhoWatches();
+        } };
+        this.streams.add(page);
+        controller.enqueue(this.encoder.encode('event: hello\ndata: {}\n\n'));
+      },
+      cancel: () => page?.end(),
+    });
+    this.tellHubWhoWatches();
+    return new Response(body, {
+      status: 200,
+      headers: {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-store',
+        'x-content-type-options': 'nosniff',
+      },
+    });
+  }
+
+  private async openPage(request: Request, socket: boolean): Promise<Response> {
+    const token = request.headers.get('x-ym-token') ?? '';
+    const origin = request.headers.get('x-ym-origin') ?? '';
+    let auth: HubRpcResponse;
+    try {
+      auth = await this.forwardToHub({ type: 'stream_auth', token, origin });
+    } catch (err) {
+      return socket ? this.refusePage(CLOSE_HUB_AWAY, 'hub away') : json(unavailable(err), 503);
+    }
+    const deviceId = (auth.body as { deviceId?: unknown } | null)?.deviceId;
+    if (auth.status !== 200 || typeof deviceId !== 'string') {
+      return socket ? this.refusePage(CLOSE_SESSION_ENDED, 'session ended') : json(auth.body, auth.status === 200 ? 502 : auth.status);
+    }
+    return socket ? this.acceptPage(deviceId) : this.openStream(deviceId);
   }
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    const upgrade = request.headers.get('upgrade')?.toLowerCase() === 'websocket';
 
     // 1. Outbound WebSocket connection from the user's Yardmaster Hub
     if (url.pathname.startsWith('/relay/hub/')) {
-      if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
-        return json({ ok: false, error: 'WebSocket upgrade required.' }, 426);
-      }
-      const pair = new WebSocketPair();
-      const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
-      // Tag as 'unauthed' until the first auth message succeeds; then store auth metadata in attachment.
+      if (!upgrade) return json({ ok: false, error: 'WebSocket upgrade required.' }, 426);
+      const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
+      // Every hub socket carries the tag; only the auth message marks it as proven, in its attachment.
       this.ctx.acceptWebSocket(server, ['hub']);
-      server.serializeAttachment({ authed: false, hubId: url.pathname.slice('/relay/hub/'.length), ip: request.headers.get(CLIENT_IP_HEADER) ?? undefined });
+      server.serializeAttachment({ authed: false, hubId: url.pathname.slice('/relay/hub/'.length), ip: request.headers.get(CLIENT_IP_HEADER) ?? undefined } satisfies HubAttachment);
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -300,58 +476,19 @@ export class HubRelayDO extends DurableObject<Env> {
       });
     }
 
-    // 3. Browser SSE event stream
-    if (request.method === 'GET' && url.pathname === '/stream') {
-      const token = request.headers.get('x-ym-token') ?? '';
-      const origin = request.headers.get('x-ym-origin') ?? '';
-      try {
-        const auth = await this.forwardToHub({ type: 'stream_auth', token, origin });
-        if (auth.status !== 200) {
-          return json(auth.body, auth.status);
-        }
-      } catch (err) {
-        return json({ ok: false, error: (err as Error).message }, 503);
-      }
-
-      let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
-      let keepalive: ReturnType<typeof setInterval> | null = null;
-      const stream = new ReadableStream<Uint8Array>({
-        start: (controller) => {
-          controllerRef = controller;
-          this.streams.add(controller);
-          controller.enqueue(this.encoder.encode(': connected\n\n'));
-          keepalive = setInterval(() => {
-            try {
-              controller.enqueue(this.encoder.encode(': keepalive\n\n'));
-            } catch {
-              if (keepalive) clearInterval(keepalive);
-              if (controllerRef) this.streams.delete(controllerRef);
-            }
-          }, 15_000);
-        },
-        cancel: () => {
-          if (keepalive) clearInterval(keepalive);
-          if (controllerRef) this.streams.delete(controllerRef);
-        },
-      });
-      return new Response(stream, {
-        status: 200,
-        headers: {
-          'content-type': 'text/event-stream; charset=utf-8',
-          'cache-control': 'no-cache, no-store',
-          'x-content-type-options': 'nosniff',
-        },
-      });
+    // 3. Live updates for an open page: a socket, or the event stream older pages use
+    if (request.method === 'GET' && url.pathname === '/live') {
+      return upgrade ? this.openPage(request, true) : json({ ok: false, error: 'WebSocket upgrade required.' }, 426);
     }
+    if (request.method === 'GET' && url.pathname === '/stream') return this.openPage(request, false);
 
     // 4. Forwarded RPC / pair / session requests from Worker entrypoint
     if (request.method === 'POST' && url.pathname === '/forward') {
       const payload = await request.json() as Record<string, unknown>;
       try {
-        const res = await this.forwardToHub(payload);
-        return json(res, 200);
+        return json(await this.forwardToHub(payload), 200);
       } catch (err) {
-        return json({ status: 503, body: { ok: false, error: (err as Error).message } }, 200);
+        return json({ status: 503, body: unavailable(err) }, 200);
       }
     }
 
@@ -359,6 +496,8 @@ export class HubRelayDO extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
+    // Pages only listen. Nothing a page sends may reach the code that trusts a hub.
+    if (!this.ctx.getTags(ws).includes('hub')) return;
     let msg: Record<string, unknown>;
     try {
       const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw);
@@ -367,57 +506,16 @@ export class HubRelayDO extends DurableObject<Env> {
       return;
     }
 
-    const attachment = (ws.deserializeAttachment() as { authed?: boolean; hubId?: string; ip?: string; renewedAt?: number; codeHashes?: string[] } | null) ?? {};
+    const attachment = (ws.deserializeAttachment() as HubAttachment | null) ?? {};
 
     if (msg.type === 'ping') {
-      ws.send(JSON.stringify({ type: 'pong' }));
-      // A tunnel can stay up for weeks without a new sync; its codes must not lapse meanwhile.
-      const now = Date.now();
-      if (attachment.authed && attachment.hubId && now - (attachment.renewedAt ?? 0) >= RENEW_EVERY_MS) {
-        ws.serializeAttachment({ ...attachment, renewedAt: now });
-        // The whole sync, so a code the hourly limit held back is tried again. A socket accepted by an older relay has
-        // no saved codes; it renews at its next sync.
-        if (attachment.codeHashes) await this.sync(attachment.hubId, attachment.codeHashes, attachment.ip);
-      }
+      // Reached only when the platform did not answer it; the time must be kept here then.
+      ws.serializeAttachment({ ...attachment, pingedAt: Date.now() });
+      ws.send(PONG);
       return;
     }
 
-    if (msg.type === 'auth') {
-      const hubId = typeof msg.hubId === 'string' ? msg.hubId : '';
-      const hubSecret = typeof msg.hubSecret === 'string' ? msg.hubSecret : '';
-      if (!HUB_ID_RE.test(hubId) || hubSecret.length < 24 || (attachment.hubId && attachment.hubId !== hubId)) {
-        ws.send(JSON.stringify({ type: 'auth_err', error: 'Invalid hub identity or secret.' }));
-        ws.close(1008, 'invalid auth');
-        return;
-      }
-      const incomingHash = await sha256Hex(`ym-hub-secret-v1:${hubId}:${hubSecret}`);
-      const existing = await this.readMeta();
-      if (existing && !timingSafeEqualStr(existing.secretHash, incomingHash)) {
-        ws.send(JSON.stringify({ type: 'auth_err', error: 'Hub secret does not match this hubId.' }));
-        ws.close(1008, 'secret mismatch');
-        return;
-      }
-      // Close any older socket for this hub so only one active tunnel owns the hubId.
-      for (const other of this.ctx.getWebSockets('hub')) {
-        if (other !== ws) {
-          try { other.close(1000, 'superseded'); } catch { /* ignore */ }
-        }
-      }
-      const meta: HubMeta = {
-        hubId,
-        secretHash: incomingHash,
-        name: typeof msg.name === 'string' ? msg.name.slice(0, 120) : hubId,
-        version: typeof msg.version === 'string' ? msg.version.slice(0, 32) : '',
-        lastSeenAt: Date.now(),
-      };
-      await this.ctx.storage.put('meta', meta);
-      const codeHashes = savedCodes(msg.codeHashes);
-      ws.serializeAttachment({ authed: true, hubId, ip: attachment.ip, renewedAt: Date.now(), codeHashes });
-      // Answered before the sync, so the time it takes says nothing about whether a code was free.
-      ws.send(JSON.stringify({ type: 'auth_ok' }));
-      if (codeHashes) await this.sync(hubId, codeHashes, attachment.ip);
-      return;
-    }
+    if (msg.type === 'auth') return this.authenticateHub(ws, attachment, msg);
 
     if (!attachment.authed) {
       ws.close(1008, 'unauthenticated');
@@ -426,14 +524,34 @@ export class HubRelayDO extends DurableObject<Env> {
 
     if (msg.type === 'codes' && Array.isArray(msg.codeHashes) && attachment.hubId) {
       const codeHashes = savedCodes(msg.codeHashes) ?? [];
-      ws.serializeAttachment({ ...attachment, codeHashes, renewedAt: Date.now() });
+      ws.serializeAttachment({ ...attachment, codeHashes });
       await this.sync(attachment.hubId, codeHashes, attachment.ip);
       return;
     }
 
+    if (msg.type === 'events') {
+      const events = Array.isArray(msg.events) ? msg.events.slice(0, MAX_EVENTS_PER_BATCH) : [];
+      const activity = Array.isArray(msg.activity) ? msg.activity.slice(0, MAX_EVENTS_PER_BATCH) : [];
+      const refresh = msg.refresh === true;
+      this.toPages({ type: 'events', events, activity, refresh },
+        (events.length ? `data: ${JSON.stringify(events)}\n\n` : '')
+        // An object, because older pages read any array as events.
+        + (activity.length ? `event: activity\ndata: ${JSON.stringify({ activity })}\n\n` : '')
+        + (refresh ? 'event: refresh\ndata: {}\n\n' : ''));
+      return;
+    }
+
+    if (msg.type === 'session_end' && typeof msg.deviceId === 'string') {
+      this.endSession(msg.deviceId);
+      this.tellHubWhoWatches();
+      return;
+    }
+
     if (msg.type === 'event') {
-      const id = typeof msg.id === 'number' ? msg.id : Date.now();
-      this.broadcastSse(`id: ${id}\nevent: change\ndata: ${JSON.stringify({ ts: msg.ts ?? Date.now() })}\n\n`);
+      if (this.changeTimer !== null || !this.watching().length) return;
+      const wait = this.changedAt + CHANGE_EVERY_MS - Date.now();
+      if (wait <= 0) this.announceChange();
+      else this.changeTimer = setTimeout(() => this.announceChange(), wait);
       return;
     }
 
@@ -452,19 +570,77 @@ export class HubRelayDO extends DurableObject<Env> {
     }
   }
 
-  async webSocketClose(ws: WebSocket): Promise<void> {
-    const attachment = ws.deserializeAttachment() as { authed?: boolean; hubId?: string } | null;
-    if (attachment?.authed) {
-      const meta = await this.readMeta();
-      if (meta) await this.ctx.storage.put('meta', { ...meta, lastSeenAt: Date.now() });
+  private async authenticateHub(ws: WebSocket, attachment: HubAttachment, msg: Record<string, unknown>): Promise<void> {
+    const hubId = typeof msg.hubId === 'string' ? msg.hubId : '';
+    const hubSecret = typeof msg.hubSecret === 'string' ? msg.hubSecret : '';
+    if (!HUB_ID_RE.test(hubId) || hubSecret.length < 24 || (attachment.hubId && attachment.hubId !== hubId)) {
+      ws.send(JSON.stringify({ type: 'auth_err', error: 'Invalid hub identity or secret.' }));
+      ws.close(1008, 'invalid auth');
+      return;
     }
-    if (!this.hubSocket()) {
-      for (const [reqId, p] of this.pending) {
-        clearTimeout(p.timer);
-        p.reject(new Error('Yardmaster hub disconnected while handling the request.'));
-        this.pending.delete(reqId);
+    const incomingHash = await sha256Hex(`ym-hub-secret-v1:${hubId}:${hubSecret}`);
+    const existing = await this.readMeta();
+    if (existing && !timingSafeEqualStr(existing.secretHash, incomingHash)) {
+      ws.send(JSON.stringify({ type: 'auth_err', error: 'Hub secret does not match this hubId.' }));
+      ws.close(1008, 'secret mismatch');
+      return;
+    }
+    const now = Date.now();
+    const meta: HubMeta = {
+      hubId,
+      secretHash: incomingHash,
+      name: typeof msg.name === 'string' ? msg.name.slice(0, 120) : hubId,
+      version: typeof msg.version === 'string' ? msg.version.slice(0, 32) : '',
+      lastSeenAt: now,
+    };
+    await this.ctx.storage.put('meta', meta);
+    // A tunnel can stay up for weeks without a new sync; its codes must not lapse meanwhile.
+    await this.ctx.storage.setAlarm(now + RENEW_EVERY_MS);
+    const codeHashes = savedCodes(msg.codeHashes);
+    ws.serializeAttachment({ authed: true, hubId, ip: attachment.ip, authedAt: now, codeHashes, alarm: true } satisfies HubAttachment);
+    // Close any older socket for this hub so only one active tunnel owns the hubId. After this one is proven, so the pages
+    // never hear that the hub left.
+    for (const other of this.ctx.getWebSockets('hub')) {
+      if (other !== ws) {
+        try { other.close(1000, 'superseded'); } catch { /* ignore */ }
       }
     }
+    // Answered before the sync, so the time it takes says nothing about whether a code was free. The hub checks every
+    // device named here before it sends events: one may have been revoked while the hub was away.
+    ws.send(JSON.stringify({ type: 'auth_ok', features: ['events'], watching: this.watching() }));
+    this.toPages({ type: 'hub', online: true }, '');
+    if (codeHashes) await this.sync(hubId, codeHashes, attachment.ip);
+  }
+
+  /** Renews the hub's codes once a day while its tunnel is up. The whole list, so a code the hourly limit held back is tried again. */
+  async alarm(): Promise<void> {
+    const tunnel = this.hubTunnels().find(({ ws, attachment }) => ws.readyState === WebSocket.OPEN && attachment.authed);
+    // A hub that is away sends its codes again, and sets a new alarm, when it reconnects.
+    if (!tunnel) return;
+    const { ws, attachment } = tunnel;
+    const alive = this.quietFor(ws, attachment) < HUB_SILENT_MS;
+    await this.ctx.storage.setAlarm(Date.now() + (alive ? RENEW_EVERY_MS : RENEW_RETRY_MS));
+    if (alive && attachment.hubId && attachment.codeHashes) await this.sync(attachment.hubId, attachment.codeHashes, attachment.ip);
+  }
+
+  async webSocketClose(ws: WebSocket): Promise<void> {
+    const tags = this.ctx.getTags(ws);
+    if (tags.includes('page')) this.tellHubWhoWatches(ws);
+    if (!tags.includes('hub')) return;
+    const attachment = ws.deserializeAttachment() as HubAttachment | null;
+    if (!attachment?.authed) return;
+    const meta = await this.readMeta();
+    if (meta) await this.ctx.storage.put('meta', { ...meta, lastSeenAt: Date.now() });
+    if (this.hubSocket()) return;
+    for (const [reqId, p] of this.pending) {
+      clearTimeout(p.timer);
+      p.reject(new HubUnavailable('hub_disconnected'));
+      this.pending.delete(reqId);
+    }
+    // Page sockets stay open: they hear about the hub's return without asking. An event stream ends, which older pages
+    // read as a lost connection.
+    this.toPages({ type: 'hub', online: false }, '');
+    for (const stream of [...this.streams]) stream.end();
   }
 
   async webSocketError(): Promise<void> {
@@ -503,7 +679,7 @@ export default {
         return json({ ok: false, error: 'Invalid JSON request.' }, 400);
       }
       const rawCode = typeof input.code === 'string' ? input.code.trim() : '';
-      if (!rawCode) return json({ ok: false, error: 'Enter your access or pairing code.' }, 400);
+      if (!rawCode) return json({ ok: false, error: 'Enter your code.' }, 400);
 
       const codeHash = await sha256Hex(`ym-cloud-code-v1:${rawCode}`);
       const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
@@ -514,8 +690,8 @@ export default {
         body: JSON.stringify({ codeHash, ip }),
       });
       if (!lookupRes.ok) {
-        const err = await lookupRes.json().catch(() => ({ error: 'Code not recognized.' })) as { error?: string };
-        return json({ ok: false, error: err.error || 'Code is invalid, expired, or your hub is offline.' }, lookupRes.status === 429 ? 429 : 403);
+        const err = await lookupRes.json().catch(() => ({ error: UNKNOWN_CODE })) as { error?: string };
+        return json({ ok: false, error: err.error || UNKNOWN_CODE }, lookupRes.status === 429 ? 429 : 403);
       }
       const { hubId } = await lookupRes.json() as { hubId: string };
       const hub = env.HUB_RELAY.get(env.HUB_RELAY.idFromName(hubId));
@@ -525,11 +701,7 @@ export default {
         body: JSON.stringify({ type: 'pair', code: rawCode, label: input.label, origin }),
       });
       const out = await fwdRes.json() as HubRpcResponse;
-      const headers: Record<string, string> = {};
-      if (out.setCookieToken && out.maxAge) {
-        headers['set-cookie'] = makeDeviceCookie(hubId, out.setCookieToken, out.maxAge);
-      }
-      return json(out.body, out.status, headers);
+      return json(out.body, out.status, deviceHeaders(hubId, out));
     }
 
     // 4. Device session check & sign-out
@@ -547,7 +719,7 @@ export default {
           body: JSON.stringify({ type: 'session_get', token: cookie.token, origin }),
         });
         const out = await fwdRes.json() as HubRpcResponse;
-        return json(out.body, out.status);
+        return json(out.body, out.status, deviceHeaders(cookie.hubId, out));
       }
       if (request.method === 'DELETE') {
         if (cookie) {
@@ -593,22 +765,26 @@ export default {
       return json(out.body, out.status);
     }
 
-    // 6. Authenticated live SSE event stream
-    if (url.pathname === '/api/stream' && request.method === 'GET') {
-      if (!sameOriginCheck(request, origin, false)) return json({ ok: false, error: 'Cross-origin requests are denied.' }, 403);
+    // 6. Authenticated live updates: the page's socket, or the event stream older pages use. A browser always names the
+    // origin that opens a socket, and nothing else stops another site from opening one with the device's cookie.
+    const socket = url.pathname === '/api/live';
+    if ((socket || url.pathname === '/api/stream') && request.method === 'GET') {
+      if (socket && request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return json({ ok: false, error: 'WebSocket upgrade required.' }, 426);
+      if (!sameOriginCheck(request, origin, socket)) return json({ ok: false, error: 'Cross-origin requests are denied.' }, 403);
       const cookie = parseDeviceCookie(request);
       if (!cookie) return json({ ok: false, error: 'Pair this device to open the dashboard.' }, 401);
       const hub = env.HUB_RELAY.get(env.HUB_RELAY.idFromName(cookie.hubId));
-      return hub.fetch('https://internal/stream', {
+      return hub.fetch(socket ? 'https://internal/live' : 'https://internal/stream', {
         method: 'GET',
         headers: {
+          ...(socket ? { upgrade: 'websocket' } : {}),
           'x-ym-token': cookie.token,
           'x-ym-origin': origin,
         },
       });
     }
 
-    // 7. Always-On Dashboard static assets
+    // 7. Dashboard static assets
     if (request.method === 'GET' && url.pathname === '/licenses') {
       const res = await env.ASSETS.fetch(new Request(new URL('/THIRD_PARTY_NOTICES.txt', origin), request));
       return new Response(res.body, {
