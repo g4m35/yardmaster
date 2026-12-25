@@ -64,7 +64,7 @@ export class Semaphore {
  * guidance do not wait for this: the hub nudges the computer.
  */
 export interface Pace { controlMs: number; logMs: number; reportMs: number; overlapMs: number }
-export const RELAY_PACE: Pace = { controlMs: 30_000, logMs: 5_000, reportMs: 5_000, overlapMs: 15_000 };
+export const RELAY_PACE: Pace = { controlMs: 30_000, logMs: 5_000, reportMs: 5_000, overlapMs: 30_000 };
 
 export interface RunContext {
   pace?: Pace;

@@ -57,6 +57,7 @@ export class MachineChannel {
   private listener: ChannelListener | null = null;
   private retryMs = RETRY_MIN_MS;
   private retry: NodeJS.Timeout | null = null;
+  private lastProblem: Error | null = null;
   private idle: NodeJS.Timeout | null = null;
   private ticker: NodeJS.Timeout | null = null;
   private tickedAt = 0;
@@ -86,6 +87,8 @@ export class MachineChannel {
 
   async fetch(path: string, init: RequestInit): Promise<Response> {
     init.signal?.throwIfAborted();
+    // The next try is on its way, and asking sooner would only push the ones after it further back.
+    if (this.retry && this.lastProblem) throw this.lastProblem;
     if (this.busy >= MAX_STREAMS) await new Promise<void>((resolve) => this.waiting.push(resolve));
     else this.busy++;
     let released = false;
@@ -129,13 +132,14 @@ export class MachineChannel {
     }, (err: Error) => {
       this.connecting = null;
       this.listener?.onLost(err);
-      this.tryLater();
+      this.tryLater(err);
       throw err;
     });
     return this.connecting;
   }
 
-  private tryLater(): void {
+  private tryLater(err: Error): void {
+    this.lastProblem = err;
     if (!this.listener || this.retry) return;
     // Spread out, so computers that lost the same hub do not all return in the same second.
     this.retry = setTimeout(() => { this.retry = null; void this.connect().catch(() => undefined); }, this.retryMs * (1 + Math.random() * 0.3));
@@ -233,7 +237,7 @@ export class MachineChannel {
     try { line.ws.close(); } catch { /* Already closed. */ }
     if (wanted) return;
     this.listener?.onLost(err);
-    this.tryLater();
+    this.tryLater(err);
   }
 }
 

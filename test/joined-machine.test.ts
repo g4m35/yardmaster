@@ -93,7 +93,7 @@ test('a 60 MB result that is cut off when the hub goes away arrives once the hub
     if (!wire) return;
     most = Math.max(most, watch(wire));
     // Partway through the upload, the hub's connection to the relay goes away.
-    if (!cut && watch(wire) > 20 * 1024 * 1024) { cut = true; w.tunnel().peer.close(1006); }
+    if (!cut && watch(wire) > 20 * 1024 * 1024) { cut = true; const { peer } = w.tunnel(); peer.close(1006); peer.onClose!(1006); }
   }, 1);
   t.after(() => clearInterval(timer));
   const [done] = await settleTasks(w.hub.coord, [id], w.root, 120_000);
