@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, statSync, statfsSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { createInterface as createLineReader } from 'node:readline';
 import { homedir as homedirPath, hostname, networkInterfaces, tmpdir } from 'node:os';
@@ -16,7 +16,7 @@ import { ACCESS_CODE_MIN_LEN, accessCodeProblem, DashboardSessions } from './das
 import { disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
 import { createCleanupSession, type CleanPlan } from './janitor.ts';
 import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, revParse } from './git.ts';
-import { isAlive, run, which } from './proc.ts';
+import { isAlive, missingProgram, run, which } from './proc.ts';
 import { ago, clip, formatUsd, taskTitle } from './text.ts';
 import { STATUS_LABEL, type Task } from './types.ts';
 import { FLAG_LABEL, STAGE_LABEL } from './features-types.ts';
@@ -1295,7 +1295,8 @@ async function cmdDoctor(a: Args) {
     const commands = config.verify.filter(command => command.trim());
     const services = config.services.verify;
     const configured = [...commands, ...services.map(check => check.capability)];
-    checks.push(['checks configured (verify)', configured.length > 0, configured.join(' && ') || `add a test command to "verify" in ${PROJECT_CONFIG_FILE} or configure services.verify`, 'verification']);
+    const unavailable = commands.flatMap(command => { const program = missingProgram(command); return program ? [`${program} was not found on PATH, needed by "${command}"`] : []; });
+    checks.push(['checks configured (verify)', configured.length > 0 && !unavailable.length, unavailable.join('; ') || configured.join(' && ') || `add a test command to "verify" in ${PROJECT_CONFIG_FILE} or configure services.verify`, 'verification']);
     for (const check of services) {
       const plan = planService(check.capability, config.services, servicePlugins.providers, root, process.env, check.input);
       checks.push([`service ${check.capability}`, !!plan.selected, plan.selected ?? 'no eligible provider, run ym verify --dry-run', 'service_route']);
@@ -1445,7 +1446,8 @@ async function cmdDemo(a: Args) {
   ], 'demo');
   writeHubInfo(url);
   console.log(`${bold('Yardmaster demo')} running with a fake agent (no tokens spent).\n  Dashboard: ${cyan(`${url}/#token=${hub.token}`)}\n  Repo:      ${repo}\n  Press Ctrl+C to stop.`);
-  const stop = () => void hub.stop().then(() => process.exit(0));
+  // Everything the demo made is in its own temporary folder, so nothing is left behind.
+  const stop = () => void hub.stop().then(() => { rmSync(base, { recursive: true, force: true }); process.exit(0); });
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
 }

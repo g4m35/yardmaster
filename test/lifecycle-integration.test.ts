@@ -85,6 +85,19 @@ test('a task held because a Git process could not be accounted for says why, on 
   } finally { s.db.close(); }
 });
 
+test('a check whose program is missing stops the task before any agent starts, and says what to do', async () => {
+  const s = await fixture();
+  try {
+    const outcome = await runAttempt({ ...s.ctx, task: { ...s.ctx.task, verify: ['no-such-check-program --all'] }, api: s.hub.client });
+    assert.equal(outcome.status, 'needs_human');
+    const task = s.hub.coord.getTask(s.task.id)!;
+    assert.match(task.attention!, /`no-such-check-program` was not found on this machine\. No agent was started\./);
+    assert.match(task.attention!, new RegExp(`ym retry ${task.id}`));
+    assert.equal(task.worktree, null);
+    assert.equal(s.hub.coord.eventsSince(0, s.project.id, 100, task.id).some(e => e.kind === 'task.retry'), false);
+  } finally { s.db.close(); }
+});
+
 test('PID registration rejection reaps the coding process and closes the attempt naturally', async () => {
   const s = await fixture({}, '@mock sleep 10000\n@mock write late.txt forbidden');
   let pid = 0;
