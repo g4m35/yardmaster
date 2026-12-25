@@ -420,6 +420,9 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
         const merge = await git(wt, ['merge', '--no-edit', ctx.startPoint], { allowFail: true });
         if (merge.code !== 0) conflicts.push(...(await conflictedFiles(wt)));
         baseSha = ctx.startPoint;
+      } else if (!feedback) {
+        // An attempt that stopped before its agent ran left the conflict of its own merge for this one.
+        conflicts.push(...(await conflictedFiles(wt)));
       }
     }
     baseSha ??= (await revParse(wt, 'HEAD')) ?? ctx.startPoint;
@@ -465,13 +468,15 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
     return null;
   };
   let missing = cannotRun();
-  // A worktree kept from an earlier attempt has not seen a setup command added since.
-  if (missing && !freshWorktree && config.worktree.setup.length) {
+  // A worktree kept from an earlier attempt has not seen a setup command added since. Setup is written for new worktrees
+  // and may clean them, so it never runs on top of uncommitted work.
+  const setupHeld = !!missing && !freshWorktree && config.worktree.setup.length > 0 && !(await isClean(wt));
+  if (missing && !freshWorktree && config.worktree.setup.length && !setupHeld) {
     const stopped = await runSetup();
     if (stopped) return stopped;
     missing = cannotRun();
   }
-  if (missing) return finishNeedsHuman(ctx, `The check \`${clip(missing.command, 120)}\` cannot run because \`${missing.program}\` was not found on this machine. It stopped before the agent ran, so nothing was spent. Install ${missing.program}, or change the command in yardmaster.json. If it is already installed, stop Yardmaster and start it again from a terminal that finds it (ym hub stop, then ym hub start). Then run ym retry ${task.id}.`, runId);
+  if (missing) return finishNeedsHuman(ctx, `The check \`${clip(missing.command, 120)}\` cannot run because \`${missing.program}\` was not found on this machine. It stopped before the agent ran, so nothing was spent. Install ${missing.program}, or change the command in yardmaster.json. If it is already installed, stop Yardmaster and start it again from a terminal that finds it (ym hub stop, then ym hub start).${setupHeld ? ` The project's setup commands were not run again, because ${wt} has uncommitted work from an earlier attempt.` : ''} Then run ym retry ${task.id}.`, runId);
 
   const context = await api['task.context']({ id: task.id });
   if (context.lessonIds.length) await api['run.update']({ runId, patch: { lessons: context.lessonIds } });
