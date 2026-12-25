@@ -4,7 +4,7 @@ import { selfCommand } from './connect.ts';
 import { clearHubInfo, readHubInfo } from './hub.ts';
 import { paths } from './paths.ts';
 import { isAlive, run } from './proc.ts';
-import { installService, serviceBlocker, serviceFiles, serviceRunsThisInstall, serviceStatus, startService, stopService, uninstallService } from './service.ts';
+import { installedAddress, installService, serviceBlocker, serviceDeps, serviceFiles, serviceRunsThisInstall, serviceStatus, startService, stopService, uninstallService, type ServiceDeps } from './service.ts';
 
 /** Finding, starting and stopping this machine's hub, as an OS service when one is installed, else as a plain process. */
 
@@ -52,23 +52,24 @@ async function startDetached(extra: string[]): Promise<string> {
 }
 
 /** The running hub, or a new one: through the OS service when it is installed, so it stays supervised. */
-export async function startHubInBackground(extra: string[] = []): Promise<string> {
+export async function startHubInBackground(extra: string[] = [], d = serviceDeps()): Promise<string> {
   const existing = await runningHubUrl();
   if (existing) return existing;
-  const service = await serviceStatus();
+  const service = await serviceStatus(d);
   if (service.installed) {
     if (extra.length) throw new Error(`The hub runs as a service. To change its address: ym service install ${extra.join(' ')}`);
     // An unusable service manager (a login without a desktop session) must not leave the machine without a hub.
-    const asked = service.running || await startService().catch(() => false);
+    const asked = service.running || await startService(d).catch(() => false);
     const url = asked ? await waitForHub(15) : null;
     if (url) return url;
     if (asked) throw new Error(`The hub service did not start the hub. See ${paths.hubLog()}`);
+    return await startDetached(addressArgs(installedAddress(d)));
   }
   return await startDetached(extra);
 }
 
 /** Stops the hub and lets its agents save. Returns whether one was running. */
-export async function stopHub(): Promise<boolean> {
+export async function stopHub(d = serviceDeps()): Promise<boolean> {
   const info = readHubInfo();
   const running = Boolean(info && isAlive(info.pid));
   if (running) {
@@ -76,7 +77,7 @@ export async function stopHub(): Promise<boolean> {
     for (let i = 0; i < 100 && isAlive(info!.pid); i++) await new Promise((r) => setTimeout(r, 200));
     if (isAlive(info!.pid)) throw new Error(`The hub (pid ${info!.pid}) is still saving its agents' work. Try again in a minute.`);
   }
-  await stopService();
+  await stopService(d);
   clearHubInfo();
   return running;
 }
@@ -90,22 +91,33 @@ async function addressOf(pid: number): Promise<{ host?: string; port?: string }>
 
 export type HubKept = { url: string; by: 'service'; lingerCommand: string | null } | { url: string; by: 'background'; why: string };
 
+/** Recovery after a crash can take longer than a start, so only a service that is not running at all counts as failed. */
+async function waitForService(d: ServiceDeps): Promise<string | null> {
+  return await waitForHub(15) ?? ((await serviceStatus(d)).running ? await waitForHub(45) : null);
+}
+
 /** A running hub that the OS restarts and starts again at login; where that is impossible, a background one and why. */
-export async function ensureService(at: { host?: string; port?: string } = {}, opts: { reinstall?: boolean } = {}): Promise<HubKept> {
-  const before = await serviceStatus();
+export async function ensureService(at: { host?: string; port?: string } = {}, opts: { reinstall?: boolean } = {}, d = serviceDeps()): Promise<HubKept> {
+  const before = await serviceStatus(d);
   const hub = await runningHub();
-  if (!opts.reinstall && before.running && hub?.pid === before.pid && serviceRunsThisInstall()) return { url: hub!.url, by: 'service', lingerCommand: before.lingerCommand };
-  const why = before.otherHome ? `the service on this account runs the hub for ${before.otherHome}` : await serviceBlocker();
-  if (why) return { url: await startHubInBackground(addressArgs(at)), by: 'background', why };
+  const keep = !opts.reinstall && serviceRunsThisInstall(d);
+  if (keep && before.running && hub?.pid === before.pid) return { url: hub!.url, by: 'service', lingerCommand: before.lingerCommand };
+  const why = before.otherHome ? `the service on this account runs the hub for ${before.otherHome}` : await serviceBlocker(d);
+  if (why) return { url: await startHubInBackground(addressArgs(at), d), by: 'background', why };
+  // Stopped, or still recovering after a restart: the installed service is fine as it is.
+  if (keep && !hub && (before.running || await startService(d).catch(() => false))) {
+    const url = await waitForService(d);
+    if (url) return { url, by: 'service', lingerCommand: before.lingerCommand };
+  }
   const current = hub ? await addressOf(hub.pid) : {};
-  const address = { host: at.host ?? current.host, port: at.port ?? current.port };
-  if (hub) await stopHub();
+  const installed = installedAddress(d);
+  const address = { host: at.host ?? current.host ?? installed.host, port: at.port ?? current.port ?? installed.port };
+  if (hub) await stopHub(d);
   try {
-    await installService(serviceFiles(address));
-    // Recovery after a crash can take longer than a start; only a hub that is not running at all counts as failed.
-    const url = await waitForHub(15) ?? ((await serviceStatus()).running ? await waitForHub(45) : null);
-    if (url) return { url, by: 'service', lingerCommand: (await serviceStatus()).lingerCommand };
-    await uninstallService();
+    await installService(serviceFiles(address, d), d);
+    const url = await waitForService(d);
+    if (url) return { url, by: 'service', lingerCommand: (await serviceStatus(d)).lingerCommand };
+    await uninstallService(d);
     throw new Error(`the service did not start the hub, see ${paths.hubLog()}`);
   } catch (err) {
     return { url: await startDetached(addressArgs(address)), by: 'background', why: (err as Error).message };

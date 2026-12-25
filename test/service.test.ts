@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { loadHubEnv, readHubEnv } from '../src/hub-env.ts';
-import { installService, serviceBlocker, serviceFiles, serviceStatus, startService, stopService, uninstallService, type ServiceDeps } from '../src/service.ts';
+import { installedAddress, installService, serviceBlocker, serviceFiles, serviceStatus, startService, stopService, uninstallService, type ServiceDeps } from '../src/service.ts';
 import { signInVariables } from '../src/proc.ts';
 import { tempDir } from './helpers.ts';
 
@@ -120,6 +120,16 @@ test('starting and stopping go through the service manager, so the hub stays sup
   await stopService(mac.deps);
   assert.equal(await startService(mac.deps), true);
   assert.deepEqual(mac.calls, ['launchctl bootout gui/501/dev.yardmaster.hub', `launchctl bootstrap gui/501 ${plist.path}`]);
+});
+
+test('the address in the installed file can be read back', async () => {
+  for (const platform of ['linux', 'darwin'] as const) for (const at of [{ host: '0.0.0.0', port: '8123' }, { host: '::1' }, { port: '9' }, {}]) {
+    const f = fake(platform, () => undefined);
+    assert.deepEqual(installedAddress(f.deps), {}, 'nothing installed');
+    await installService(serviceFiles(at, f.deps), f.deps);
+    assert.deepEqual(installedAddress(f.deps), at);
+    assert.deepEqual(installedAddress({ ...f.deps, yardHome: join(f.home, 'second') }), {}, 'not the address of another Yardmaster home');
+  }
 });
 
 test('the service file never holds a sign-in value', () => {

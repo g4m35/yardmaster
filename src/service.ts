@@ -43,6 +43,8 @@ function xml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+const unxml = (s: string | undefined) => s?.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+
 export function serviceFiles(at: { host?: string; port?: string } = {}, d = serviceDeps()): ServiceFiles {
   const args = [...selfCommand(), 'hub', 'run', ...(at.host ? ['--host', at.host] : []), ...(at.port ? ['--port', at.port] : [])];
   const log = join(d.yardHome, 'hub.log');
@@ -116,7 +118,7 @@ function installedFor(d: ServiceDeps): string | null {
   if (!existsSync(file)) return null;
   const text = readFileSync(file, 'utf8');
   const home = d.platform === 'darwin'
-    ? /<key>YARDMASTER_HOME<\/key><string>([^<]*)<\/string>/.exec(text)?.[1]?.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+    ? unxml(/<key>YARDMASTER_HOME<\/key><string>([^<]*)<\/string>/.exec(text)?.[1])
     : /^Environment="?YARDMASTER_HOME=(.*?)"?$/m.exec(text)?.[1]?.replace(/\\(.)/g, '$1');
   // Older files name the home only when it is not the default one.
   return resolve(home ?? join(d.home, '.yardmaster'));
@@ -144,6 +146,17 @@ export function serviceRunsThisInstall(d = serviceDeps()): boolean {
   if (!isOurs(d)) return false;
   const text = readFileSync(servicePath(d), 'utf8');
   return selfCommand().every((part) => text.includes(d.platform === 'darwin' ? xml(part) : part));
+}
+
+/** The address the installed service was given, so no later setup moves the hub away from the machines that use it. */
+export function installedAddress(d = serviceDeps()): { host?: string; port?: string } {
+  if (!isOurs(d)) return {};
+  const text = readFileSync(servicePath(d), 'utf8');
+  const flag = (name: string) => (d.platform === 'darwin'
+    ? unxml(new RegExp(`<string>--${name}</string>\\s*<string>([^<]*)</string>`).exec(text)?.[1])
+    : new RegExp(`^ExecStart=.* --${name} "?([^"\\s]+)`, 'm').exec(text)?.[1]);
+  const host = flag('host'), port = flag('port');
+  return { ...(host ? { host } : {}), ...(port ? { port } : {}) };
 }
 
 /** The state the service manager reports. A file on disk alone proves nothing. */
