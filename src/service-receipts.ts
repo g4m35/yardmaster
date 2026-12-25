@@ -28,7 +28,7 @@ export function serviceReceipt(requestId: string, metadata: Record<string, unkno
       try { writeFileSync(fd, JSON.stringify(value, null, 2) + '\n'); fsyncSync(fd); }
       finally { closeSync(fd); }
       const now = lstatSync(directory);
-      if (now.dev !== ours.dev || now.ino !== ours.ino) throw new Error('The receipt folder was replaced while its receipt was being written');
+      if (!now.isDirectory() || now.dev !== ours.dev || now.ino !== ours.ino) throw new Error('The receipt folder was replaced while its receipt was being written');
       renameSync(temp, file);
     } catch (error) { rmSync(temp, { force: true }); throw error; }
   };
