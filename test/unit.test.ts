@@ -529,6 +529,9 @@ test('a missing check program is named only when it is certain', () => {
   assert.equal(missingProgram('no-such-program test'), 'no-such-program');
   assert.equal(missingProgram('CI=1 FORCE_COLOR=0 no-such-program'), 'no-such-program');
   assert.equal(missingProgram('no-such-program build && no-such-program test'), 'no-such-program');
+  const path = process.env.PATH;
+  try { process.env.PATH = `./node_modules/.bin:${path}`; assert.equal(missingProgram('no-such-program'), null, 'the check runs in another folder'); }
+  finally { process.env.PATH = path; }
   for (const command of ['git status', 'cd app && no-such-program', './scripts/check.sh', '"$TOOL" run', 'PATH=/opt/tools no-such-program', '(no-such-program)', '$(which x) y', 'exit 1', '', 'pushd . && popd',
     'no-such-program || true', 'no-such-program; git --version', 'no-such-program | cat', 'no-such-program & wait', 'no-such-program\ngit --version']) {
     assert.equal(missingProgram(command), null, command);

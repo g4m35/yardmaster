@@ -98,6 +98,23 @@ test('a check whose program is missing stops the task before any agent starts, a
   } finally { s.db.close(); }
 });
 
+test('a setup command added after the stop is run by the next try, in the same worktree', async () => {
+  const bin = tempDir('ym-later-bin-'), tool = join(bin, 'ym-later-check'), path = process.env.PATH;
+  const s = await fixture();
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    const task = { ...s.ctx.task, verify: ['ym-later-check {files}'] };
+    assert.equal((await runAttempt({ ...s.ctx, task, api: s.hub.client })).status, 'needs_human');
+    const stopped = s.hub.coord.getTask(s.task.id)!;
+    s.hub.coord.control(s.task.id, 'retry', 'test');
+    const claim = s.hub.coord.claimNext({ machineId: 'm-fixture', agents: ['mock'], repos: { [s.project.id]: s.repo }, runningByAgent: {} })!;
+    const config = { ...s.ctx.config, worktree: { ...s.ctx.config.worktree, setup: [`printf '#!/bin/sh\\nexit 0\\n' > '${tool}' && chmod +x '${tool}'`] } };
+    const outcome = await runAttempt({ ...s.ctx, config, task: { ...claim.task, verify: ['ym-later-check'] }, api: s.hub.client });
+    assert.equal(outcome.status, 'ready', s.hub.coord.getTask(s.task.id)!.attention ?? '');
+    assert.equal(s.hub.coord.getTask(s.task.id)!.worktree, stopped.worktree);
+  } finally { process.env.PATH = path; s.db.close(); }
+});
+
 test('a check whose program the project setup installs is not refused', async () => {
   const bin = tempDir('ym-setup-bin-'), tool = join(bin, 'ym-installed-check'), path = process.env.PATH;
   const s = await fixture({ worktree: { warmStart: 'off', setup: [`printf '#!/bin/sh\\nexit 0\\n' > '${tool}' && chmod +x '${tool}'`] } });
