@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Live proof of the simulator workflow on a real Mac (CI: macos-latest). Copies examples/ios-smoke into two fresh
 // repositories and drives the real CLI: acceptance (ym verify), two projects contending for one simulator slot,
-// a physical-device requirement, cancellation, and a crashed holder. Every simulator that existed before must be
-// untouched afterwards, and every simulator Yardmaster created must be gone.
+// a physical-device requirement, a reused build, cancellation, and a crashed holder. Every simulator that existed
+// before must be untouched afterwards, and every simulator Yardmaster created must be gone. Creating, booting and
+// installing into a simulator takes about four minutes on a hosted runner, so each one proves more than one thing.
 import { execFileSync, spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -64,12 +65,15 @@ const status = await leases(work);
 assert.ok(['normal', 'warn', 'critical'].includes(status.memory.pressure), `macOS memory pressure was read: ${JSON.stringify(status.memory)}`);
 log('memory admission sample', JSON.stringify(status.memory));
 
-// 1. Acceptance: shell check, then build, lease, install, launch, smoke test, evidence, release.
-const a = project('project-a');
-const first = await ym(a, ['verify', '--json']).done;
+// 1. Two projects, one simulator slot. A runs acceptance: shell check, then build, lease, install, launch, smoke test,
+// evidence, release. B asks for a physical device at the same time, which its simulator pass must not satisfy.
+const a = project('project-a'), b = project('project-b');
+writeFileSync(join(work, 'physical.json'), JSON.stringify({ requires: 'physical' }));
+const [first, physical] = await Promise.all([ym(a, ['verify', '--json']).done,
+  ym(b, ['providers', 'run', 'device.test', '--input', join(work, 'physical.json'), '--json']).done]);
 assert.equal(first.code, 0, `ym verify failed: ${first.out}`);
 const headA = git(a, 'rev-parse', 'HEAD');
-let [e] = await evidence(a);
+const e = (await evidence(a)).find(x => x.commit === headA);
 assert.equal(e.commit, headA); assert.equal(e.requirement, 'simulator');
 assert.deepEqual(e.status, { code: 'passed', simulator: 'passed', physical: 'untested', overall: 'passed' });
 assert.match(e.artifact.sha256, /^[a-f0-9]{64}$/); assert.equal(e.artifact.source, 'built');
@@ -82,25 +86,18 @@ for (const file of ['launch.png', 'final.png', 'smoke.txt']) {
 assert.equal(owned().length, 0, 'the created simulator was deleted');
 log('acceptance passed', e.device.model, e.device.runtime, e.artifact.sha256.slice(0, 12));
 
-// 2. Two projects, one simulator slot: B builds while A reuses its build; their simulator windows must not overlap.
-const b = project('project-b');
-const [ra, rb] = await Promise.all([ym(a, ['verify', '--json']).done, ym(b, ['verify', '--json']).done]);
-assert.equal(ra.code, 0, ra.out); assert.equal(rb.code, 0, rb.out);
-const [ea] = await evidence(a), [eb] = (await evidence(b)).filter(x => x.commit === git(b, 'rev-parse', 'HEAD'));
-assert.equal(ea.artifact.source, 'reused', 'same fingerprint reuses the verified build'); assert.equal(ea.artifact.sha256, e.artifact.sha256);
-const [x, y] = [ea.lease, eb.lease].sort((p, q) => p.acquiredAt - q.acquiredAt);
+// 2. A physical-device requirement is not satisfied by the simulator pass.
+assert.equal(physical.code, 1, physical.out);
+const eb = (await evidence(b)).find(x => x.commit === git(b, 'rev-parse', 'HEAD'));
+assert.equal(eb.status.simulator, 'passed'); assert.equal(eb.status.physical, 'untested'); assert.equal(eb.status.overall, 'unknown');
+log('physical requirement stays untested:', eb.summary);
+
+// 3. The two simulator windows did not overlap.
+const [x, y] = [e.lease, eb.lease].sort((p, q) => p.acquiredAt - q.acquiredAt);
 assert.ok(x.releasedAt <= y.acquiredAt, `simulator leases overlapped: ${JSON.stringify([x, y])}`);
 log(`contention: second holder waited ${Math.round(y.waitedMs / 1000)} s in the queue`);
 
-// 3. A physical-device requirement is not satisfied by the simulator pass.
-writeFileSync(join(work, 'physical.json'), JSON.stringify({ requires: 'physical' }));
-const physical = await ym(a, ['providers', 'run', 'device.test', '--input', join(work, 'physical.json'), '--json']).done;
-assert.equal(physical.code, 1);
-[e] = await evidence(a);
-assert.equal(e.status.simulator, 'passed'); assert.equal(e.status.physical, 'untested'); assert.equal(e.status.overall, 'unknown');
-log('physical requirement stays untested:', e.summary);
-
-// 4/5. Cancellation (SIGTERM) and a crashed holder (SIGKILL) while a test holds the simulator.
+// 4/5. Cancellation (SIGTERM) and a crashed holder (SIGKILL) while a test holds the simulator. Both install A's build again.
 for (const signal of ['SIGTERM', 'SIGKILL']) {
   const marker = join(work, `${signal}.started`);
   const dir = clone(a, `project-${signal.toLowerCase()}`, config => {
@@ -120,6 +117,11 @@ for (const signal of ['SIGTERM', 'SIGKILL']) {
     assert.ok(simulators().some(d => d.udid === held.owned[0].udid), 'a crashed holder leaves its simulator for the reaper');
     const reaped = json((await ym(dir, ['devices', 'reap', '--json']).done).out);
     assert.deepEqual(reaped.map(r => `${r.pool}:${r.outcome}`), ['simulator:released']);
+  }
+  else {
+    const canceled = (await evidence(dir)).find(x => x.commit === git(dir, 'rev-parse', 'HEAD'));
+    assert.equal(canceled.artifact.source, 'reused', 'the same fingerprint reuses the verified build');
+    assert.equal(canceled.artifact.sha256, e.artifact.sha256);
   }
   assert.ok(!simulators().some(d => d.udid === held.owned[0].udid), `${signal}: the owned simulator is gone`);
   assert.equal((await leases(dir)).leases.length, 0, `${signal}: no lease remains`);

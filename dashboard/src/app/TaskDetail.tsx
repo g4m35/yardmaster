@@ -209,6 +209,7 @@ function Happened({ data, active }: { data: TaskDetail; active: boolean }) {
       )}
       <section className={styles.block} aria-labelledby="log-h">
         <h3 id="log-h" className={styles.blockTitle}>Activity</h3>
+        <p className={styles.logNote}>Times are from the computer that ran the task.</p>
         {logError && <p className={styles.error} role="alert">Activity could not load. {logError}</p>}
         {log === null && !logError ? <Skeleton lines={4} label="Loading activity" /> : <pre className={styles.log} aria-label="Activity log">{log || 'No activity yet.'}</pre>}
       </section>

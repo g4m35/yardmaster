@@ -675,12 +675,13 @@ describe('licenses', () => {
       project: 'Reporting',
       reason: 'Worktree belongs to a finished task',
     }));
+    let finish!: (v: unknown) => void;
     const hub = fakeHub((m) =>
       m === 'board.status' ? board()
         : m === 'registry.list' ? registry([])
           : m === 'events.since' ? []
             : m === 'clean.plan' ? { planId: 'cp-test-13', remove, keep: [] }
-              : m === 'clean.run' ? { removed: remove, failed: [] }
+              : m === 'clean.run' ? new Promise((r) => { finish = r; })
                 : null,
     );
     location.hash = '#/hub';
@@ -696,7 +697,12 @@ describe('licenses', () => {
     // ConfirmMorph has a short arming guard after opening.
     await new Promise((r) => setTimeout(r, 320));
     await userEvent.click(section.getByRole('button', { name: 'Remove' }));
+    // A new check now would be hidden by this clean-up's result.
+    const again = section.getByRole<HTMLButtonElement>('button', { name: 'Check again' });
+    await waitFor(() => expect(again.disabled).toBe(true));
+    finish({ removed: remove, failed: [] });
     expect(await section.findByText('Removed 13 items.')).toBeTruthy();
+    expect(again.disabled).toBe(false);
     expect(hub.calls.find((c) => c.method === 'clean.run')?.params).toEqual({ planId: 'cp-test-13' });
   });
 
