@@ -5,7 +5,6 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { serviceWorkerSource } from '../src/service-worker.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dashboardHtml = join(root, 'src', 'dashboard', 'index.html');
@@ -71,6 +70,9 @@ writeFileSync(
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#171717"/><path d="M18 46L32 18l14 28M23.5 36h17" fill="none" stroke="#fafafa" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></svg>\n`,
 );
 
+// Compiled first, because the oldest supported Node releases cannot import TypeScript.
+const { outputFiles: [compiled] } = await build({ entryPoints: [join(root, 'src', 'service-worker.ts')], format: 'esm', write: false });
+const { serviceWorkerSource } = await import('data:text/javascript;base64,' + Buffer.from(compiled.contents).toString('base64'));
 // Named after the page it keeps, so every deployment of a new page starts a new cache.
 writeFileSync(join(assetsDir, 'sw.js'), serviceWorkerSource('relay-' + createHash('sha256').update(readFileSync(dashboardHtml)).digest('hex').slice(0, 16)));
 

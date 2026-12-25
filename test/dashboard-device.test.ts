@@ -263,7 +263,7 @@ test('private dashboard HTTP and owner CLI pair, use and revoke independent devi
     const secondCookie = cookieFrom(other.headers);
     const metadata = await cli('devices', '--json');
     assert.ok(metadata.includes(identity.deviceId) && !/hash|ymds_|ymdi_/.test(metadata));
-    assert.match(await cli('devices'), /Phone|Backup phone.*last used \d+/);
+    assert.match(await cli('devices'), /(?:Phone|Backup phone).*last used \d{4}-/);
     const stream = await http(hub.url, '/api/stream', 'GET', { ...forwarded, cookie });
     assert.equal(stream.statusCode, 200);
     const ended = read(stream);

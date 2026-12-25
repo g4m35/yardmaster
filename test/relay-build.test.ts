@@ -17,7 +17,8 @@ function relayFixture() {
   writeFileSync(join(root, 'src/dashboard/index.html'), '<title>Fixture</title>');
   writeFileSync(join(root, 'relay/src/worker.ts'), 'export default { fetch() { return new Response("ok"); } };');
   const output = join(root, 'relay/.cloudflare/output');
-  const build = () => execFileSync(process.execPath, [script], { cwd: root, encoding: 'utf8', stdio: 'pipe' });
+  // Without Node's own TypeScript support, which the oldest supported Node 22 releases have switched off.
+  const build = () => execFileSync(process.execPath, ['--no-experimental-strip-types', script], { cwd: root, encoding: 'utf8', stdio: 'pipe' });
   return { root, output, build };
 }
 
