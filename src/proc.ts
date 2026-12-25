@@ -1,7 +1,7 @@
 import { spawn, execFile, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
-import { basename, delimiter, join } from 'node:path';
+import { basename, delimiter, isAbsolute, join } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
@@ -854,6 +854,8 @@ export function missingProgram(command: string): string | null {
   const words = command.trim().split(/\s+/);
   while (/^[A-Za-z_]\w*=[^'"`$\\]*$/.test(words[0] ?? '')) if (words.shift()!.startsWith('PATH=')) return null;
   const name = words[0] ?? '';
+  // A relative PATH entry depends on the folder the command runs in, which is not this process's.
+  if ((process.env.PATH ?? '').split(delimiter).some(dir => !isAbsolute(dir))) return null;
   return /^[A-Za-z0-9][\w.+-]*$/.test(name) && !SHELL_WORDS.has(name) && !which(name) ? name : null;
 }
 

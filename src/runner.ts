@@ -121,6 +121,9 @@ function shellQuote(s: string): string {
   return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
+/** Stands for a changed file when only the command around `{files}` matters. */
+const ANY_FILE = 'any-changed-file';
+
 /** The checks a task runs on itself: quick, change-scoped ones when configured, otherwise the full list. */
 export function taskChecks(task: Task, config: Config, files: string[]): string[] {
   // Quick checks are only safe when the full suite runs later, at merge time.
@@ -425,6 +428,18 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
     return finishNeedsHuman(ctx, `Could not prepare a git worktree: ${(err as Error).message}`);
   }
   await update(ctx, { worktree: wt, branch, base_sha: baseSha, pending_rebase: false });
+  const runSetup = async (): Promise<RunOutcome | null> => {
+    for (const command of config.worktree.setup) {
+      await api['run.update']({ runId, patch: { phase: 'setup:spawning' } });
+      attemptReaped = false;
+      const r = await runShell(command, { cwd: wt, env: cleanEnv({ CI: '1' }, { pass: config.env.checks.pass }), timeoutMs: config.verifyTimeoutMinutes * 60_000, signal: ctx.signal, onSpawn: async ({ pid, startedAt }) => { await api['run.update']({ runId, patch: { phase: 'setup', pid, proc_started: startedAt } }); } });
+      attemptReaped = r.reaped;
+      if (!r.reaped) { attemptReaped = false; await api['run.update']({ runId, patch: { status: 'cleanup_failed' } }); return finishNeedsHuman(ctx, 'A setup process survived cleanup; work is held for recovery.'); }
+      await api['run.update']({ runId, patch: { phase: 'prepare', pid: null, proc_started: null } });
+      if (r.code !== 0) return finishNeedsHuman(ctx, `Worktree setup \`${command}\` failed:\n${tail(r.stdout, 20, 1500)}`);
+    }
+    return null;
+  };
   // Fresh worktree: bring over installed dependencies and run setup, so the agent starts on the actual task.
   if (freshWorktree) {
     const warm = await warmStart(ctx.repoPath, wt, config, { candidates: siblingWorktrees(wt) }).catch((err: Error) => ({ cloned: [], skipped: [{ rel: '*', why: err.message }], copied: [], ms: 0, source: null, stale: false }));
@@ -436,23 +451,27 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
       await event(ctx, 'info', 'task.warm_start_stale', `Dependencies were reused without tracked lockfiles; compatibility could not be verified. Add a worktree "setup" command such as "npm ci".`);
     }
     for (const sk of warm.skipped) await event(ctx, 'info', 'task.warm_start_skipped', `Didn't bring over ${sk.rel}: ${sk.why}`);
-    for (const command of config.worktree.setup) {
-      await api['run.update']({ runId, patch: { phase: 'setup:spawning' } });
-      attemptReaped = false;
-      const r = await runShell(command, { cwd: wt, env: cleanEnv({ CI: '1' }, { pass: config.env.checks.pass }), timeoutMs: config.verifyTimeoutMinutes * 60_000, signal: ctx.signal, onSpawn: async ({ pid, startedAt }) => { await api['run.update']({ runId, patch: { phase: 'setup', pid, proc_started: startedAt } }); } });
-      attemptReaped = r.reaped;
-      if (!r.reaped) { attemptReaped = false; await api['run.update']({ runId, patch: { status: 'cleanup_failed' } }); return finishNeedsHuman(ctx, 'A setup process survived cleanup; work is held for recovery.'); }
-      await api['run.update']({ runId, patch: { phase: 'prepare', pid: null, proc_started: null } });
-      if (r.code !== 0) return finishNeedsHuman(ctx, `Worktree setup \`${command}\` failed:\n${tail(r.stdout, 20, 1500)}`);
-    }
+    const stopped = await runSetup();
+    if (stopped) return stopped;
   }
 
   // A check this machine cannot start fails every attempt, and no agent can fix that: say so before paying for one, but
   // after the project's own setup, which may install it. Only the checks this attempt runs, for any changed file.
-  if (!task.allow_no_changes) for (const command of taskChecks(task, config, ['changed-file'])) {
-    const program = missingProgram(command);
-    if (program) return finishNeedsHuman(ctx, `The check \`${clip(command, 120)}\` cannot run because \`${program}\` was not found on this machine. It stopped before the agent ran, so nothing was spent. Install ${program}, or change the command in yardmaster.json. If it is already installed, stop Yardmaster and start it again from a terminal that finds it (ym hub stop, then ym hub start). Then run ym retry ${task.id}.`, runId);
+  const cannotRun = () => {
+    for (const command of task.allow_no_changes ? [] : taskChecks(task, config, [ANY_FILE])) {
+      const program = missingProgram(command);
+      if (program) return { program, command: command.replaceAll(ANY_FILE, '{files}') };
+    }
+    return null;
+  };
+  let missing = cannotRun();
+  // A worktree kept from an earlier attempt has not seen a setup command added since.
+  if (missing && !freshWorktree && config.worktree.setup.length) {
+    const stopped = await runSetup();
+    if (stopped) return stopped;
+    missing = cannotRun();
   }
+  if (missing) return finishNeedsHuman(ctx, `The check \`${clip(missing.command, 120)}\` cannot run because \`${missing.program}\` was not found on this machine. It stopped before the agent ran, so nothing was spent. Install ${missing.program}, or change the command in yardmaster.json. If it is already installed, stop Yardmaster and start it again from a terminal that finds it (ym hub stop, then ym hub start). Then run ym retry ${task.id}.`, runId);
 
   const context = await api['task.context']({ id: task.id });
   if (context.lessonIds.length) await api['run.update']({ runId, patch: { lessons: context.lessonIds } });
