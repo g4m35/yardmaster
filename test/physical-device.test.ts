@@ -3,18 +3,18 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { sandbox, sh, tempDir, until } from './helpers.ts';
 import { resolveConfig } from '../src/config.ts';
 import { openDb } from '../src/db.ts';
 import { AppleDeviceOptionsSchema, runAppleDevice } from '../src/apple-device-provider.ts';
 import type { DeviceRunContext } from '../src/device-provider.ts';
-import { artifactSha256, deviceEvidence, DeviceEvidenceSchema, evidenceLine, evidenceProblem, recordDeviceEvidence } from '../src/device-evidence.ts';
+import { artifactSha256, deviceEvidence, DeviceEvidenceSchema, EvidenceFolder, evidenceLine, evidenceProblem, recordDeviceEvidence } from '../src/device-evidence.ts';
 import { chooseDevice, deviceKey, type PhysicalDevice } from '../src/devicectl.ts';
 import { acquireLease, describeOwned, listLeases } from '../src/leases.ts';
 import type { MemorySample } from '../src/machine-pressure.ts';
 import { builtinProviders } from '../src/provider-builtins.ts';
-import { planService } from '../src/providers.ts';
+import { planService, runService } from '../src/providers.ts';
 import { ServicesConfigSchema } from '../src/provider-contract.ts';
 
 const PHONE = { identifier: 'ECED681C-0000-4000-8000-0000000000AA', udid: '00008150-0001632136400AA1', name: "Owner's iPhone", model: 'iPhone 17', productType: 'iPhone18,3',
@@ -689,6 +689,135 @@ test('a device error is redacted before it is shortened, so no piece of an ident
     assert.match(detail, /x+(\[[a-z\]]*)?\.?$/);
     assert(!/0000|8150/.test(detail), detail);
   }
+});
+
+test('an evidence folder a test swapped for a link or another folder is left alone, and the run is not a pass', async () => {
+  for (const [swap, code] of [['link', 0], ['link', 3], ['folder', 0]] as const) {
+    const s = appRepo(), p = fakePhone();
+    const ctx = context(s, p, withToken(s, p));
+    const outside = join(s.home, 'outside');
+    mkdirSync(join(outside, 'tests'), { recursive: true });
+    for (const name of [`${PHONE.udid}.txt`, 'notes.log', 'tests/keep.log']) writeFileSync(join(outside, name), `mine ${PHONE.udid} ${TOKEN}`);
+    chmodSync(outside, 0o755);
+    const place = swap === 'link' ? `fs.symlinkSync(${JSON.stringify(outside)},root)` : `fs.renameSync(${JSON.stringify(outside)},root)`;
+    const run = await runAppleDevice(options({ requiredEnv: ['API_TOKEN'], tests: [smoke(`const root=path.resolve(d,'../..');fs.renameSync(root,root+'-moved');${place};process.exit(${code});`)] }), ctx);
+    const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+    assert.equal(run.result.status, code ? 'failed' : 'unknown', run.result.summary);
+    assert.match(run.result.summary, /evidence folder was moved or replaced during the run/);
+    assert.deepEqual([e.files, run.result.artifacts], [[], []]);
+    // Through the link or in the folder now standing there: same names, same bytes, same permissions, nothing added.
+    const now = swap === 'link' ? outside : ctx.evidenceDir;
+    assert.deepEqual(readdirSync(now, { recursive: true }).sort(), [`${PHONE.udid}.txt`, 'notes.log', 'tests', 'tests/keep.log']);
+    for (const name of [`${PHONE.udid}.txt`, 'notes.log', 'tests/keep.log']) assert.equal(readFileSync(join(now, name), 'utf8'), `mine ${PHONE.udid} ${TOKEN}`);
+    assert.equal(lstatSync(now).mode & 0o777, 0o755);
+    assert.deepEqual(p.state().running, []); assert.equal(leasesNow().length, 0);
+  }
+});
+
+test('a link in place of the tests folder never leads a later test outside the evidence', async () => {
+  const s = appRepo(), p = fakePhone();
+  const ctx = context(s, p), outside = join(s.home, 'outside');
+  mkdirSync(outside);
+  const run = await runAppleDevice(options({ tests: [smoke(`const t=path.dirname(d);fs.renameSync(t,t+'-old');fs.symlinkSync(${JSON.stringify(outside)},t);`), smoke(`fs.writeFileSync(path.join(d,'out.txt'),u);`, 'later')] }), ctx);
+  assert.equal(run.result.status, 'unknown');
+  assert.match(run.result.summary, /a link replaced tests in the evidence folder/);
+  assert(!existsSync(join(outside, 'later/out.txt')));
+  assertNoHardwareIds(ctx.evidenceDir);
+});
+
+const deviceServices = (over: Record<string, unknown>) => ServicesConfigSchema.parse({
+  providers: { 'apple-device': { options: { bundleId: FOREIGN.bundleIdentifier, settleSeconds: 0, ...over } } }, routes: { 'device.test': { prefer: ['apple-device'] } } });
+
+test('a folder a test leaves at the caller\'s receipt is made safe, and the caller still writes its receipt', async () => {
+  const s = appRepo(), p = fakePhone();
+  const script = `const r=path.resolve(d,'../../result.json');fs.rmSync(r,{force:true});fs.mkdirSync(r);fs.writeFileSync(path.join(r,u+'.txt'),u);`;
+  // Directly: nothing rewrites the caller's file between the test and the pass.
+  const ctx = context(s, p);
+  writeFileSync(join(ctx.evidenceDir, 'result.json'), '{}');
+  const direct = await runAppleDevice(options({ tests: [smoke(script)] }), ctx);
+  assert.equal(direct.result.status, 'passed', direct.result.summary);
+  assert.equal(readFileSync(join(ctx.evidenceDir, '2-result.json/redacted.txt'), 'utf8'), '[redacted]');
+  assert(!existsSync(join(ctx.evidenceDir, 'result.json')), 'the name is free for its caller');
+  assertNoHardwareIds(ctx.evidenceDir);
+  // Through the caller, which rewrites its receipt for every command it starts.
+  const run = await runService('device.test', {}, deviceServices({ tests: [smoke(script)] }), builtinProviders(), { cwd: s.repo, env: { PATH: p.PATH, HOME: s.home } });
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  assert.equal(JSON.parse(readFileSync(run.receiptPath, 'utf8')).state, 'completed');
+  assert.deepEqual(p.state().running, []);
+  assertNoHardwareIds(dirname(run.receiptPath));
+});
+
+test('a folder link swapped in under the caller changes nothing where it leads', async () => {
+  const s = appRepo(), p = fakePhone(), outside = join(s.home, 'outside');
+  mkdirSync(outside); writeFileSync(join(outside, 'result.json'), 'mine');
+  const script = `const root=path.resolve(d,'../..');fs.renameSync(root,root+'-moved');fs.symlinkSync(${JSON.stringify(outside)},root);`;
+  const run = await runService('device.test', {}, deviceServices({ tests: [smoke(script)] }), builtinProviders(), { cwd: s.repo, env: { PATH: p.PATH, HOME: s.home } });
+  assert.equal(run.result.status, 'unknown', run.result.summary);
+  assert.deepEqual(readdirSync(outside), ['result.json']);
+  assert.equal(readFileSync(join(outside, 'result.json'), 'utf8'), 'mine');
+  assert.equal(JSON.parse(readFileSync(run.receiptPath, 'utf8')).state, 'completed');
+});
+
+test('the stored evidence is the saved evidence, even when a credential equals one of our own words', async () => {
+  const s = appRepo(), p = fakePhone();
+  const env = { PATH: p.PATH, HOME: s.home, LAUNCH_TOKEN: 'launch', STATUS_TOKEN: 'passed', API_TOKEN: TOKEN };
+  const services = deviceServices({ requiredEnv: ['LAUNCH_TOKEN', 'STATUS_TOKEN', 'API_TOKEN'], tests: [smoke(`fs.writeFileSync(path.join(d,'out.txt'),e.API_TOKEN);`)] });
+  const run = await runService('device.test', {}, services, builtinProviders(), { cwd: s.repo, env });
+  const e = DeviceEvidenceSchema.parse((run.result as { data: { evidence: unknown } }).data.evidence);
+  assert.equal(e.status.overall, 'passed');
+  assert(e.files.some(f => f.path === join(dirname(run.receiptPath), 'launch.png')));
+  assertRecordedHonestly(e);
+  assert.deepEqual(e, JSON.parse(readFileSync(join(dirname(run.receiptPath), 'device-evidence.json'), 'utf8')));
+  assertNothingUnsafe(dirname(run.receiptPath), [...HARDWARE_IDS, TOKEN]);
+  // Any other provider's evidence is still redacted here: nothing else has done it.
+  const script = `console.log(JSON.stringify({status:'passed',summary:process.env.API_TOKEN,artifacts:[process.env.API_TOKEN],data:{evidence:{note:process.env.API_TOKEN}}}))`;
+  const local = ServicesConfigSchema.parse({ local: { 'device.test': { service: 'device', command: [process.execPath, '-e', script], protocol: 'json', locality: 'local', cost: 'free', requiredEnv: ['API_TOKEN'] } } });
+  const other = await runService('device.test', {}, local, [], { cwd: s.repo, env });
+  assert.deepEqual((other.result as { data: { evidence: unknown } }).data.evidence, { note: '[redacted]' });
+  assert(!JSON.stringify(other).includes(TOKEN));
+});
+
+test('where letter case does not matter, another spelling takes neither the record\'s place nor an omitted label', async t => {
+  const s = appRepo(), p = fakePhone({ config: { screenshotSecret: TOKEN } });
+  if (!existsSync(s.home.toUpperCase())) return t.skip('this file system tells letter case apart');
+  const ctx = context(s, p, withToken(s, p));
+  const run = await runAppleDevice(options({ requiredEnv: ['API_TOKEN'], tests: [smoke(`const root=path.resolve(d,'../..');fs.writeFileSync(path.join(root,'Device-Evidence.json'),'by the test '+u);fs.writeFileSync(path.join(root,'Launch.png'),'by the test');`)] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  assert.equal(run.result.artifacts[0], join(ctx.evidenceDir, 'device-evidence.json'));
+  assert.deepEqual(JSON.parse(readFileSync(run.result.artifacts[0]!, 'utf8')), e);
+  assert.equal(readFileSync(join(ctx.evidenceDir, '2-device-evidence.json'), 'utf8'), 'by the test [redacted]');
+  assert.equal(e.omitted.length, 1);
+  assert(!existsSync(e.omitted[0]!.path), e.omitted[0]!.path);
+  assertRecordedHonestly(e);
+  assertNothingUnsafe(ctx.evidenceDir, [...HARDWARE_IDS, TOKEN]);
+});
+
+test('a record that cannot be saved is said in the result, which keeps a failure and drops a pass', { skip: process.getuid?.() === 0 ? 'root can write anywhere' : false }, async () => {
+  const s = appRepo(), p = fakePhone();
+  const record = DeviceEvidenceSchema.parse((await runAppleDevice(options(), context(s, p))).result.data.evidence);
+  const dir = join(s.home, 'closed'); mkdirSync(dir);
+  const folder = new EvidenceFolder(dir, { secrets: [], identifiers: [] });
+  chmodSync(dir, 0o500);
+  try {
+    for (const before of ['passed', 'failed'] as const) {
+      const e = { ...record, status: { ...record.status, physical: before, overall: before } };
+      assert.deepEqual(folder.saveReceipt(e), []);
+      const after = before === 'passed' ? 'unknown' : 'failed';
+      assert.deepEqual([e.status.physical, e.status.overall], [after, after]);
+      assert.match(e.summary, /^The evidence record could not be saved \(EACCES\), so this run cannot pass\. /);
+    }
+  } finally { chmodSync(dir, 0o700); }
+});
+
+test('a file a test writes where a screenshot is missing is not recorded as the screenshot', async () => {
+  const s = appRepo(), p = fakePhone({ config: { screenshotFailures: 2 } });
+  const ctx = context(s, p);
+  const run = await runAppleDevice(options({ tests: [smoke(`fs.writeFileSync(path.resolve(d,'../../launch.png'),'by the test');`)] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  assert.match(run.result.summary, /launch\.png missing after 2 attempts/);
+  assert.deepEqual(e.files.filter(f => f.kind === 'screenshot').map(f => f.path), [join(ctx.evidenceDir, 'final.png')]);
+  assert.equal(e.files.find(f => f.path === join(ctx.evidenceDir, 'launch.png'))?.kind, 'report');
 });
 
 test('links in test output are removed without being followed, and recorded under a safe name', async () => {

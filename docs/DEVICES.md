@@ -410,6 +410,8 @@ are redacted even if the build fails.
 
 Both Apple providers make one pass over the run's evidence folder after the last
 tool has stopped, whether the run passed, failed, was canceled or hit an error.
+`result.json`, which Yardmaster rewrites after the run, is left out; anything else a
+tool leaves under that name is moved aside and treated like other output.
 Two kinds of value are removed: declared `requiredEnv` credentials, and, for a
 physical device, the UDID, CoreDevice identifier, serial number, ECID and name of
 every iPhone, iPad or other device `devicectl` lists on this Mac.
@@ -433,11 +435,15 @@ every iPhone, iPad or other device `devicectl` lists on this Mac.
 Every file is covered at any depth. The record then lists at most 80 files of tool
 output, down to six folders inside a test's folder; the rest stays in the folder,
 scrubbed. Each listed hash is of the final bytes, and every `omitted` entry has a
-path that no kept file uses.
+path that no kept file uses. The stored evidence is the same record as
+`device-evidence.json`: it is not redacted a second time.
 
 Something that cannot be made safe (unreadable, for example) is removed. If that
 fails too, it stays on disk and out of the record. Either way the summary says so
-and a run that would have passed is `unknown`; a failed check stays `failed`.
+and a run that would have passed is `unknown`; a failed check stays `failed`. The
+same holds when `device-evidence.json` itself cannot be saved, or when a tool moved
+the evidence folder or put a link or another folder in its place. What stands
+there then is not read, changed or removed, and no files are listed.
 
 Not covered:
 
@@ -451,7 +457,8 @@ Not covered:
 - Personal data that is not one of these values, such as an account name in the
   app's own log. Extended file attributes are not examined.
 - The location of the evidence folder itself (`YARDMASTER_HOME`), simulator IDs, and
-  output saved elsewhere by a tool.
+  the project folder and check context that `result.json` records as they are.
+- Output a tool saves elsewhere, including an evidence folder it moved away.
 - A run whose Yardmaster process is killed before the pass, or a tool process that
   could not be confirmed stopped and keeps writing. The first leaves no device
   evidence record; the second is reported and never a pass.

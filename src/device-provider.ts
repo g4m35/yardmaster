@@ -4,7 +4,7 @@ import { arch, platform, release } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import * as z from 'zod/v4';
 import { loadConfig, type Config } from './config.ts';
-import { artifactSha256, captureScreenshot, EvidenceFolder, redactText, type DeviceEvidence } from './device-evidence.ts';
+import { artifactSha256, EvidenceFolder, redactText, type DeviceEvidence } from './device-evidence.ts';
 import { mainRepoRoot, projectIdFor } from './git.ts';
 import { acquireLease, type LeaseHandle, type LeaseOutcome, type SimulatorResource } from './leases.ts';
 import { memoryHold, sampleMemory, type MemorySampler } from './machine-pressure.ts';
@@ -239,9 +239,10 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
   const record: DeviceEvidence = { kind: 'yardmaster.device-evidence', version: 1, requestId: ctx.requestId,
     projectId: ctx.context.projectId ?? null, taskId: ctx.context.taskId ?? null, commit: sha, requirement,
     status: { code: ctx.context.codeChecks === 'passed' ? 'passed' : 'not-run', simulator, physical, overall },
-    artifact: artifact && { ...artifact, path: redact(artifact.path) }, environment, device, deviceApp: null, checks, files: files.slice(0, 100), omitted: evidence.omitted.slice(0, 100), lease: leaseRecord, startedAt, completedAt: new Date().toISOString(), summary };
+    artifact: artifact && { ...artifact, path: redact(artifact.path) }, environment, device, deviceApp: null, checks, files, omitted: evidence.omitted.slice(0, 100), lease: leaseRecord, startedAt, completedAt: new Date().toISOString(), summary };
+  const receipt = evidence.saveReceipt(record);
   return { dispatched: !!xcrun && parsedInput.success, execution: { end: canceled ? 'aborted' : 'exit', code: canceled ? null : 0, reaped },
-    result: { status: overall, summary, artifacts: [...evidence.saveReceipt(record), ...files.map(f => f.path)].slice(0, 100), costUsd: null, data: { evidence: record } } };
+    result: { status: record.status.overall, summary: record.summary, artifacts: [...receipt, ...files.map(f => f.path)].slice(0, 100), costUsd: null, data: { evidence: record } } };
 }
 
 async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext, tool: ToolContext, lease: LeaseHandle, artifact: NonNullable<DeviceEvidence['artifact']>,
@@ -257,8 +258,8 @@ async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext
   };
   const screenshot = async (sim: OwnedSimulator, name: string) => {
     // One pass over credentials and the simulator's ID together: redacting one first can break the other apart.
-    const missing = await captureScreenshot(evidence.claim(`${name}.png`, 'screenshot'),
-      async (file, timeoutMs) => ({ r: track(await sim.screenshot(file, timeoutMs)) }), file => evidence.keepScreenshot(file), text => redactText(text, [...secrets, sim.udid]), tool.signal);
+    const missing = await evidence.screenshot(`${name}.png`,
+      async (file, timeoutMs) => ({ r: track(await sim.screenshot(file, timeoutMs)) }), text => redactText(text, [...secrets, sim.udid]), tool.signal);
     if (missing) result.missingScreenshots.push(missing);
     return missing;
   };
@@ -278,6 +279,7 @@ async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext
     if (options.launch) {
       const out = evidence.claim('app-stdout.log', 'log'), err = evidence.claim('app-stderr.log', 'log');
       const launched = await sim.launch(options.bundleId, out, err);
+      for (const file of [out, err]) evidence.release(file);
       step('launch', 'simctl', { ...launched, ok: launched.ok && launched.pid !== null }, `Launched ${options.bundleId} (pid ${launched.pid}).`);
       // Give the app a moment to draw its first frame before the screenshot.
       await new Promise(resolve => setTimeout(resolve, 1500));

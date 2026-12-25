@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { sh, tempDir, until } from './helpers.ts';
 import { appRepo, assertForeignUntouched, BUILD, context, created, fakeMachine, FOREIGN, leasesNow, options } from './devices-helpers.ts';
 import { runAppleSimulator } from '../src/device-provider.ts';
@@ -9,7 +9,7 @@ import { artifactSha256, DeviceEvidenceSchema } from '../src/device-evidence.ts'
 import { acquireLease } from '../src/leases.ts';
 import { chooseTarget, compareVersions } from '../src/simctl.ts';
 import { builtinProviders } from '../src/provider-builtins.ts';
-import { planService } from '../src/providers.ts';
+import { planService, runService } from '../src/providers.ts';
 import { ServicesConfigSchema } from '../src/provider-contract.ts';
 
 test('the simulator smoke workflow leases, installs, launches, tests and records evidence bound to the commit and artifact', async () => {
@@ -156,6 +156,30 @@ test('a simulator run that throws while building still ends in a result, with it
   assert.equal(readFileSync(join(ctx.evidenceDir, 'tool.txt'), 'utf8'), '[redacted]');
   assertNoCredential(ctx.evidenceDir, credential);
   assert.equal(leasesNow().length, 0);
+});
+
+test('a simulator run never follows a link a test put in place of the evidence folder', async () => {
+  const s = appRepo(), m = fakeMachine(), credential = 'sim-fixture-credential', outside = join(s.home, 'outside');
+  mkdirSync(outside); writeFileSync(join(outside, `${credential}.log`), credential);
+  const ctx = context(s, m, { env: { PATH: m.PATH, HOME: s.home, API_TOKEN: credential } });
+  const script = `const fs=require('node:fs'),root=require('node:path').resolve(process.env.YARDMASTER_ARTIFACT_DIR,'../..');fs.renameSync(root,root+'-moved');fs.symlinkSync(${JSON.stringify(outside)},root);`;
+  const run = await runAppleSimulator(options({ requiredEnv: ['API_TOKEN'], tests: [{ name: 'smoke', runner: 'command', command: [process.execPath, '-e', script] }] }), ctx);
+  assert.equal(run.result.status, 'unknown', run.result.summary);
+  assert.match(run.result.summary, /evidence folder was moved or replaced during the run/);
+  assert.deepEqual(readdirSync(outside), [`${credential}.log`]);
+  assert.equal(readFileSync(join(outside, `${credential}.log`), 'utf8'), credential);
+  assert.equal(leasesNow().length, 0);
+});
+
+test('simulator evidence is stored as it was saved, even when a credential equals one of our own words', async () => {
+  const s = appRepo(), m = fakeMachine();
+  const services = ServicesConfigSchema.parse({ providers: { 'apple-simulator': { options: { bundleId: 'dev.yardmaster.smoke', requiredEnv: ['LAUNCH_TOKEN'],
+    build: { command: [process.execPath, '-e', BUILD], app: 'build/Smoke.app' } } } }, routes: { 'device.test': { prefer: ['apple-simulator'] } } });
+  const run = await runService('device.test', {}, services, builtinProviders(), { cwd: s.repo, env: { PATH: m.PATH, HOME: s.home, LAUNCH_TOKEN: 'launch' } });
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  const e = DeviceEvidenceSchema.parse((run.result as { data: { evidence: unknown } }).data.evidence);
+  assert(e.files.some(f => f.path === join(dirname(run.receiptPath), 'launch.png')));
+  assert.deepEqual(e, JSON.parse(readFileSync(join(dirname(run.receiptPath), 'device-evidence.json'), 'utf8')));
 });
 
 for (const screenshotFailures of [1, 4]) test(`simulator evidence handles ${screenshotFailures} screenshot failures`, async () => {

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { accessSync, chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { basename, dirname, extname, join, parse, relative, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as z from 'zod/v4';
@@ -282,8 +282,8 @@ export function freePath(dir: string, name: string, needles: string[] = [], take
 
 /** Values that must not survive in saved evidence: declared credentials and the device's hardware identifiers. */
 export interface Redaction { secrets: string[]; identifiers: string[] }
-/** A file kept as evidence: where it ended up, the hash of its final bytes, and what it was judged to be under its original name. */
-export interface KeptFile { path: string; sha256: string; text: boolean; name: string }
+/** A file kept as evidence: where it ended up, and what it was judged to be under its original name. */
+export interface KeptFile { path: string; text: boolean; name: string }
 export interface Sanitation { kept: KeptFile[]; omitted: DeviceEvidence['omitted']; failures: string[] }
 /**
  * `owned`: paths Yardmaster named itself, which are never matched or renamed. `omitted`: labels already given to
@@ -298,9 +298,8 @@ export interface EvidenceNames { owned: Map<string, unknown>; omitted: Set<strin
  * 2. Identifiers: scrubbed from text (in the same pass as credentials, so overlapping values leave no fragment).
  * 3. Name: unless Yardmaster chose it, one that carries an identifier or credential is replaced by a clean name
  *    nothing occupies.
- * Folders are renamed before their contents are visited, so every recorded path is final, and each file is hashed
- * last. Links are removed without being followed: their targets lie outside the evidence and their target text
- * cannot be scrubbed. An entry that cannot be made safe is removed and listed in `failures`, which the caller must
+ * Folders are renamed before their contents are visited, so every recorded path is final. Links are removed without
+ * being followed: their targets lie outside the evidence and their target text cannot be scrubbed. An entry that cannot be made safe is removed and listed in `failures`, which the caller must
  * not treat as a pass. Never throws for one entry; nothing replaces another entry.
  */
 export function sanitizeEvidence(roots: string[], redaction: Redaction, names: EvidenceNames): Sanitation {
@@ -348,11 +347,13 @@ function sanitizeEntry(original: string, secrets: string[], needles: string[], n
       remove(entry.isSymbolicLink() ? 'omitted: a link; links in test output are never followed' : 'omitted: not a regular file or folder');
       return [];
     }
+    // Something nobody can read cannot be judged, whatever its name says it is.
+    accessSync(at, constants.R_OK);
     const text = isTextFile(at);
     if (text) scrubFile(at, needles);
     else if (fileContainsSecret(at, secrets)) { remove('omitted: contains a declared credential'); return []; }
     at = rename();
-    out.kept.push({ path: at, sha256: fileSha256(at), text, name });
+    out.kept.push({ path: at, text, name });
   } catch (error) {
     const why = errorCode(error);
     try {
@@ -392,12 +393,14 @@ type Files = DeviceEvidence['files'];
  */
 export class EvidenceFolder {
   readonly receipt: string;
-  readonly tests: string;
-  readonly crashes: string;
   readonly omitted: DeviceEvidence['omitted'] = [];
   /** Output that could not be made safe; any entry keeps the run from passing. */
   readonly failures: string[] = [];
   private readonly dir: string;
+  private readonly tests: string;
+  private readonly crashes: string;
+  /** Which folder this is, so one put in its place (or a link) is never taken for it. */
+  private readonly identity: { real: string; dev: bigint; ino: bigint };
   private readonly redaction: Redaction;
   private readonly names: { owned: Map<string, Files[number]['kind'] | 'folder'>; omitted: Set<string> };
   /** What the caller keeps here itself (its own receipt, rewritten after the run) is not this run's evidence. */
@@ -408,6 +411,8 @@ export class EvidenceFolder {
     this.dir = dir;
     this.redaction = redaction;
     this.callers = new Set(readdirSync(dir));
+    const real = realpathSync(dir), { dev, ino } = lstatSync(real, { bigint: true });
+    this.identity = { real, dev, ino };
     this.receipt = join(dir, 'device-evidence.json');
     this.tests = join(dir, 'tests');
     this.crashes = join(dir, 'crashes');
@@ -419,8 +424,25 @@ export class EvidenceFolder {
   /** One pass over both lists: redacting credentials first can break an identifier apart before it is matched. */
   redact(text: string): string { return redactText(text, this.needles); }
 
+  /** A test can move the folder and leave a link or another folder in its place; what is there now is not ours to touch. */
+  private assertInPlace(): void {
+    const { real, dev, ino } = this.identity;
+    const now = lstatSync(real, { bigint: true, throwIfNoEntry: false });
+    if (!now?.isDirectory() || now.dev !== dev || now.ino !== ino || realpathSync(this.dir) !== real) {
+      throw new Error('the evidence folder was moved or replaced during the run');
+    }
+  }
+  /** A folder inside the evidence folder, never one a link leads to. */
+  private folder(path: string): string {
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+    if (realpathSync(path) !== join(this.identity.real, relative(this.dir, path))) throw new Error(`a link replaced ${relative(this.dir, path)} in the evidence folder`);
+    this.names.owned.set(path, 'folder');
+    return path;
+  }
+
   /** A path for a file Yardmaster names with a fixed word; a counter keeps it off anything already there. */
   claim(name: string, kind: Files[number]['kind']): string {
+    this.assertInPlace();
     const { name: stem, ext } = parse(name);
     for (let n = 1; ; n++) {
       const path = join(this.dir, n === 1 ? name : `${stem}_${n}${ext}`);
@@ -429,15 +451,22 @@ export class EvidenceFolder {
       return path;
     }
   }
+  /** Give up a claimed name nothing was written to, so a tool's later file there is not taken for Yardmaster's. */
+  release(path: string): void {
+    if (!lstatSync(path, { throwIfNoEntry: false })) this.names.owned.delete(path);
+  }
   /** The folder test number `position` writes to. Test names have no underscore, so a position never looks like one. */
   testFolder(name: string, position: number): string {
-    const dir = join(this.tests, carries(name, this.needles) ? `test_${position}` : name);
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    this.names.owned.set(dir, 'folder');
-    return dir;
+    this.assertInPlace();
+    return this.folder(join(this.folder(this.tests), carries(name, this.needles) ? `test_${position}` : name));
+  }
+  crashFolder(): string {
+    this.assertInPlace();
+    return this.folder(this.crashes);
   }
   saveLog(name: string, text: string): string { return this.write(this.claim(name, 'log'), text); }
   saveTestLog(name: string, position: number, text: string): string {
+    this.assertInPlace();
     const named = `test-${name}.log`, path = join(this.dir, named);
     const there = lstatSync(path, { throwIfNoEntry: false });
     if (there?.isDirectory()) throw new Error('EISDIR: a directory occupies the device log path');
@@ -450,8 +479,15 @@ export class EvidenceFolder {
     return path;
   }
 
-  /** Judge a screenshot as soon as it is taken, so the run can say what happened to it. */
-  keepScreenshot(path: string): boolean {
+  /** Take a screenshot, retried once; why it is missing, or null when it was kept. */
+  async screenshot(name: string, capture: Parameters<typeof captureScreenshot>[1], redact: (text: string) => string, signal?: AbortSignal): Promise<string | null> {
+    const path = this.claim(name, 'screenshot');
+    const missing = await captureScreenshot(path, capture, file => this.keepScreenshot(file), redact, signal);
+    this.release(path);
+    return missing;
+  }
+  /** Judged as soon as it is taken, so the run can say what happened to it. */
+  private keepScreenshot(path: string): boolean {
     const folder = lstatSync(path, { throwIfNoEntry: false })?.isDirectory();
     const result = folder ? null : sanitizeEvidence([path], this.redaction, this.names);
     if (!result || result.failures.length) {
@@ -459,7 +495,7 @@ export class EvidenceFolder {
       this.failures.push(`${basename(path)} could not be made safe and was excluded from evidence`);
       return false;
     }
-    this.omitted.push(...result.omitted);
+    for (const entry of result.omitted) this.omitted.push(entry);
     return result.kept.length > 0;
   }
 
@@ -475,25 +511,59 @@ export class EvidenceFolder {
   finish(checks: DeviceEvidence['checks']): Files {
     let entries: string[] = [];
     try {
-      mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+      this.assertInPlace();
       chmodSync(this.dir, 0o700);
-      entries = readdirSync(this.dir).filter(name => !this.callers.has(name));
-    } catch (error) { this.failures.push(`the evidence folder could not be read (${errorCode(error)})`); }
-    const { kept, omitted, failures } = sanitizeEvidence(entries.map(name => join(this.dir, name)), this.redaction, this.names);
-    this.omitted.push(...omitted);
-    this.failures.push(...failures);
-    const own: Files = [], crashes: Files = [], tests: Files = [], other: Files = [];
-    for (const { path, sha256, text, name } of kept) {
+      this.moveAside(this.receipt);
+      const there = new Set(readdirSync(this.dir));
+      // The caller replaces its own files after the run, which works only while each is a plain file under its exact name.
+      const callers = [...this.callers].filter(name => {
+        const file = lstatSync(join(this.dir, name), { throwIfNoEntry: false })?.isFile() && there.has(name);
+        if (!file) this.moveAside(join(this.dir, name));
+        return file;
+      });
+      entries = readdirSync(this.dir).filter(name => !callers.includes(name)).map(name => join(this.dir, name));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      this.failures.push(code ? `the evidence folder could not be read (${code})` : (error as Error).message);
+    }
+    const { kept, omitted, failures } = sanitizeEvidence(entries, this.redaction, this.names);
+    // Added one by one: a tool can leave more entries than one call takes arguments.
+    for (const entry of omitted) this.omitted.push(entry);
+    for (const failure of failures) this.failures.push(failure);
+    // Where letter case does not matter, a later file can answer to a label under another spelling.
+    for (const entry of this.omitted) {
+      if (!entries.length || !lstatSync(entry.path, { throwIfNoEntry: false })) continue;
+      entry.path = freePath(dirname(entry.path), basename(entry.path), this.needles, this.names.omitted);
+      this.names.omitted.add(entry.path);
+    }
+    type Listed = Omit<Files[number], 'sha256'>;
+    const own: Listed[] = [], crashes: Listed[] = [], tests: Listed[] = [], other: Listed[] = [];
+    for (const { path, text, name } of kept) {
       const kind = this.names.owned.get(path), parts = relative(this.dir, path).split(sep);
-      if (kind && kind !== 'folder') own.push({ path, sha256, kind });
-      else if (parts[0] === 'crashes') crashes.push({ path, sha256, kind: 'log' });
+      if (kind && kind !== 'folder') own.push({ path, kind });
+      else if (parts[0] === 'crashes') crashes.push({ path, kind: 'log' });
       else if (parts.length > 8) continue;
-      else if (parts[0] === 'tests') tests.push({ path, sha256, kind: /\.(png|jpe?g|heic)$/i.test(name) ? 'screenshot' : 'report' });
-      else other.push({ path, sha256, kind: text ? 'log' : 'report' });
+      else if (parts[0] === 'tests') tests.push({ path, kind: /\.(png|jpe?g|heic)$/i.test(name) ? 'screenshot' : 'report' });
+      else other.push({ path, kind: text ? 'log' : 'report' });
     }
     // A later test can remove or replace an earlier log.
     for (const check of checks) if (check.log && !own.some(file => file.path === check.log)) check.log = null;
-    return [...own, ...crashes, ...[...tests, ...other].slice(0, 80)];
+    return [...own, ...crashes, ...[...tests, ...other].slice(0, 80)].slice(0, 100).flatMap(file => {
+      try { return [{ ...file, sha256: fileSha256(file.path) }]; } catch (error) {
+        this.failures.push(`${file.path} could not be hashed (${errorCode(error)}) and is not listed`);
+        return [];
+      }
+    });
+  }
+
+  /** Move whatever has a name that must be free, by any spelling the file system takes for it, to one nothing has. */
+  private moveAside(path: string): void {
+    const there = lstatSync(path, { throwIfNoEntry: false });
+    if (!there) return;
+    try {
+      if (there.isDirectory()) chmodSync(path, 0o700);
+      renameSync(path, freePath(this.dir, redactName(basename(path), this.needles), this.needles, this.names.omitted));
+    } catch (error) { this.failures.push(`${basename(path)} is in the way and could not be moved (${errorCode(error)})`); }
   }
 
   /** For the summary, or empty when everything was kept safely. */
@@ -502,11 +572,24 @@ export class EvidenceFolder {
     return count ? ` Some output could not be made safe (${count} ${count === 1 ? 'entry' : 'entries'}). ${this.failures[0]}.` : '';
   }
 
-  /** Write the record; its path, or none when something that could not be removed is in the way. */
+  /**
+   * Write the record and return its path. When it cannot be written there is none, and the record itself (which the
+   * caller still returns) says so and is no longer a pass; what its checks found stays.
+   */
   saveReceipt(evidence: DeviceEvidence): string[] {
-    if (lstatSync(this.receipt, { throwIfNoEntry: false })) return [];
-    writeFileSync(this.receipt, JSON.stringify(evidence, null, 2), { mode: 0o600, flag: 'wx' });
-    return [this.receipt];
+    try {
+      this.assertInPlace();
+      writeFileSync(this.receipt, JSON.stringify(evidence, null, 2), { mode: 0o600, flag: 'wx' });
+      return [this.receipt];
+    } catch (error) {
+      const { status } = evidence;
+      if (status.simulator === 'passed') status.simulator = 'unknown';
+      if (status.physical === 'passed') status.physical = 'unknown';
+      if (status.overall === 'passed') status.overall = 'unknown';
+      const why = (error as NodeJS.ErrnoException).code ?? (error as Error).message;
+      evidence.summary = `The evidence record could not be saved (${why}), so this run cannot pass. ${evidence.summary}`.slice(0, 2000);
+      return [];
+    }
   }
 }
 

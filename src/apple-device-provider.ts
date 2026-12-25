@@ -3,7 +3,7 @@ import { arch, platform, release } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import * as z from 'zod/v4';
 import { loadConfig } from './config.ts';
-import { captureScreenshot, EvidenceFolder, freePath, type DeviceEvidence } from './device-evidence.ts';
+import { EvidenceFolder, freePath, type DeviceEvidence } from './device-evidence.ts';
 import { Command, fill, InputSchema, snapshot, tail, TestSchema, type DeviceRun, type DeviceRunContext } from './device-provider.ts';
 import { chooseDevice, deviceIdentifiers, deviceKey, Devicectl, type InstalledApp, type PhysicalDevice } from './devicectl.ts';
 import { acquireLease, type LeaseHandle, type LeaseOutcome } from './leases.ts';
@@ -215,10 +215,11 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
   const record: DeviceEvidence = { kind: 'yardmaster.device-evidence', version: 1, requestId: ctx.requestId,
     projectId: ctx.context.projectId ?? null, taskId: ctx.context.taskId ?? null, commit: sha, requirement,
     status: { code: ctx.context.codeChecks === 'passed' ? 'passed' : 'not-run', simulator: 'not-run', physical, overall },
-    artifact: artifact && { ...artifact, path: redact(artifact.path) }, environment, device, deviceApp, checks, files: files.slice(0, 100), omitted: evidence.omitted.slice(0, 100), lease: leaseRecord,
+    artifact: artifact && { ...artifact, path: redact(artifact.path) }, environment, device, deviceApp, checks, files, omitted: evidence.omitted.slice(0, 100), lease: leaseRecord,
     startedAt, completedAt: new Date().toISOString(), summary };
+  const receipt = evidence.saveReceipt(record);
   return { dispatched: !!xcrun && parsedInput.success, execution: { end: canceled ? 'aborted' : 'exit', code: canceled ? null : 0, reaped },
-    result: { status: overall, summary, artifacts: [...evidence.saveReceipt(record), ...files.map(f => f.path)].slice(0, 100), costUsd: null, data: { evidence: record } } };
+    result: { status: record.status.overall, summary: record.summary, artifacts: [...receipt, ...files.map(f => f.path)].slice(0, 100), costUsd: null, data: { evidence: record } } };
 }
 
 /** Read the identity of the exact snapshot that will be installed, before any device mutation. */
@@ -362,10 +363,10 @@ async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl:
   };
   try {
     const crashesBefore = await ctl.crashLogs(phone.udid);
-    const shot = (name: string) => captureScreenshot(rec.evidence.claim(`${name}.png`, 'screenshot'), async (file, timeoutMs) => {
+    const shot = (name: string) => rec.evidence.screenshot(`${name}.png`, async (file, timeoutMs) => {
       const { r, error } = await ctl.screenshot(phone.udid, file, timeoutMs);
       return { r: rec.track(r), error };
-    }, file => rec.evidence.keepScreenshot(file), rec.redact, tool.signal);
+    }, rec.redact, tool.signal);
 
     // ---- launch: attached to the console, so the app's own stdout and stderr become a log ----
     if (options.launch) {
@@ -439,9 +440,8 @@ async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl:
       const exe = executable === bundleUrl ? bundleUrl.split('/').at(-1)?.replace(/\.app$/, '') ?? '' : executable.split('/').at(-1) ?? '';
       const known = new Set(crashesBefore.map(c => c.name));
       const fresh = crashesAfter.filter(c => !known.has(c.name) && exe && (c.name.startsWith(`${exe}-`) || c.name.startsWith(`${exe}.`))).slice(0, 10);
-      const dir = rec.evidence.crashes;
+      const dir = fresh.length ? rec.evidence.crashFolder() : '';
       for (const crash of fresh) {
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
         // Copied under its own name, so the run's sanitation pass judges it by that name with the rest of the output.
         const file = freePath(dir, basename(crash.name));
         const { r } = await ctl.copyCrashLog(phone.udid, crash.name, file);
