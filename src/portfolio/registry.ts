@@ -55,6 +55,7 @@ function toProject(row: Row, home: string | undefined, stackProblem?: string): P
   };
 }
 
+const FOLDER_GONE = 'This project\'s folder is no longer there.';
 const newId = () => `pp-${randomBytes(6).toString('hex')}`;
 
 /** A folder that went away or cannot be looked at since it was listed is simply not suggested. */
@@ -221,7 +222,7 @@ export class ProjectRegistry {
   private firstScan(id: string): boolean {
     const row = this.db.prepare('SELECT path, repo FROM portfolio_projects WHERE id = ? AND hidden = 0 AND stack IS NULL').get(id) as { path: string | null; repo: string | null } | undefined;
     if (!row?.path) return false;
-    if (!existsSync(row.path)) { this.scanProblems.set(id, 'This project\'s folder is no longer there.'); return false; }
+    if (!existsSync(row.path)) { this.scanProblems.set(id, FOLDER_GONE); return false; }
     let stack: StackScan;
     try {
       stack = scanStack(row.path, row.repo);
@@ -236,14 +237,20 @@ export class ProjectRegistry {
       .run(JSON.stringify(stack), Date.now(), id).changes) > 0;
   }
 
+  /** A folder that has come back (an unplugged drive, say) is not scanned again by itself, but it is not gone either. */
+  private scanProblem(row: Row): string | undefined {
+    const problem = this.scanProblems.get(row.id);
+    return problem === FOLDER_GONE && row.path && existsSync(row.path) ? undefined : problem;
+  }
+
   list(): PortfolioProject[] {
     return (this.db.prepare('SELECT * FROM portfolio_projects WHERE hidden = 0 ORDER BY name COLLATE NOCASE, added_at').all() as unknown as Row[])
-      .map((row) => toProject(row, this.opts.home, this.scanProblems.get(row.id)));
+      .map((row) => toProject(row, this.opts.home, this.scanProblem(row)));
   }
 
   get(id: string): PortfolioProject | null {
     const row = this.db.prepare('SELECT * FROM portfolio_projects WHERE id = ? AND hidden = 0').get(id) as Row | undefined;
-    return row ? toProject(row, this.opts.home, this.scanProblems.get(row.id)) : null;
+    return row ? toProject(row, this.opts.home, this.scanProblem(row)) : null;
   }
 
   require(id: string): PortfolioProject {

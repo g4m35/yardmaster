@@ -139,6 +139,8 @@
   gap: var(--space-2);
   min-width: 0;
 }
+/* On phones a run's, pull request's or issue's link is a 40px target, grown in flow so it never covers its neighbors. */
+@media (max-width: 639px) { .item > a, .itemHead > a { display: inline-flex; align-items: center; min-width: 0; min-height: 40px; overflow-wrap: anywhere; } }
 .itemTitle { font-weight: 500; overflow-wrap: anywhere; }
 .meta {
   display: flex;

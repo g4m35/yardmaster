@@ -181,12 +181,14 @@ export function StackMap({
   };
 
   if (!services.length) {
+    // The latest scan's own error first, then why the first background scan did not work.
+    const problem = scan.status === 'error' ? scan.error : project.path ? project.stackProblem : undefined;
     return (
       <EmptyState
-        title="No stack detected yet"
-        description={project.path
+        title={problem ? 'This folder could not be scanned' : 'No stack detected yet'}
+        description={problem ?? (project.path
           ? (stack ? 'No recognized project manifests were found in this folder.' : 'Scan this folder to map its frameworks, databases, hosting, and services.')
-          : 'Add a local folder or link a GitHub repository to map this project’s stack.'}
+          : 'Add a local folder or link a GitHub repository to map this project’s stack.')}
         action={project.path ? (
           <Button variant="secondary" loading={scan.status === 'pending'} disabled={offline} onClick={() => { void runScan(() => portfolioOf(store).rescan(project.id)); }}>
             <RefreshCw size={15} aria-hidden="true" />
@@ -199,6 +201,7 @@ export function StackMap({
 
   return (
     <div className={styles.wrap}>
+      {scan.status === 'error' && <p className={styles.problem} role="alert">The folder could not be scanned again. {scan.error}</p>}
       <div className={styles.canvas} data-motion={motion ? 'on' : 'off'} aria-label={`Architecture stack map for ${project.name}`}>
         <div className={styles.toolbar}>
           {project.path && (

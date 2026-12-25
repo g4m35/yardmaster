@@ -388,7 +388,10 @@ test('a project hidden while its first scan waits is not scanned; one whose fold
     await turns(4);
     const stackOf = (id: string) => (f.coord.db.prepare('SELECT stack FROM portfolio_projects WHERE id = ?').get(id) as { stack: string | null }).stack;
     assert.equal(stackOf(byName.get('hidden-soon')!.id), null, 'the hidden project was not scanned');
+    const problemOf = () => f.portfolio.registry.get(byName.get('gone-soon')!.id)?.stackProblem;
+    assert.equal(problemOf(), 'This project\'s folder is no longer there.');
     committedRepo(goneDir, '# back\n');
+    assert.equal(problemOf(), undefined, 'a folder that came back is not called gone');
     await f.portfolio.projects();
     await turns(4);
     assert.equal(stackOf(byName.get('gone-soon')!.id), null, 'a folder that was gone is left to Scan again');
