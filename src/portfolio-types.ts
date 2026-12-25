@@ -62,6 +62,8 @@ export interface PortfolioProject {
    * manages is scanned in the background shortly after it is first listed.
    */
   stack: StackScan | null;
+  /** Why the first scan of the folder did not work, as a sentence for the page. Kept only while the hub runs. */
+  stackProblem?: string;
 }
 
 export interface DiscoveredFolder {
