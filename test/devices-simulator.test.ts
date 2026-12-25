@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sh, tempDir, until } from './helpers.ts';
 import { appRepo, assertForeignUntouched, BUILD, context, created, fakeMachine, FOREIGN, leasesNow, options } from './devices-helpers.ts';
@@ -115,6 +115,47 @@ test('an unreadable simulator screenshot is removed, excluded and cannot establi
   assert(!run.result.artifacts.includes(launch));
   assert.equal(e.lease!.cleanup, 'released');
   assertForeignUntouched(m);
+});
+
+/** No name under the evidence folder and no byte of any file there holds the credential. */
+const assertNoCredential = (dir: string, credential: string) => {
+  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    const path = join(entry.parentPath, entry.name);
+    assert(!path.slice(dir.length).includes(credential), path);
+    if (entry.isFile()) assert(!readFileSync(path).includes(credential), path);
+  }
+};
+
+test('simulator output anywhere in the evidence folder and beyond the recording limits is scrubbed', async () => {
+  const s = appRepo(), m = fakeMachine(), credential = 'sim-fixture-credential';
+  const ctx = context(s, m, { env: { PATH: m.PATH, HOME: s.home, API_TOKEN: credential } });
+  const script = `const fs=require('node:fs'),path=require('node:path'),d=process.env.YARDMASTER_ARTIFACT_DIR,t=process.env.API_TOKEN,root=path.resolve(d,'../..');
+    for(let i=0;i<100;i++)fs.writeFileSync(path.join(d,t+'-'+i+'.txt'),t+i);
+    const deep=path.join(d,...Array(9).fill(t));fs.mkdirSync(deep,{recursive:true});fs.writeFileSync(path.join(deep,'deep.txt'),t);
+    fs.writeFileSync(path.join(root,t+'.txt'),t);fs.writeFileSync(path.join(root,'final.png'),'by the test');
+    fs.mkdirSync(path.join(root,'device-evidence.json'));fs.writeFileSync(path.join(root,'device-evidence.json','tool.log'),t);`;
+  const run = await runAppleSimulator(options({ requiredEnv: ['API_TOKEN'], tests: [{ name: credential, runner: 'command', command: [process.execPath, '-e', script] }] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  assertNoCredential(ctx.evidenceDir, credential);
+  assert.equal(JSON.parse(readFileSync(run.result.artifacts[0]!, 'utf8')).commit, s.sha, 'the record is where it belongs');
+  assert.equal(readFileSync(join(ctx.evidenceDir, 'redacted.txt'), 'utf8'), '[redacted]');
+  assert.equal(readFileSync(join(ctx.evidenceDir, 'final.png'), 'utf8'), 'by the test', 'a screenshot replaces nothing');
+  assert.equal(e.files.filter(f => f.path.includes('/tests/')).length, 80);
+  assert.equal(readdirSync(join(ctx.evidenceDir, 'tests/test_1')).length, 101, 'the rest was scrubbed and kept');
+  for (const f of e.files) assert.equal(artifactSha256(f.path), f.sha256, f.path);
+});
+
+test('a simulator run that throws while building still ends in a result, with its evidence made safe', { skip: process.getuid?.() === 0 }, async () => {
+  const s = appRepo(), m = fakeMachine(), credential = 'sim-fixture-credential';
+  const ctx = context(s, m, { env: { PATH: m.PATH, HOME: s.home, API_TOKEN: credential } });
+  const command = [process.execPath, '-e', `${BUILD}fs.chmodSync('build/Smoke.app/Smoke',0);fs.writeFileSync(${JSON.stringify(join(ctx.evidenceDir, 'tool.txt'))},process.env.API_TOKEN);`];
+  const run = await runAppleSimulator(options({ requiredEnv: ['API_TOKEN'], build: { command, app: 'build/Smoke.app' } }), ctx);
+  assert.equal(run.result.status, 'unknown');
+  assert.match(run.result.summary, /Device run failed: .*EACCES/);
+  assert.equal(readFileSync(join(ctx.evidenceDir, 'tool.txt'), 'utf8'), '[redacted]');
+  assertNoCredential(ctx.evidenceDir, credential);
+  assert.equal(leasesNow().length, 0);
 });
 
 for (const screenshotFailures of [1, 4]) test(`simulator evidence handles ${screenshotFailures} screenshot failures`, async () => {

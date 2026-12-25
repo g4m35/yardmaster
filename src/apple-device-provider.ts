@@ -1,9 +1,9 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { arch, platform, release } from 'node:os';
-import { basename, join, relative, resolve, sep } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import * as z from 'zod/v4';
 import { loadConfig } from './config.ts';
-import { captureScreenshot, freePath, redactName, redactText, sanitizeEvidence, type DeviceEvidence, type Sanitation } from './device-evidence.ts';
+import { captureScreenshot, EvidenceFolder, freePath, type DeviceEvidence } from './device-evidence.ts';
 import { Command, fill, InputSchema, snapshot, tail, TestSchema, type DeviceRun, type DeviceRunContext } from './device-provider.ts';
 import { chooseDevice, deviceIdentifiers, deviceKey, Devicectl, type InstalledApp, type PhysicalDevice } from './devicectl.ts';
 import { acquireLease, type LeaseHandle, type LeaseOutcome } from './leases.ts';
@@ -49,10 +49,8 @@ export const AppleDeviceOptionsSchema = z.object({
 export type AppleDeviceOptions = z.infer<typeof AppleDeviceOptionsSchema>;
 
 type Check = DeviceEvidence['checks'][number];
-type Files = DeviceEvidence['files'];
 interface Recorder {
-  checks: Check[]; saveLog(name: string, text: string): string; keep(file: string, kind: Files[number]['kind']): boolean;
-  track(r: ExecResult): ExecResult; identifiers: string[]; redact(text: string): string;
+  checks: Check[]; evidence: EvidenceFolder; track(r: ExecResult): ExecResult; identifiers: string[]; redact(text: string): string;
 }
 
 /** Queue → build slot → physical-device lease → discover, install (optional), launch, screenshot, tests → evidence. */
@@ -60,7 +58,6 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
   const startedAt = new Date().toISOString();
   const sha = ctx.context.sha ?? null;
   const checks: Check[] = [];
-  const files: Files = [];
   const config = ctx.devices ?? loadConfig(ctx.cwd).devices;
   const machine = ctx.devices ?? loadConfig().devices;
   const sample = ctx.sampleMemory ?? sampleMemory;
@@ -79,33 +76,8 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
   const secrets = options.requiredEnv.map(name => ctx.env[name]).filter((v): v is string => !!v).sort((a, b) => b.length - a.length);
   // Hardware identifiers (UDID, serial, ECID) leave saved text; unlike credentials they never cause a file to be dropped.
   const identifiers: string[] = [options.device.udid, options.device.name].filter((v): v is string => !!v);
-  // One pass over both lists: redacting credentials first can break an identifier apart before it is matched.
-  const redact = (text: string) => redactText(text, [...secrets, ...identifiers]);
-  const redaction = { secrets, identifiers };
-  const omitted: DeviceEvidence['omitted'] = [];
-  const omittedPaths = new Set<string>();
-  const receiptPath = join(ctx.evidenceDir, 'device-evidence.json');
-  /** Saved output that could not be made safe (and was removed); any entry keeps the run from passing. */
-  const unsafe: string[] = [];
-  const admitted = (sanitation: Sanitation) => { omitted.push(...sanitation.omitted); unsafe.push(...sanitation.failures); return sanitation.kept; };
-  const sanitize = (roots: string[], preserveRoots = false) => admitted(sanitizeEvidence(roots, redaction, preserveRoots, omittedPaths));
-  const kinds = new Map<string, Files[number]['kind']>();
-  const keep = (file: string, kind: Files[number]['kind']) => {
-    const [kept] = sanitize([file]);
-    if (kept) kinds.set(kept.path, kind);
-    return !!kept;
-  };
-  const saveLog = (name: string, text: string) => {
-    const needles = [...secrets, ...identifiers];
-    const safe = redactName(name, needles);
-    if (lstatSync(join(ctx.evidenceDir, safe), { throwIfNoEntry: false })?.isDirectory()) {
-      throw new Error('EISDIR: a directory occupies the device log path');
-    }
-    const file = freePath(ctx.evidenceDir, safe, needles, omittedPaths);
-    writeFileSync(file, redact(text), { mode: 0o600, flag: 'wx' });
-    kinds.set(file, 'log');
-    return file;
-  };
+  const evidence = new EvidenceFolder(ctx.evidenceDir, { secrets, identifiers });
+  const redact = (text: string) => evidence.redact(text);
   const xcrun = resolveTool('xcrun', ctx.cwd, ctx.env);
   const tool: ToolContext = { xcrun: xcrun ?? 'xcrun', cwd: ctx.cwd, env: ctx.env, signal: ctx.signal, onSpawn: ctx.onSpawn,
     outputSecrets: () => [...secrets, ...identifiers] };
@@ -130,62 +102,61 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
   // ---- artifact (optional): built or existing, hashed and installed from this run's own copy ----
   const scratch = join(yardHome(), 'tmp', `device-${ctx.requestId}`);
   let installPath: string | null = null;
-  // Build tools can print a device's identity before the run reaches its physical lease.
-  // Discover redaction values first, including on build failure; never persist an unsanitized build transcript.
-  if (!problem && options.build) {
-    const ctl = new Devicectl(tool, scratch, redact);
-    try {
-      const listed = await ctl.list();
-      if ('error' in listed) problem = `Cannot discover device identifiers before building: ${listed.error}.`;
-      else {
-        for (const phone of listed) identifiers.push(...deviceIdentifiers(phone));
-        const choice = chooseDevice(listed, options.device);
-        if ('unavailable' in choice) problem = `${choice.unavailable}.`;
+  // Whatever happens from here on, the run ends in a result: a thrown error becomes its reason, and the evidence folder
+  // is made safe before anything in it is recorded.
+  try {
+    // Build tools can print a device's identity before the run reaches its physical lease.
+    // Discover redaction values first, including on build failure; never persist an unsanitized build transcript.
+    if (!problem && options.build) {
+      const ctl = new Devicectl(tool, scratch, redact);
+      try {
+        const listed = await ctl.list();
+        if ('error' in listed) problem = `Cannot discover device identifiers before building: ${listed.error}.`;
+        else {
+          for (const phone of listed) identifiers.push(...deviceIdentifiers(phone));
+          const choice = chooseDevice(listed, options.device);
+          if ('unavailable' in choice) problem = `${choice.unavailable}.`;
+        }
+      } finally { ctl.dispose(); }
+    }
+    if (!problem && options.build) {
+      const appPath = resolve(ctx.cwd, options.build.app);
+      let built: { path: string; sha256: string } | null = null;
+      if (options.build.command) {
+        const slot = await lease('build');
+        if (!slot.lease) problem = `No build slot: ${slot.reason}.`;
+        else {
+          try {
+            const exe = resolveTool(options.build.command[0]!, ctx.cwd, ctx.env);
+            const r = exe ? track(await exec({ ...tool, signal: AbortSignal.any([slot.lease.lost, ...(ctx.signal ? [ctx.signal] : [])]) }, exe, options.build.command.slice(1), { timeoutMs: options.build.timeoutMinutes * 60_000, reinspectDelayMs: ctx.reinspectDelayMs })) : null;
+            const status = !r ? 'unavailable' : r.clean ? (r.code === 0 ? 'passed' : 'failed') : 'unknown';
+            checks.push({ name: 'build', runner: 'command', status, durationMs: r?.durationMs ?? null, detail: status === 'passed' ? 'Build command passed.' : `Build ${status}${r?.code ? ` (exit ${r.code})` : ''}${r?.cleanup ? `; process cleanup ${r.cleanup}` : ''}: ${tail(redact(r ? transcript(r) : ''), 600)}`, log: null });
+            if (status === 'failed') failedBuild = true;
+            // Saved after the outcome is recorded: a log that cannot be written must not hide a failed build.
+            checks.at(-1)!.log = evidence.saveLog('build.log', r ? transcript(r) : `${options.build.command[0]} is not installed`);
+            if (status === 'unknown' || status === 'unavailable') problem = 'The build did not complete cleanly.';
+            if (status === 'passed') built = existsSync(appPath) ? snapshot(appPath, scratch) : null;
+          } finally {
+            if (unreaped.length) slot.lease.retain(unreaped, 'build process not confirmed stopped');
+            else slot.lease.release();
+            unreaped = [];
+          }
+        }
       }
-      identifiers.sort((a, b) => b.length - a.length);
-    } finally { ctl.dispose(); }
-  }
-  if (!problem && options.build) {
-    const appPath = resolve(ctx.cwd, options.build.app);
-    let built: { path: string; sha256: string } | null = null;
-    if (options.build.command) {
-      const slot = await lease('build');
-      if (!slot.lease) problem = `No build slot: ${slot.reason}.`;
-      else {
-        try {
-          const exe = resolveTool(options.build.command[0]!, ctx.cwd, ctx.env);
-          const r = exe ? track(await exec({ ...tool, signal: AbortSignal.any([slot.lease.lost, ...(ctx.signal ? [ctx.signal] : [])]) }, exe, options.build.command.slice(1), { timeoutMs: options.build.timeoutMinutes * 60_000, reinspectDelayMs: ctx.reinspectDelayMs })) : null;
-          const log = saveLog('build.log', r ? transcript(r) : `${options.build.command[0]} is not installed`);
-          const status = !r ? 'unavailable' : r.clean ? (r.code === 0 ? 'passed' : 'failed') : 'unknown';
-          checks.push({ name: 'build', runner: 'command', status, durationMs: r?.durationMs ?? null, detail: status === 'passed' ? 'Build command passed.' : `Build ${status}${r?.code ? ` (exit ${r.code})` : ''}${r?.cleanup ? `; process cleanup ${r.cleanup}` : ''}: ${tail(redact(r ? transcript(r) : ''), 600)}`, log });
-          if (status === 'failed') failedBuild = true;
-          else if (status !== 'passed') problem = 'The build did not complete cleanly.';
-          else built = existsSync(appPath) ? snapshot(appPath, scratch) : null;
-        } finally {
-          if (unreaped.length) slot.lease.retain(unreaped, 'build process not confirmed stopped');
-          else slot.lease.release();
-          unreaped = [];
+      if (!problem && !failedBuild) {
+        const taken = built ?? (!options.build.command && existsSync(appPath) ? snapshot(appPath, scratch) : null);
+        if (!taken) problem = `No app at ${options.build.app}. Set build.app to the signed .app (or .ipa) for iphoneos your build produces.`;
+        else {
+          installPath = taken.path;
+          artifact = { path: appPath, sha256: taken.sha256, bundleId: options.bundleId, source: options.build.command ? 'built' : 'existing', fingerprint: null, builtFromCommit: options.build.command ? sha : null };
+          const identity = await artifactBundleId(tool, installPath, scratch, track);
+          if ('error' in identity) problem = identity.error;
+          else if (identity.bundleId !== options.bundleId) problem = `Artifact bundle ID ${identity.bundleId} does not match configured bundle ID ${options.bundleId}; nothing was installed.`;
         }
       }
     }
-    if (!problem && !failedBuild) {
-      const taken = built ?? (!options.build.command && existsSync(appPath) ? snapshot(appPath, scratch) : null);
-      if (!taken) problem = `No app at ${options.build.app}. Set build.app to the signed .app (or .ipa) for iphoneos your build produces.`;
-      else {
-        installPath = taken.path;
-        artifact = { path: appPath, sha256: taken.sha256, bundleId: options.bundleId, source: options.build.command ? 'built' : 'existing', fingerprint: null, builtFromCommit: options.build.command ? sha : null };
-        const identity = await artifactBundleId(tool, installPath, scratch, track);
-        if ('error' in identity) problem = identity.error;
-        else if (identity.bundleId !== options.bundleId) problem = `Artifact bundle ID ${identity.bundleId} does not match configured bundle ID ${options.bundleId}; nothing was installed.`;
-      }
-    }
-  }
 
-  // ---- device: one machine-wide physical lease for the whole run ----
-  // Test output and crash reports are written by other programs. However the device phase ends (a pass, a failure, a
-  // cancel or a thrown error), they are made safe before anything else happens to them; a thrown error still surfaces.
-  const testsDir = join(ctx.evidenceDir, 'tests'), crashesDir = join(ctx.evidenceDir, 'crashes');
-  try {
+    // ---- device: one machine-wide physical lease for the whole run ----
     if (!problem && !failedBuild) {
       const slot = await lease('physical');
       if (!slot.lease) {
@@ -193,49 +164,25 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
         leaseRecord = { id: 'none', pool: 'physical', queuedAt: slot.queuedAt, acquiredAt: null, releasedAt: null, waitedMs: slot.waitedMs, cleanup: 'not-acquired' };
       } else {
         const held = slot.lease;
-        leaseRecord = { id: held.id, pool: 'physical', queuedAt: held.queuedAt, acquiredAt: held.acquiredAt, releasedAt: null, waitedMs: slot.waitedMs, cleanup: 'released' };
+        leaseRecord = { id: held.id, pool: 'physical', queuedAt: held.queuedAt, acquiredAt: held.acquiredAt, releasedAt: null, waitedMs: slot.waitedMs, cleanup: 'cleanup_failed' };
         const ctl = new Devicectl({ ...tool, signal: AbortSignal.any([held.lost, ...(ctx.signal ? [ctx.signal] : [])]) }, scratch, redact);
         try {
-          const outcome = await onDevice(options, ctx, ctl, held, installPath, artifact, sha, { checks, saveLog, keep, track, identifiers, redact });
+          const outcome = await onDevice(options, ctx, ctl, held, installPath, artifact, sha, { checks, evidence, track, identifiers, redact });
           device = outcome.device; deviceApp = outcome.app; problem = outcome.problem;
           missingScreenshots = outcome.missingScreenshots;
-        } finally { ctl.dispose(); }
-        const freed = finishLease(held, unreaped);
-        leaseRecord = { ...leaseRecord, releasedAt: Date.now(), cleanup: freed.ok ? 'released' : 'cleanup_failed' };
-        if (!freed.ok && !problem) problem = `${freed.detail}. Inspect it and run "ym devices reap" or "ym devices release".`;
+        } finally {
+          ctl.dispose();
+          const freed = finishLease(held, unreaped);
+          leaseRecord = { ...leaseRecord, releasedAt: Date.now(), cleanup: freed.ok ? 'released' : 'cleanup_failed' };
+          if (!freed.ok && !problem) problem = `${freed.detail}. Inspect it and run "ym devices reap" or "ym devices release".`;
+        }
       }
     }
-  } finally {
-    if (lstatSync(receiptPath, { throwIfNoEntry: false })) {
-      const needles = [...secrets, ...identifiers];
-      try {
-        const name = redactName('tool-output.json', needles);
-        renameSync(receiptPath, freePath(ctx.evidenceDir, name, needles, omittedPaths));
-      } catch {
-        // A conflicting tool output doesn't get to prevent the remaining output from being sanitized.
-        unsafe.push('A tool used the reserved evidence receipt path');
-        sanitize([receiptPath], true);
-        try { rmSync(receiptPath, { recursive: true, force: true }); }
-        catch { unsafe.push('Could not clear the reserved evidence receipt path'); }
-      }
-    }
-    const rootEntries = readdirSync(ctx.evidenceDir).filter(name => !['tests', 'crashes', basename(receiptPath)].includes(name)).map(name => join(ctx.evidenceDir, name));
-    const root = sanitize(rootEntries);
-    const rootPaths = new Map(root.filter(f => !relative(ctx.evidenceDir, f.path).includes(sep)).map(f => [join(ctx.evidenceDir, f.name), f.path]));
-    for (const check of checks) if (check.log) check.log = rootPaths.get(check.log) ?? null;
-    for (const kept of root) {
-      const generated = !relative(ctx.evidenceDir, kept.path).includes(sep) ? kinds.get(join(ctx.evidenceDir, kept.name)) : undefined;
-      files.push({ path: kept.path, sha256: kept.sha256, kind: generated ?? (kept.text ? 'log' : 'report') });
-    }
-    const crashes = sanitize([crashesDir], true);
-    const tests = sanitize([testsDir], true);
-    for (const kept of crashes) files.push({ path: kept.path, sha256: kept.sha256, kind: 'log' });
-    // Listing limits apply after sanitizing every file, including those beyond the cap.
-    for (const kept of tests.filter(f => relative(testsDir, f.path).split(sep).length <= 7).slice(0, 80)) {
-      files.push({ path: kept.path, sha256: kept.sha256, kind: /\.(png|jpe?g|heic)$/i.test(kept.name) ? 'screenshot' : 'report' });
-    }
-    rmSync(scratch, { recursive: true, force: true });
+  } catch (error) {
+    problem = `Device run failed: ${(error as Error).message}.`;
   }
+  const files = evidence.finish(checks);
+  evidence.discard(scratch);
 
   const canceled = !!ctx.signal?.aborted;
   // Crash reports that could not be read do not decide the result; a crash also fails launch or a test.
@@ -249,7 +196,7 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
   else physical = 'passed';
   // What the checks showed, before asking whether the evidence of it could be kept safely.
   const checked = physical;
-  if (physical === 'passed' && unsafe.length) physical = 'unknown';
+  if (physical === 'passed' && evidence.failures.length) physical = 'unknown';
   const overall: DeviceEvidence['status']['overall'] = failedBuild || physical === 'failed' ? 'failed'
     : canceled || !reaped || problem || physical !== 'passed' ? 'unknown' : 'passed';
   const what = device ? `${device.model} (${device.runtime})` : 'the device';
@@ -260,21 +207,18 @@ export async function runAppleDevice(options: AppleDeviceOptions, ctx: DeviceRun
     : unavailable ? checks.find(c => c.status === 'unavailable' && (c.name === 'device' || c.name === 'install'))!.detail
     : checked === 'failed' ? `Checks failed on ${what}: ${ran.filter(c => c.status === 'failed').map(c => c.name).join(', ')}.`
     : checked !== 'passed' ? `Checks on ${what} did not complete: ${ran.filter(c => c.status !== 'passed').map(c => `${c.name} ${c.status}`).join(', ') || 'none configured'}.`
-    : unsafe.length ? `Checks passed on ${what}, but not all of their output could be kept safely, so this is not a pass.`
+    : evidence.failures.length ? `Checks passed on ${what}, but not all of their output could be kept safely, so this is not a pass.`
     : `Physical device passed on ${what}.${!artifact && deviceApp ? ` It tested the copy of ${deviceApp.bundleId} already installed (${deviceApp.version ?? '?'} build ${deviceApp.build ?? '?'}), not a build of this commit.` : ''}`;
-  const sanitationNote = unsafe.length ? ` Some output could not be made safe (${unsafe.length} ${unsafe.length === 1 ? 'entry' : 'entries'}). ${unsafe[0]}.` : '';
-  const summary = redact(redact(verdict).slice(0, 1000) + sanitationNote + (missingScreenshots.length ? ` ${missingScreenshots.join(' ')}` : '')).slice(0, 2000);
+  const summary = redact(redact(verdict).slice(0, 1000) + evidence.note + (missingScreenshots.length ? ` ${missingScreenshots.join(' ')}` : '')).slice(0, 2000);
   // A test's name is the user's own and can hold an identifier; statuses above were worked out from the real names.
   for (const check of checks) { check.name = redact(check.name); check.detail = redact(check.detail).slice(0, 2000); }
-  const evidence: DeviceEvidence = { kind: 'yardmaster.device-evidence', version: 1, requestId: ctx.requestId,
+  const record: DeviceEvidence = { kind: 'yardmaster.device-evidence', version: 1, requestId: ctx.requestId,
     projectId: ctx.context.projectId ?? null, taskId: ctx.context.taskId ?? null, commit: sha, requirement,
     status: { code: ctx.context.codeChecks === 'passed' ? 'passed' : 'not-run', simulator: 'not-run', physical, overall },
-    artifact, environment, device, deviceApp, checks, files: files.slice(0, 100), omitted: omitted.filter(output => output.path !== receiptPath).slice(0, 100), lease: leaseRecord,
+    artifact: artifact && { ...artifact, path: redact(artifact.path) }, environment, device, deviceApp, checks, files: files.slice(0, 100), omitted: evidence.omitted.slice(0, 100), lease: leaseRecord,
     startedAt, completedAt: new Date().toISOString(), summary };
-  const canSaveReceipt = !lstatSync(receiptPath, { throwIfNoEntry: false });
-  if (canSaveReceipt) writeFileSync(receiptPath, JSON.stringify(evidence, null, 2), { mode: 0o600, flag: 'wx' });
   return { dispatched: !!xcrun && parsedInput.success, execution: { end: canceled ? 'aborted' : 'exit', code: canceled ? null : 0, reaped },
-    result: { status: overall, summary, artifacts: [...(canSaveReceipt ? [receiptPath] : []), ...files.map(f => f.path)].slice(0, 100), costUsd: null, data: { evidence } } };
+    result: { status: overall, summary, artifacts: [...evidence.saveReceipt(record), ...files.map(f => f.path)].slice(0, 100), costUsd: null, data: { evidence: record } } };
 }
 
 /** Read the identity of the exact snapshot that will be installed, before any device mutation. */
@@ -329,11 +273,11 @@ async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl:
   const discovered = Date.now();
   const listed = await ctl.list();
   if ('error' in listed) return unavailable('device', `Cannot list devices: ${listed.error}.`);
+  // Every phone this Mac knows, not only the chosen one: a tool can list them all.
+  for (const known of listed) rec.identifiers.push(...deviceIdentifiers(known));
   const choice = chooseDevice(listed, options.device);
   if ('unavailable' in choice) return unavailable('device', `${choice.unavailable}.`);
   const phone: PhysicalDevice = choice.device;
-  rec.identifiers.push(...deviceIdentifiers(phone));
-  rec.identifiers.sort((a, b) => b.length - a.length);
   const key = deviceKey(phone.udid);
   const locked = await ctl.locked(phone.udid);
   if (typeof locked !== 'boolean') return unavailable('device', `${phone.model} did not answer (${locked.error}). Unlock it, keep it connected, and check that it trusts this Mac.`);
@@ -414,14 +358,14 @@ async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl:
     attachedRun = null;
     if (stopProblems.length) rec.checks.push({ name: 'stop', runner: 'devicectl', status: 'unknown', durationMs: null,
       detail: `Stopping the app this run launched was not confirmed: ${stopProblems.join('; ')}.`, log: null });
-    rec.saveLog('app-console.log', transcript(r));
+    rec.evidence.saveLog('app-console.log', transcript(r));
   };
   try {
     const crashesBefore = await ctl.crashLogs(phone.udid);
-    const shot = (name: string) => captureScreenshot(join(ctx.evidenceDir, `${name}.png`), async (file, timeoutMs) => {
+    const shot = (name: string) => captureScreenshot(rec.evidence.claim(`${name}.png`, 'screenshot'), async (file, timeoutMs) => {
       const { r, error } = await ctl.screenshot(phone.udid, file, timeoutMs);
       return { r: rec.track(r), error };
-    }, rec.keep, rec.redact, tool.signal);
+    }, file => rec.evidence.keepScreenshot(file), rec.redact, tool.signal);
 
     // ---- launch: attached to the console, so the app's own stdout and stderr become a log ----
     if (options.launch) {
@@ -451,10 +395,9 @@ async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl:
 
     // ---- user smoke commands: any tool, given the device and bundle; they may drive the UI ----
     const values = { udid: phone.udid, app: installPath ?? '', bundleId: options.bundleId, sha: sha ?? '' };
-    for (const test of options.tests) {
+    for (const [index, test] of options.tests.entries()) {
       if (tool.signal?.aborted) { rec.checks.push({ name: test.name, runner: test.runner, status: 'unknown', durationMs: null, detail: 'Canceled before this test started.', log: null }); continue; }
-      const dir = join(ctx.evidenceDir, 'tests', test.name);
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const dir = rec.evidence.testFolder(test.name, index + 1);
       const argv = fill(test.command ?? ['maestro', '--device', '{udid}', 'test', '--format', 'junit', '--output', '{artifacts}/report.xml', test.flow!], { ...values, artifacts: dir });
       const exe = resolveTool(argv[0]!, ctx.cwd, tool.env);
       const probe = exe && (test.runner === 'maestro' || test.runner === 'agent-device') ? rec.track(await exec(tool, exe, ['--version'], { timeoutMs: 60_000 })) : null;
@@ -466,9 +409,9 @@ async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl:
       const env = { ...tool.env, YARDMASTER_DEVICE_UDID: phone.udid, YARDMASTER_DEVICE_KIND: 'physical', YARDMASTER_APP_PATH: installPath ?? '',
         YARDMASTER_BUNDLE_ID: options.bundleId, YARDMASTER_ARTIFACT_DIR: dir, YARDMASTER_VERIFY_SHA: sha ?? '' };
       const r = rec.track(await exec({ ...tool, env }, exe, argv.slice(1), { timeoutMs: test.timeoutMinutes * 60_000, reinspectDelayMs: ctx.reinspectDelayMs }));
-      const log = rec.saveLog(`test-${test.name}.log`, transcript(r));
       const status = r.clean ? (r.code === 0 ? 'passed' : 'failed') : 'unknown';
-      rec.checks.push({ name: test.name, runner: test.runner, status, durationMs: r.durationMs, detail: status === 'passed' ? 'Passed.' : `${status}${r.code !== null ? ` (exit ${r.code})` : ` (${r.end})`}${r.cleanup ? `; process cleanup ${r.cleanup}` : ''}: ${tail(rec.redact(transcript(r)), 600)}`, log });
+      rec.checks.push({ name: test.name, runner: test.runner, status, durationMs: r.durationMs, detail: status === 'passed' ? 'Passed.' : `${status}${r.code !== null ? ` (exit ${r.code})` : ` (${r.end})`}${r.cleanup ? `; process cleanup ${r.cleanup}` : ''}: ${tail(rec.redact(transcript(r)), 600)}`, log: null });
+      rec.checks.at(-1)!.log = rec.evidence.saveTestLog(test.name, index + 1, transcript(r));
     }
     if (!tool.signal?.aborted && (options.launch || options.tests.length)) {
       const missing = await shot('final');
@@ -496,7 +439,7 @@ async function onDevice(options: AppleDeviceOptions, ctx: DeviceRunContext, ctl:
       const exe = executable === bundleUrl ? bundleUrl.split('/').at(-1)?.replace(/\.app$/, '') ?? '' : executable.split('/').at(-1) ?? '';
       const known = new Set(crashesBefore.map(c => c.name));
       const fresh = crashesAfter.filter(c => !known.has(c.name) && exe && (c.name.startsWith(`${exe}-`) || c.name.startsWith(`${exe}.`))).slice(0, 10);
-      const dir = join(ctx.evidenceDir, 'crashes');
+      const dir = rec.evidence.crashes;
       for (const crash of fresh) {
         mkdirSync(dir, { recursive: true, mode: 0o700 });
         // Copied under its own name, so the run's sanitation pass judges it by that name with the rest of the output.

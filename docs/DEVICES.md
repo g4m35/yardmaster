@@ -184,7 +184,9 @@ Only files confidently identified as text (a text extension such as `.log`,
 `.txt`, `.xml` or `.json`, valid UTF-8 throughout, no NUL byte) are rewritten.
 Anything else (screenshots, protobuf reports, archives) is never rewritten: one
 that contains a declared value is removed and listed under `omitted`; the rest
-stay byte-identical. Evidence is accepted and recorded only for the request
+stay byte-identical. This covers everything a run leaves in its evidence
+folder, names included; [what is and is not removed](#what-is-removed-from-evidence)
+has the details. Evidence is accepted and recorded only for the request
 that produced it: its request id, and its project and task when the check has
 them, must match.
 
@@ -387,20 +389,14 @@ Maestro does not support physical iOS devices.
 and build. `device.udid` holds a stable hashed key (`d-` and 20 hex digits, the
 same for that device on every machine), never the hardware UDID. The UDID,
 CoreDevice identifier, serial number, ECID and the device's own name (often a
-person's name) are redacted from every saved text file, test output included;
-the hashed key appears in their place in messages. `devicectl`'s own JSON, which
-contains them, stays in private scratch space and is deleted.
-
-Before recording evidence, Yardmaster scrubs text and checks names throughout
-the test output and crash reports. The 80-file and six-folder display limits
-apply after sanitation. Both Apple providers remove binary test output that
-contains a declared credential and omit links without following them.
+person's name) are removed from what is saved, as described next. `devicectl`'s own
+JSON, which contains them, stays in private scratch space and is deleted.
 
 `deviceApp` records the app name, version, build, and whether this run installed
 it. Known hardware identifiers and declared credentials are redacted from the app
-metadata. A run without `build` tested someone else's copy,
-so its evidence says so (`installed app 1.0 (20), not built from this commit`)
-and **cannot accept a commit**: acceptance requires a build of the commit for a
+name, version and build, and from the artifact's path. A run without `build`
+tested someone else's copy, so its evidence says so
+(`installed app 1.0 (20), not built from this commit`) and **cannot accept a commit**: acceptance requires a build of the commit for a
 physical pass. Such a run is still useful as a device smoke check through
 `ym providers run device.test`.
 
@@ -408,8 +404,57 @@ The same restriction applies to `build.app` without `build.command`: the prebuil
 artifact can be installed and smoke-tested, but has no demonstrated commit binding.
 Physical acceptance requires `artifact.builtFromCommit` to match the requested commit.
 Before running a build, Yardmaster discovers device identifiers so build transcripts
-are redacted even if the build fails. Saved text is scrubbed and rehashed again after
-device discovery.
+are redacted even if the build fails.
+
+### What is removed from evidence
+
+Both Apple providers make one pass over the run's evidence folder after the last
+tool has stopped, whether the run passed, failed, was canceled or hit an error.
+Two kinds of value are removed: declared `requiredEnv` credentials, and, for a
+physical device, the UDID, CoreDevice identifier, serial number, ECID and name of
+every iPhone, iPad or other device `devicectl` lists on this Mac.
+
+- **Text files** have every occurrence replaced with `[redacted]`.
+- **Other files** (screenshots, archives, recordings) are never rewritten. One that
+  contains a declared credential is removed and listed under `omitted`. One that
+  contains a hardware identifier is kept as it is.
+- **File and folder names** written by tools, apps or the device are replaced when
+  they contain a value (`<UDID>.xml` becomes `redacted.xml`), without replacing
+  another file. Links are removed and never followed.
+- **Names Yardmaster chooses** are never matched or renamed: `tests/`, `crashes/`,
+  `launch.png`, `app-console.log` and so on, plus a counter when the name is
+  taken. A test's folder and log use its configured name, or its position
+  (`tests/test_2`, `test_2.log`) when that name contains a value. So a phone
+  that happens to be called `launch` still has a `launch.png`; the name says
+  nothing about the phone.
+- **The record itself** (check names and details, the summary, app metadata, the
+  artifact's path) is redacted, and always before text is shortened.
+
+Every file is covered at any depth. The record then lists at most 80 files of tool
+output, down to six folders inside a test's folder; the rest stays in the folder,
+scrubbed. Each listed hash is of the final bytes, and every `omitted` entry has a
+path that no kept file uses.
+
+Something that cannot be made safe (unreadable, for example) is removed. If that
+fails too, it stays on disk and out of the record. Either way the summary says so
+and a run that would have passed is `unknown`; a failed check stays `failed`.
+
+Not covered:
+
+- Hardware identifiers inside files not recognized as text (a plain log without a
+  text extension counts as one), and anything visible in a screenshot or recording.
+- Values written differently from how the device or environment gives them: other
+  letter case, URL, XML, JSON or base64 escaping, UTF-16, inside a compressed
+  archive, a changed apostrophe or accent, or split across lines or folder levels.
+- Device names shorter than six characters, unless set as `device.name`, and
+  names that are part of the model name, such as `iPhone`.
+- Personal data that is not one of these values, such as an account name in the
+  app's own log. Extended file attributes are not examined.
+- The location of the evidence folder itself (`YARDMASTER_HOME`), simulator IDs, and
+  output saved elsewhere by a tool.
+- A run whose Yardmaster process is killed before the pass, or a tool process that
+  could not be confirmed stopped and keeps writing. The first leaves no device
+  evidence record; the second is reported and never a pass.
 
 ## Limits
 
@@ -429,7 +474,5 @@ device discovery.
 - A run that crashes between installing and `install.uninstallAfter` leaves the
   app installed; nothing on the device is recorded for the reaper to remove.
 - Installed-app runs cannot accept a commit (above).
-- Review evidence before sharing. Hardware identifiers in binary contents and
-  information visible in screenshots are outside text redaction. Files the run
-  cannot sanitize are excluded from the record. If removal also fails, the
-  receipt reports it and the run cannot pass.
+- Review evidence before sharing it. [What is removed](#what-is-removed-from-evidence)
+  covers known values in text and names, not screenshots or other binary contents.

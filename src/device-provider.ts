@@ -1,10 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { constants, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, platform, release } from 'node:os';
-import { basename, join, relative, resolve, sep } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import * as z from 'zod/v4';
 import { loadConfig, type Config } from './config.ts';
-import { artifactSha256, captureScreenshot, fileSha256, freePath, redactName, redactText, sanitizeEvidence, type DeviceEvidence } from './device-evidence.ts';
+import { artifactSha256, captureScreenshot, EvidenceFolder, redactText, type DeviceEvidence } from './device-evidence.ts';
 import { mainRepoRoot, projectIdFor } from './git.ts';
 import { acquireLease, type LeaseHandle, type LeaseOutcome, type SimulatorResource } from './leases.ts';
 import { memoryHold, sampleMemory, type MemorySampler } from './machine-pressure.ts';
@@ -55,7 +55,6 @@ export type AppleSimulatorOptions = z.infer<typeof AppleSimulatorOptionsSchema>;
 export const InputSchema = z.object({ requires: z.enum(['simulator', 'physical']).optional() }).strict();
 
 type Check = DeviceEvidence['checks'][number];
-type Files = DeviceEvidence['files'];
 export interface DeviceRunContext {
   cwd: string; env: NodeJS.ProcessEnv; evidenceDir: string; input: unknown; requestId: string;
   context: ServiceContext; signal?: AbortSignal; onSpawn?: OwnedRunOptions['onSpawn'];
@@ -87,7 +86,6 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
   const startedAt = new Date().toISOString();
   const sha = ctx.context.sha ?? null;
   const checks: Check[] = [];
-  const files: Files = [];
   const config = ctx.devices ?? loadConfig(ctx.cwd).devices;
   // A project may only lower the machine's limits: capacity is shared with every other project here.
   const machine = ctx.devices ?? loadConfig().devices;
@@ -107,36 +105,8 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
   const track = (r: ExecResult) => { if (!r.reaped) { reaped = false; if (r.process) unreaped.push(r.process); } return r; };
   // Declared credentials never reach saved logs or evidence text; tests and builds can echo their environment.
   const secrets = options.requiredEnv.map(name => ctx.env[name]).filter((v): v is string => !!v).sort((a, b) => b.length - a.length);
-  const redact = (text: string) => redactText(text, secrets);
-  /** Reports, screenshots and app logs written during tests can echo credentials too; no size is exempt. */
-  const omitted: DeviceEvidence['omitted'] = [];
-  const omittedPaths = new Set<string>();
-  const redaction = { secrets, identifiers: [] };
-  let unsafeRootOutput = false;
-  const keep = (file: string, kind: Files[number]['kind']) => {
-    try {
-      if (lstatSync(file, { throwIfNoEntry: false })?.isDirectory()) {
-        unsafeRootOutput = true;
-        rmSync(file, { force: true, recursive: true });
-        return false;
-      }
-    } catch { unsafeRootOutput = true; }
-    const result = sanitizeEvidence([file], redaction, false, omittedPaths);
-    if (result.failures.length) {
-      unsafeRootOutput = true;
-      return false;
-    }
-    omitted.push(...result.omitted);
-    const kept = result.kept.find(entry => relative(ctx.evidenceDir, entry.path).split(sep).length === 1);
-    if (kept) files.push({ path: kept.path, sha256: kept.sha256, kind });
-    return !!kept;
-  };
-  const saveLog = (name: string, text: string) => {
-    const file = freePath(ctx.evidenceDir, redactName(name, secrets), secrets, omittedPaths);
-    writeFileSync(file, redact(text), { mode: 0o600, flag: 'wx' });
-    files.push({ path: file, sha256: fileSha256(file), kind: 'log' });
-    return file;
-  };
+  const evidence = new EvidenceFolder(ctx.evidenceDir, { secrets, identifiers: [] });
+  const redact = (text: string) => evidence.redact(text);
   const xcrun = resolveTool('xcrun', ctx.cwd, ctx.env);
   const tool: ToolContext = { xcrun: xcrun ?? 'xcrun', cwd: ctx.cwd, env: ctx.env, signal: ctx.signal, onSpawn: ctx.onSpawn, outputSecrets: () => secrets };
   const parsedInput = InputSchema.safeParse(ctx.input ?? {});
@@ -158,91 +128,95 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
   const snapshotDir = join(yardHome(), 'tmp', `device-${ctx.requestId}`);
   let installPath: string | null = null;
   let built: { path: string; sha256: string } | null = null;
-  if (!problem) {
-    const appPath = resolve(ctx.cwd, options.build.app);
-    let fingerprint: string | null = null;
-    if (options.build.fingerprint) {
-      const exe = resolveTool(options.build.fingerprint[0]!, ctx.cwd, ctx.env);
-      const r = exe ? track(await exec(tool, exe, options.build.fingerprint.slice(1), { timeoutMs: 300_000 })) : null;
-      fingerprint = r?.ok ? parseFingerprint(r.stdout) : null;
-    }
-    const project = ctx.context.projectId ?? await mainRepoRoot(ctx.cwd).then(root => root ? projectIdFor(root) : null).catch(() => null);
-    const cacheDir = options.build.reuse === 'fingerprint' && fingerprint && project ? join(yardHome(), 'device-builds',
-      createHash('sha256').update(JSON.stringify({ project, bundleId: options.bundleId, app: options.build.app, command: options.build.command ?? null, fingerprint })).digest('hex').slice(0, 32)) : null;
-    const cached = cacheDir ? readCache(cacheDir) : null;
-    let reused: { path: string; sha256: string } | null = null;
-    // Another run may replace the cache while this one copies it; that only means building normally.
-    if (cached) try { reused = snapshot(cached.path, snapshotDir); } catch { reused = null; }
-    if (cached && reused?.sha256 === cached.sha256) {
-      installPath = reused.path;
-      artifact = { path: cached.path, sha256: cached.sha256, bundleId: options.bundleId, source: 'reused', fingerprint, builtFromCommit: cached.commit };
-      checks.push({ name: 'build', runner: 'reuse', status: 'skipped', durationMs: 0, detail: `Reused the build of ${cached.commit?.slice(0, 12) ?? 'an earlier commit'}: fingerprint ${fingerprint} matched and the stored artifact hash verified.`, log: null });
-    } else if (options.build.command) {
-      const slot = await lease('build');
-      if (!slot.lease) problem = `No build slot: ${slot.reason}.`;
-      else {
-        try {
-          const exe = resolveTool(options.build.command[0]!, ctx.cwd, ctx.env);
-          // A build whose slot was reclaimed must stop: another holder may already be building.
-          const r = exe ? track(await exec({ ...tool, signal: AbortSignal.any([slot.lease.lost, ...(ctx.signal ? [ctx.signal] : [])]) }, exe, options.build.command.slice(1), { timeoutMs: options.build.timeoutMinutes * 60_000, reinspectDelayMs: ctx.reinspectDelayMs })) : null;
-          const log = saveLog('build.log', r ? transcript(r) : `${options.build.command[0]} is not installed`);
-          const status = !r ? 'unavailable' : r.clean ? (r.code === 0 ? 'passed' : 'failed') : 'unknown';
-          checks.push({ name: 'build', runner: 'command', status, durationMs: r?.durationMs ?? null, detail: status === 'passed' ? 'Build command passed.' : `Build ${status}${r?.code ? ` (exit ${r.code})` : ''}${r?.cleanup ? `; process cleanup ${r.cleanup}` : ''}: ${tail(redact(r ? transcript(r) : ''), 600)}`, log });
-          if (status === 'failed') failedBuild = true;
-          else if (status !== 'passed') problem = 'The build did not complete cleanly.';
-          // Copy while still holding the slot: the next build may overwrite this output before it is installed.
-          else built = existsSync(appPath) ? snapshot(appPath, snapshotDir) : null;
-        } finally {
-          // A build that may still be running keeps the slot, so no other build writes the same output meanwhile.
-          if (unreaped.length) slot.lease.retain(unreaped, 'build process not confirmed stopped');
-          else slot.lease.release();
-          unreaped = [];
+  // As for a physical device: a thrown error becomes the result's reason, and the evidence folder is made safe either way.
+  try {
+    if (!problem) {
+      const appPath = resolve(ctx.cwd, options.build.app);
+      let fingerprint: string | null = null;
+      if (options.build.fingerprint) {
+        const exe = resolveTool(options.build.fingerprint[0]!, ctx.cwd, ctx.env);
+        const r = exe ? track(await exec(tool, exe, options.build.fingerprint.slice(1), { timeoutMs: 300_000 })) : null;
+        fingerprint = r?.ok ? parseFingerprint(r.stdout) : null;
+      }
+      const project = ctx.context.projectId ?? await mainRepoRoot(ctx.cwd).then(root => root ? projectIdFor(root) : null).catch(() => null);
+      const cacheDir = options.build.reuse === 'fingerprint' && fingerprint && project ? join(yardHome(), 'device-builds',
+        createHash('sha256').update(JSON.stringify({ project, bundleId: options.bundleId, app: options.build.app, command: options.build.command ?? null, fingerprint })).digest('hex').slice(0, 32)) : null;
+      const cached = cacheDir ? readCache(cacheDir) : null;
+      let reused: { path: string; sha256: string } | null = null;
+      // Another run may replace the cache while this one copies it; that only means building normally.
+      if (cached) try { reused = snapshot(cached.path, snapshotDir); } catch { reused = null; }
+      if (cached && reused?.sha256 === cached.sha256) {
+        installPath = reused.path;
+        artifact = { path: cached.path, sha256: cached.sha256, bundleId: options.bundleId, source: 'reused', fingerprint, builtFromCommit: cached.commit };
+        checks.push({ name: 'build', runner: 'reuse', status: 'skipped', durationMs: 0, detail: `Reused the build of ${cached.commit?.slice(0, 12) ?? 'an earlier commit'}: fingerprint ${fingerprint} matched and the stored artifact hash verified.`, log: null });
+      } else if (options.build.command) {
+        const slot = await lease('build');
+        if (!slot.lease) problem = `No build slot: ${slot.reason}.`;
+        else {
+          try {
+            const exe = resolveTool(options.build.command[0]!, ctx.cwd, ctx.env);
+            // A build whose slot was reclaimed must stop: another holder may already be building.
+            const r = exe ? track(await exec({ ...tool, signal: AbortSignal.any([slot.lease.lost, ...(ctx.signal ? [ctx.signal] : [])]) }, exe, options.build.command.slice(1), { timeoutMs: options.build.timeoutMinutes * 60_000, reinspectDelayMs: ctx.reinspectDelayMs })) : null;
+            const status = !r ? 'unavailable' : r.clean ? (r.code === 0 ? 'passed' : 'failed') : 'unknown';
+            checks.push({ name: 'build', runner: 'command', status, durationMs: r?.durationMs ?? null, detail: status === 'passed' ? 'Build command passed.' : `Build ${status}${r?.code ? ` (exit ${r.code})` : ''}${r?.cleanup ? `; process cleanup ${r.cleanup}` : ''}: ${tail(redact(r ? transcript(r) : ''), 600)}`, log: null });
+            if (status === 'failed') failedBuild = true;
+            // Saved after the outcome is recorded: a log that cannot be written must not hide a failed build.
+            checks.at(-1)!.log = evidence.saveLog('build.log', r ? transcript(r) : `${options.build.command[0]} is not installed`);
+            if (status === 'unknown' || status === 'unavailable') problem = 'The build did not complete cleanly.';
+            // Copy while still holding the slot: the next build may overwrite this output before it is installed.
+            if (status === 'passed') built = existsSync(appPath) ? snapshot(appPath, snapshotDir) : null;
+          } finally {
+            // A build that may still be running keeps the slot, so no other build writes the same output meanwhile.
+            if (unreaped.length) slot.lease.retain(unreaped, 'build process not confirmed stopped');
+            else slot.lease.release();
+            unreaped = [];
+          }
+        }
+      }
+      if (!problem && !failedBuild && !artifact) {
+        const taken = built ?? (!options.build.command && existsSync(appPath) ? snapshot(appPath, snapshotDir) : null);
+        if (!taken) problem = `No app at ${options.build.app}. Set build.app to the .app your build produces.`;
+        else {
+          installPath = taken.path;
+          artifact = { path: appPath, sha256: taken.sha256, bundleId: options.bundleId, source: options.build.command ? 'built' : 'existing', fingerprint, builtFromCommit: options.build.command ? sha : null };
+          if (cacheDir && options.build.command) storeCache(cacheDir, taken.path, taken.sha256, sha);
         }
       }
     }
-    if (!problem && !failedBuild && !artifact) {
-      const taken = built ?? (!options.build.command && existsSync(appPath) ? snapshot(appPath, snapshotDir) : null);
-      if (!taken) problem = `No app at ${options.build.app}. Set build.app to the .app your build produces.`;
-      else {
-        installPath = taken.path;
-        artifact = { path: appPath, sha256: taken.sha256, bundleId: options.bundleId, source: options.build.command ? 'built' : 'existing', fingerprint, builtFromCommit: options.build.command ? sha : null };
-        if (cacheDir && options.build.command) storeCache(cacheDir, taken.path, taken.sha256, sha);
+
+    // ---- simulator: one machine-wide lease; only the simulator this lease creates is touched ----
+    if (!problem && !failedBuild && artifact && installPath) {
+      const slot = await lease('simulator');
+      if (!slot.lease) {
+        problem = `No simulator slot: ${slot.reason}.`;
+        leaseRecord = { id: 'none', pool: 'simulator', queuedAt: slot.queuedAt, acquiredAt: null, releasedAt: null, waitedMs: slot.waitedMs, cleanup: 'not-acquired' };
+      } else {
+        const held = slot.lease;
+        leaseRecord = { id: held.id, pool: 'simulator', queuedAt: held.queuedAt, acquiredAt: held.acquiredAt, releasedAt: null, waitedMs: slot.waitedMs, cleanup: 'cleanup_failed' };
+        const outcome = await onSimulator(options, ctx, { ...tool, signal: AbortSignal.any([held.lost, ...(ctx.signal ? [ctx.signal] : [])]) }, held, artifact, installPath, sha, checks, evidence, track, secrets);
+        device = outcome.device;
+        problem = outcome.problem;
+        missingScreenshots = outcome.missingScreenshots;
+        const cleanup = await finishLease(held, tool, outcome.owned, unreaped);
+        leaseRecord = { ...leaseRecord, releasedAt: Date.now(), cleanup: cleanup.ok ? 'released' : 'cleanup_failed' };
+        if (!cleanup.ok) problem = `Simulator cleanup was not confirmed (${cleanup.detail}). Its slot stays held; inspect it and run "ym devices reap" or "ym devices release".`;
       }
     }
+  } catch (error) {
+    problem = `Device run failed: ${(error as Error).message}.`;
   }
+  const files = evidence.finish(checks);
+  evidence.discard(snapshotDir);
 
-  // ---- simulator: one machine-wide lease; only the simulator this lease creates is touched ----
-  if (!problem && !failedBuild && artifact && installPath) {
-    const slot = await lease('simulator');
-    if (!slot.lease) {
-      problem = `No simulator slot: ${slot.reason}.`;
-      leaseRecord = { id: 'none', pool: 'simulator', queuedAt: slot.queuedAt, acquiredAt: null, releasedAt: null, waitedMs: slot.waitedMs, cleanup: 'not-acquired' };
-    } else {
-      const held = slot.lease;
-      leaseRecord = { id: held.id, pool: 'simulator', queuedAt: held.queuedAt, acquiredAt: held.acquiredAt, releasedAt: null, waitedMs: slot.waitedMs, cleanup: 'released' };
-      const outcome = await onSimulator(options, ctx, { ...tool, signal: AbortSignal.any([held.lost, ...(ctx.signal ? [ctx.signal] : [])]) }, held, artifact, installPath, sha, checks, saveLog, track, keep, secrets);
-      device = outcome.device;
-      problem = outcome.problem;
-      missingScreenshots = outcome.missingScreenshots;
-      const cleanup = await finishLease(held, tool, outcome.owned, unreaped);
-      leaseRecord = { ...leaseRecord, releasedAt: Date.now(), cleanup: cleanup.ok ? 'released' : 'cleanup_failed' };
-      if (!cleanup.ok) problem = `Simulator cleanup was not confirmed (${cleanup.detail}). Its slot stays held; inspect it and run "ym devices reap" or "ym devices release".`;
-    }
-  }
-
-  rmSync(snapshotDir, { recursive: true, force: true });
-  const testsDir = join(ctx.evidenceDir, 'tests');
-  const output = sanitizeEvidence([testsDir], redaction, true, omittedPaths);
-  omitted.push(...output.omitted);
-  for (const kept of output.kept.filter(f => relative(testsDir, f.path).split(sep).length <= 7).slice(0, 80)) {
-    files.push({ path: kept.path, sha256: kept.sha256, kind: /\.(png|jpe?g|heic)$/i.test(kept.name) ? 'screenshot' : 'report' });
-  }
   const canceled = !!ctx.signal?.aborted;
   const ran = checks.filter(c => c.name !== 'build');
   if (failedBuild) simulator = 'not-run';
   else if (ran.some(c => c.status === 'failed')) simulator = 'failed';
-  else if (problem || canceled || unsafeRootOutput || output.failures.length || !ran.length || ran.some(c => c.status !== 'passed')) simulator = device ? 'unknown' : 'not-run';
+  else if (problem || canceled || !ran.length || ran.some(c => c.status !== 'passed')) simulator = device ? 'unknown' : 'not-run';
   else simulator = 'passed';
+  // What the checks showed, before asking whether the evidence of it could be kept safely.
+  const checked = simulator;
+  if (simulator === 'passed' && evidence.failures.length) simulator = 'unknown';
   // This adapter never drives hardware, so a physical requirement can only end unknown here.
   const physical = 'untested' as const;
   const overall: DeviceEvidence['status']['overall'] = failedBuild || simulator === 'failed' ? 'failed'
@@ -253,29 +227,27 @@ export async function runAppleSimulator(options: AppleSimulatorOptions, ctx: Dev
     : !reaped ? 'A device-test process survived cleanup. Inspect owned processes before retrying.'
     : problem ? redact(problem)
     : simulator === 'failed' ? `Simulator checks failed: ${ran.filter(c => c.status === 'failed').map(c => c.name).join(', ')}.`
-    : simulator !== 'passed' ? `Simulator checks did not complete: ${ran.filter(c => c.status !== 'passed').map(c => `${c.name} ${c.status}`).join(', ') || 'none configured'}.`
+    : checked !== 'passed' ? `Simulator checks did not complete: ${ran.filter(c => c.status !== 'passed').map(c => `${c.name} ${c.status}`).join(', ') || 'none configured'}.`
+    : evidence.failures.length ? 'Simulator checks passed, but not all of their output could be kept safely, so this is not a pass.'
     : requirement === 'physical' ? 'Simulator passed; physical device untested. A simulator pass does not satisfy this physical-device requirement.'
     : 'Simulator passed. Physical device untested.';
   // Already redacted where they were recorded. The summary is what the CLI and dashboard show.
   for (const missing of missingScreenshots) summary += ` ${missing}`;
-  if (unsafeRootOutput) summary += ' A simulator screenshot or log could not be made safe and was excluded from evidence.';
-  if (output.failures.length) summary += ` Test output could not be made safe: ${output.failures[0]}.`;
+  summary += evidence.note;
   summary = redact(summary).slice(0, 2000);
   for (const check of checks) { check.name = redact(check.name); check.detail = redact(check.detail).slice(0, 2000); }
-  const evidence: DeviceEvidence = { kind: 'yardmaster.device-evidence', version: 1, requestId: ctx.requestId,
+  const record: DeviceEvidence = { kind: 'yardmaster.device-evidence', version: 1, requestId: ctx.requestId,
     projectId: ctx.context.projectId ?? null, taskId: ctx.context.taskId ?? null, commit: sha, requirement,
     status: { code: ctx.context.codeChecks === 'passed' ? 'passed' : 'not-run', simulator, physical, overall },
-    artifact, environment, device, deviceApp: null, checks, files: files.slice(0, 100), omitted: omitted.slice(0, 100), lease: leaseRecord, startedAt, completedAt: new Date().toISOString(), summary };
-  writeFileSync(join(ctx.evidenceDir, 'device-evidence.json'), JSON.stringify(evidence, null, 2), { mode: 0o600 });
+    artifact: artifact && { ...artifact, path: redact(artifact.path) }, environment, device, deviceApp: null, checks, files: files.slice(0, 100), omitted: evidence.omitted.slice(0, 100), lease: leaseRecord, startedAt, completedAt: new Date().toISOString(), summary };
   return { dispatched: !!xcrun && parsedInput.success, execution: { end: canceled ? 'aborted' : 'exit', code: canceled ? null : 0, reaped },
-    result: { status: overall, summary, artifacts: [join(ctx.evidenceDir, 'device-evidence.json'), ...files.map(f => f.path)].slice(0, 100), costUsd: null, data: { evidence } } };
+    result: { status: overall, summary, artifacts: [...evidence.saveReceipt(record), ...files.map(f => f.path)].slice(0, 100), costUsd: null, data: { evidence: record } } };
 }
 
 async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext, tool: ToolContext, lease: LeaseHandle, artifact: NonNullable<DeviceEvidence['artifact']>,
-  installPath: string, sha: string | null, checks: Check[], saveLog: (name: string, text: string) => string, track: (r: ExecResult) => ExecResult,
-  keep: (file: string, kind: Files[number]['kind']) => boolean, secrets: string[]) {
+  installPath: string, sha: string | null, checks: Check[], evidence: EvidenceFolder, track: (r: ExecResult) => ExecResult, secrets: string[]) {
   const owned: SimulatorResource[] = [];
-  const redact = (text: string) => redactText(text, secrets);
+  const redact = (text: string) => evidence.redact(text);
   const result = { device: null as DeviceEvidence['device'], problem: null as string | null, missingScreenshots: [] as string[], owned };
   const step = (name: string, runner: string, r: ExecResult, detail: string) => {
     track(r);
@@ -285,8 +257,8 @@ async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext
   };
   const screenshot = async (sim: OwnedSimulator, name: string) => {
     // One pass over credentials and the simulator's ID together: redacting one first can break the other apart.
-    const missing = await captureScreenshot(join(ctx.evidenceDir, `${name}.png`),
-      async (file, timeoutMs) => ({ r: track(await sim.screenshot(file, timeoutMs)) }), keep, text => redactText(text, [...secrets, sim.udid]), tool.signal);
+    const missing = await captureScreenshot(evidence.claim(`${name}.png`, 'screenshot'),
+      async (file, timeoutMs) => ({ r: track(await sim.screenshot(file, timeoutMs)) }), file => evidence.keepScreenshot(file), text => redactText(text, [...secrets, sim.udid]), tool.signal);
     if (missing) result.missingScreenshots.push(missing);
     return missing;
   };
@@ -304,7 +276,7 @@ async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext
     if (!step('boot', 'simctl', await sim.boot(options.simulator.bootTimeoutMinutes * 60_000), `Booted ${target.deviceType.name} on ${target.runtime.name}.`)) return result;
     if (!step('install', 'simctl', await sim.install(installPath), `Installed ${basename(artifact.path)} (sha256 ${artifact.sha256.slice(0, 12)}).`)) return result;
     if (options.launch) {
-      const out = join(ctx.evidenceDir, 'app-stdout.log'), err = join(ctx.evidenceDir, 'app-stderr.log');
+      const out = evidence.claim('app-stdout.log', 'log'), err = evidence.claim('app-stderr.log', 'log');
       const launched = await sim.launch(options.bundleId, out, err);
       step('launch', 'simctl', { ...launched, ok: launched.ok && launched.pid !== null }, `Launched ${options.bundleId} (pid ${launched.pid}).`);
       // Give the app a moment to draw its first frame before the screenshot.
@@ -314,10 +286,9 @@ async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext
     }
     // Tests get the copy that was hashed and installed; the build output can be overwritten by another build meanwhile.
     const values = { udid: sim.udid, app: installPath, bundleId: options.bundleId, sha: sha ?? '' };
-    for (const test of options.tests) {
+    for (const [index, test] of options.tests.entries()) {
       if (tool.signal?.aborted) { checks.push({ name: test.name, runner: test.runner, status: 'unknown', durationMs: null, detail: 'Canceled before this test started.', log: null }); continue; }
-      const dir = join(ctx.evidenceDir, 'tests', test.name);
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const dir = evidence.testFolder(test.name, index + 1);
       const argv = fill(test.command ?? ['maestro', '--device', '{udid}', 'test', '--format', 'junit', '--output', '{artifacts}/report.xml', test.flow!], { ...values, artifacts: dir });
       const exe = resolveTool(argv[0]!, ctx.cwd, tool.env);
       const probe = exe && (test.runner === 'maestro' || test.runner === 'agent-device') ? track(await exec(tool, exe, ['--version'], { timeoutMs: 60_000 })) : null;
@@ -329,19 +300,13 @@ async function onSimulator(options: AppleSimulatorOptions, ctx: DeviceRunContext
       const env = { ...tool.env, YARDMASTER_DEVICE_UDID: sim.udid, YARDMASTER_DEVICE_KIND: 'simulator', YARDMASTER_APP_PATH: installPath,
         YARDMASTER_BUNDLE_ID: options.bundleId, YARDMASTER_ARTIFACT_DIR: dir, YARDMASTER_VERIFY_SHA: sha ?? '' };
       const r = track(await exec({ ...tool, env }, exe, argv.slice(1), { timeoutMs: test.timeoutMinutes * 60_000, reinspectDelayMs: ctx.reinspectDelayMs }));
-      const log = saveLog(`test-${test.name}.log`, transcript(r));
       const status = r.clean ? (r.code === 0 ? 'passed' : 'failed') : 'unknown';
-      checks.push({ name: test.name, runner: test.runner, status, durationMs: r.durationMs, detail: status === 'passed' ? 'Passed.' : `${status}${r.code !== null ? ` (exit ${r.code})` : ` (${r.end})`}${r.cleanup ? `; process cleanup ${r.cleanup}` : ''}: ${tail(redact(transcript(r)), 600)}`, log });
+      checks.push({ name: test.name, runner: test.runner, status, durationMs: r.durationMs, detail: status === 'passed' ? 'Passed.' : `${status}${r.code !== null ? ` (exit ${r.code})` : ` (${r.end})`}${r.cleanup ? `; process cleanup ${r.cleanup}` : ''}: ${tail(redact(transcript(r)), 600)}`, log: null });
+      checks.at(-1)!.log = evidence.saveTestLog(test.name, index + 1, transcript(r));
     }
     if (!tool.signal?.aborted) await screenshot(sim, 'final');
-    // Stop the app before hashing its logs, so the recorded hashes match the files kept.
-    if (options.launch) {
-      await sim.terminate(options.bundleId);
-      for (const name of ['app-stdout.log', 'app-stderr.log']) {
-        const file = join(ctx.evidenceDir, name);
-        if (existsSync(file)) keep(file, 'log');
-      }
-    }
+    // The app writes its own logs; it stops before they are scrubbed and hashed.
+    if (options.launch) await sim.terminate(options.bundleId);
   } catch (error) {
     result.problem = `Simulator setup failed: ${(error as Error).message}.`;
   }
@@ -359,12 +324,6 @@ async function finishLease(lease: LeaseHandle, tool: ToolContext, owned: Simulat
   const cleanup = owned.length ? await cleanupOwnedSimulators(tool, owned) : { ok: true, detail: 'nothing created' };
   if (cleanup.ok) lease.release(); else lease.cleanupFailed(cleanup.detail);
   return cleanup;
-}
-
-export function walkFiles(dir: string, depth = 0): string[] {
-  if (depth > 6 || !existsSync(dir)) return [];
-  return readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? walkFiles(join(dir, entry.name), depth + 1)
-    : entry.isFile() ? [join(dir, entry.name)] : []).slice(0, 80);
 }
 
 /** Copy-on-write clone where the filesystem supports it (APFS), otherwise a plain copy. */

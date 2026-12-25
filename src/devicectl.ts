@@ -66,9 +66,9 @@ function normalize(d: z.infer<typeof DeviceSchema>): PhysicalDevice | null {
 
 /**
  * Every value that identifies the hardware or its owner, for redaction from saved text. The user-given name often
- * holds a person's name; it is left alone only when it is just the model ("iPhone 17"), which says nothing more.
+ * holds a person's name; it is left alone only when it is part of the model ("iPhone", "iPhone 17"), which says nothing more.
  */
-export const deviceIdentifiers = (d: PhysicalDevice) => [d.udid, d.identifier, d.serial, d.ecid, d.name !== d.model ? d.name : null]
+export const deviceIdentifiers = (d: PhysicalDevice) => [d.udid, d.identifier, d.serial, d.ecid, d.model.includes(d.name) ? null : d.name]
   .filter((v): v is string => !!v && v.length >= 6);
 
 export type DeviceChoice = { device: PhysicalDevice } | { unavailable: string };

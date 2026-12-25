@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -495,7 +495,7 @@ test('physical output is redacted before shortening details and even in tool-own
   const run = await runAppleDevice(options({ requiredEnv: ['API_TOKEN', 'NAME_TOKEN'], tests: [smoke(script)] }), ctx);
   const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
   assert.equal(e.status.overall, 'failed');
-  assert.equal(readFileSync(join(ctx.evidenceDir, 'redacted.json/tool.log'), 'utf8'), '[redacted]');
+  assert.equal(readFileSync(join(ctx.evidenceDir, '2-device-evidence.json/tool.log'), 'utf8'), '[redacted]');
   assert(!e.files.some(f => f.path === join(ctx.evidenceDir, 'device-evidence.json')));
   assertRecordedHonestly(e);
   assertNothingUnsafe(ctx.evidenceDir, ['credential-example', 'tool-output']);
@@ -534,6 +534,160 @@ test('an unreadable output folder does not replace a failed physical check with 
       const folder = join(ctx.evidenceDir, 'tests', 'smoke', name);
       if (lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) chmodSync(folder, 0o700);
     }
+  }
+});
+
+test('fixed names are never matched: a phone named like one of them loses no file from the record', async () => {
+  for (const name of ['crashes', 'app-console', 'launch']) {
+    const s = appRepo(), p = fakePhone({ devices: [{ ...PHONE, name }], config: { crashAfterMs: 1500 } });
+    const ctx = context(s, p);
+    const run = await runAppleDevice(options({ settleSeconds: 0.5, tests: [smoke(`fs.writeFileSync(path.join(d,'report.txt'),${JSON.stringify(`on ${name}`)});setTimeout(()=>{},2000);`)] }), ctx);
+    const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+    assert.equal(e.status.physical, 'failed', run.result.summary);
+    const recorded = e.files.map(f => f.path.slice(ctx.evidenceDir.length + 1));
+    for (const path of ['app-console.log', 'launch.png', 'tests/smoke/report.txt']) assert(recorded.includes(path), `${name}: ${path} in ${recorded.join(', ')}`);
+    assert(recorded.some(path => path.startsWith('crashes/') && path.endsWith('.ips')), `${name}: ${recorded.join(', ')}`);
+    assert.equal(readFileSync(join(ctx.evidenceDir, 'tests/smoke/report.txt'), 'utf8'), 'on [redacted]');
+    assertRecordedHonestly(e);
+  }
+});
+
+test('a test whose name holds an identifier gets its folder and log named by position, from the start', async () => {
+  const s = appRepo(), p = fakePhone();
+  const ctx = context(s, p);
+  const ecid = String(PHONE.ecid);
+  const run = await runAppleDevice(options({ tests: [smoke(`fs.writeFileSync(path.join(d,'where.txt'),path.basename(d));`), smoke(`fs.writeFileSync(path.join(d,'where.txt'),path.basename(d));`, `on-${ecid}`)] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  // The folder the test was given is the folder in the record: nothing Yardmaster named is renamed afterwards.
+  assert.deepEqual(readdirSync(join(ctx.evidenceDir, 'tests')).sort(), ['smoke', 'test_2']);
+  assert.equal(readFileSync(join(ctx.evidenceDir, 'tests/test_2/where.txt'), 'utf8'), 'test_2');
+  assert.deepEqual(e.checks.flatMap(c => c.log ? [c.log.slice(ctx.evidenceDir.length + 1)] : []), ['test-smoke.log', 'test_2.log']);
+  assertRecordedHonestly(e);
+  assertNoHardwareIds(ctx.evidenceDir);
+});
+
+test('files a test left under names Yardmaster uses are kept as they are, and the run saves its own beside them', async () => {
+  const s = appRepo(), p = fakePhone();
+  const ctx = context(s, p);
+  const names = ['app-console.log', 'final.png', 'test-smoke.log'];
+  const run = await runAppleDevice(options({ tests: [smoke(`for(const n of ${JSON.stringify(names)})fs.writeFileSync(path.resolve(d,'../..',n),'by the test: '+n);`)] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  for (const name of names) assert.equal(readFileSync(join(ctx.evidenceDir, name), 'utf8'), `by the test: ${name}`);
+  for (const name of ['app-console_2.log', 'final_2.png', 'test_1.log']) assert(e.files.some(f => f.path === join(ctx.evidenceDir, name)), name);
+  assert.equal(e.checks.find(c => c.name === 'smoke')!.log, join(ctx.evidenceDir, 'test_1.log'));
+  assertRecordedHonestly(e);
+});
+
+test('every omitted entry gets a label of its own that no file on disk or in the record has', async () => {
+  const s = appRepo(), p = fakePhone();
+  const ctx = context(s, p, withToken(s, p));
+  const run = await runAppleDevice(options({ requiredEnv: ['API_TOKEN'], tests: [smoke(`const leak=Buffer.concat([Buffer.from([0]),Buffer.from(e.API_TOKEN)]);
+    for(const n of [u,'${PHONE.serial}'])fs.writeFileSync(path.join(d,n+'.bin'),leak);
+    for(const n of ['redacted','2-redacted'])fs.writeFileSync(path.join(d,n+'.bin'),Buffer.from([0,1]));`)] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  const labels = e.omitted.map(o => o.path);
+  assert.equal(new Set(labels).size, 2, labels.join(', '));
+  assert.deepEqual(readdirSync(join(ctx.evidenceDir, 'tests/smoke')).sort(), ['2-redacted.bin', 'redacted.bin']);
+  for (const label of labels) assert(!existsSync(label) && !e.files.some(f => f.path === label), label);
+  assertNothingUnsafe(ctx.evidenceDir, [...HARDWARE_IDS, TOKEN]);
+});
+
+test('unreadable and read-only folders leave nothing unsafe behind, and the failed check stands', { skip: process.getuid?.() === 0 ? 'root can read any file' : false }, async () => {
+  const s = appRepo(), p = fakePhone();
+  const ctx = context(s, p, withToken(s, p));
+  const run = await runAppleDevice(options({ requiredEnv: ['API_TOKEN'], tests: [smoke(`for(const [n,mode] of [['closed-'+u,0],['bundle',0o555]]){const f=path.join(d,n,'inner');fs.mkdirSync(f,{recursive:true});fs.writeFileSync(path.join(f,u+'.txt'),u+e.API_TOKEN);fs.chmodSync(f,mode);fs.chmodSync(path.dirname(f),mode);}process.exit(3);`)] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  assert.equal(run.result.status, 'failed', run.result.summary);
+  assert.match(run.result.summary, /Checks failed on .*: smoke\. .*could not be made safe \(1 entry\)/);
+  assert.deepEqual(readdirSync(join(ctx.evidenceDir, 'tests/smoke')), ['bundle'], 'the folder nobody could read is gone');
+  assert.equal(readFileSync(join(ctx.evidenceDir, 'tests/smoke/bundle/inner/redacted.txt'), 'utf8'), '[redacted]');
+  assertRecordedHonestly(e);
+  assertNothingUnsafe(ctx.evidenceDir, [...HARDWARE_IDS, TOKEN]);
+});
+
+test('a test that closes the evidence folder itself loses neither its failure nor the sanitation', { skip: process.getuid?.() === 0 ? 'root can read any file' : false }, async () => {
+  const s = appRepo(), p = fakePhone();
+  const ctx = context(s, p, withToken(s, p));
+  const run = await runAppleDevice(options({ requiredEnv: ['API_TOKEN'], tests: [smoke(`fs.writeFileSync(path.join(d,u+'.txt'),u+e.API_TOKEN);fs.chmodSync(path.resolve(d,'../..'),0);process.exit(3);`)] }), ctx);
+  const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+  assert.equal(run.result.status, 'failed', run.result.summary);
+  assert.equal(e.checks.find(c => c.name === 'smoke')!.status, 'failed');
+  assert.equal(readFileSync(join(ctx.evidenceDir, 'tests/smoke/redacted.txt'), 'utf8'), '[redacted]');
+  assert.equal(leasesNow().length, 0);
+  assertNothingUnsafe(ctx.evidenceDir, [...HARDWARE_IDS, TOKEN]);
+});
+
+test('output that can be neither made safe nor removed is reported, never recorded, and never a pass', { skip: process.platform !== 'darwin' && 'needs the macOS immutable flag' }, async () => {
+  for (const code of [0, 3]) {
+    const s = appRepo(), p = fakePhone();
+    const ctx = context(s, p);
+    try {
+      const run = await runAppleDevice(options({ tests: [smoke(`const f=path.join(d,u+'.txt');fs.writeFileSync(f,u);require('node:child_process').execFileSync('/usr/bin/chflags',['uchg',f]);process.exit(${code});`)] }), ctx);
+      const e = DeviceEvidenceSchema.parse(run.result.data.evidence);
+      assert.equal(run.result.status, code ? 'failed' : 'unknown', run.result.summary);
+      assert.match(run.result.summary, /could not be made safe \(1 entry\)\. .*redacted\.txt \(EPERM\), and removing it failed \(EPERM\)/);
+      assert(!e.files.some(f => f.path.includes('/tests/')));
+      assert(!JSON.stringify(run.result).includes(PHONE.udid));
+    } finally { execFileSync('/usr/bin/chflags', ['-R', 'nouchg', ctx.evidenceDir]); }
+  }
+});
+
+test('a run that throws while building still ends in a result, with its evidence made safe', { skip: process.getuid?.() === 0 ? 'root can read any file' : false }, async () => {
+  const s = appRepo(), p = fakePhone();
+  const ctx = context(s, p, withToken(s, p));
+  // Copying the build throws; by then the build has left its own output in the evidence folder.
+  const command = [process.execPath, '-e', `${BUILD}fs.chmodSync('build/Smoke.app/Smoke',0);fs.writeFileSync(${JSON.stringify(join(ctx.evidenceDir, `${PHONE.udid}.txt`))},${JSON.stringify(PHONE.serial)}+process.env.API_TOKEN);`];
+  const run = await runAppleDevice(built({ requiredEnv: ['API_TOKEN'], build: { command, app: 'build/Smoke.app' } }), ctx);
+  assert.equal(run.result.status, 'unknown');
+  assert.match(run.result.summary, /Device run failed: .*EACCES/);
+  assert.equal(readFileSync(join(ctx.evidenceDir, 'redacted.txt'), 'utf8'), '[redacted]');
+  assert.equal(leasesNow().length, 0);
+  assertNothingUnsafe(ctx.evidenceDir, [...HARDWARE_IDS, TOKEN]);
+});
+
+test('the receipt its caller keeps in the same folder is neither evidence nor changed', async () => {
+  const s = appRepo(), p = fakePhone();
+  const ctx = context(s, p);
+  const receipt = join(ctx.evidenceDir, 'result.json'), body = JSON.stringify({ state: 'running', cwd: `/work/${PHONE.name}` });
+  writeFileSync(receipt, body);
+  const run = await runAppleDevice(options(), ctx);
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  assert.equal(readFileSync(receipt, 'utf8'), body);
+  assert(!run.result.artifacts.includes(receipt), 'its caller rewrites it after the run, so no hash of it would hold');
+});
+
+test('the artifact path and every phone this Mac knows are redacted too', async () => {
+  const other = { ...PHONE, identifier: 'ECED681C-0000-4000-8000-0000000000BB', udid: '00008150-0001632136400BB2', serial: 'G037TESTSER2', ecid: 390469271994002, name: 'iPhone' };
+  const s = appRepo(), p = fakePhone({ devices: [PHONE, other] });
+  const list = smoke(`fs.writeFileSync(path.join(d,'${other.udid}.txt'),${JSON.stringify([other.udid, other.identifier, other.serial, other.ecid, 'iPhone'].join(' '))});`);
+  const values = [...HARDWARE_IDS, other.udid, other.identifier, other.serial, String(other.ecid)];
+  const installed = context(s, p);
+  const run = await runAppleDevice(options({ device: { udid: PHONE.udid }, tests: [list] }), installed);
+  assert.equal(run.result.status, 'passed', run.result.summary);
+  // "iPhone" is part of every model name, so as a device name it identifies nobody and stays readable.
+  assert.match(run.result.summary, /passed on iPhone 17 /);
+  assert.match(readFileSync(join(installed.evidenceDir, 'tests/smoke/redacted.txt'), 'utf8'), / iPhone$/);
+  assertNothingUnsafe(installed.evidenceDir, values);
+  const app = `build/${PHONE.name}/Smoke.app`, own = context(s, p);
+  const command = [process.execPath, '-e', `${BUILD}fs.mkdirSync(${JSON.stringify(`build/${PHONE.name}`)});fs.renameSync('build/Smoke.app',${JSON.stringify(app)});`];
+  const second = await runAppleDevice(built({ device: { udid: PHONE.udid }, tests: [], build: { command, app } }), own);
+  assert.equal(second.result.status, 'passed', second.result.summary);
+  assert.match(second.result.data.evidence.artifact!.path, /build\/\[redacted\]\/Smoke\.app$/);
+  assertNothingUnsafe(own.evidenceDir, values);
+});
+
+test('a device error is redacted before it is shortened, so no piece of an identifier is left at the cut', async () => {
+  const s = appRepo();
+  for (const lead of [270, 290, 299]) {
+    const p = fakePhone({ config: { fail: 'device install app', failureMessage: 'x'.repeat(lead) + PHONE.udid } });
+    const run = await runAppleDevice(built({ tests: [] }), context(s, p));
+    assert.equal(run.result.status, 'failed', run.result.summary);
+    const { detail } = run.result.data.evidence.checks.find(c => c.name === 'install')!;
+    assert.match(detail, /x+(\[[a-z\]]*)?\.?$/);
+    assert(!/0000|8150/.test(detail), detail);
   }
 });
 
