@@ -12,16 +12,17 @@ function relayFixture() {
   }
   const script = join(root, 'scripts/build-relay.mjs');
   copyFileSync(join(import.meta.dirname, '../scripts/build-relay.mjs'), script);
+  copyFileSync(join(import.meta.dirname, '../src/service-worker.ts'), join(root, 'src/service-worker.ts'));
   symlinkSync(join(import.meta.dirname, '../node_modules'), join(root, 'node_modules'), 'junction');
   writeFileSync(join(root, 'src/dashboard/index.html'), '<title>Fixture</title>');
   writeFileSync(join(root, 'relay/src/worker.ts'), 'export default { fetch() { return new Response("ok"); } };');
   const output = join(root, 'relay/.cloudflare/output');
   const build = () => execFileSync(process.execPath, [script], { cwd: root, encoding: 'utf8', stdio: 'pipe' });
-  return { output, build };
+  return { root, output, build };
 }
 
 test('relay builds emit one v1 tree even after a previous v0 build', () => {
-  const { output, build } = relayFixture();
+  const { root, output, build } = relayFixture();
   mkdirSync(join(output, 'v0'), { recursive: true });
   writeFileSync(join(output, 'keep.txt'), 'unrelated');
   build();
@@ -32,6 +33,11 @@ test('relay builds emit one v1 tree even after a previous v0 build', () => {
   assert.deepEqual(readdirSync(output).sort(), ['keep.txt', 'v1']);
   assert.ok(!readdirSync(join(worker, 'assets')).includes('old.html'));
   assert.equal(readFileSync(join(worker, 'assets/index.html'), 'utf8'), '<title>Fixture</title>');
+  const cache = () => /yardmaster-shell-relay-[0-9a-f]{16}/.exec(readFileSync(join(worker, 'assets/sw.js'), 'utf8'))![0];
+  const first = cache();
+  writeFileSync(join(root, 'src/dashboard/index.html'), '<title>Changed</title>');
+  build();
+  assert.notEqual(cache(), first, 'a changed page starts a new cache');
   const config = JSON.parse(readFileSync(join(worker, 'worker.config.json'), 'utf8'));
   assert.equal(config.name, 'yardmaster-cloud');
   assert.deepEqual(Object.keys(config.env).sort(), ['ASSETS', 'CODE_DIRECTORY', 'HUB_RELAY']);

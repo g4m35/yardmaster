@@ -1,9 +1,11 @@
-// Builds the Always-On Yardmaster Cloud Relay & Hosted Dashboard into Cloudflare Build Output v1
+// Builds the relay for remote access, with the dashboard it serves, into Cloudflare Build Output v1
 // (`relay/.cloudflare/output/v1/`) so `cd relay && cf deploy --prebuilt` ships it with zero extra deps.
 import { build } from 'esbuild';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { serviceWorkerSource } from '../src/service-worker.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dashboardHtml = join(root, 'src', 'dashboard', 'index.html');
@@ -45,7 +47,7 @@ await build({
   conditions: ['workerd', 'worker', 'browser'],
 });
 
-// 2. Populate Always-On Dashboard static assets.
+// 2. The dashboard's static files.
 copyFileSync(dashboardHtml, join(assetsDir, 'index.html'));
 if (existsSync(notices)) copyFileSync(notices, join(assetsDir, 'THIRD_PARTY_NOTICES.txt'));
 
@@ -54,7 +56,7 @@ writeFileSync(
   JSON.stringify({
     name: 'Yardmaster',
     short_name: 'Yardmaster',
-    description: 'Always-on multi-agent orchestration and project command center.',
+    description: 'Your projects, coding agents and tasks, from any device.',
     start_url: '/',
     scope: '/',
     display: 'standalone',
@@ -69,18 +71,8 @@ writeFileSync(
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#171717"/><path d="M18 46L32 18l14 28M23.5 36h17" fill="none" stroke="#fafafa" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></svg>\n`,
 );
 
-writeFileSync(
-  join(assetsDir, 'sw.js'),
-  `const CACHE = 'ym-cloud-v1';
-self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', '/manifest.webmanifest', '/icon.svg']))); self.skipWaiting(); });
-self.addEventListener('activate', (e) => { e.waitUntil(self.clients.claim()); });
-self.addEventListener('fetch', (e) => {
-  const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/relay/')) return;
-  e.respondWith(fetch(e.request).then((res) => { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); return res; }).catch(() => caches.match(e.request)));
-});
-`,
-);
+// Named after the page it keeps, so every deployment of a new page starts a new cache.
+writeFileSync(join(assetsDir, 'sw.js'), serviceWorkerSource('relay-' + createHash('sha256').update(readFileSync(dashboardHtml)).digest('hex').slice(0, 16)));
 
 // 3. Emit Cloudflare Build Output v1 metadata & worker config.
 writeFileSync(
@@ -116,4 +108,4 @@ writeFileSync(
   }),
 );
 
-console.log('Built relay/.cloudflare/output/v1/ (Always-On Cloud Relay + Dashboard).');
+console.log('Built relay/.cloudflare/output/v1/ (the relay and its dashboard).');
