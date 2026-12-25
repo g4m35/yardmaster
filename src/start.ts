@@ -4,7 +4,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { remoteClient, type Client } from './api.ts';
 import { inSea } from './assets.ts';
 import { agentSettings, loadConfig, PROJECT_CONFIG_FILE, writeProjectConfig, type Config } from './config.ts';
-import { connectAgents, connectPreview, inspectAgents, shQuote, ymCommand } from './connect.ts';
+import { connectAgents, connectPreview, inspectAgents, isThisInstall, shQuote, ymCommand } from './connect.ts';
 import { detectVerify } from './detect.ts';
 import { mainRepoRoot } from './git.ts';
 import { ensureService, runningHub, startHubInBackground, type HubKept } from './hub-process.ts';
@@ -140,12 +140,21 @@ async function checkStep(project: StartResult['project'], agents: StartedAgent[]
   if (!agents.length) report.needsUser.push(`Install a coding agent such as Claude Code or Codex and sign in to it. Then run: ${ymCommand()} start`);
   const warning = sandboxWarning(loadConfig());
   if (warning) report.needsUser.push(warning);
-  if (inSea && !which('ym')) report.needsUser.push(`Put ym on your PATH: add export PATH="${dirname(process.execPath)}${delimiter}$PATH" to your shell profile`);
+  const path = pathStep(inSea ? process.execPath : null, which('ym'));
+  if (path) report.needsUser.push(path);
 
   const hub = await runningHub();
   if (hub?.version && hub.version !== VERSION) report.next.push(`The running hub is version ${hub.version} and this is ${VERSION}. When no work is running, run: ${ymCommand()} hub restart`);
   if (hub && project) report.next.push(`Until your agent restarts, use the tools from the shell: ${ymCommand()} call yard_status`);
   if (connected.length) report.next.push('Read ~/.agents/skills/yardmaster/SKILL.md to learn how to use Yardmaster');
+}
+
+/** What to do so that typing `ym` runs this install. `binary` is null for an npm install, whose folder npm manages. */
+export function pathStep(binary: string | null, found: string | null): string | null {
+  if (found && isThisInstall(found)) return null;
+  const add = binary && `add export PATH="${dirname(binary)}${delimiter}$PATH" to your shell profile`;
+  if (!found) return add && `Put ym on your PATH: ${add}`;
+  return `The ym on your PATH is ${found}, not this install. ${add ? `To use this one, ${add}` : 'Use the commands here exactly as printed'}`;
 }
 
 /** Claude Code's sandbox needs bubblewrap on Linux and is silently absent without it. Codex brings its own. */
@@ -161,7 +170,8 @@ export function missingSignInStep(): string | null {
   const saved = readHubEnv();
   const missing = signInVariables(inspectAgents().agents.filter((a) => a.installed).map((a) => a.id)).filter((name) => !(name in saved));
   if (!missing.length) return null;
-  const save = `(umask 077; env | grep -E '^(${missing.join('|')})=' >> ${shQuote(hubEnvFile())}) && ${ymCommand()} hub restart`;
+  // The empty line keeps a last line without a newline from running into the first new one.
+  const save = `(umask 077; { echo; env | grep -E '^(${missing.join('|')})='; } >> ${shQuote(hubEnvFile())}) && ${ymCommand()} hub restart`;
   return `The hub service cannot see ${missing.join(', ')}, so agents that sign in that way would fail. To save this in a file only you can read: ${save}`;
 }
 

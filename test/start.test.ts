@@ -7,7 +7,8 @@ import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { delimiter, join } from 'node:path';
 import { agentPrompt } from '../src/onboarding-text.ts';
-import type { StartResult } from '../src/start.ts';
+import { readHubEnv } from '../src/hub-env.ts';
+import { missingSignInStep, pathStep, type StartResult } from '../src/start.ts';
 import { which } from '../src/proc.ts';
 import { VERSION } from '../src/version.ts';
 import { fakeClients } from './fake-clients.ts';
@@ -108,6 +109,50 @@ test('a dry run changes nothing, and options it does not know are refused', asyn
     const r = c.ym(args);
     assert.equal(r.code, 1, args.join(' '));
     assert.equal(c.ym(['hub', 'status']).code, 1);
+  }
+});
+
+test('printed commands run this install, also when another program called ym comes first', { timeout: 60_000 }, async () => {
+  const c = await computer([]);
+  try {
+    writeFileSync(join(c.bin, 'ym'), '#!/bin/sh\necho "yaml manager: $*"\n', { mode: 0o755 });
+    const r = JSON.parse(c.ym(['start', '--json']).out) as StartResult;
+    const next = r.next.map((l) => /: (.* call yard_status)$/.exec(l)?.[1]).find(Boolean);
+    assert.ok(next, r.next.join('\n'));
+    assert.match(c.run('/bin/sh', ['-c', next]).out, /Tasks:/);
+    assert.ok(r.needsUser.some((l) => l.includes(`The ym on your PATH is ${join(c.bin, 'ym')}, not this install.`)), r.needsUser.join('\n'));
+    // A link to this install, which is what npm makes, is typed as ym and needs no advice.
+    unlinkSync(join(c.bin, 'ym'));
+    symlinkSync(cliFile, join(c.bin, 'ym'));
+    const own = JSON.parse(c.ym(['start', '--json']).out) as StartResult;
+    assert.ok(own.next.some((l) => / ym call yard_status$/.test(l)), own.next.join('\n'));
+    assert.doesNotMatch(own.needsUser.join('\n'), /PATH/);
+  } finally { c.stop(); }
+});
+
+test('the PATH advice fits what the shell finds', () => {
+  assert.equal(pathStep('/home/sam/.local/bin/ym', null), 'Put ym on your PATH: add export PATH="/home/sam/.local/bin:$PATH" to your shell profile');
+  assert.match(pathStep('/home/sam/.local/bin/ym', '/usr/bin/ym')!, /^The ym on your PATH is \/usr\/bin\/ym, not this install\. .*add export PATH="\/home\/sam\/\.local\/bin:\$PATH"/);
+  assert.equal(pathStep(null, null), null);
+});
+
+test('the printed command for sign-in variables keeps what the file already holds', async () => {
+  const c = await computer(['claude']);
+  const file = join(c.home, 'env');
+  writeFileSync(file, 'A_KEY=1', { mode: 0o600 });
+  const before = { ...process.env };
+  Object.assign(process.env, { PATH: c.env.PATH, HOME: c.user, YARDMASTER_HOME: c.home, ANTHROPIC_API_KEY: 'fixture value=2' });
+  try {
+    const step = missingSignInStep()!;
+    assert.ok(!step.includes('fixture value'));
+    const save = /only you can read: (.*) && [^&]* hub restart$/.exec(step)?.[1];
+    assert.ok(save, step);
+    const r = spawnSync('/bin/sh', ['-c', save], { env: process.env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(readHubEnv(file), { A_KEY: '1', ANTHROPIC_API_KEY: 'fixture value=2' });
+    assert.equal(missingSignInStep(), null);
+  } finally {
+    for (const k of ['PATH', 'HOME', 'YARDMASTER_HOME', 'ANTHROPIC_API_KEY']) if (before[k] === undefined) delete process.env[k]; else process.env[k] = before[k];
   }
 });
 

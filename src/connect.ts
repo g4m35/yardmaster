@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, copyFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import * as z from 'zod/v4';
 import { dirname, join } from 'node:path';
@@ -15,9 +15,19 @@ export function selfCommand(): string[] {
   return [process.execPath, cli];
 }
 
-/** How to type this command in a shell here: `ym` when the shell finds it, else the full path of this install. */
+/** Whether a program is this install, followed through links such as the ones npm makes. */
+export function isThisInstall(program: string): boolean {
+  try {
+    return realpathSync(program) === realpathSync(selfCommand().at(-1)!);
+  } catch {
+    return false;
+  }
+}
+
+/** How to type this command in a shell here: `ym` when that runs this install, else its full path. Another program, or an older install, can own the name. */
 export function ymCommand(): string {
-  return which('ym') ? 'ym' : selfCommand().map(shQuote).join(' ');
+  const found = which('ym');
+  return found && isThisInstall(found) ? 'ym' : selfCommand().map(shQuote).join(' ');
 }
 
 export interface ConnectStep {

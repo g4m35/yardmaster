@@ -4,13 +4,13 @@
 
 ### Start with one prompt
 - Paste one prompt into any coding agent and it sets Yardmaster up: it installs `ym`, starts the hub, adds your project and connects your agents. The prompt is at the top of the README, at the end of the installer and on the Connections page. `ym prompt` prints it.
-- `ym start` does the whole setup in one command that you can run again at any time. It says what is ready, what you still need to do, what comes next, and which files it changed. It never asks a question.
+- `ym start` does the whole setup in one command that you can run again at any time. It says what is ready, what you still need to do, what comes next, and which files it changed. It never asks a question. If another program called `ym` comes first on your PATH, it prints commands with the full path.
 - The installer runs the new program once before it says "Installed", and says what to do where it cannot run. It keeps an install that is newer or whose hub is running, and prints how to update it. `sh -s -- start` runs a command right after installing.
 - Setting up in a shallow clone, or pairing from one, now says to run `git fetch --unshallow`.
 
 ### For your agents
 - `ym call` gives any agent the Yardmaster tools from its shell, before a restart and for agents Yardmaster cannot connect by itself.
-- In Claude Code, an agent can now edit the files it reserved or took a task for. If an earlier session still holds them, the message says how to release them.
+- In Claude Code, an agent can now edit the files it reserved or took a task for. If the session before `/clear` still holds them, the message says how to release them or hand the task back.
 - `yard_wait` returns when any task finishes or needs help, and names the ones still working. It waits 50 seconds by default instead of 120, so Codex no longer cuts it off.
 - Agents are told the whole routine: split the work, keep one part, wait, fix problems, tell you what changed, and ask before `ym land`.
 - Tools started outside your project find it through Claude Code's project folder, or say how to name it.
@@ -18,7 +18,7 @@
 ### Setup and service
 - `ym doctor` says for each installed agent whether it is connected and has hooks, warns when Claude Code background agents on Linux would run without a sandbox, and ends with "Ready" or a list of fixes.
 - `ym service` reports whether the hub really runs, and an install that fails is no longer called installed. On Linux it prints the command that keeps the hub running after you log out.
-- `ym hub stop` and `ym hub restart` keep an installed service in charge of the hub.
+- `ym hub stop` and `ym hub restart` keep an installed service in charge of the hub. Setting up again keeps the address the service was installed with.
 - The hub reads sign-in variables from `~/.yardmaster/env`, a file only you may read. Setup names variables that the service cannot see, never their values.
 - `ym hub status` exits 1 when no hub is running. Before, it always exited 0.
 - `ym connect` exits 1 when an agent you named could not be connected, leaves finished connections alone, and shows what to paste for an agent it does not know.
