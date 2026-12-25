@@ -46,7 +46,7 @@ test('the pairing gate opens the normal dashboard and sign-out clears the device
   fireEvent.change(code, { target: { value: 'invalid-invite' } });
   await userEvent.click(screen.getByRole('button', { name: 'Pair this device' }));
   expect((await screen.findByRole('alert')).textContent).toBe('Enter a new code.');
-  expect(code.value).toBe('');
+  expect([code.selectionStart, code.selectionEnd]).toEqual([0, 'invalid-invite'.length]);
   fireEvent.change(code, { target: { value: 'fixture-invite' } });
   await userEvent.click(screen.getByRole('button', { name: 'Pair this device' }));
   expect(await screen.findByRole('button', { name: 'Overview' })).toBeTruthy();
@@ -157,23 +157,35 @@ test('a scanned link leaves the address bar at once, fills the form and waits fo
   act(() => pairLink.forget());
 });
 
-test('a code stays filled in when the hub was away, and is cleared when it was refused', async () => {
-  let status = 503;
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/dashboard/session' ? Response.json({ ok: false }, { status: 401 })
-    : Response.json({ ok: false, code: 'hub_offline', error: 'Refused by the hub.' }, { status })));
+test('a code from a link stays filled in after a failed try, and pairs once the relay knows it', async () => {
+  localStorage.clear();
+  const hub = fakeHub();
+  let answer = () => Response.json({ ok: false, code: 'hub_offline', error: 'x' }, { status: 503 });
+  const pairing = vi.fn(() => answer());
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url === '/api/dashboard/session' ? Response.json({ ok: false }, { status: 401 })
+    : url === '/api/dashboard/pair' ? pairing() : hub.fetch(url, { signal: init?.signal ?? undefined, body: typeof init?.body === 'string' ? init.body : undefined })));
   openLink('#pair=' + oneTime);
   store = new HubStore(null, localStorage, 'device');
   store.start();
   render(<HubContext.Provider value={store}><App /></HubContext.Provider>);
   const code = await screen.findByLabelText<HTMLInputElement>('Your code');
   fireEvent.change(screen.getByLabelText('Device name'), { target: { value: 'Phone' } });
-  await userEvent.click(screen.getByRole('button', { name: 'Pair this device' }));
+  const press = () => userEvent.click(screen.getByRole('button', { name: 'Pair this device' }));
+  await press();
   expect((await screen.findByRole('alert')).textContent).toMatch(/Your hub computer is offline\. It may be asleep/);
   expect(code.value).toBe(oneTime);
-  status = 403;
-  await userEvent.click(screen.getByRole('button', { name: 'Pair this device' }));
-  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Refused by the hub.'));
-  expect(code.value).toBe('');
+
+  // A code the relay has not heard of yet is refused like a wrong one, and the link is already gone from the address.
+  answer = () => Response.json({ ok: false, error: 'That code did not work.' }, { status: 403 });
+  await press();
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('That code did not work.'));
+  expect(code.value).toBe(oneTime);
+
+  answer = () => Response.json({ ok: true, result: device });
+  await press();
+  await waitFor(() => expect(store!.getState().auth).toBe('ok'));
+  expect(pairing).toHaveBeenCalledTimes(3);
+  expect(pairLink.get()).toBeNull();
 });
 
 test('only a one-time code is taken from a link', () => {

@@ -62,16 +62,22 @@ function PairingForm({ ended }: { ended: boolean }) {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending) return;
+    let refused = false;
     void run(async () => {
       try {
         await store.pairDevice(code.trim(), name.trim());
         pairLink.forget();
       } catch (err) {
-        // Refused: the code is wrong or used up. After any other failure it still works, so it stays filled in.
-        if (err instanceof HubError && err.status === 403) edit('');
+        refused = err instanceof HubError && err.status === 403;
         throw err;
       }
-    }).then((paired) => { if (!paired) codeInput.current?.focus(); });
+    }).then((paired) => {
+      if (paired) return;
+      codeInput.current?.focus();
+      // The code stays: a new one is refused until the relay has heard of it, and one from a link is nowhere else on this
+      // device. Selected, so another code typed over it replaces it.
+      if (refused) codeInput.current?.select();
+    });
   }
 
   return (
