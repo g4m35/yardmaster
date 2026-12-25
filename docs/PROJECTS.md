@@ -14,9 +14,9 @@ Everything is fetched by the hub. The dashboard only talks to the hub, over owne
 
 - **Every project Yardmaster manages** appears automatically, with its GitHub repository read from the folder's `origin`
   remote. Its folder is scanned for its stack in the background after it is first listed, one project at a time and
-  never while a request waits, so the first overview answers at once; until then its stack reads "not scanned yet". A
-  folder that cannot be scanned (gone, not readable, anything else) leaves the project listed with no stack, and
-  **Scan again** says why. Removing one only hides it from Projects; add its folder again to bring it back with its
+  never while a request waits, so the first overview answers at once; until then it reads "No stack detected yet". A
+  folder that cannot be scanned (gone, not readable, anything else) leaves the project listed with no stack
+  and the reason; **Scan folder** tries at once. Removing one only hides it from Projects; add its folder again to bring it back with its
   links and renewals. Its renewals keep it as their project meanwhile, listed as "A hidden project", and editing one
   keeps that.
 - **Watch-only projects** can be added by local folder or by GitHub repository (`owner/name` or a github.com address).

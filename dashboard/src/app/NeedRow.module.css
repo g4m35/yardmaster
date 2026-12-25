@@ -23,6 +23,8 @@
   overflow-wrap: anywhere;
   cursor: pointer;
 }
+/* The title opens the task, so on phones its line is a 40px target. */
+@media (max-width: 639px) { .title { min-height: 40px; } }
 @media (hover: hover) and (pointer: fine) { .title:hover { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--border-strong); } }
 .why { color: var(--text-secondary); overflow-wrap: anywhere; white-space: pre-line; }
 .question {

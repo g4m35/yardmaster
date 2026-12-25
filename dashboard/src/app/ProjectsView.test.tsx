@@ -116,6 +116,20 @@ describe('Unified ProjectWorkspace, StackMap, Subscriptions, Connections, and Ca
     expect(await screen.findByText('build-box (remote CI)')).toBeTruthy();
   });
 
+  test('a folder that could not be scanned says why, and a scan that fails again gives its own reason', async () => {
+    const id = 'pp-000000000001';
+    const detail = projectDetail(id, { project: project(id, { name: 'AcmeApp', path: '/Users/owner/dev/acme-app', pathLabel: '~/dev/acme-app', stack: null, stackProblem: 'Yardmaster is not allowed to read that folder.' }) });
+    const hub = fakeHub((method, params) => method === 'portfolio.rescan' ? { hubError: 'That folder is no longer there.' }
+      : portfolioAnswers({ overview: overview([overviewRow(id, { project: detail.project })]), project: detail },
+        (m) => m === 'board.status' ? board() : m === 'events.since' ? [] : null)(method, params));
+    page();
+    expect(await screen.findByText('This folder could not be scanned')).toBeTruthy();
+    expect(screen.getByText('Yardmaster is not allowed to read that folder.')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Scan folder' }));
+    expect(await screen.findByText('That folder is no longer there.')).toBeTruthy();
+    expect(hub.calls.filter((c) => c.method === 'portfolio.rescan').map((c) => c.params)).toEqual([{ id }]);
+  });
+
   test('sidebar project search filters projects live', async () => {
     const a = overviewRow('pp-000000000001', { project: project('pp-000000000001', { name: 'AcmeApp' }), health: 'on_track' });
     const b = overviewRow('pp-000000000002', { project: project('pp-000000000002', { name: 'CopilotApp' }), health: 'on_track' });
