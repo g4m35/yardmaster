@@ -4,6 +4,7 @@ import { createReadStream, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fleetClient, joinFleet } from '../src/fleet-client.ts';
 import { hubFetch } from '../src/hub-fetch.ts';
 import { hubsHere } from '../src/hub-connections.ts';
@@ -248,6 +249,33 @@ test('an agent on a second computer hands in its work, which is checked and merg
   // Work that went elsewhere is never forced into the branch.
   git('reset', '-q', '--hard', 'HEAD~1'); git('commit', '-q', '--allow-empty', '-m', 'Own work');
   assert.deepEqual(await land(copy, 'main', from), { state: 'diverged' });
+});
+
+test('an agent that hands in its work again while the first call is still sending joins that call', { timeout: 60_000 }, async (t) => {
+  const w = await world(t);
+  await agentsOn(w, machineId());
+  const copy = w.clone('laptop'), git = (...args: string[]) => sh(copy, 'git', args), call = toolsIn(copy), { integrator } = w.hub;
+  const [task] = w.hub.coord.addTasks(w.project.id, [{ title: 'Add a note', files: ['note/**'], agent: 'nobody' }], 'you').created;
+  await call('yard_take_task', { id: task!.id });
+  git('switch', '-qc', 'note'); sh(copy, 'mkdir', ['note']);
+  writeFileSync(join(copy, 'note/a.txt'), 'note\n');
+  git('add', '-A'); git('commit', '-qm', 'Note');
+  const goOn = Promise.withResolvers<void>(), seen = { imports: 0, downloads: 0 };
+  const take = integrator.withTransfer.bind(integrator), prepare = integrator.withLock.bind(integrator);
+  integrator.withTransfer = async (projectId, computer, fn) => { seen.imports++; await goOn.promise; return await take(projectId, computer, fn); };
+  integrator.withLock = (projectId, fn) => { seen.downloads++; return prepare(projectId, fn); };
+  const finish = () => call('yard_finish_task', { id: task!.id, summary: 'Wrote it', branch: 'note' });
+  try {
+    const first = finish();
+    await until(() => seen.imports, (n) => n === 1, 10_000, 'the work to arrive');
+    const again = finish();
+    await delay(3_000);
+    goOn.resolve();
+    assert.equal(await again, await first);
+  } finally { goOn.resolve(); }
+  assert.deepEqual(seen, { imports: 1, downloads: 1 });
+  const [done] = await settleTasks(w.hub.coord, [task!.id], w.root, 40_000);
+  assert.equal(done!.status, 'done', JSON.stringify(done));
 });
 
 test('work from an agent on another computer is reviewed on the hub without carrying out its words', { timeout: 90_000 }, async (t) => {

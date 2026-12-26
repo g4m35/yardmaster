@@ -16,6 +16,9 @@ export interface HandIn { sessionId: string; taskId: string; generation: number;
 /** Some agents stop waiting for a tool after a minute, and most of the call is over by now. */
 const ANSWER_WITHIN_MS = 30_000;
 
+/** What is being handed in now. An agent that stopped waiting calls again, while its first call is still sending. */
+const underWay = new Map<string, Promise<Task>>();
+
 /**
  * Hands in a task from an agent's own copy on a joined computer: the branch is checked here, sent as a bundle with only
  * its new commits, and then submitted. The branch and the copy are never changed.
@@ -25,6 +28,16 @@ export async function handInFromHere(joined: SavedWorkerCredential, client: Clie
   const repo = await mainRepoRoot(p.checkout);
   if (!repo) throw new Error(`${p.checkout} is no longer a copy of this project.`);
   const head = await ownBranchHead(repo, p.checkout, p.branch);
+  const work = JSON.stringify([joined.hub, p.sessionId, p.taskId, p.generation, p.branch, head]);
+  let handing = underWay.get(work);
+  if (!handing) {
+    handing = sendAndSubmit(joined, client, p, repo, head).finally(() => { underWay.delete(work); });
+    underWay.set(work, handing);
+  }
+  return await handing;
+}
+
+async function sendAndSubmit(joined: SavedWorkerCredential, client: Client, p: HandIn, repo: string, head: string): Promise<Task> {
   const { signal } = new AbortController();
   const hub = { url: joined.hub, token: new SavedAccess(joined), hubKey: joined.hubKey };
   const finished = await fetchFromHub(hub, joined.projectId, repo, signal);

@@ -47,6 +47,7 @@ export class Integrator {
   private readonly coord: Coordinator;
   private readonly verifySlots: Semaphore;
   private readonly transferSlots = new Semaphore(2);
+  private readonly imports = new KeyedMutex();
   private readonly lock = new KeyedMutex();
   private readonly busy = new Set<string>();
   private readonly lastGood = new Map<string, string>();
@@ -225,10 +226,13 @@ export class Integrator {
     return this.lock.run(projectId, () => this.owned(projectId, fn));
   }
 
-  /** Imports only touch unique quarantine refs, so they need no integration-worktree lock. */
-  withTransfer<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
+  /**
+   * Imports only touch unique quarantine refs, so they need no integration-worktree lock. Each computer has one at a
+   * time, so that the others never wait behind everything it sent.
+   */
+  withTransfer<T>(projectId: string, computer: string, fn: () => Promise<T>): Promise<T> {
     const key = `utility:transfer:${projectId}:${randomUUID()}`;
-    const operation = this.transferSlots.use(() => withProcessScope({ ...utilityHooks(this.coord.db, key), signal: this.lifetime.signal }, fn), this.lifetime.signal)
+    const operation = this.imports.run(computer, () => this.transferSlots.use(() => withProcessScope({ ...utilityHooks(this.coord.db, key), signal: this.lifetime.signal }, fn), this.lifetime.signal))
       .finally(() => { if (utilitiesStopped(this.coord.db, key)) forgetStoppedUtilities(this.coord.db, key); });
     this.pending.add(operation);
     void operation.finally(() => this.pending.delete(operation)).catch(() => undefined);

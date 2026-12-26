@@ -118,7 +118,7 @@ test('the hub stops at once, whatever a computer still sends, leaves unread or w
 });
 
 test('one claim takes one place on the disk, however often its work is sent, and a full hub says when to come back', { timeout: 40_000 }, async (t) => {
-  const w = await holding(t, { transfers: { bytesPerComputer: 2 * SIZE - 1 } });
+  const w = await holding(t, { transfers: { bytesPerComputer: 2 * SIZE - 1, restMs: 0 } });
   const sent = [];
   for (let i = 0; i < 12; i++) sent.push(await w.upload(i % 3 ? { sha256: sum(i), size: String(SIZE) } : {}));
   await until(() => sent.filter((seen) => !seen.closed && !seen.status).length, (n) => n === 1, 5_000, 'the newest to replace the ones before');
