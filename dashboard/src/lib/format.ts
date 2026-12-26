@@ -1,7 +1,7 @@
 import type { TaskStatus } from './types';
 
 export const LABEL: Record<TaskStatus, string> = {
-  queued: 'Waiting', running: 'Working', verifying: 'Checking', ready: 'Ready to approve', merging: 'Merging',
+  queued: 'Waiting', running: 'Working', verifying: 'Checking', ready: 'Ready to merge', merging: 'Merging',
   done: 'Done', needs_human: 'Needs you', failed: 'Failed', canceled: 'Canceled',
 };
 

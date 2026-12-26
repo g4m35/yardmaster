@@ -451,7 +451,7 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
       attemptReaped = false;
       const r = await runShell(command, { cwd: wt, env: cleanEnv({ CI: '1' }, { pass: config.env.checks.pass }), timeoutMs: config.verifyTimeoutMinutes * 60_000, signal: ctx.signal, onSpawn: async ({ pid, startedAt }) => { await api['run.update']({ runId, patch: { phase: 'setup', pid, proc_started: startedAt } }); } });
       attemptReaped = r.reaped;
-      if (!r.reaped) { attemptReaped = false; await api['run.update']({ runId, patch: { status: 'cleanup_failed' } }); return finishNeedsHuman(ctx, 'A setup command may still be running, so this task is on hold. Its copy of your code was not deleted. Wait for the hub to confirm it stopped, or restart the hub before trying again.'); }
+      if (!r.reaped) { attemptReaped = false; await api['run.update']({ runId, patch: { status: 'cleanup_failed' } }); return finishNeedsHuman(ctx, 'A setup command may still be running, so this task is on hold. Its copy of your code was not deleted. You can try again now; the new attempt starts once that command is confirmed stopped.'); }
       await api['run.update']({ runId, patch: { phase: 'prepare', pid: null, proc_started: null } });
       if (r.code !== 0) return finishNeedsHuman(ctx, `Worktree setup \`${command}\` failed:\n${tail(r.stdout, 20, 1500)}`);
     }
@@ -754,7 +754,7 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
     attemptReaped = false;
     await log.close();
     await api['run.update']({ runId, patch: { status: 'cleanup_failed', stop_reason: result.reap.reason ?? 'Process cleanup could not be verified', ended_at: Date.now() } }).catch(() => undefined);
-    return finishNeedsHuman(ctx, 'A process from this task may still be running, so it is on hold. Its copy of your code was not deleted. Wait for the hub to confirm it stopped before trying again.');
+    return finishNeedsHuman(ctx, 'A process from this task may still be running, so it is on hold. Its copy of your code was not deleted. You can try again now; the new attempt starts once that process is confirmed stopped.');
   }
   if (result.end === 'hook_failed' || result.end === 'spawn_failed') {
     stderrTail = `${result.error}\n${stderrTail}`;
@@ -905,15 +905,15 @@ async function runNativeArtifact(ctx: RunContext, runId: string, log: LogBuffer,
     const result = await runShell(command, { cwd: wt, env: cleanEnv({ CI: '1' }, { pass: config.env.checks.pass }), timeoutMs: config.verifyTimeoutMinutes * 60_000, signal: ctx.signal,
       onSpawn: async ({ pid, startedAt }) => { await api['run.update']({ runId, patch: { phase: 'setup', pid, proc_started: startedAt } }); } });
     setAttemptReaped(result.reaped);
-    if (!result.reaped) { await api['run.update']({ runId, patch: { status: 'cleanup_failed' } }); return finishNeedsHuman(ctx, 'A setup command may still be running during checks, so this task is on hold. Your original branch was not touched. Wait for the hub to confirm it stopped before trying again.'); }
+    if (!result.reaped) { await api['run.update']({ runId, patch: { status: 'cleanup_failed' } }); return finishNeedsHuman(ctx, 'A setup command may still be running, so this task is on hold. Your original branch was not touched. Once that command is confirmed stopped, take this task again by its id in your coding agent and submit it again.'); }
     await api['run.update']({ runId, patch: { phase: 'prepare', pid: null, proc_started: null } });
     if (result.code !== 0) return finishNeedsHuman(ctx, `Setup failed before running checks: ${tail(result.stdout, 20, 1500)}`, runId);
   }
-  if (await revParse(wt, 'HEAD') !== data.sha || !(await isClean(wt))) return finishNeedsHuman(ctx, 'A setup command changed files during checks, so this task stopped. Your original branch was not touched. Check the task details and activity log to see which setup step changed files.', runId);
+  if (await revParse(wt, 'HEAD') !== data.sha || !(await isClean(wt))) return finishNeedsHuman(ctx, 'A setup command changed files before the checks ran, so this task stopped. Your original branch was not touched. See what changed in this task\'s worktree (its path is in the task details), fix worktree.setup in yardmaster.json, then take this task again by its id and submit it again.', runId);
   const files = await changedFiles(wt, ctx.startPoint);
   if (!files.length && !task.allow_no_changes) return finishNeedsHuman(ctx, 'The branch you submitted has no new changes compared to the latest finished work. Commit your changes in your coding agent, take the task again by its id, and submit it again.', runId);
   const overlap = await api['task.touched']({ taskId: task.id, runId, files });
-  if (overlap) return finishNeedsHuman(ctx, `Your submitted branch edits ${overlap.file}, which another active task is changing. Your branch was not touched. Wait for that task to finish, then submit again.`, runId);
+  if (overlap) return finishNeedsHuman(ctx, `Your submitted branch edits ${overlap.file}, which another active task is changing. Your branch was not touched. Wait for that task to finish, then take this task again by its id in your coding agent and submit it again.`, runId);
   const finishRun = async (status: string, reason?: string) => {
     await log.close();
     await api['run.update']({ runId, patch: { status, phase: 'collect', ended_at: Date.now(), stop_reason: reason ?? null } });
@@ -937,7 +937,7 @@ async function acceptArtifact(ctx: RunContext, wt: string, baseSha: string, file
   const hot = files.filter((f) => config.hotFiles.some((h) => matches(f, h)));
   const outside = task.scope.length ? files.filter((f) => !inScope(f, task.scope)) : [];
   if (outside.length) {
-    const msg = `Changed files outside its allowed list: ${outside.slice(0, 8).join(', ')}${outside.length > 8 ? '…' : ''}`;
+    const msg = `Changed files outside its declared scope: ${outside.slice(0, 8).join(', ')}${outside.length > 8 ? '…' : ''}`;
     if (config.scopeEnforcement === 'block') {
       await finishRun('failed');
       return artifactFailure(`${msg}. Only change ${task.scope.join(', ')}.`, errorFingerprint(outside.join(',')), { backoff: false });

@@ -64,7 +64,7 @@ function Loaded({ data, error, need }: { data: TaskDetail; error: string | null;
   return (
     <div className={styles.detail}>
       <div className={styles.status}>
-        <Badge tone={TONE[t.status] ?? 'neutral'} dot={live}>{LABEL[t.status]}</Badge>
+        <Badge tone={TONE[t.status] ?? 'neutral'} dot={live}>{t.status === 'ready' ? phase : LABEL[t.status]}</Badge>
         {phase && t.status !== 'ready' && <span>{phase}</span>}
         {live && t.started_at && <span className={styles.num}>{elapsed(t.started_at, now)} so far</span>}
         {t.status === 'ready' && t.ready_at && <span className={styles.num}>ready {roughAgo(t.ready_at, now)}</span>}

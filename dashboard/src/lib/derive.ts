@@ -14,7 +14,7 @@ export interface NeedItem {
   question: string | null;
 }
 
-const ASKED = /^The (?:coding )?agent stopped to ask a question: "([\s\S]*)"\.(?: Answer it by adding details| Reply below to continue\.)/;
+const ASKED = /^The (?:coding )?agent stopped to ask a question: "([\s\S]*)"\. Answer it by adding details/;
 const SCOPE_OUTSIDE = /Changed files outside its (?:declared scope|allowed list)/;
 
 /** Older hubs send no kind; the status and the hub's own sentences still tell them apart. */

@@ -568,7 +568,7 @@ export async function recover(coord: Coordinator, machineId: string, activeTaskI
             coord.setMeta(`recovery:${run.id}`, 'remote_lease_expired');
             coord.updateRun(run.id, { status: 'cleanup_failed', stop_reason: 'Remote worker must confirm owned process-group exit before work can restart.' });
           }
-          coord.updateTask(fresh.id, { status: 'needs_human', attention: 'Waiting for the machine that ran this task to reconnect and confirm its earlier process stopped. Your files are still there.', lease_until: null });
+          coord.updateTask(fresh.id, { status: 'needs_human', attention: 'Waiting for the machine that ran this task to reconnect and confirm its earlier process stopped. Yardmaster did not delete its copy of your code.', lease_until: null });
           return;
         }
         coord.abandonUnlaunchedClaim(fresh.id, fresh.generation, fresh.machine_id);

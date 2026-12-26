@@ -98,7 +98,7 @@ export class Supervisor {
               : `no online machine has a coding agent from the ${t.tier} list (${routingFor(this.coord.configFor(project.id), t.tier).join(', ')}) for this project.`
             : capable.every((m) => m.info.running >= m.info.maxParallel)
               ? 'every coding agent slot is busy. It will start when one frees up, or raise maxParallel.'
-              : 'machines are pausing new work because of low disk space, high load, or low memory. Check System.');
+              : 'machines are pausing new work because of low disk space, high load, or low memory. To see why, run ym machines or open System in the dashboard.');
         this.raise({ key, kind: 'queue_stall', detail: why, taskId: t.id, projectId: project.id, message: `"${clip(t.title, 60)}" is waiting to start: ${why}` }, now, 'info');
       }
 

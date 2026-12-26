@@ -94,10 +94,10 @@ export class Watchdog {
     }
     const idle = now - this.lastEventAt;
     if (!this.sawToolSinceText && this.lastTextAt && asksOwner(this.lastText) && idle > this.cfg.awaitingInputMinutes * 60_000) {
-      return { kind: 'awaiting_input', message: `The coding agent stopped to ask a question: "${this.lastText.trim().slice(-200)}". Reply below to continue.` };
+      return { kind: 'awaiting_input', message: `The agent stopped to ask a question: "${this.lastText.trim().slice(-200)}". Answer it by adding details and trying again, in the dashboard or with ym retry <id> --note "your answer".` };
     }
     if (idle > this.cfg.stallMinutes * 60_000) {
-      return { kind: 'stall', message: `The coding agent stopped responding for ${Math.round(idle / 60_000)} minutes, so the task paused. Check its activity, then try again.` };
+      return { kind: 'stall', message: `The coding agent stopped responding for ${Math.round(idle / 60_000)} minutes, so this attempt was stopped.` };
     }
     return null;
   }

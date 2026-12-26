@@ -732,7 +732,7 @@ export class Coordinator {
           this.event(current.project_id, id, 'warn', 'process.owner_confirmed_stopped', `${by} attested that run processes have stopped: ${clip(note, 1000)}`,
             { runs: holds.map(r => ({ id: r.id, generation: r.generation, machineId: r.machine_id, phase: r.phase })),
               ...(unreadableUtilities.length ? { unreadableUtilities } : {}) });
-          return this.updateTask(id, { attention: 'You confirmed the earlier process stopped. Your files are still there. Try the task again when you are ready.' });
+          return this.updateTask(id, { attention: 'You confirmed the earlier process stopped. Yardmaster did not delete its copy of your code. Try the task again when you are ready.' });
         });
       }
       case 'redirect': {

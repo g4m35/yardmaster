@@ -194,7 +194,7 @@ ${bold('Work')}
 
 ${bold('Other machines')}
   ym pair invite                           Create a one-time join link to add another machine
-  ym start --join 'LINK'                   Join another machine to your hub and start taking tasks
+  ym start --join 'LINK'                   On the other machine: join your hub and start taking tasks
   ym machines                              Show your machines, what they can do, and why work waits
 
 ${bold('Dashboard on any device')}
@@ -214,7 +214,7 @@ ${bold('Start')}
   ym setup [--agent codex]     Run guided project setup (--dry-run previews without changing files)
   ym init                      Add this project and detect coding agents and checks
   ym doctor [--details]        Check what is ready and what to fix (--strict, --details, --json)
-  ym verify [--dry-run]        Run project checks and configured external checks (JSON output)
+  ym verify [--dry-run]        Run project checks and configured external checks on your last commit (commit your changes first; JSON output)
   ym connect [agent|all]       Connect Claude Code, Codex, Cursor, OpenCode, or Gemini (--no-hooks to skip file guards)
   ym demo                      Try Yardmaster with a fake agent without spending tokens
 
@@ -246,7 +246,7 @@ ${bold('Dashboard on any device')}
   ym cloud invite              Create a 10-minute one-time code and QR link for a device
   ym cloud code "<your-code>"  Set or change your reusable access code (12 characters or more)
   ym cloud status | off        Check remote access, or turn it off
-  ym dashboard invite          Create a one-time code for another browser on your network
+  ym dashboard invite          On the hub computer: create a one-time code for a browser that opens your private HTTPS dashboard
   ym dashboard devices         List signed-in devices and unused one-time codes
   ym dashboard revoke ID       Sign out a device (add --invitation to cancel a one-time code)
 
@@ -257,11 +257,11 @@ ${bold('Other machines')}
   ym machines allow|ask NAME   Choose whether coding agents on a joined machine may run tasks on other machines without asking
   ym pair invite [--project ID]  Create a one-time join link and agent prompt to add another machine
                                (--only-work: run tasks only; --only-agents: use Yardmaster tools only)
-  ym start --join 'LINK' [--clone DIR]  Join another machine to your hub and start taking tasks
-  ym worker status|stop|restart  Check, stop, or restart a joined machine
-  ym leave                     Stop taking tasks on a joined machine and remove its access
+  ym start --join 'LINK' [--clone DIR]  On the other machine: join your hub and start taking tasks
+  ym worker status|stop|restart  On a joined machine: check, stop, or restart taking tasks
+  ym leave                     On a joined machine: stop taking tasks and give up its access
   ym pair list                 List joined machines and unused invitations (hub computer only)
-  ym pair revoke ID [--invitation]  Remove a machine's access or cancel an unused invitation
+  ym pair revoke ID [--invitation]  End a machine's access to one project (repeat for each ID in ym pair list), or cancel an unused invitation
   ym pair join CODE --hub URL  Connect directly without a relay (use --private-network for HTTP on an encrypted private network)
   ym worker --hub URL [--repo path]  Run tasks directly for a hub while this terminal stays open
   ym token                     Show the hub owner token (full hub access; never share it)

@@ -64,7 +64,7 @@ describe('a task in view', () => {
     await userEvent.click(details);
     expect(within(panel).getByText('claude · opus · high effort')).toBeTruthy();
     expect(within(panel).getByText('$1.20 of $3 (estimated)')).toBeTruthy();
-    expect(within(panel).getByRole('region', { name: 'Read the exact change in your repository' }).textContent).toMatch(/git diff bf5811951c3f\.\.\.yardmaster\/t-one/);
+    expect(within(panel).getByRole('region', { name: 'Read the exact change in your project' }).textContent).toMatch(/git diff bf5811951c3f\.\.\.yardmaster\/t-one/);
     expect(within(panel).getByText(/Exact fixture task\. Then a second sentence/)).toBeTruthy();
     details.focus();
     await act(() => store.refresh());
@@ -81,6 +81,7 @@ describe('a task in view', () => {
     const patch = 'diff --git a/src/a.ts b/src/a.ts\nindex 1111111..2222222 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,3 +1,3 @@\n keep\n-old line\n--- counter;\n+new line\n+++ counter;\n';
     const { hub, store, panel } = await openTask((m) => m === 'task.get' ? ready : m === 'task.diff' ? { source: 'artifact', files: [{ path: 'src/a.ts', added: 1, removed: 1 }], patch, truncated: false, note: null } : undefined);
     expect(within(panel).getByRole('tab', { name: /Change/ }).getAttribute('aria-selected')).toBe('true');
+    expect(within(panel).getByText('Ready to approve')).toBeTruthy();
     expect(within(panel).getByRole('button', { name: 'Approve and merge' })).toBeTruthy();
     const lines = await within(panel).findByRole('group', { name: 'Lines changed in src/a.ts' });
     expect(lines.textContent).toBe('@@ -1,3 +1,3 @@1 keep-old line--- counter;2+new line3+++ counter;');
@@ -456,7 +457,7 @@ describe('agent connections', () => {
 
   test('each record says its state literally; only a stoppable record offers stop', async () => {
     const { region } = await hubView();
-    await within(region).findAllByRole('button', { name: /^Open / });
+    await within(region).findAllByRole('button', { name: /^Open .+ on / });
     expect(within(region).getAllByRole('listitem').map((li) => li.getAttribute('data-state'))).toEqual(['managed', 'observed', 'stale', 'unconnected']);
     expect(within(region).getAllByRole('button', { name: 'Request stop' })).toHaveLength(1);
   });
@@ -489,7 +490,7 @@ describe('agent connections', () => {
       utilityChildren: i === 2 ? [{ token: 'held', state: 'spawning', pid: null }] : [], capabilities: { inspect: true, requestStop: false } }));
     rows.push(entry({ id: 'finished', status: 'succeeded', exitUnconfirmed: false, capabilities: { inspect: true, requestStop: false } }));
     const { region } = await hubView(rows);
-    await within(region).findAllByRole('button', { name: /^Open / });
+    await within(region).findAllByRole('button', { name: /^Open .+ on / });
     expect(within(region).getAllByRole('listitem')).toHaveLength(3);
     expect(within(region).queryByRole('button', { name: 'Request stop' })).toBeNull();
     await userEvent.click(within(region).getByRole('switch', { name: 'Include recent runs' }));

@@ -73,7 +73,7 @@ describe('one list of what needs the owner', () => {
     const b = board({
       attention: [
         { id: 'a', title: 'A', status: 'needs_human', why: 'The agent stopped to ask a question: "Which one?". Answer it by adding details to the task and retrying.' },
-        { id: 'b', title: 'B', status: 'needs_human', why: 'The coding agent stopped to ask a question: "Which two?". Reply below to continue.' },
+        { id: 'b', title: 'B', status: 'needs_human', why: 'The coding agent stopped to ask a question: "Which two?". Answer it by adding details and trying again, in the dashboard or with ym retry <id> --note "your answer".' },
         { id: 'c', title: 'C', status: 'needs_human', why: 'Changed files outside its declared scope: docs/a.md. Only change src/**.' },
         { id: 'd', title: 'D', status: 'needs_human', why: 'Changed files outside its allowed list: docs/b.md. Only change src/**.' },
       ],

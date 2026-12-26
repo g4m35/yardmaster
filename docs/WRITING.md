@@ -6,11 +6,11 @@ Yardmaster is for developers, but plain words work best. Someone reading an erro
 
 1. **Use short sentences and common words.** Say one thing per sentence.
    - Before: "Configure MCP servers, repository verification rules, or agent instructions directly in code so your team and CI share the exact same setup."
-   - After: "Put your setup in files you can commit, so every machine and teammate shares it."
+   - After: "Add the MCP config on each machine. Commit yardmaster.json and AGENTS.md so every machine and teammate shares them."
 
 2. **Say what happened, then what to do next.** When work stops or fails, state what happened, whether the work is kept (only when the code keeps it), and the next step. Put internal details in the activity log or a Details fold.
    - Before: "An owned process may still be alive. This worktree is held until process recovery proves it stopped."
-   - After: "A process from this task may still be running, so it is on hold. Its copy of your code was not deleted. Wait for the hub to confirm it stopped before trying again."
+   - After: "A process from this task may still be running, so it is on hold. Its copy of your code was not deleted. You can try again now; the new attempt starts once that process is confirmed stopped."
 
 3. **Write only what is true.** Do not promise always-on uptime for a hub on a laptop. Do not say sign-in or tests passed when they were not checked. Do not show a terminal command on a phone screen as if the phone can run it.
    - Before: "Always-on Live"
@@ -42,7 +42,7 @@ Use the left column across the dashboard, command output, and docs. First time `
 | join link | pairing link, worker invitation URL (single-use link from `ym pair invite` for another machine) |
 | needs you | needs attention, waiting on you, blocked |
 | waiting | queued |
-| ready to approve | ready to merge, waiting for your approval (button: "Approve and merge") |
+| ready to approve (only when the task waits for your approval; otherwise "ready to merge") | waiting for your approval (button: "Approve and merge") |
 | checks | verify, verification, repo checks |
 | reserved files | locks, claims, leases, reservations, file-lock |
 | finished work | integration branch, artifact, native artifact |
@@ -57,4 +57,4 @@ Plain language never hides a word the developer has to type or match against the
 - **Config keys and file names:** Keep `verify`, `worktree`, `yardmaster.json`, `AGENTS.md`, and `yardmaster/integration`.
 - **Git terms a developer acts on:** Keep `branch`, `commit`, `git diff`, and `worktree` in docs, task Details, and terminal commands.
 - **Network and relay terms:** Keep `relay`, `HTTPS`, and `private network` when telling the user what address to enter or what network access is required.
-- **Text that code matches:** Some hub messages are parsed by `src/attention.ts`, `src/janitor.ts`, `dashboard/src/lib/derive.ts`, `dashboard/src/lib/scope.ts`, `dashboard/src/app/TaskDetail.tsx`, and `dashboard/src/app/StateBand.tsx`. Keep matching earlier strings when updating those messages so older hubs still work.
+- **Text that code matches:** Some hub messages are parsed by `src/attention.ts`, `src/janitor.ts`, `dashboard/src/lib/derive.ts`, `dashboard/src/lib/scope.ts`, `dashboard/src/app/TaskDetail.tsx`, and `dashboard/src/app/StateBand.tsx`. Keep matching earlier strings when updating those messages so older hubs still work. An older hub or relay dashboard matches only the words it knows, so keep sending those for questions and changed files.
