@@ -24,6 +24,8 @@ import { noteLanded } from './features.ts';
 import { MachineSlots, WorkerLoop } from './worker.ts';
 import { connectWorker, fleetClient, endWorkerCredential, joinedByLink, joinFleet, isLoopbackHub, normalizeHubUrl, SavedAccess, workerCredentialDirectory } from './fleet-client.ts';
 import { joinedNotice } from './joined.ts';
+import { describeUses, type MachineUse } from './machine-uses.ts';
+import { PLATFORMS } from './placement.ts';
 import { previewJoinSteps, renderJoin, runJoin, runLeave, startJoined, type JoinResult } from './join.ts';
 import { WorkerHost, type ServedProject } from './worker-host.ts';
 import { clearWorkerState, ensureWorker, runningWorker, servingList, servingWithout, stopWorker, workerLog, writeWorkerState } from './worker-process.ts';
@@ -86,7 +88,7 @@ function parseArgs(argv: string[]): Args {
 }
 
 const SHORT: Record<string, string> = { f: 'follow', n: 'lines', y: 'yes', j: 'json', h: 'help' };
-const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'no-service', 'no-project', 'experimental', 'no-skill', 'now', 'version', 'strict', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network', 'invitation', 'enable', 'disable', 'route', 'allow-remote-endpoint']);
+const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'no-service', 'no-project', 'experimental', 'no-skill', 'now', 'version', 'strict', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network', 'invitation', 'only-work', 'only-agents', 'enable', 'disable', 'route', 'allow-remote-endpoint']);
 
 // Only these flags take prose, which may begin with a dash. Every other flag keeps the rule that a dash-leading
 // argument is never its value, so a switch missing from BOOLEAN_FLAGS cannot swallow the option after it.
@@ -172,6 +174,7 @@ ${bold('Get started')}
   ym connect [agent|all]       add Yardmaster tools + skill to Claude Code, Codex, Cursor, OpenCode, Gemini
                                (also installs zero-token hooks for Claude Code and Codex; --no-hooks to skip)
   ym add "what you want"       queue work (--files, --after, --agent, --tier cheap|standard|strong)
+                               --on NAME runs it on that computer (or on macos, linux, windows)
                                --feature "Renters can pay a deposit" groups it with the rest of that feature;
                                --outcome "..." says in one sentence what you will see when it is finished
   ym plan "a bigger goal"      let an agent split a goal into parallel tasks (--yes to queue them)
@@ -216,7 +219,9 @@ ${bold('Machines')}
   ym hub start|stop|restart|status|run [--host 0.0.0.0] [--port 7777]
   ym service [install|uninstall]  keep the hub running across crashes and reboots; alone, say whether it runs
   ym machines [--json]         every computer that runs your tasks, and why one is not starting work
+  ym machines allow|ask NAME   whether agents on a joined computer may use the others without asking you
   ym pair invite [--project ID]  add another computer: prints a prompt and a command with a link that works once
+                               (--only-work: it only runs tasks; --only-agents: only its agents use Yardmaster)
   ym start --join 'LINK' [--clone DIR]  on the other computer: join, and take tasks from now on
   ym worker status|stop|restart  on a joined computer: whether it takes tasks
   ym leave                     on a joined computer: stop taking tasks and give up its access
@@ -267,6 +272,7 @@ async function cmdAdd(a: Args) {
   if (!title) die('Say what you want done: ym add "fix the login redirect"');
   const client = await getClient(a, { needHub: true });
   const project = await currentProject(client);
+  if (a.flags.on === true) die('Name a computer after --on: ym add "..." --on NAME. See ym machines. macos, linux and windows work too.');
   const tier = flag(a, 'tier') as Tier | undefined;
   if (tier && !TIERS.includes(tier)) die(`--tier must be one of ${TIERS.join(', ')}`);
   const res = await client['task.add']({
@@ -288,6 +294,7 @@ async function cmdAdd(a: Args) {
       review: flag(a, 'review') === 'always' || flag(a, 'review') === 'never' ? (flag(a, 'review') as 'always' | 'never') : undefined,
       feature: flag(a, 'feature'),
       outcome: flag(a, 'outcome'),
+      on: flag(a, 'on'),
     }],
   });
   for (const t of res.created) console.log(green(`✔ Queued ${bold(t.id)}`) + ` ${t.title} ${dim(`[${t.tier}${t.scope.length ? `; files ${t.scope.join(', ')}` : ''}]`)}`);
@@ -774,7 +781,7 @@ async function cmdPair(a: Args) {
     console.log(`Run ym worker --hub ${normalizeHubUrl(hub, { privateNetwork })}${privateNetwork ? ' --private-network' : ''} --repo /path/to/this/project`);
     return;
   }
-  if (!['invite', 'list', 'revoke'].includes(sub ?? '')) die("ym pair invite [--project ID] [--ttl-ms N] [--credential-ttl-ms N] | list | revoke ID [--invitation] | join 'LINK' | join CODE --hub URL [--private-network]");
+  if (!['invite', 'list', 'revoke'].includes(sub ?? '')) die("ym pair invite [--project ID] [--only-work | --only-agents] [--ttl-ms N] [--credential-ttl-ms N] | list | revoke ID [--invitation] | join 'LINK' | join CODE --hub URL [--private-network]");
   let client: Client;
   if (remote) {
     const hub = normalizeHubUrl(remote, { privateNetwork });
@@ -794,7 +801,9 @@ async function cmdPair(a: Args) {
       if (a.flags[name] !== undefined && (!value || !Number.isSafeInteger(Number(value)) || Number(value) < 1)) die(`--${name} requires a positive integer in milliseconds.`);
       return value ? Number(value) : undefined;
     };
-    const invite = () => client['fleet.invite']({ projectIds, ttlMs: ttl('ttl-ms'), credentialTtlMs: ttl('credential-ttl-ms') });
+    if (a.flags['only-work'] && a.flags['only-agents']) die('Use one of --only-work and --only-agents, or neither for both.');
+    const may: MachineUse[] | undefined = a.flags['only-work'] ? ['work'] : a.flags['only-agents'] ? ['agents'] : undefined;
+    const invite = () => client['fleet.invite']({ projectIds, may, ttlMs: ttl('ttl-ms'), credentialTtlMs: ttl('credential-ttl-ms') });
     if (!remote && readCloudConfig()?.enabled) {
       // A relay that was just updated is noticed when the hub connects to it again.
       const status = await relayStatus(client);
@@ -804,22 +813,24 @@ async function cmdPair(a: Args) {
     if (a.flags.json) return console.log(JSON.stringify(result, null, 2));
     const minutes = Math.round((result.invitation.expiresAt - result.invitation.createdAt) / 60_000);
     const covers = result.projects ? result.projects.map((p) => p.name).join(', ') : result.invitation.projectId;
+    const allows = `It lets that computer ${describeUses(result.invitation.may)}.`;
     if (result.link) {
       console.log(`${bold('Paste this into a coding agent on the other computer:')}\n\n${joinPrompt(result.link)}\n`);
       console.log(`${bold('Or run this there yourself, in your copy of the project:')}\n\n${joinCommand(result.link)}\n`);
       console.log(yellow('Keep the link private: whoever uses it first gets this access.'));
-      console.log(`It works once, for ${minutes} minute${minutes === 1 ? '' : 's'}, and covers: ${covers}. A joined computer can read these projects and run tasks from your hub. End its access any time with ym pair revoke.`);
+      console.log(`It works once, for ${minutes} minute${minutes === 1 ? '' : 's'}, and covers: ${covers}. ${allows} It can also read these projects. End its access any time with ym pair revoke.`);
+      if (!may) console.log(dim('For less, add --only-work or --only-agents.'));
       return;
     }
     if (result.linkProblem) console.log(yellow(`There is no join link yet. ${result.linkProblem}`) + '\nA computer that can reach this hub directly can use this code instead:\n');
     console.log(`One-use pairing code: ${result.code}`);
-    console.log(`Works for ${minutes} minutes, and covers: ${covers} (invitation ${result.invitation.id}).`);
+    console.log(`Works for ${minutes} minutes, and covers: ${covers} (invitation ${result.invitation.id}). ${allows}`);
     console.log('On the other computer: ym pair join CODE --hub https://hub-host:7777 (then run ym worker there).');
     console.log('Only give this short-lived code to the intended worker. Do not share the owner token.');
   } else if (sub === 'list') {
     const devices = await client['fleet.devices']({});
     if (a.flags.json) return console.log(JSON.stringify(devices, null, 2));
-    for (const device of devices.credentials) console.log(`${device.id}  machine ${device.machineId}  project ${device.projectId}  ${device.revokedAt !== null ? 'revoked' : device.expiresAt <= Date.now() ? 'expired' : 'active'}  expires ${new Date(device.expiresAt).toISOString()}`);
+    for (const device of devices.credentials) console.log(`${device.id}  machine ${device.machineId}  project ${device.projectId}  ${device.revokedAt !== null ? 'revoked' : device.expiresAt <= Date.now() ? 'expired' : 'active'}  expires ${new Date(device.expiresAt).toISOString()}  may ${describeUses(device.may)}`);
     for (const invitation of devices.invitations) console.log(`${invitation.id}  invitation for ${(invitation.projectIds ?? [invitation.projectId]).join(', ')}  ${invitation.revokedAt !== null ? 'revoked' : invitation.redeemedAt !== null ? 'used' : invitation.expiresAt <= Date.now() ? 'expired' : 'unused'}  expires ${new Date(invitation.expiresAt).toISOString()}`);
     if (!devices.credentials.length && !devices.invitations.length) console.log('No paired devices or invitations. Run ym pair invite --project ID.');
   } else {
@@ -848,20 +859,29 @@ async function cmdLeave(a: Args) {
   for (const line of await runLeave({ force: a.flags.force === true })) console.log(line);
 }
 
-const PLATFORMS: Record<string, string> = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' };
-
 async function cmdMachines(a: Args) {
-  const { machines } = await (await getClient(a))['board.status']({});
+  const [, sub, name] = a._;
+  if (sub !== undefined && !['allow', 'ask'].includes(sub)) die('ym machines [--json] | allow NAME | ask NAME');
+  const client = await getClient(a);
+  if (sub) {
+    if (!name) die(`Name the computer: ym machines ${sub} NAME. See ym machines.`);
+    const set = await client['machine.elsewhere']({ machineId: name, allow: sub === 'allow' });
+    return console.log(green(set.elsewhere ? `✔ Tasks that agents on ${set.name} add may now run on your other computers without asking you.` : `✔ Tasks that agents on ${set.name} add now wait for you before they run on another computer.`)
+      + dim(set.elsewhere ? `\n  To be asked again: ym machines ask ${name}` : ''));
+  }
+  const { machines } = await client['board.status']({});
   if (a.flags.json) return console.log(JSON.stringify(machines, null, 2));
   if (!machines.length) return console.log('No machine has checked in yet. Start Yardmaster with ym start.');
   for (const m of machines) {
-    const state = !m.online ? dim(`offline, last seen ${ago(m.lastSeenAt)}`) : m.running ? cyan(`working on ${m.running} of ${m.maxParallel} at a time`) : green('ready');
+    const onlyAgents = m.may !== null && !m.may.includes('work');
+    const state = onlyAgents ? dim(`runs no tasks, its agents were last here ${ago(m.lastSeenAt)} ago`) : !m.online ? dim(`offline, last seen ${ago(m.lastSeenAt)} ago`) : m.running ? cyan(`working on ${m.running} of ${m.maxParallel} at a time`) : green('ready');
     console.log(`${bold(m.name)}  ${state}`);
-    console.log(dim(`  ${[m.platform ? PLATFORMS[m.platform] ?? m.platform : null, m.version ? `Yardmaster ${m.version}` : null, m.agents.join(', ') || 'no coding agents found'].filter(Boolean).join(' · ')}`));
+    console.log(dim(`  ${[m.platform ? PLATFORMS[m.platform] ?? m.platform : null, m.version ? `Yardmaster ${m.version}` : null, onlyAgents ? null : m.agents.join(', ') || 'no coding agents found'].filter(Boolean).join(' · ')}`));
+    if (m.may) console.log(dim(`  May ${describeUses(m.may)}${m.may.includes('agents') ? `. Tasks its agents add ${m.elsewhere ? 'may run on any computer' : 'run there, or wait for you'}` : ''}`));
     if (m.online && m.holding) console.log(yellow(`  Not starting new work: ${m.holding}`));
     if (m.outdated) console.log(yellow(`  Older than this hub (${VERSION}). On that computer run: ${UPDATE_JOINED}`));
   }
-  console.log(dim('\nAdd a computer: ym pair invite'));
+  console.log(dim('\nAdd a computer: ym pair invite. Run a task on one: ym add "..." --on NAME'));
 }
 
 async function cmdStart(a: Args) {
