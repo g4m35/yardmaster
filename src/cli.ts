@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, statSync, statfsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { createInterface as createLineReader } from 'node:readline';
 import { homedir as homedirPath, hostname, networkInterfaces, tmpdir } from 'node:os';
@@ -9,14 +9,14 @@ import { buildMethods, localClient, remoteClient, type Client } from './api.ts';
 import { Coordinator } from './coordinator.ts';
 import { openDb } from './db.ts';
 import { expandHome, hubToken, machineId, paths, yardHome } from './paths.ts';
-import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, writeProjectConfig, type Config, type Tier } from './config.ts';
+import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, type Config, type Tier } from './config.ts';
 import { agentExecutable, detectAgents, getAdapter } from './adapters/index.ts';
 import { clearHubInfo, Hub, readHubInfo, readNotices, writeHubInfo } from './hub.ts';
 import { ACCESS_CODE_MIN_LEN, accessCodeProblem, DashboardSessions } from './dashboard-session.ts';
-import { DEFAULT_CLOUD_URL, disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
+import { disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
 import { createCleanupSession, type CleanPlan } from './janitor.ts';
-import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, revParse } from './git.ts';
-import { isAlive, run, which } from './proc.ts';
+import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, requireFullHistory, revParse } from './git.ts';
+import { missingProgram, run, which } from './proc.ts';
 import { ago, clip, formatUsd, taskTitle } from './text.ts';
 import { STATUS_LABEL, type Task } from './types.ts';
 import { FLAG_LABEL, STAGE_LABEL } from './features-types.ts';
@@ -26,19 +26,22 @@ import { connectWorker, fleetClient, joinFleet, isLoopbackHub, normalizeHubUrl, 
 import { resolveEffort, describeEffort } from './effort.ts';
 import { Semaphore } from './runner.ts';
 import { httpTransport } from './transport.ts';
-import { applyConnect, connectPlan, hookPlan, installHooks, installSkill, selfCommand } from './connect.ts';
+import { connectAgents, connectPreview, describeConnection, inspectAgents, isKnownAgent, manualConnect } from './connect.ts';
+import { agentPrompt } from './onboarding-text.ts';
+import { missingSignInStep, previewStart, registerRepo, renderStart, runStart, sandboxWarning } from './start.ts';
 import { HOOK_EVENTS, runHook } from './hook.ts';
 import { hookClient, hubCredential } from './hookclient.ts';
 import { creatorPrompt, loadPlugins, scaffoldPlugin, testPlugin } from './plugins.ts';
 import { PlanError, planGoal } from './planner.ts';
 import { BUILD, VERSION } from './version.ts';
-import { serviceFiles, installService, uninstallService } from './service.ts';
+import { ownFileNote, serviceFiles, serviceLog, serviceStatus, uninstallService, type ServiceStatus } from './service.ts';
+import { checkRestart, ensureService, hubLog, runningHubUrl, startHubInBackground, stopHub, type HubKept } from './hub-process.ts';
+import { loadHubEnv, readHubEnv } from './hub-env.ts';
 import { inSea } from './assets.ts';
 import { runMockAgent } from './mockagent.ts';
 import { runLocalAgent } from './local-agent.ts';
 import { discoverLocalModels, localModelFor, localModelStatus, updateLocalModelConfig } from './local-models.ts';
 import { LocalProviderSchema, TIERS, agentSettings, defaultAgentSettings, routingFor, verifySlotsFor } from './config.ts';
-import { detectVerify } from './detect.ts';
 import { dedupeGroup, defaultScanRoots, purgeDedupeTrash, restoreLatest, scanDeps } from './devdeps.ts';
 
 // ---------- tiny argument parser ----------
@@ -78,7 +81,7 @@ function parseArgs(argv: string[]): Args {
 }
 
 const SHORT: Record<string, string> = { f: 'follow', n: 'lines', y: 'yes', j: 'json', h: 'help' };
-const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'experimental', 'no-skill', 'now', 'version', 'strict', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network', 'invitation', 'enable', 'disable', 'route', 'allow-remote-endpoint']);
+const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'no-service', 'no-project', 'experimental', 'no-skill', 'now', 'version', 'strict', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network', 'invitation', 'enable', 'disable', 'route', 'allow-remote-endpoint']);
 
 // Only these flags take prose, which may begin with a dash. Every other flag keeps the rule that a dash-leading
 // argument is never its value, so a switch missing from BOOLEAN_FLAGS cannot swallow the option after it.
@@ -109,37 +112,6 @@ function die(msg: string): never {
 }
 
 // ---------- hub discovery ----------
-
-async function hubAlive(url: string): Promise<boolean> {
-  try {
-    const r = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(1500) });
-    return r.ok && ((await r.json()) as { name?: string }).name === 'yardmaster';
-  } catch {
-    return false;
-  }
-}
-
-async function runningHubUrl(): Promise<string | null> {
-  const info = readHubInfo();
-  if (info && isAlive(info.pid) && (await hubAlive(info.url))) return info.url;
-  return null;
-}
-
-async function startHubInBackground(extra: string[] = []): Promise<string> {
-  const existing = await runningHubUrl();
-  if (existing) return existing;
-  const log = openSync(paths.hubLog(), 'a');
-  const [cmd, ...pre] = selfCommand();
-  const child = spawn(cmd!, [...pre, 'hub', 'run', ...extra], { detached: true, stdio: ['ignore', log, log], env: process.env });
-  child.unref();
-  closeSync(log);
-  for (let i = 0; i < 50; i++) {
-    await new Promise((r) => setTimeout(r, 200));
-    const url = await runningHubUrl();
-    if (url) return url;
-  }
-  die(`The hub did not start. See ${paths.hubLog()}`);
-}
 
 /** Remote hub if configured, the local running hub if any, otherwise direct database access. */
 async function getClient(a: Args, opts: { needHub?: boolean } = {}): Promise<Client> {
@@ -181,6 +153,9 @@ async function currentProject(client: Client, cwd = process.cwd()) {
 const HELP = `${bold('Yardmaster')} ${VERSION}: run many coding agents at once without the mess.
 
 ${bold('Get started')}
+  ym start                     set up this computer and this project: hub, tools for your agents, checks
+                               (--agent claude,codex --no-hooks --no-service --no-project --dry-run --json)
+  ym prompt                    the text to paste into any coding agent, so it sets Yardmaster up for you
   ym setup [--agent codex]     guided repo setup; --dry-run previews without changing configs
   ym init                      set up this repo (detects your agents and test command)
   ym doctor [--strict] [--json]  diagnose setup, exit 1 for missing local prerequisites with --strict
@@ -194,13 +169,17 @@ ${bold('Get started')}
   ym status                    what's happening (--watch, --all, --json)
   ym features [--project ID]   each feature, how far along it is, and what needs you (--json)
   ym dashboard                 open the live dashboard
-  ym cloud setup [--code "..."]  connect this hub to the always-on cloud dashboard (24/7 any-device access)
-  ym cloud code "<your-code>"    set or rotate your access code (12 characters or more) for pairing any device
-  ym cloud invite                create a 10-minute one-time pairing code
-  ym cloud status | off          check or disconnect the always-on cloud relay
+  ym cloud setup --url https://YOUR-RELAY [--code "..."]  remote access: open the dashboard from any device through your relay
+  ym cloud invite                pair a phone or computer: a QR code and a link that work once, for 10 minutes
+  ym cloud code "<your-code>"    set or change an access code you can use again (12 characters or more)
+  ym cloud status | off          check remote access, or turn it off
   ym dashboard invite          create a one-use code for a second browser (on the hub)
   ym dashboard devices         list browser devices and outstanding invitations
   ym dashboard revoke ID       revoke a browser device (add --invitation for a code)
+
+${bold('For agents')}
+  ym call                      list the tools a connected agent has, to use them from any shell
+  ym call yard_status          run one; pass its input as JSON, or - to read it from stdin
 
 ${bold('Manage work')}
   ym show <id>   ym logs <id> [-f]   ym cancel|stop|approve <id>
@@ -226,7 +205,7 @@ ${bold('CI costs')} (GitHub Actions)
 
 ${bold('Machines')}
   ym hub start|stop|restart|status|run [--host 0.0.0.0] [--port 7777]
-  ym service install|uninstall keep the hub running across crashes and reboots
+  ym service [install|uninstall]  keep the hub running across crashes and reboots; alone, say whether it runs
   ym pair invite [--project ID] create a one-use, expiring worker invitation (owner only)
   ym pair list                 list paired device/invitation metadata (owner only)
   ym pair revoke ID [--invitation]  revoke a worker credential or unused invitation
@@ -256,14 +235,11 @@ ${bold('Extend')}
 async function cmdInit(a: Args) {
   const root = await mainRepoRoot(process.cwd());
   if (!root) die('Not a git repository. Run "git init" and make a first commit first.');
-  const client = await getClient(a);
-  const project = await client['project.register']({ cwd: root });
-  const cfgFile = join(root, PROJECT_CONFIG_FILE);
-  if (!existsSync(cfgFile)) {
-    const verify = detectVerify(root);
-    const preset = flag(a, 'preset') ?? 'balanced';
-    if (!(preset in PRESETS)) die(`Unknown preset ${preset}. Options: ${Object.keys(PRESETS).join(', ')}`);
-    writeProjectConfig(root, { preset, verify });
+  const preset = flag(a, 'preset') ?? 'balanced';
+  if (!(preset in PRESETS)) die(`Unknown preset ${preset}. Options: ${Object.keys(PRESETS).join(', ')}`);
+  const { project, wrote } = await registerRepo(await getClient(a), root, preset);
+  if (wrote) {
+    const { verify } = loadConfig(root);
     console.log(green(`✔ Wrote ${PROJECT_CONFIG_FILE}`) + dim(` (preset ${preset}${verify.length ? `, checks: ${verify.join(' && ')}` : ', no test command found: add one to "verify"'})`));
     console.log(dim(`  Commit it so every machine and teammate uses the same settings.`));
   }
@@ -629,17 +605,54 @@ async function cmdFeatures(a: Args) {
 
 async function cmdService(a: Args) {
   const sub = a._[1] ?? 'status';
-  const files = serviceFiles(flag(a, 'host'), flag(a, 'port'));
-  if (sub === 'install') {
-    if (a.flags['dry-run']) return console.log(`${bold(files.path)}\n${files.content}`);
-    await installService(files);
-    return console.log(green(`✔ The hub now starts at login and restarts if it crashes (${files.path}).`) + dim('\n  Stop it for good with: ym service uninstall'));
-  }
+  if (sub === 'install') return installHubService(a);
   if (sub === 'uninstall') {
-    await uninstallService(files);
-    return console.log(green('✔ Removed the hub service. Start it by hand with "ym hub start" when needed.'));
+    const { installed } = await serviceStatus();
+    const copy = await uninstallService();
+    console.log(installed ? green('✔ Removed the hub service. Start it by hand with "ym hub start" when needed.') : dim('No hub service is installed.'));
+    if (copy) console.log(`The service file had other settings than Yardmaster writes now. A copy is in ${copy}`);
+    return;
   }
-  console.log(existsSync(files.path) ? green(`● Installed: ${files.path}`) : dim('Not installed. Run "ym service install" to keep the hub running in the background.'));
+  if (sub !== 'status') die('ym service install [--host H] [--port P] | uninstall | status');
+  const st = await serviceStatus();
+  if (st.otherHome) return console.log(yellow(`The service on this account runs the hub for ${st.otherHome}, not for ${paths.home()}.`));
+  if (!st.installed) return console.log(dim('Not installed. Run "ym service install" to keep the hub running in the background.'));
+  if (st.unreachable) console.log(yellow(`! ${st.unreachable}`));
+  else console.log(st.running ? green(`● Installed and running (pid ${st.pid ?? 'unknown'})`) : yellow(`○ Installed, but not running. Start it with: ym hub start. Its log: ${serviceLog()}`));
+  noteOwnService(st);
+  if (st.lingerCommand) console.log(yellow(`! This computer stops the hub when you log out. To keep it running: ${st.lingerCommand}`));
+}
+
+function noteOwnService(st: ServiceStatus): void {
+  if (st.ownFile) console.log(dim(`  The hub service is your own file, ${st.ownFile}. Yardmaster does not change it.`));
+}
+
+async function installHubService(a: Args) {
+  const at = { host: flag(a, 'host'), port: flag(a, 'port') };
+  const refused = ownFileNote('install');
+  if (refused) die(refused);
+  if (a.flags['dry-run']) {
+    const files = serviceFiles(at);
+    return console.log(`${bold(files.path)}\n${files.content}`);
+  }
+  readHubEnv(); // An unsafe file would keep the new service from starting; say so before changing anything.
+  const kept = await ensureService(at, { reinstall: true });
+  const failed = installProblem(kept, (await serviceStatus()).installed);
+  if (failed) {
+    console.log(yellow(`✖ ${failed}`));
+    process.exitCode = 1;
+    return;
+  }
+  console.log(green(`✔ The hub runs at ${kept.url}, starts at login and restarts if it crashes.`) + dim('\n  Stop it for good with: ym service uninstall'));
+  if (kept.by !== 'service') return;
+  if (kept.copy) console.log(`The earlier service file had other settings. A copy is in ${kept.copy}`);
+  for (const step of [kept.lingerCommand && `This computer stops the hub when you log out. To keep it running: ${kept.lingerCommand}`, missingSignInStep()]) if (step) console.log(yellow(`! ${step}`));
+}
+
+function installProblem(kept: HubKept, installed: boolean): string | null {
+  if (kept.by === 'unknown') return `Nothing was changed. ${kept.why}`;
+  if (kept.by === 'service') return kept.undone && `The service was not changed. ${kept.undone}\nThe earlier service is back and runs the hub at ${kept.url}.`;
+  return `${installed ? 'The service was not changed, and does not run the hub now' : 'The service is not installed'}: ${kept.why.replace(/\.$/, '')}.\nThe hub runs in the background for now, at ${kept.url}. It stops when this computer or container stops.\nIn a container, make "ym hub run" its main process.`;
 }
 
 async function cmdLand(a: Args) {
@@ -694,12 +707,15 @@ async function cmdClean(a: Args) {
   for (const f of res.failed) console.log(yellow(`  kept ${f.item.target}: ${f.error}`));
 }
 
+const HUB_STOPPED = green('✔ Hub stopped. Running agents were paused and will resume from their worktrees.');
+
 async function cmdHub(a: Args) {
   const sub = a._[1] ?? 'status';
   const extra: string[] = [];
   if (flag(a, 'host')) extra.push('--host', flag(a, 'host')!);
   if (flag(a, 'port')) extra.push('--port', flag(a, 'port')!);
   if (sub === 'run') {
+    loadHubEnv();
     const hub = new Hub({ host: flag(a, 'host'), port: flag(a, 'port') ? Number(flag(a, 'port')) : undefined });
     const url = await hub.start();
     writeHubInfo(url);
@@ -715,21 +731,30 @@ async function cmdHub(a: Args) {
   }
   if (sub === 'start') {
     const url = await startHubInBackground(extra);
-    return console.log(green(`✔ Hub running at ${url}`) + dim(`  (logs: ${paths.hubLog()})`));
+    const service = await serviceStatus();
+    console.log(green(`✔ Hub running at ${url}`) + dim(`  (logs: ${hubLog(service)})`));
+    return noteOwnService(service);
   }
-  if (sub === 'stop' || sub === 'restart') {
-    const info = readHubInfo();
-    if (info && isAlive(info.pid)) {
-      process.kill(info.pid, 'SIGTERM');
-      for (let i = 0; i < 100 && isAlive(info.pid); i++) await new Promise((r) => setTimeout(r, 200));
-      console.log(green('✔ Hub stopped. Running agents were paused and will resume from their worktrees.'));
-    } else console.log(dim('Hub was not running.'));
-    clearHubInfo();
-    if (sub === 'restart') console.log(green(`✔ Hub running at ${await startHubInBackground(extra)}`));
+  if (sub === 'stop') {
+    const service = await serviceStatus();
+    console.log(await stopHub() ? HUB_STOPPED : dim('Hub was not running.'));
+    if (service.ownFile) console.log(dim(`It ran from your own service file, ${service.ownFile}, which may start it again at your next login.`));
+    else if (service.installed) console.log(dim('It starts again at your next login. To stop it for good: ym service uninstall'));
     return;
   }
-  const url = await runningHubUrl();
-  console.log(url ? green(`● Hub running at ${url}`) : yellow('○ Hub not running. Start it with: ym hub start'));
+  if (sub === 'restart') {
+    const running = await runningHubUrl();
+    await checkRestart(extra).catch((err: Error) => die(`${err.message}\n${running ? 'The hub was not restarted. It keeps running as before.' : 'The hub was not started.'}`));
+    console.log(await stopHub() ? HUB_STOPPED : dim('Hub was not running.'));
+    console.log(green(`✔ Hub running at ${await startHubInBackground(extra)}`));
+    return noteOwnService(await serviceStatus());
+  }
+  const [url, service] = [await runningHubUrl(), await serviceStatus()];
+  if (url) console.log(green(`● Hub running at ${url}`));
+  else console.log(yellow('○ Hub not running. Start it with: ym hub start'));
+  noteOwnService(service);
+  if (service.unreachable) console.log(yellow(`! ${service.unreachable}`));
+  if (!url) process.exitCode = 1;
 }
 
 function lanAddresses(): string[] {
@@ -754,6 +779,9 @@ async function cmdPair(a: Args) {
     const hub = remote ?? die('ym pair join CODE --hub https://hub-host:7777');
     // Validate before reading or creating any local identity files.
     normalizeHubUrl(hub, { privateNetwork });
+    // The code works once, so find out first that this clone could never match the project.
+    const here = await mainRepoRoot(process.cwd());
+    if (here) await requireFullHistory(here);
     workerCredentialDirectory();
     const result = await joinFleet({ hub, code: a._[2] ?? flag(a, 'code') ?? '', machineId: machineId(), projectId: flag(a, 'project'), privateNetwork });
     console.log(green(`✔ Paired ${hostname()} for project ${result.identity.projectId}. Credential saved privately; expires ${new Date(result.identity.expiresAt).toISOString()}.`));
@@ -798,6 +826,26 @@ async function cmdPair(a: Args) {
   }
 }
 
+async function cmdStart(a: Args) {
+  const usage = 'ym start [--agent all|claude,codex,cursor,opencode,gemini] [--no-hooks] [--no-service] [--no-project] [--dry-run] [--json]';
+  const known = ['agent', 'no-hooks', 'no-service', 'no-project', 'dry-run', 'json', 'repo'];
+  const unknown = Object.keys(a.flags).find((name) => !known.includes(name));
+  if (unknown || a._.length > 1) die(`Unknown option ${unknown ? `--${unknown}` : a._[1]}. ${usage}`);
+  const agents: 'all' | string[] = a.flags.agent === undefined || a.flags.agent === 'all' ? 'all' : list(a, 'agent') ?? [];
+  const other = agents === 'all' ? undefined : agents.length ? agents.find((x) => !isKnownAgent(x)) : '';
+  if (other !== undefined) die(other ? `ym start cannot connect "${other}". Run "ym connect ${other}" to see how to add it by hand.` : `Name the agents after --agent. ${usage}`);
+  if (process.env.YARDMASTER_TASK_ID) die('This is a background task. It is already connected.');
+  if (process.env.YARDMASTER_HUB) die('YARDMASTER_HUB points this shell at another hub. Unset it to set up Yardmaster on this computer.');
+  const opts = { agents, hooks: !a.flags['no-hooks'], service: !a.flags['no-service'], project: !a.flags['no-project'] };
+  if (a.flags['dry-run']) {
+    const plan = await previewStart(opts);
+    return console.log(a.flags.json ? JSON.stringify({ dryRun: true, plan }, null, 2) : plan.join('\n'));
+  }
+  const result = await runStart(opts);
+  if (!result.ok) process.exitCode = 1;
+  console.log(a.flags.json ? JSON.stringify(result, null, 2) : renderStart(result));
+}
+
 async function cmdSetup(a: Args) {
   const remote = flag(a, 'hub') ?? process.env.YARDMASTER_HUB;
   if (remote) {
@@ -812,8 +860,8 @@ async function cmdSetup(a: Args) {
   if (!root) die('Run setup inside a git repository with a first commit.');
   if (a.flags['dry-run']) console.log(`Setup plan for ${root}: ym init (register repo; create ${PROJECT_CONFIG_FILE} only when absent).`);
   else await cmdInit(a);
-  console.log('Keep using your editor/native agent. Choose which client receives Yardmaster MCP tools, skill and optional hooks.');
   if (!selected && process.stdin.isTTY && process.stdout.isTTY && !a.flags['dry-run']) {
+    console.log('\nYour coding agent can use Yardmaster from inside its own app. You keep using it as before.');
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     try { selected = (await rl.question(`Connect which agent? ${choices.join(' / ')} [none]: `)).trim() || 'none'; }
     finally { rl.close(); }
@@ -822,11 +870,9 @@ async function cmdSetup(a: Args) {
   if (selected && selected !== 'none') {
     await cmdConnect({ ...a, _: ['connect', selected] });
   } else {
-    console.log('No native client settings changed. Preview: ym connect codex --dry-run (or claude, cursor, opencode, gemini).');
-    console.log('Connect your chosen client explicitly: ym connect codex. Use --no-hooks to skip native hooks.');
+    console.log('No native client settings changed. To see what connecting changes first: ym connect codex --dry-run');
   }
-  console.log('Open the local owner dashboard: ym dashboard. Diagnose checks and connected-client coverage: ym doctor.');
-  console.log('For another machine: configure HTTPS or an encrypted private overlay, then ym pair invite --project ID. See docs/FLEET.md.');
+  console.log('Open the dashboard: ym dashboard');
 }
 
 async function cmdWorker(a: Args) {
@@ -842,7 +888,11 @@ async function cmdWorker(a: Args) {
   }
   if (!flag(a, 'token') && !process.env.YARDMASTER_TOKEN) workerCredentialDirectory();
   const id = machineId();
-  const { hub, token, client, identity } = await connectWorker({ hub: inputHub, token: flag(a, 'token') ?? process.env.YARDMASTER_TOKEN, machineId: id, projectIds: Object.keys(repos), privateNetwork });
+  const { hub, token, client, identity } = await connectWorker({ hub: inputHub, token: flag(a, 'token') ?? process.env.YARDMASTER_TOKEN, machineId: id, projectIds: Object.keys(repos), privateNetwork }).catch(async (err: unknown) => {
+    // A partial clone looks like a different project; say that instead of "no credential".
+    for (const root of Object.values(repos)) await requireFullHistory(root);
+    throw err;
+  });
   if (identity.kind === 'owner') console.log(yellow('Privileged legacy owner channel: this explicit token grants full hub administration. Prefer ym pair invite/join for workers.'));
   for (const projectId of Object.keys(repos)) {
     if (identity.kind === 'worker') await client['task.list']({ projectId });
@@ -871,41 +921,49 @@ async function cmdWorker(a: Args) {
 }
 
 async function cmdConnect(a: Args) {
-  const which_ = a._[1] ?? 'all';
-  const agents = which_ === 'all' ? ['claude', 'codex', 'cursor', 'opencode', 'gemini'].filter((x) => x !== 'cursor' || which('cursor-agent') || existsSync(join(process.env.HOME ?? '', '.cursor'))).filter((x) => x !== 'gemini' || which('gemini')).filter((x) => x !== 'opencode' || which('opencode')) : which_.split(',');
-  const steps = connectPlan(agents);
+  const target: 'all' | string[] = a._[1] && a._[1] !== 'all' ? a._[1].split(',').map((s) => s.trim()).filter(Boolean) : 'all';
   // Hooks are the zero-token part (file reservations, the edit guard, a session briefing): on unless asked not to.
-  const withHooks = !a.flags['no-hooks'];
-  const hookTargets = (['claude', 'codex'] as const).filter((x) => agents.includes(x) && which(x));
-  if (a.flags['dry-run']) {
-    for (const s of steps) console.log(s.skipped ? dim(`- ${s.agent}: ${s.skipped}`) : `- ${bold(s.agent)}: ${s.action}\n    ${dim(s.command?.join(' ') ?? '')}`);
-    console.log(`- ${bold('skill')}: copy the Yardmaster skill to ~/.claude/skills and ~/.agents/skills`);
-    if (withHooks) for (const t of hookTargets) console.log(`- ${bold(`${t} hooks`)}: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse in ${hookPlan(t).file}`);
-    return;
-  }
-  for (const r of await applyConnect(steps)) console.log(r.ok ? green(`✔ ${r.step.agent}: ${r.detail || 'connected'}`) : dim(`- ${r.step.agent}: ${r.detail}`));
-  if (!a.flags['no-skill']) console.log(green(`✔ skill installed: ${installSkill().join(', ')}`));
-  if (withHooks) {
-    for (const t of hookTargets) console.log(green(`✔ ${t} hooks: ${installHooks(t)}`) + (t === 'codex' ? dim('  (approve them once with /hooks in Codex)') : ''));
-  } else console.log(dim('Hooks skipped (--no-hooks). Without them agents reserve files and see the board only through tool calls.'));
-  console.log(dim('\nRestart open agent sessions to load the new tools. T3 Code picks these up through its Claude Code and Codex agents.'));
+  const opts = { hooks: !a.flags['no-hooks'], skill: !a.flags['no-skill'] };
+  if (a.flags['dry-run']) return console.log(connectPreview(target, opts).map((l) => `- ${l}`).join('\n'));
+  const results = await connectAgents(target, opts);
+  if (!results.length) return console.log(yellow('No coding agents found. Install Claude Code, Codex, OpenCode, Cursor CLI or Gemini CLI, then run ym connect again.'));
+  for (const r of results) console.log(r.ok ? green(`✔ ${r.agent}: ${r.detail}`) : yellow(`✖ ${r.agent}: ${r.detail}`));
+  if (target !== 'all' && target.some((x) => !isKnownAgent(x))) console.log(`\n${manualConnect()}`);
+  if (results.some((r) => !r.ok)) process.exitCode = 1;
+  if (!results.some((r) => r.ok)) return;
+  if (!opts.hooks) console.log(dim('Hooks skipped (--no-hooks). Without them agents reserve files and see the board only through tool calls.'));
+  else if (results.some((r) => r.agent === 'codex-hooks' && r.ok)) console.log('In Codex, type /hooks and approve Yardmaster if you have not yet.');
+  console.log(dim('Restart open agent sessions to load the tools. In Claude Code, "claude --continue" keeps the conversation. T3 Code uses its Claude Code and Codex agents.'));
+}
+
+/** The hub for an agent's tools: the configured one, else the local one, started quietly if needed. */
+async function agentClient(a: Args): Promise<Client> {
+  if (flag(a, 'hub') ?? process.env.YARDMASTER_HUB) return await getClient(a);
+  // Inside a background task the hub is whoever launched it; never start a stray one (on a remote worker there is
+  // no local hub, and the agent's tools then just say so).
+  if (process.env.YARDMASTER_TASK_ID && !(await runningHubUrl())) die('No Yardmaster hub on this machine for this background task.');
+  const url = (await runningHubUrl()) ?? (await startHubInBackground());
+  return remoteClient(url, hubToken(), { ownerLocal: true });
 }
 
 async function cmdMcp(a: Args) {
-  // The MCP server needs a hub to run background work; start one quietly if needed.
-  const remote = flag(a, 'hub') ?? process.env.YARDMASTER_HUB;
-  let client: Client;
-  if (remote) client = await getClient(a);
-  else {
-    // Inside a background task the hub is whoever launched it; never start a stray one (on a remote worker there is
-    // no local hub, and the agent's tools then just say so).
-    if (process.env.YARDMASTER_TASK_ID && !(await runningHubUrl())) die('No Yardmaster hub on this machine for this background task.');
-    const url = (await runningHubUrl()) ?? (await startHubInBackground());
-    client = remoteClient(url, hubToken(), { ownerLocal: true });
-  }
-  // Loaded only for this command: the MCP SDK is the slowest import, and every other command skips it.
+  const client = await agentClient(a);
+  // Loaded only for the tools: the MCP SDK is the slowest import, and every other command skips it.
   const { runMcp } = await import('./mcp.ts');
   await runMcp(client);
+}
+
+async function cmdCall(a: Args) {
+  const { callTool, describeTools } = await import('./mcp.ts');
+  const [, tool, json = ''] = a._;
+  if (!tool) return console.log(`Use the Yardmaster tools from the shell: ym call <tool> '<json>'  (or - to read the JSON from stdin)\n\n${describeTools()}`);
+  if (a._.length > 3) die('Put the JSON in one quoted argument, or use - and send it on stdin.');
+  let input = json;
+  if (json === '-') {
+    input = '';
+    for await (const chunk of process.stdin) input += chunk;
+  }
+  console.log(await callTool(await agentClient(a), tool, input, { cwd: process.cwd(), session: flag(a, 'session') }));
 }
 
 async function cmdHook(a: Args) {
@@ -1237,7 +1295,7 @@ async function cmdLocal(a: Args) {
 }
 
 // Only named prerequisites gate local setup. The hub and unused local servers are optional.
-type DoctorCheck = [name: string, ok: boolean, detail: string, prerequisite?: string];
+type DoctorCheck = [name: string, ok: boolean, detail: string, prerequisite?: string, worthFixing?: boolean];
 
 function printDoctor(a: Args, checks: DoctorCheck[]) {
   const blockers = [...new Set(checks.flatMap(([, ok, , id]) => !ok && id ? [id] : []))];
@@ -1248,8 +1306,10 @@ function printDoctor(a: Args, checks: DoctorCheck[]) {
     const mark = ok ? green('✔') : id ? red('✖') : yellow('!');
     console.log(`${mark} ${name.padEnd(28)} ${dim(detail)}`);
   }
-  console.log(ready ? green('Local setup checks passed.') : yellow('Local setup is not ready. Fix the ✖ items and rerun ym doctor --strict.'));
-  console.log('Agent sign-in, worker availability and check results remain unverified.');
+  const fixes = checks.filter(([, ok, , id, worthFixing]) => !ok && (id || worthFixing)).map(([name, , detail]) => `  ${name}: ${detail}`);
+  console.log(ready ? green(fixes.length ? '\nReady. Worth fixing:' : '\nReady.') : yellow(`\nNot ready. Fix these, then run ym doctor${a.flags.strict ? ' --strict' : ''} again:`));
+  if (fixes.length) console.log(fixes.join('\n'));
+  console.log('Sign-in was not tested: open each agent once to make sure it is signed in.');
 }
 
 async function cmdDoctor(a: Args) {
@@ -1295,7 +1355,8 @@ async function cmdDoctor(a: Args) {
     const commands = config.verify.filter(command => command.trim());
     const services = config.services.verify;
     const configured = [...commands, ...services.map(check => check.capability)];
-    checks.push(['checks configured (verify)', configured.length > 0, configured.join(' && ') || `add a test command to "verify" in ${PROJECT_CONFIG_FILE} or configure services.verify`, 'verification']);
+    const unavailable = commands.flatMap(command => { const program = missingProgram(command); return program ? [`${program} was not found on PATH, needed by "${command}"`] : []; });
+    checks.push(['checks configured (verify)', configured.length > 0 && !unavailable.length, unavailable.join('; ') || configured.join(' && ') || `add a test command to "verify" in ${PROJECT_CONFIG_FILE} or configure services.verify`, 'verification']);
     for (const check of services) {
       const plan = planService(check.capability, config.services, servicePlugins.providers, root, process.env, check.input);
       checks.push([`service ${check.capability}`, !!plan.selected, plan.selected ?? 'no eligible provider, run ym verify --dry-run', 'service_route']);
@@ -1311,6 +1372,13 @@ async function cmdDoctor(a: Args) {
     } catch (err) { checks.push([`${agent} effort policy`, false, (err as Error).message, 'effort_policy']); }
   }
   if (a.flags.json) return printDoctor(a, checks);
+
+  for (const agent of inspectAgents().agents.filter((x) => x.installed)) {
+    const { ok, text } = describeConnection(agent);
+    checks.push([agent.name, ok, text, undefined, true]);
+  }
+  const unsandboxed = sandboxWarning(config);
+  if (unsandboxed) checks.push(['Claude Code sandbox', false, unsandboxed, undefined, true]);
 
   const services = providerInventory(config.services, servicePlugins.providers, root ?? process.cwd());
   console.log(`Service providers: ${services.providers.filter(p => p.enabled && p.installed).length} enabled/installed, ${services.routes.filter(r => r.selected).length} eligible routes; sign-in, entitlement and quota unverified. Run "ym providers list" for details.`);
@@ -1383,13 +1451,15 @@ async function cmdDashboard(a: Args) {
         const ttl = (name: string) => a.flags[name] === undefined ? undefined : Number(flag(a, name) ?? NaN);
         const invite = sessions.invite({ ttlMs: ttl('ttl-ms'), sessionTtlMs: ttl('session-ttl-ms') });
         console.log(`One-use dashboard code: ${invite.code}`);
+        const origin = loadConfig().hub.dashboardOrigin;
+        if (origin) await showPairingLink(origin.replace(/\/$/, ''), invite.code);
         console.log(`Invitation ${invite.id} expires ${new Date(invite.expiresAt).toISOString()}.`);
         console.log('Open the private HTTPS dashboard on the second device and enter the code and a device name.');
       } else if (sub === 'devices') {
         const devices = sessions.list();
         if (a.flags.json) return console.log(JSON.stringify(devices, null, 2));
         const now = Date.now();
-        for (const d of devices.devices) console.log(`${d.deviceId}  ${d.label}  ${d.revokedAt !== null ? 'revoked' : d.expiresAt <= now ? 'expired' : 'active'}  expires ${new Date(d.expiresAt).toISOString()}`);
+        for (const d of devices.devices) console.log(`${d.deviceId}  ${d.label}  ${d.revokedAt !== null ? 'revoked' : d.expiresAt <= now ? 'expired' : 'active'}  ${d.lastUsedAt === null ? 'last use unknown' : `last used ${new Date(d.lastUsedAt).toISOString()}`}  expires ${new Date(d.expiresAt).toISOString()}`);
         for (const i of devices.invitations) console.log(`${i.id}  invitation  ${i.revokedAt !== null ? 'revoked' : i.redeemedAt !== null ? 'used' : i.expiresAt <= now ? 'expired' : 'unused'}  expires ${new Date(i.expiresAt).toISOString()}`);
         if (!devices.devices.length && !devices.invitations.length) console.log('No browser devices or invitations.');
       } else {
@@ -1415,6 +1485,8 @@ async function cmdDashboard(a: Args) {
 /** An isolated sandbox with a fake agent, so anyone can see how Yardmaster behaves without spending tokens. */
 async function cmdDemo(a: Args) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'yardmaster-demo-')));
+  // Everything the demo makes is in this folder, so nothing is left behind, a demo that could not start included.
+  process.on('exit', () => { try { rmSync(base, { recursive: true, force: true, maxRetries: 3 }); } catch { /* Only temporary files. */ } });
   process.env.YARDMASTER_HOME = join(base, 'home');
   process.env.YARDMASTER_ENABLE_MOCK = '1';
   mkdirSync(process.env.YARDMASTER_HOME, { recursive: true });
@@ -1450,40 +1522,64 @@ async function cmdDemo(a: Args) {
   process.on('SIGTERM', stop);
 }
 
+const cloudOffText = (url: string | null) => url ? `Remote access is off. Run \`ym cloud setup\` to connect to ${url} again.`
+  : 'Remote access is off. Run `ym cloud setup --url https://YOUR-RELAY` to open the dashboard from any device.';
+const NEEDS_HUB = 'The link opens at any time. Live data and work need this computer awake with Yardmaster running.';
+
+/** A person at a terminal gets a picture to scan. A program, or an agent, gets the link alone. */
+async function showPairingLink(address: string, code: string): Promise<void> {
+  const { pairingLink, terminalQr } = await import('./pairing-link.ts');
+  const link = pairingLink(address, code);
+  console.log(`Open this link on the phone or computer you want to add:\n  ${cyan(link)}`);
+  if (!process.stdout.isTTY) return;
+  const picture = terminalQr(link);
+  const width = [...picture.split('\n', 1)[0]!.replace(/\x1b\[[\d;]*m/g, '')].length;
+  if ((process.stdout.columns ?? 80) >= width) console.log(`Or scan it with the phone's camera:\n\n${picture}`);
+}
+
+/** Waits a few seconds, because the hub connects to its relay in the background. */
+async function relayStatus(client: Client): Promise<Awaited<ReturnType<Client['cloud.status']>>> {
+  for (let tries = 0; ; tries++) {
+    const status = await client['cloud.status']({});
+    if (status.connected || !status.enabled || tries >= 16) return status;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+
 async function cmdCloud(a: Args) {
   const sub = a._[1] ?? 'status';
   if (sub === 'setup' || sub === 'on') {
-    const url = flag(a, 'url') ?? DEFAULT_CLOUD_URL;
+    const url = flag(a, 'url');
+    if ('url' in a.flags && !url) die('Give the address after --url: ym cloud setup --url https://YOUR-RELAY');
     const code = flag(a, 'code');
     // A refused, empty or missing code must not leave remote access switched on without one.
     const problem = 'code' in a.flags ? accessCodeProblem(code ?? '') : null;
     if (problem) die(problem);
     const cfg = ensureCloudConfig(url);
     const hubUrl = await runningHubUrl();
+    let status: Awaited<ReturnType<typeof relayStatus>> | null = null;
     if (hubUrl) {
       const client = remoteClient(hubUrl, hubToken(), { ownerLocal: true });
       if (code) await client['cloud.setAccessCode']({ code });
       await client['cloud.reload']({});
+      status = await relayStatus(client);
     } else if (code) {
       const db = openDb();
       try { new DashboardSessions(db).setAccessCode(code); }
       finally { db.close(); }
     }
-    console.log(green(`✔ Always-on cloud relay enabled`) + dim(` (${cfg.hubId})`));
-    console.log(`Dashboard URL: ${cyan(cfg.url)}`);
-    if (code) {
-      console.log(green('✔ Custom access code saved.') + dim(' Open the Dashboard URL on any device and enter your code to pair.'));
-    } else {
-      console.log(dim(`Next: set your own access code with ${cyan('ym cloud code "your-secret-code"')} or create a one-time invite with ${cyan('ym cloud invite')}.`));
-    }
-    if (!hubUrl) {
-      console.log(dim(`Start the hub (or install as a 24/7 background service): ${cyan('ym hub start')} or ${cyan('ym service install')}`));
-    }
+    if (status?.connected) console.log(green('✔ Remote access is on.'));
+    else if (status) console.log(yellow(`○ Remote access is set up, but your hub has not reached the relay yet. ${status.lastError ?? ''}`.trim()) + '\nCheck again with ym cloud status.');
+    else console.log(yellow('○ Remote access is set up. Start Yardmaster to use it: ym hub start'));
+    console.log(`Your dashboard link: ${cyan(cfg.url)}`);
+    if (code) console.log('Your access code is saved. Open the link on any device and type the code.');
+    console.log(`${code ? 'Or add' : 'Next: add'} a phone with a QR code: ${cyan('ym cloud invite')}`);
+    console.log(dim(`${NEEDS_HUB} To keep it running in the background: ym service install`));
     return;
   }
   if (sub === 'code') {
     const code = a._.slice(2).join(' ').trim();
-    if (!code) die(`Provide your access code (at least ${ACCESS_CODE_MIN_LEN} characters): ym cloud code "my-secret-code"`);
+    if (!code) die(`Give the code you want, at least ${ACCESS_CODE_MIN_LEN} characters: ym cloud code "..."`);
     const problem = accessCodeProblem(code);
     if (problem) die(problem);
     const hubUrl = await runningHubUrl();
@@ -1496,8 +1592,9 @@ async function cmdCloud(a: Args) {
       finally { db.close(); }
     }
     const cfg = readCloudConfig();
-    console.log(green('✔ Access code saved (hashed with scrypt; plaintext is never stored).'));
-    if (cfg?.enabled) console.log(`Open ${cyan(cfg.url)} on any device and enter your code to pair.`);
+    console.log(green('✔ Access code saved.') + dim(' Only a salted hash of it is stored.'));
+    if (cfg?.enabled) console.log(`Open ${cyan(cfg.url)} on any device and type the code.`);
+    console.log(dim('Paired devices stay signed in. See them with ym dashboard devices; remove one with ym dashboard revoke ID.'));
     return;
   }
   if (sub === 'clear-code') {
@@ -1510,24 +1607,31 @@ async function cmdCloud(a: Args) {
       try { new DashboardSessions(db).clearAccessCode(); }
       finally { db.close(); }
     }
-    console.log(green('✔ Access code cleared. Existing paired devices stay valid until revoked.'));
+    console.log(green('✔ Access code removed. Paired devices stay signed in until you revoke them.'));
     return;
   }
   if (sub === 'invite') {
-    const ttlMinutes = flag(a, 'ttl') ? Number(flag(a, 'ttl')) : 10;
+    const ttlMinutes = Number(flag(a, 'ttl') ?? 10);
+    if (!Number.isInteger(ttlMinutes) || ttlMinutes < 1 || ttlMinutes > 60) die('Give --ttl as whole minutes, from 1 to 60.');
+    const cfg = readCloudConfig();
+    const address = cfg?.enabled ? cfg.url : loadConfig().hub.dashboardOrigin?.replace(/\/$/, '');
+    if (!address) die(cloudOffText(cfg?.url ?? null));
     const hubUrl = await runningHubUrl();
-    let inv: { id: string; code: string; expiresAt: number };
-    if (hubUrl) {
-      const client = remoteClient(hubUrl, hubToken(), { ownerLocal: true });
-      inv = await client['cloud.invite']({ ttlMinutes });
-    } else {
+    const client = hubUrl ? remoteClient(hubUrl, hubToken(), { ownerLocal: true }) : null;
+    let code: string;
+    if (client) code = (await client['cloud.invite']({ ttlMinutes })).code;
+    else {
       const db = openDb();
-      try { inv = new DashboardSessions(db).invite({ ttlMs: ttlMinutes * 60_000 }); }
+      try { code = new DashboardSessions(db).invite({ ttlMs: ttlMinutes * 60_000 }).code; }
       finally { db.close(); }
     }
-    const cfg = readCloudConfig();
-    if (cfg?.enabled) console.log(`Dashboard URL: ${cyan(cfg.url)}`);
-    console.log(`One-time pairing code (valid ${ttlMinutes}m): ${bold(inv.code)}`);
+    await showPairingLink(address, code);
+    console.log(`It works once, for ${ttlMinutes} minute${ttlMinutes === 1 ? '' : 's'}. To type it instead, open ${cyan(address)} and enter: ${bold(code)}`);
+    if (!client) console.log(yellow('Yardmaster is not running, so the link will not work yet. Start it: ym hub start'));
+    else if (cfg?.enabled) {
+      const status = await relayStatus(client);
+      if (!status.connected) console.log(yellow(`Your hub has not reached the relay, so the link will not work yet. ${status.lastError ?? ''}`.trim()) + '\nCheck with ym cloud status.');
+    }
     return;
   }
   if (sub === 'off' || sub === 'disable') {
@@ -1537,7 +1641,7 @@ async function cmdCloud(a: Args) {
       const client = remoteClient(hubUrl, hubToken(), { ownerLocal: true });
       await client['cloud.reload']({});
     }
-    console.log(green('✔ Always-on cloud relay disconnected.'));
+    console.log(green('✔ Remote access is off.'));
     return;
   }
   if (sub === 'status') {
@@ -1547,17 +1651,18 @@ async function cmdCloud(a: Args) {
       const st = await client['cloud.status']({});
       if (a.flags.json) return console.log(JSON.stringify(st, null, 2));
       if (!st.enabled) {
-        console.log(dim('Always-on cloud relay is off. Run `ym cloud setup` to enable 24/7 any-device access.'));
+        console.log(dim(cloudOffText(st.url)));
         return;
       }
-      console.log(`${st.connected ? green('● Connected') : yellow('○ Connecting/offline')}  ${cyan(st.url ?? '')}  ${dim(`(${st.hubId})`)}`);
-      console.log(`Access code: ${st.hasAccessCode ? green('configured') : dim('not set (run ym cloud code "...")')}`);
-      if (st.lastError) console.log(yellow(`Last error: ${st.lastError}`));
+      console.log(`${st.connected ? green('● Remote access is on') : yellow('○ Remote access is reconnecting')}  ${cyan(st.url ?? '')}  ${dim(`(${st.hubId})`)}`);
+      if (st.lastError) console.log(yellow(st.lastError));
+      console.log(`Access code: ${st.hasAccessCode ? green('set') : dim('not set (add a device with ym cloud invite)')}`);
+      console.log(dim(NEEDS_HUB));
       return;
     }
     const cfg = readCloudConfig();
     if (a.flags.json) return console.log(JSON.stringify({ enabled: Boolean(cfg?.enabled), connected: false, url: cfg?.url ?? null, hubId: cfg?.hubId ?? null }, null, 2));
-    console.log(cfg?.enabled ? yellow(`○ Configured (${cfg.url}), hub is not running. Start with ym hub start.`) : dim('Always-on cloud relay is off.'));
+    console.log(cfg?.enabled ? yellow(`○ Remote access is set up (${cfg.url}), but Yardmaster is not running. Start it: ym hub start`) : dim(cloudOffText(cfg?.url ?? null)));
     return;
   }
   die(`Unknown cloud command "${sub}". Try: ym cloud setup | code | invite | status | off`);
@@ -1576,6 +1681,8 @@ async function main() {
   if (a.flags.repo && typeof a.flags.repo === 'string' && cmd !== 'worker') process.chdir(expandHome(a.flags.repo));
   switch (cmd) {
     case 'init': return cmdInit(a);
+    case 'start': return cmdStart(a);
+    case 'prompt': return console.log(agentPrompt());
     case 'setup': return cmdSetup(a);
     case 'pair': return cmdPair(a);
     case 'add': return cmdAdd(a);
@@ -1603,6 +1710,7 @@ async function main() {
     case 'worker': return cmdWorker(a);
     case 'connect': return cmdConnect(a);
     case 'mcp': return cmdMcp(a);
+    case 'call': return cmdCall(a);
     case 'hook': return cmdHook(a);
     case 'plugin': return cmdPlugin(a);
     case 'providers': return cmdProviders(a);

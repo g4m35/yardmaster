@@ -12,7 +12,7 @@ import { rememberChecked } from './ci/verified.ts';
 import { cleanEnv, startOwnedProcess, runShell, type OwnedProcess } from './proc.ts';
 import { escalate } from './router.ts';
 import { inScope, matches } from './scope.ts';
-import { activityText, clip, errorFingerprint, formatUsd, tail } from './text.ts';
+import { activityText, clip, errorFingerprint, formatUsd, tail, withoutRunnerNoise } from './text.ts';
 import type { Project, Task } from './types.ts';
 import { askingTail, Watchdog, type Verdict } from './watchdog.ts';
 import type { Client } from './api.ts';
@@ -21,7 +21,7 @@ import { changedLineCount, formatIssues, runReview, shouldReview } from './revie
 import { siblingWorktrees, warmStart } from './warmstart.ts';
 import { emptyUsage, UsageMeter, UsageReporter } from './usage.ts';
 import { routeEffort, routedEffortOf } from './jev.ts';
-import { withProcessScope, UtilityProcessError, currentProcessScopeSignal } from './proc.ts';
+import { withProcessScope, UtilityProcessError, currentProcessScopeSignal, missingProgram } from './proc.ts';
 import { EffortPolicyError, launchEffort, launchIdentity } from './effort.ts';
 import { verifyArtifact as runVerify, hasVerification, serviceVerificationHooks } from './verification.ts';
 import { boundEvidence } from './device-evidence.ts';
@@ -121,6 +121,9 @@ function shellQuote(s: string): string {
   return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
+/** Stands for a changed file when only the command around `{files}` matters. */
+const ANY_FILE = 'any-changed-file';
+
 /** The checks a task runs on itself: quick, change-scoped ones when configured, otherwise the full list. */
 export function taskChecks(task: Task, config: Config, files: string[]): string[] {
   // Quick checks are only safe when the full suite runs later, at merge time.
@@ -157,7 +160,7 @@ function buildResumePrompt(ctx: RunContext, extra: { messages: { from: string; b
   const { task, config } = ctx;
   const parts = ['## Continue this task (same worktree, same branch)'];
   if (task.retry_note) parts.push(`What happened since your last turn:\n${task.retry_note}`);
-  if (extra.conflicts.length) parts.push(`First resolve the merge conflict markers in: ${extra.conflicts.join(', ')} (the latest merged work was combined into your branch).`);
+  if (extra.conflicts.length) parts.push(`First resolve the merge conflicts: Git lists ${extra.conflicts.join(', ')} as conflicted, and some may already be resolved (the latest merged work was combined into your branch).`);
   if (extra.messages.length) parts.push(`Notes from teammates:\n${extra.messages.map((m) => `- ${m.from}: ${clip(m.body, 400)}`).join('\n')}`);
   parts.push(doneMeans(task, config));
   if (config.services.verify.length) parts.push(`Yardmaster runs these service acceptance checks after committing your artifact: ${config.services.verify.map(check => check.capability).join(', ')}. Do not start duplicate service jobs yourself.`);
@@ -200,7 +203,7 @@ function buildPrompt(ctx: RunContext, extra: { deps: { id: string; title: string
     parts.push(`## Notes from teammates\n${extra.messages.map((m) => `- ${m.from}: ${clip(m.body, 400)}`).join('\n')}`);
   }
   if (extra.conflicts.length) {
-    parts.push(`## First: resolve merge conflicts\nThe latest merged work was combined into your branch and these files have conflict markers: ${extra.conflicts.join(', ')}. Resolve them, keeping both sides' intent, before continuing.`);
+    parts.push(`## First: resolve merge conflicts\nThe latest merged work was combined into your branch and Git lists these files as conflicted: ${extra.conflicts.join(', ')}. Some may already be resolved. Resolve the rest, keeping both sides' intent, before continuing.`);
   }
   if (task.retry_note) parts.push(`## Notes from the previous attempt or the person supervising\n${task.retry_note}\nYour earlier changes (if any) are still in this worktree. Build on them rather than starting over.`);
   return parts.join('\n\n');
@@ -417,6 +420,9 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
         const merge = await git(wt, ['merge', '--no-edit', ctx.startPoint], { allowFail: true });
         if (merge.code !== 0) conflicts.push(...(await conflictedFiles(wt)));
         baseSha = ctx.startPoint;
+      } else {
+        // An attempt that stopped before its agent ran left the conflict of its own merge for this one.
+        conflicts.push(...(await conflictedFiles(wt)));
       }
     }
     baseSha ??= (await revParse(wt, 'HEAD')) ?? ctx.startPoint;
@@ -425,6 +431,18 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
     return finishNeedsHuman(ctx, `Could not prepare a git worktree: ${(err as Error).message}`);
   }
   await update(ctx, { worktree: wt, branch, base_sha: baseSha, pending_rebase: false });
+  const runSetup = async (): Promise<RunOutcome | null> => {
+    for (const command of config.worktree.setup) {
+      await api['run.update']({ runId, patch: { phase: 'setup:spawning' } });
+      attemptReaped = false;
+      const r = await runShell(command, { cwd: wt, env: cleanEnv({ CI: '1' }, { pass: config.env.checks.pass }), timeoutMs: config.verifyTimeoutMinutes * 60_000, signal: ctx.signal, onSpawn: async ({ pid, startedAt }) => { await api['run.update']({ runId, patch: { phase: 'setup', pid, proc_started: startedAt } }); } });
+      attemptReaped = r.reaped;
+      if (!r.reaped) { attemptReaped = false; await api['run.update']({ runId, patch: { status: 'cleanup_failed' } }); return finishNeedsHuman(ctx, 'A setup process survived cleanup; work is held for recovery.'); }
+      await api['run.update']({ runId, patch: { phase: 'prepare', pid: null, proc_started: null } });
+      if (r.code !== 0) return finishNeedsHuman(ctx, `Worktree setup \`${command}\` failed:\n${tail(r.stdout, 20, 1500)}`);
+    }
+    return null;
+  };
   // Fresh worktree: bring over installed dependencies and run setup, so the agent starts on the actual task.
   if (freshWorktree) {
     const warm = await warmStart(ctx.repoPath, wt, config, { candidates: siblingWorktrees(wt) }).catch((err: Error) => ({ cloned: [], skipped: [{ rel: '*', why: err.message }], copied: [], ms: 0, source: null, stale: false }));
@@ -436,16 +454,29 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
       await event(ctx, 'info', 'task.warm_start_stale', `Dependencies were reused without tracked lockfiles; compatibility could not be verified. Add a worktree "setup" command such as "npm ci".`);
     }
     for (const sk of warm.skipped) await event(ctx, 'info', 'task.warm_start_skipped', `Didn't bring over ${sk.rel}: ${sk.why}`);
-    for (const command of config.worktree.setup) {
-      await api['run.update']({ runId, patch: { phase: 'setup:spawning' } });
-      attemptReaped = false;
-      const r = await runShell(command, { cwd: wt, env: cleanEnv({ CI: '1' }, { pass: config.env.checks.pass }), timeoutMs: config.verifyTimeoutMinutes * 60_000, signal: ctx.signal, onSpawn: async ({ pid, startedAt }) => { await api['run.update']({ runId, patch: { phase: 'setup', pid, proc_started: startedAt } }); } });
-      attemptReaped = r.reaped;
-      if (!r.reaped) { attemptReaped = false; await api['run.update']({ runId, patch: { status: 'cleanup_failed' } }); return finishNeedsHuman(ctx, 'A setup process survived cleanup; work is held for recovery.'); }
-      await api['run.update']({ runId, patch: { phase: 'prepare', pid: null, proc_started: null } });
-      if (r.code !== 0) return finishNeedsHuman(ctx, `Worktree setup \`${command}\` failed:\n${tail(r.stdout, 20, 1500)}`);
-    }
+    const stopped = await runSetup();
+    if (stopped) return stopped;
   }
+
+  // A check this machine cannot start fails every attempt, and no agent can fix that: say so before paying for one, but
+  // after the project's own setup, which may install it. Only the checks this attempt runs, for any changed file.
+  const cannotRun = () => {
+    for (const command of task.allow_no_changes ? [] : taskChecks(task, config, [ANY_FILE])) {
+      const program = missingProgram(command);
+      if (program) return { program, command: command.replaceAll(ANY_FILE, '{files}') };
+    }
+    return null;
+  };
+  let missing = cannotRun();
+  // A worktree kept from an earlier attempt has not seen a setup command added since. Setup is written for new worktrees
+  // and may clean them, so it never runs on top of uncommitted work.
+  const setupHeld = !!missing && !freshWorktree && config.worktree.setup.length > 0 && !(await isClean(wt));
+  if (missing && !freshWorktree && config.worktree.setup.length && !setupHeld) {
+    const stopped = await runSetup();
+    if (stopped) return stopped;
+    missing = cannotRun();
+  }
+  if (missing) return finishNeedsHuman(ctx, `The check \`${clip(missing.command, 120)}\` cannot run because \`${missing.program}\` was not found on this machine. It stopped before the agent ran, so nothing was spent. Install ${missing.program}, or change the command in yardmaster.json. If it is already installed, stop Yardmaster and start it again from a terminal that finds it (ym hub stop, then ym hub start).${setupHeld ? ` The project's setup commands were not run again, because ${wt} has uncommitted work from an earlier attempt.` : ''} Then run ym retry ${task.id}.`, runId);
 
   const context = await api['task.context']({ id: task.id });
   if (context.lessonIds.length) await api['run.update']({ runId, patch: { lessons: context.lessonIds } });
@@ -772,14 +803,14 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   if (code !== 0 || resultOk === false) {
     await finishRun('failed');
     const kind = adapter.classifyFailure?.(`${failureText}\n${lastText}`) ?? null;
-    if (kind === 'auth') return finishNeedsHuman(ctx, `${adapter.label} is not signed in on this machine. ${adapter.setupHint ?? ''}`, undefined, totals);
+    if (kind === 'auth') return finishNeedsHuman(ctx, `${adapter.label} is not signed in on this machine. ${adapter.setupHint ?? ''} Then run ym retry ${task.id}.`, undefined, totals);
     if (kind === 'rate_limit') {
       const wait = config.retry.backoffSeconds * 1000 * Math.max(1, task.attempts) * 3;
       await event(ctx, 'warn', 'task.rate_limited', `${adapter.label} hit a usage limit. Trying again in ${Math.round(wait / 1000)}s.`);
       await update(ctx, { status: 'queued', attempts: Math.max(0, task.attempts - 1), not_before: Date.now() + wait, assignee: null, machine_id: null, lease_until: null });
       return { status: 'queued', message: 'rate limited' };
     }
-    if (code === 127 || /ENOENT|command not found/i.test(failureText)) return finishNeedsHuman(ctx, `${adapter.label} is not installed on this machine. ${adapter.setupHint ?? ''}`, undefined, totals);
+    if (code === 127 || /ENOENT|command not found/i.test(failureText)) return finishNeedsHuman(ctx, `${adapter.label} is not installed on this machine. ${adapter.setupHint ?? ''} Then run ym retry ${task.id}.`, undefined, totals);
     const reason = clip(tail(failureText || lastText, 12), 900).trim();
     return retryOrStop(ctx, totals, reason ? `The agent exited with an error: ${reason}` : 'The agent exited with an error and gave no reason. Its activity log shows what it did last.', errorFingerprint(failureText || lastText));
   }
@@ -930,7 +961,7 @@ async function acceptArtifact(ctx: RunContext, wt: string, baseSha: string, file
       await finishRun('failed');
       log.push(`verify failed`);
       if (result.serviceStatus === 'unknown') return finishNeedsHuman(ctx, result.output, runId);
-      return artifactFailure(`Checks failed (\`${result.command}\`):\n${tail(result.output, 40, 2500)}`, errorFingerprint(result.output), { backoff: false });
+      return artifactFailure(`Checks failed (\`${result.command}\`):\n${tail(withoutRunnerNoise(result.output), 40, 2500)}`, errorFingerprint(result.output), { backoff: false });
     }
     log.push('verify passed');
     await api['run.update']({ runId, patch: { phase: 'collect', pid: null, proc_started: null } });

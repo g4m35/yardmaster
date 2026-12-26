@@ -4,7 +4,21 @@ Yardmaster runs several coding agents at once (Claude Code, Codex, Cursor, OpenC
 
 It is for developers who already use a coding agent and want to give it parallel work. You drive it from inside your agent or from the terminal, and see everything on one local dashboard. One person runs one private hub; other machines can join it as workers with project-scoped credentials.
 
-**Try it in a few minutes:** [install](#install), then run `ym demo`. It starts a sandbox with a fake agent and spends no tokens. Yardmaster is early software (0.12.0); see [Status](#status) for what is and isn't tested.
+## Start with one prompt
+
+Open your coding agent in your project folder and paste this:
+
+```text
+Set up Yardmaster for me, so you can split big jobs across several coding agents.
+1. In my project folder, run: curl -fsSL https://raw.githubusercontent.com/g4m35/yardmaster/main/install.sh | sh -s -- start
+2. Follow the "Next" lines it prints. Ask me before anything that needs a password or costs money.
+3. Tell me in plain words what is ready and what I still need to do. Never show me or save any token.
+4. From now on, use Yardmaster whenever a job has two or more parts that can be done separately.
+```
+
+It installs `ym`, starts the hub, adds your project and connects the coding agents on this computer. To look first without spending tokens, [install](#install) and run `ym demo`. Yardmaster is early software (0.13.0); see [Status](#status) for what is and isn't tested.
+
+## What you get
 
 - **Stay where you work.** Yardmaster adds a few tools to your agent over MCP. In Claude Code, Codex, Cursor, OpenCode, Gemini CLI, or T3 Code, say *"split this into parallel tasks with yardmaster"* and keep working.
 - **Coordinate file ownership.** Declared overlapping tasks wait; live checks pause conflicting managed work. Native edit hooks respect each session's reservations. Hooks fail open when the hub is unavailable, and unbridged clients are outside this coordination. Your own branch and checkout are preserved.
@@ -30,7 +44,7 @@ Needs git and at least one coding agent CLI you are signed in to.
 curl -fsSL https://raw.githubusercontent.com/g4m35/yardmaster/main/install.sh | sh
 ```
 
-It installs `ym` to `~/.local/bin` and checks the download's SHA-256 checksum.
+It installs `ym` to `~/.local/bin`, checks the download's SHA-256 checksum, and runs the program once before it says it is installed. An older install is updated, unless its hub is running: then the script leaves it and prints the command that updates it (`YARDMASTER_UPDATE=1`). To set everything up in the same step, end the line with `| sh -s -- start`.
 
 **With Node 22.16+** (Intel Macs and other platforms; Windows is not tested): install the prebuilt package attached to the latest GitHub release. Nothing is compiled on install.
 
@@ -38,7 +52,7 @@ It installs `ym` to `~/.local/bin` and checks the download's SHA-256 checksum.
 npm install -g https://github.com/g4m35/yardmaster/releases/latest/download/yardmaster.tgz
 ```
 
-To pin a version, use that release's file, for example `npm install -g https://github.com/g4m35/yardmaster/releases/download/v0.12.0/yardmaster-0.12.0.tgz`. Each file has a `.sha256` checksum next to it on the release page.
+To pin a version, use that release's file, for example `npm install -g https://github.com/g4m35/yardmaster/releases/download/v0.13.0/yardmaster-0.13.0.tgz`. Each file has a `.sha256` checksum next to it on the release page.
 
 Yardmaster is not on the npm registry, so `npm install -g yardmaster` does not install it (and an unrelated package could take that name). To try a commit that isn't released yet, `npm install -g github:g4m35/yardmaster` builds from source on install, which is slower. See [docs/PUBLISHING.md](docs/PUBLISHING.md).
 
@@ -48,9 +62,9 @@ Then try it with a fake agent, spending no tokens: `ym demo`. Check your setup w
 
 ```sh
 cd your-project         # a git repository with at least one commit
-ym setup --dry-run      # preview repo setup; no native config changes
-ym setup --agent codex  # initialize this repo and connect the client you choose
-ym doctor --strict      # fix any missing local prerequisites before queueing code changes
+ym start --dry-run      # say what it would do, change nothing
+ym start                # hub, project and coding agents; says what is ready and what you still need to do
+ym doctor               # check everything again at any time
 ym add "Fix the typo in README.md"
 ym add "Add CSV export to the reports page with tests" --files "src/reports/**"
 ym dashboard            # live view in your browser
@@ -58,9 +72,11 @@ ym dashboard            # live view in your browser
 
 The dashboard opens on **Overview**: a unified command center with a persistent project sidebar, a prioritized **Needs attention** queue (broken builds with 1-click **Rerun** and **Fix with AI**, failed deployments, down domains or expiring SSL, waiting chats, and upcoming renewals), live **Running now** work, full-screen **Project Workspaces** with live **Stack Maps** and PR **Squash & merge**, automatic **Subscriptions** detection (with RDAP domain expiries and local-only CSV import), and live local/remote **Machine capacity** monitoring (`YARDMASTER_REMOTE_CI_HOST` for an optional SSH CI runner). See [docs/PROJECTS.md](docs/PROJECTS.md).
 
-In an interactive terminal, `ym setup` asks which client to connect. In a noninteractive shell without `--agent`, it only initializes the repo and prints the connect commands; it does not change native client settings. The choices are `claude`, `codex`, `cursor`, `opencode`, `gemini`, `all` and `none`. Restart the client afterwards so it loads the new tools. `ym init` and `ym connect AGENT` also work on their own.
+`ym start` never asks a question and can be run again at any time. It installs the hub as a system service where the system allows it, and says so where it does not. `--agent claude,codex` limits which agents it connects; `--no-hooks`, `--no-service` and `--no-project` skip a step; `--json` prints the result for a program. It lists every file it changed, and exits 1 only when something you asked for failed. It does not test whether your agents are signed in, and prints a command that checks one.
 
-`ym doctor` prints fixes and exits 0 when diagnostics complete, even with missing prerequisites. For automation, `ym doctor --strict --json` returns a [local setup summary](docs/FLEET.md#diagnose-coverage-and-policy) and exits 1 if blocked. Install and enable a coding agent and add your project's test command to `verify` in `yardmaster.json` if setup missed them. Doctor does not run tests or verify sign-in.
+To choose each step yourself, use `ym setup`. In an interactive terminal it asks which client to connect. In a noninteractive shell without `--agent`, it only initializes the repo and prints the connect commands; it does not change native client settings. The choices are `claude`, `codex`, `cursor`, `opencode`, `gemini`, `all` and `none`. Restart the client afterwards so it loads the new tools (`claude --continue` keeps a Claude Code conversation). `ym init` and `ym connect AGENT` also work on their own.
+
+`ym doctor` says for each installed agent whether it is connected and has hooks, and ends with "Ready" or a list of fixes. It exits 0 when diagnostics complete, even with missing prerequisites. For automation, `ym doctor --strict --json` returns a [local setup summary](docs/FLEET.md#diagnose-coverage-and-policy) and exits 1 if blocked. Install and enable a coding agent and add your project's test command to `verify` in `yardmaster.json` if setup missed them. Doctor does not run tests or verify sign-in.
 
 Or let an agent plan it: `ym plan "add dark mode across the app" --yes`.
 
@@ -79,7 +95,10 @@ When work is done, it waits on the `yardmaster/integration` branch. Bring it int
 | `ym tell <id> "use the existing date helper"` | Redirect a running agent; it restarts with your guidance and keeps its work |
 | `ym pause [--now]` / `ym resume` | Stop new work from starting (`--now` parks coding agents and saves their work; checks/reviews already running finish) |
 | `ym disk` | What uses disk space and what can be freed safely |
-| `ym service install` | Keep the hub running across crashes and reboots (launchd on macOS, systemd on Linux) |
+| `ym start` | Set up this computer and this project; safe to repeat |
+| `ym prompt` | Print the prompt to paste into a coding agent |
+| `ym call` | Use the agent tools from any shell |
+| `ym service install` | [Keep the hub running](#keep-the-hub-running) across crashes and reboots (launchd on macOS, systemd on Linux) |
 | `ym clean` | Show what can be cleaned up; `--yes` to do it |
 | `ym doctor` | Check your setup |
 | `ym verify` | Run committed-artifact checks and optional provider checks; save service receipts |
@@ -120,7 +139,7 @@ After `ym connect`, your agent has these tools:
 | Tool | Use |
 |---|---|
 | `yard_add_tasks` | Queue background work with files, order, and model size |
-| `yard_wait` | Wait for results without polling |
+| `yard_wait` | Wait until any task finishes or needs help, without polling |
 | `yard_status`, `yard_task` | See what everyone is doing and why things wait |
 | `yard_claim_files`, `yard_release_files`, `yard_who` | Reserve files you are editing by hand so background agents stay away |
 | `yard_take_task`, `yard_finish_task` | Do a queued task yourself in this session |
@@ -128,13 +147,36 @@ After `ym connect`, your agent has these tools:
 | `yard_control` | Retry, cancel, stop, approve, prioritize, or redirect with a note |
 | `yard_learn` | Save repo knowledge for future agents |
 
+An agent that has not been restarted yet, or that Yardmaster cannot connect by itself, can use the same tools from its shell: `ym call yard_status`, or `ym call yard_add_tasks -` with the JSON on standard input. `ym call` lists them. Taking and finishing a queued task yourself needs the connected tools. To reserve files this way outside Claude Code, pass the same `--session NAME` every time.
+
 Clients that load every tool definition up front can set `YARDMASTER_MCP_PROFILE=minimal` to get a single `yard` tool instead.
 
 `ym connect` also installs a short skill that teaches agents when and how to fan out. For Claude Code and Codex it also installs hooks that coordinate with zero tool calls (skip them with `--no-hooks`): a briefing at session start, board changes before a prompt (only when something changed), automatic reservation of files the agent edits, and a guard on edits to files another agent holds. Codex asks you to approve the hooks once with `/hooks`. Hooks fail open: if the hub isn't running, nothing is blocked. Why Yardmaster uses hooks and a skill as well as MCP: [docs/INTEGRATION.md](docs/INTEGRATION.md).
 
-Each MCP connection and native hook session has its own project- and machine-scoped identity. Sharing a folder does not grant access to another session's reservations. To deliberately link one native session with its MCP tools, launch that client with a unique `YARDMASTER_SESSION` value inherited by both hooks and MCP; use a different value for every independently editing client. If your client filters the MCP environment, configure it to forward that value as well. Without that explicit link, a reservation created through MCP may block the native hook until it is released.
+Each MCP connection and native hook session has its own project- and machine-scoped identity. Sharing a folder does not grant access to another session's reservations. In Claude Code, the tools and hooks of one session share an identity, so an agent can edit what it reserved. After `/clear` the tools still act as the earlier session; a blocked edit then says to release the reservation with `yard_release_files`. For other clients, launch them with a unique `YARDMASTER_SESSION` value inherited by both hooks and MCP; use a different value for every independently editing client. If your client filters the MCP environment, configure it to forward that value as well. Without that link, a reservation created through MCP blocks the native hook until it is released.
 
 For native code work, commit the result and pass its local branch to `yard_finish_task`; it enters the same checks/review/integration pipeline. Report-only completion without a branch is limited to tasks explicitly created with `allowNoChanges: true` for research or review.
+
+## Keep the hub running
+
+`ym start` and `ym service install` install a system service that restarts the hub and starts it at login. `ym service` says whether it runs. `ym hub stop` stops it until the next login; `ym service uninstall` removes it. When an update of the service does not start the hub, the earlier service comes back.
+
+- **Linux servers:** systemd stops your services when you log out unless lingering is on. Yardmaster prints the command that turns it on.
+- **Your own service file:** a `yardmaster-hub.service` or `dev.yardmaster.hub.plist` you wrote yourself is never changed or removed. `ym start` and `ym hub start`, `stop`, `restart` and `status` work through it, and `ym service install` and `uninstall` say what to do instead. If you changed more than the address in a file Yardmaster wrote, it keeps a copy beside it before replacing or removing it.
+- **Containers and sandboxes:** there is usually no service manager. The hub then runs in the background until the container stops. Make `ym hub run` the container's main process to keep it.
+- **Sign-in through variables:** a service does not read your shell profile. If your agents sign in with a variable such as `ANTHROPIC_API_KEY`, put it in `~/.yardmaster/env`, one `NAME=value` per line, readable only by you (`chmod 600`). The hub refuses the file otherwise, and `ym hub restart` checks it before it stops a working hub. Yardmaster names variables the service cannot see and never prints their values.
+
+## Use it from any device
+
+Open your dashboard from a phone or another computer without opening a port. It is off until you turn it on. Your hub stays on your computer and connects out to a relay you run on Cloudflare, while queued work still runs on your machine.
+
+```sh
+ym cloud setup --url https://YOUR-RELAY
+ym service install
+ym cloud invite          # a QR code and a link that work once, for 10 minutes
+```
+
+Scan the code with your phone, or open the link on the other device, and press **Pair this device**. You can also pair over private HTTPS without a relay. [docs/CLOUD.md](docs/CLOUD.md) covers setting up the relay, access codes and what passes through the relay. The relay carries the dashboard only; to let another computer run work, see [More machines](#more-machines).
 
 ## More machines
 
@@ -148,7 +190,7 @@ ym pair list                   # metadata only
 
 Make the hub reachable through HTTPS (a separately configured TLS proxy) or an existing encrypted private overlay. The built-in server uses HTTP; Yardmaster does not configure DNS, certificates, tunnels, firewall rules or overlays. Keep the default loopback listener for local use; bind a private interface explicitly only when your private access is ready.
 
-On the worker, inside a clone sharing the same root commit:
+On the worker, inside a full clone of the project (a shallow clone cannot be matched to it; run `git fetch --unshallow` first):
 
 ```sh
 ym pair join CODE --hub https://hub.example
@@ -296,12 +338,13 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). For the research behind it (Ga
 
 ## Status
 
-Early (0.12.0). Tested end to end with deterministic agents and real git repositories, including the CI gate, guard, budget and audit against a mock GitHub API and real git pushes, policies, cross-model review rounds, lessons, critical-path ordering, races, merge trains, import-graph coupling, hooks, the minimal MCP profile, parallel scheduling, scopes, dependencies, loops, budgets, retries, conflicts, edit-time overlap, approval, cleanup safety, two-machine execution (simulated on one host over real HTTP), the MCP server, pause/redirect, supervisor warnings, disk holds and artifact trimming. JEV tests cover routing, fallback, manual effort, retry escalation, shutdown/cancellation and worker-local configuration with fake subprocesses. Earlier releases were smoke-tested with real Claude Code and Codex; this JEV integration has no measured task-level savings claim.
+Early (0.13.0). Tested end to end with deterministic agents and real git repositories, including the CI gate, guard, budget and audit against a mock GitHub API and real git pushes, policies, cross-model review rounds, lessons, critical-path ordering, races, merge trains, import-graph coupling, hooks, the minimal MCP profile, parallel scheduling, scopes, dependencies, loops, budgets, retries, conflicts, edit-time overlap, approval, cleanup safety, two-machine execution (simulated on one host over real HTTP), the MCP server, pause/redirect, supervisor warnings, disk holds and artifact trimming. JEV tests cover routing, fallback, manual effort, retry escalation, shutdown/cancellation and worker-local configuration with fake subprocesses. Earlier releases were smoke-tested with real Claude Code and Codex; this JEV integration has no measured task-level savings claim.
 
 Known gaps:
 
 - The Cursor and Gemini adapters follow their documented stream formats but haven't been run against live sessions yet.
 - Yardmaster is not on the npm registry. Install the standalone binary, or the npm package from the GitHub release with Node (see [Install](#install)).
+- The cloud relay is tested in CI with stand-ins for Cloudflare and the browser, not against a live relay.
 - CI runs on macOS and Linux only. Windows is not tested.
 - Physical-device checks (`apple-device`) are tested against a stand-in `devicectl` in CI and were run by hand on a physical iPhone; CI has no iPhone. XCTest UI tests on a device need someone to enter the device passcode once after each restart. Only the Swift sample is exercised in CI; the Expo/React Native and Flutter recipes in docs/DEVICES.md are documented but not run.
 

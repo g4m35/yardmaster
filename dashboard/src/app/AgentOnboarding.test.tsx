@@ -3,6 +3,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { board, connections, fakeHub, now, overview, overviewRow, portfolioAnswers, project, projectDetail } from '@/test/fixtures';
 import { renderApp } from '@/test/render';
+import { agentPrompt } from '../../../src/onboarding-text';
 import type { OnboardingSnapshot } from '../../../src/onboarding-types';
 
 let cleanupApp: (() => void) | null = null;
@@ -66,7 +67,7 @@ const onboardingSnap = (overrides: Partial<OnboardingSnapshot> = {}): Onboarding
     },
   ],
   snippets: {
-    agentPrompt: 'Set up Yardmaster (ym) for this repository:\n4. Connect my installed coding agents (MCP tools, skill, and file-lock hooks): `ym connect all`',
+    agentPrompt: agentPrompt(),
     quickCli: 'ym init && ym connect all && ym doctor',
     installCli: 'curl -fsSL https://raw.githubusercontent.com/g4m35/yardmaster/main/install.sh | sh',
     mcpJson: JSON.stringify({ mcpServers: { yardmaster: { command: 'ym', args: ['mcp'] } } }, null, 2),
@@ -105,10 +106,10 @@ describe('Agent onboarding, code onboarding, and AI task improvements', () => {
     expect(within(readiness).getByText('claude, codex')).toBeTruthy();
     expect(within(readiness).getByText('1 repo registered')).toBeTruthy();
 
-    // Default tab is Prompt your agent, with client switcher
-    expect(screen.getByText(/Paste this prompt into your coding agent/)).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: 'T3 Code' }));
-    expect(screen.getByText(/ym connect claude,codex/)).toBeTruthy();
+    // Default tab shows the one prompt, the same for every agent
+    expect(screen.getByText(/Paste this into any coding agent/)).toBeTruthy();
+    for (const line of agentPrompt().split('\n')) expect(document.body.textContent).toContain(line);
+    expect(screen.queryByRole('group', { name: 'Target coding agent' })).toBeNull();
 
     // 1-click & CLI tab connects Claude Code directly from the dashboard
     await userEvent.click(screen.getByRole('tab', { name: /1-click & CLI/ }));

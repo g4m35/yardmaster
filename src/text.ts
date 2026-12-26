@@ -53,6 +53,17 @@ export function errorFingerprint(output: string): string {
   return sha1(normalized).slice(0, 16);
 }
 
+/**
+ * Check output without the lines a package manager or test runner prints around the real failure, so the short summary
+ * a person sees starts with what went wrong. Output that is nothing but such lines is kept whole.
+ */
+export function withoutRunnerNoise(output: string): string {
+  // npm starts with exactly two "> " lines, the script's name and its command, then a blank line. Gradle's "> Task"
+  // lines look alike and can name the failure.
+  const kept = output.replace(/^\s*> (?!Task |Configure )\S.*\n> .*\n\s*\n/, '').split('\n').filter(line => !/^\s*(?:npm (?:notice|warn)\b|(?:ℹ|#) (?:(?:tests|suites|pass|duration_ms) [\d.]+|(?:cancelled|skipped|todo) 0)\s*$)/i.test(line));
+  return kept.some(line => line.trim()) ? kept.join('\n') : output;
+}
+
 export function tail(s: string, lines: number, maxChars = 4000): string {
   const out = s.split('\n').slice(-lines).join('\n');
   return out.length > maxChars ? out.slice(-maxChars) : out;

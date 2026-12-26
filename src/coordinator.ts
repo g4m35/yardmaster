@@ -26,7 +26,7 @@ import {
   type TaskStatus,
   type YardEvent,
 } from './types.ts';
-import { defaultBranch, mainRepoRoot, projectIdFor } from './git.ts';
+import { defaultBranch, mainRepoRoot, projectIdFor, requireFullHistory } from './git.ts';
 import { basename } from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { paths } from './paths.ts';
@@ -191,6 +191,7 @@ export class Coordinator {
     const existing = this.getProject(id);
     // A second clone of the same repo on the hub machine reuses the first registration, which owns integration.
     if (existing) return existing;
+    await requireFullHistory(root);
     const cfg = loadConfig(root);
     const base = cfg.baseBranch ?? (await defaultBranch(root));
     const project: Project = { id, name: basename(root), root, base_branch: base, created_at: Date.now() };

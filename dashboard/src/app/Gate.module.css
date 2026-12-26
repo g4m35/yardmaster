@@ -7,3 +7,6 @@
 .form input { font-size: max(16px, 1em); }
 .form button { justify-self: start; min-height: 44px; }
 .error { color: var(--danger); }
+.problem { font-weight: 500; }
+.help { width: 100%; }
+.commands { display: grid; gap: var(--space-2); }

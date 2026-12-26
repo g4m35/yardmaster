@@ -24,7 +24,7 @@ export const VercelLinkSchema = z.strictObject({
 
 export const ProjectNameSchema = z.string().trim().min(1, 'Enter a project name.').max(100, 'Keep the name under 100 characters.');
 
-/** Readable name from a folder: "site-copilot" becomes "Site Copilot". */
+/** Readable name from a folder: "paper-lantern" becomes "Paper Lantern". */
 export function folderTitle(path: string): string {
   return basename(path).replace(/[-_]+/g, ' ').replace(/\b\w/g, (s) => s.toUpperCase()).trim() || 'Project';
 }

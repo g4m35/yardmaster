@@ -76,6 +76,72 @@ test('dashboard invitations and sessions store only hashes and survive independe
   }
 });
 
+test('a default session renews while it is used, once a day at most, and never past 180 days', () => {
+  const { home } = sandbox();
+  const db = openDb(join(home, 'renew.db'));
+  const day = 24 * 60 * 60_000;
+  try {
+    const start = 1_800_000_000_000;
+    let now = start;
+    const sessions = new DashboardSessions(db, () => now);
+    const pair = (sessionTtlMs?: number) => sessions.redeem(sessions.invite({ sessionTtlMs }).code, 'Phone', origin)!;
+    const { token, identity } = pair();
+    const guest = pair(7 * day);
+    const long = pair(90 * day);
+    const unused = pair();
+
+    now += day - 1;
+    assert.deepEqual(sessions.renew(token, origin), { identity, maxAge: null }, 'opened again the same day: nothing is written');
+    now = start + 2 * day;
+    const renewed = sessions.renew(token, origin)!;
+    assert.deepEqual(renewed, { identity: { ...identity, expiresAt: now + 30 * day }, maxAge: 30 * day / 1000 });
+    assert.equal(sessions.renew(token, origin)!.maxAge, null);
+    assert.deepEqual(sessions.authenticate(token, origin), renewed.identity, 'the same token keeps working');
+
+    // A length somebody chose is kept, shorter or longer.
+    assert.deepEqual(sessions.renew(guest.token, origin), { identity: guest.identity, maxAge: null });
+    assert.deepEqual(sessions.renew(long.token, origin), { identity: long.identity, maxAge: null });
+
+    for (let d = 20; d <= 160; d += 20) { now = start + d * day; assert.ok(sessions.renew(token, origin), `still paired on day ${d}`); }
+    now = start + 170 * day;
+    assert.equal(sessions.renew(token, origin)!.identity.expiresAt, start + 180 * day);
+    assert.equal(sessions.renew(token, origin)!.maxAge, null, 'nothing is left to extend');
+    now = start + 180 * day;
+    assert.equal(sessions.renew(token, origin), null);
+    assert.equal(sessions.authenticate(unused.token, origin), null, 'an unused device still ends after 30 days');
+
+    const revoked = pair();
+    sessions.revoke(revoked.identity.deviceId);
+    assert.equal(sessions.renew(revoked.token, origin), null);
+  } finally { db.close(); }
+});
+
+test('a device paired before the upgrade renews only when it had the default length, and use is recorded hourly', () => {
+  const { home } = sandbox();
+  const db = openDb(join(home, 'old-devices.db'));
+  const day = 24 * 60 * 60_000;
+  try {
+    let now = 1_800_000_000_000;
+    const sessions = new DashboardSessions(db, () => now);
+    const { token, identity } = sessions.redeem(sessions.invite().code, 'Phone', origin)!;
+    const guest = sessions.redeem(sessions.invite({ sessionTtlMs: 5 * day }).code, 'Guest', origin)!;
+    db.exec('UPDATE dashboard_devices SET session_ttl = NULL, last_used_at = NULL');
+    const lastUsed = () => sessions.list().devices.find(d => d.deviceId === identity.deviceId)!.lastUsedAt;
+    assert.equal(lastUsed(), null);
+    now += 3 * day;
+    assert.equal(sessions.renew(token, origin)!.identity.expiresAt, now + 30 * day);
+    assert.equal(sessions.renew(guest.token, origin)!.identity.expiresAt, guest.identity.expiresAt);
+    const first = now;
+    assert.equal(lastUsed(), first);
+    now += 10 * 60_000;
+    sessions.authenticate(token, origin);
+    assert.equal(lastUsed(), first, 'a busy page does not write on every request');
+    now += 60 * 60_000;
+    sessions.authenticate(token, origin);
+    assert.equal(lastUsed(), now);
+  } finally { db.close(); }
+});
+
 test('private transport ignores forwarding headers from a non-loopback peer', () => {
   const req = { headers: forwarded, socket: { remoteAddress: '192.0.2.5' } } as unknown as IncomingMessage;
   assert.equal(isPrivateDashboardRequest(req, origin), false);
@@ -131,6 +197,14 @@ test('private dashboard HTTP and owner CLI pair, use and revoke independent devi
     assert.deepEqual(JSON.parse(hydrated.body).result, identity);
     assert.equal((await send('/api/dashboard/session', 'GET', { cookie, 'sec-fetch-site': 'same-site' })).status, 403);
     assert.equal((await send('/api/dashboard/session', 'GET', { cookie: cookie + '; ' + cookie })).status, 401);
+
+    // Opened again days later, the direct path sends the cookie again with its new end.
+    db.prepare('UPDATE dashboard_devices SET created_at = created_at - ?, expires_at = expires_at - ? WHERE id = ?').run(3 * 86_400_000, 3 * 86_400_000, identity.deviceId);
+    const later = await send('/api/dashboard/session', 'GET', { cookie });
+    assert.equal(cookieFrom(later.headers), cookie);
+    assert.match(later.headers['set-cookie']![0]!, /Max-Age=2592000$/);
+    assert.ok(JSON.parse(later.body).result.expiresAt >= identity.expiresAt);
+    assert.equal((await send('/api/dashboard/session', 'GET', { cookie })).headers['set-cookie'], undefined);
 
     const bound = { cookie, origin, 'x-yardmaster-device': identity.deviceId };
     assert.equal((await post('board.status', bound)).status, 200);
@@ -189,6 +263,7 @@ test('private dashboard HTTP and owner CLI pair, use and revoke independent devi
     const secondCookie = cookieFrom(other.headers);
     const metadata = await cli('devices', '--json');
     assert.ok(metadata.includes(identity.deviceId) && !/hash|ymds_|ymdi_/.test(metadata));
+    assert.match(await cli('devices'), /(?:Phone|Backup phone).*last used \d{4}-/);
     const stream = await http(hub.url, '/api/stream', 'GET', { ...forwarded, cookie });
     assert.equal(stream.statusCode, 200);
     const ended = read(stream);

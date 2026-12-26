@@ -5,7 +5,7 @@ import { registryMigrationDDL } from './registry.ts';
 import { tx } from './transaction.ts';
 import { budgetMigrationDDL } from './budgets.ts';
 import { ensureRenewalUrlColumn, portfolioDismissedMigrationDDL, portfolioMigrationDDL } from './portfolio/schema.ts';
-import { dashboardSessionMigrationDDL } from './dashboard-session.ts';
+import { dashboardSessionMigrationDDL, dashboardSessionRenewalDDL } from './dashboard-session.ts';
 export { tx } from './transaction.ts';
 
 const MIGRATIONS: (string | ((db: Db) => void))[] = [
@@ -166,6 +166,7 @@ const MIGRATIONS: (string | ((db: Db) => void))[] = [
   dashboardSessionMigrationDDL,
   portfolioDismissedMigrationDDL,
   ensureRenewalUrlColumn,
+  dashboardSessionRenewalDDL,
 ];
 
 export type Db = DatabaseSync;

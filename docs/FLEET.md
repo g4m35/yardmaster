@@ -40,7 +40,7 @@ Hub URLs must be absolute `http://` or `https://` endpoints with no user/passwor
 ## Pair a second owner browser
 
 1. Connect the hub host and the second device to your tailnet. Enable MagicDNS and HTTPS certificates, and limit access to the hub host on TCP 443 with your tailnet grants. Find the hub's full MagicDNS name, for example `yardmaster.example-tailnet.ts.net`. [Tailscale Serve setup](https://tailscale.com/docs/features/tailscale-serve)
-2. On the hub host, merge this section into the global configuration at `$YARDMASTER_HOME/config.json` (default `~/.yardmaster/config.json`). Use your actual HTTPS origin. Restart Yardmaster with `ym hub restart`, or restart it through the service that already manages it.
+2. On the hub host, merge this section into the global configuration at `$YARDMASTER_HOME/config.json` (default `~/.yardmaster/config.json`). Use your actual HTTPS origin. Restart Yardmaster with `ym hub restart`; it works through an installed service, also one you wrote yourself.
 
    ```json
    {
@@ -53,7 +53,7 @@ Hub URLs must be absolute `http://` or `https://` endpoints with no user/passwor
    ```
 
 3. On the hub host, start the private HTTPS proxy with `tailscale serve --bg --https=443 http://127.0.0.1:7777` (use `sudo` if your Tailscale installation requires it). Run `tailscale serve status` and confirm the printed HTTPS origin matches the config and is available within your tailnet. Use Serve and keep Funnel disabled. [Tailscale Serve CLI](https://tailscale.com/docs/reference/tailscale-cli/serve)
-4. On the hub host, run `ym dashboard invite`. On the second device, open that HTTPS origin and enter a device name and the one-use code. Share the code privately. It expires in 10 minutes by default, and the device session lasts 30 days. The invitation accepts optional `--ttl-ms` and `--session-ttl-ms` flags.
+4. On the hub host, run `ym dashboard invite`. On the second device, open that HTTPS origin and enter a device name and the one-use code. Share the code privately. It expires in 10 minutes by default, and the device session lasts 30 days. Those 30 days start again about once a day while the device is in use, for up to 180 days in all; a length set with `--session-ttl-ms` stays as it is. The invitation accepts optional `--ttl-ms` and `--session-ttl-ms` flags.
 5. To end access, open **Paired device** in the dashboard and select **Sign out**. To revoke remotely, run `ym dashboard devices` on the hub host, then `ym dashboard revoke DEVICE_ID`. Use `ym dashboard revoke INVITATION_ID --invitation` to cancel an unused code. Revocation ends the device's live event stream on the next poll and blocks further requests.
 
 The browser sends the session cookie only to the private HTTPS host. Yardmaster stores hashes of codes and session credentials. The paired browser can view and manage work from the dashboard, including adding ordinary tasks, requesting changes, approving work, pausing the fleet and running a reviewed cleanup plan. The hub host retains invitation management, configuration, arbitrary task check overrides and worker administration. The existing `ym dashboard` owner link is for loopback on the hub host.
@@ -65,7 +65,7 @@ An equivalent private HTTPS proxy must connect directly over loopback, serve the
 ## Pair one worker project
 
 1. On the owner hub machine, run `ym init` in the project, then `ym pair invite` (or `ym pair invite --project PROJECT_ID`). Optional `--ttl-ms N` changes invitation lifetime; `--credential-ttl-ms N` changes credential lifetime. The hub validates allowed ranges. Defaults are 10 minutes for the code and 90 days for the credential.
-2. Give the one-use code to the intended worker. In a clone sharing the same initial root commit, run `ym pair join CODE --hub https://hub.example`. Optional `--project PROJECT_ID` additionally checks the returned scope. For HTTP over an encrypted overlay, append `--private-network`.
+2. Give the one-use code to the intended worker. In a clone sharing the same initial root commit, run `ym pair join CODE --hub https://hub.example`. A shallow clone does not share it: run `git fetch --unshallow` first. Optional `--project PROJECT_ID` additionally checks the returned scope. For HTTP over an encrypted overlay, append `--private-network`.
 3. Run `ym worker --hub https://hub.example --repo /path/to/clone`. The worker uses the saved credential when no `--token` or `YARDMASTER_TOKEN` is present. A scoped channel advertises and claims exactly one project; start a separate channel per project. It validates `fleet.identity` against this machine ID and repo's project ID, then validates project access using `task.list`, never owner-only `project.resolve`.
 4. On the owner, use `ym pair list` (`--json` for metadata), then `ym pair revoke CREDENTIAL_ID` if access should end. `ym pair revoke INVITATION_ID --invitation` invalidates an unused invitation. Future authenticated requests fail after revocation; revocation is not a remote OS process kill and does not erase already downloaded data.
 

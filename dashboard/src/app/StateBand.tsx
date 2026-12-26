@@ -1,6 +1,8 @@
 import { Alert } from '@/components/arc/alert/alert';
 import { Button } from '@/components/arc/button/button';
+import { CopyButton } from '@/components/arc/copy-button/copy-button';
 import type { PauseView } from '@/lib/derive';
+import { hubComputer, remoteProblem } from '@/lib/connection';
 import { plural, when } from '@/lib/format';
 import { linkOf } from '@/lib/store';
 import { useAction } from './action';
@@ -13,15 +15,35 @@ import styles from './StateBand.module.css';
  * words with the technical detail behind Details; Work keeps the hub's own words in view.
  */
 export function StateBand({ paused, plain = false }: { paused: PauseView | null; plain?: boolean }) {
+  const store = useStore();
   const link = useHub(linkOf);
   const queued = useHub((s) => s.queuedActions);
   const now = useNow(1000);
   return (
     <div className={styles.band}>
-      {link === 'offline' && <Offline plain={plain} />}
+      {link === 'offline' && (store.mode === 'device' ? <Away now={now} /> : <Offline plain={plain} />)}
       {queued.length > 0 && <QueuedActionsBand offline={link === 'offline'} />}
       {paused && link !== 'offline' && <Paused paused={paused} now={now} />}
     </div>
+  );
+}
+
+/** On another device: which computer is away, and how old the board on screen is. */
+function Away({ now }: { now: number }) {
+  const store = useStore();
+  const problem = useHub((s) => s.problem);
+  const error = useHub((s) => s.boardError);
+  const computer = useHub((s) => hubComputer(s.board));
+  const boardAt = useHub((s) => s.boardAt);
+  const tap = useTapSize();
+  const [state, run] = useAction();
+  const { title, text } = problem ? remoteProblem(problem, computer) : { title: 'Your work could not be read', text: error ?? '' };
+  return (
+    <Alert tone="warning" title={title}>
+      <span className={styles.text}>{text}</span>
+      {boardAt !== null && <span className={styles.text}>Not live: this is your board as of {when(boardAt, now)}.</span>}
+      <Button size={tap} variant="secondary" loading={state.status === 'pending'} onClick={() => run(() => store.refresh())}>Retry now</Button>
+    </Alert>
   );
 }
 
@@ -38,8 +60,9 @@ function Offline({ plain }: { plain: boolean }) {
   const retry = <Button size={tap} variant="secondary" loading={state.status === 'pending'} onClick={() => run(() => store.refresh())}>Retry now</Button>;
   if (plain) {
     return (
-      <Alert tone="danger" title="Yardmaster on this computer is not answering">
-        <span className={styles.text}>Showing what was last read. Changes are off until it answers again.</span>
+      <Alert tone="danger" title="Yardmaster is not answering">
+        <span className={styles.text}>It may have stopped on this computer. Showing what was last read; changes are off until it answers.</span>
+        <span className={styles.start}>Start it with <code>ym hub start</code><CopyButton value="ym hub start" label="Copy start command" iconOnly /></span>
         <div className={styles.details}><Details><p className={styles.technical}>{technical}</p></Details></div>
         {retry}
       </Alert>
