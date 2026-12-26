@@ -125,6 +125,27 @@ test('an agent that runs by itself does not get notes from another computer in i
   } finally { f.coord.db.close(); }
 });
 
+test('a session takes back only work that was handed in from its own computer', async () => {
+  const f = await yard();
+  try {
+    const box = f.joined('m-box', ['agents']), sessionId = await box.session;
+    const take = (taskId: string) => box.ask<Task>('session.claim', { sessionId, projectId: f.projectId, taskId });
+    const chat = f.coord.registerSession('chat', 'test', f.projectId, f.repo, 'm-hub');
+    const handedIn = (by: string, origin: string | null, status: Task['status']) => {
+      const t = f.mine({ title: `Handed in by ${by} ${status}`, agent: 'nobody' });
+      f.coord.db.prepare('UPDATE tasks SET native_handoff = ? WHERE id = ?').run(JSON.stringify({ sessionId: by, sessionGeneration: 1, machineId: 'm-hub', agent: 'native', cwd: '/x', branch: 'b', sha: 'a'.repeat(40), ...(origin ? { origin } : {}) }), t.id);
+      return f.coord.updateTask(t.id, { status }).id;
+    };
+    for (const status of ['needs_human', 'queued'] as const) {
+      const theirs = handedIn(chat, null, status);
+      await assert.rejects(take(theirs), /handed in from another computer/);
+      assert.deepEqual([f.coord.getTask(theirs)!.status, f.coord.getTask(theirs)!.native_handoff !== null], [status, true]);
+      assert.equal(f.coord.claimForSession(chat, f.projectId, theirs)!.assignee, chat, 'the hub still can');
+    }
+    assert.equal((await take(handedIn(sessionId, 'm-box', 'needs_human'))).assignee, sessionId);
+  } finally { f.coord.db.close(); }
+});
+
 test('a lesson from another computer keeps its mark however it comes in', async () => {
   const f = await yard();
   try {

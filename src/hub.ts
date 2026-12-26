@@ -79,7 +79,7 @@ export class Hub {
   /** The HTTP table for paired workers: the same methods, with events that only the owner may read left out. */
   private readonly workerMethods: Methods;
   /** For agents on joined computers, before src/agent-methods.ts binds it to the computer that asks. */
-  private readonly agentTable: Methods;
+  private readonly joinedMethods: Methods;
   readonly client: Client;
   readonly integrator: Integrator;
   readonly worker: WorkerLoop;
@@ -170,8 +170,8 @@ export class Hub {
     };
     this.methods = buildMethods(this.coord, hooks);
     this.httpMethods = buildMethods(this.coord, { ...hooks, externalWorker: true });
-    this.agentTable = buildMethods(this.coord, { ...hooks, externalWorker: true, oneProject: true });
-    this.workerMethods = { ...this.httpMethods, 'events.since': workerEventsSince(this.coord) };
+    this.joinedMethods = buildMethods(this.coord, { ...hooks, externalWorker: true, oneProject: true });
+    this.workerMethods = { ...this.joinedMethods, 'events.since': workerEventsSince(this.coord) };
     this.machines = new MachineGateway({
       key: hubKey, version: VERSION, authenticate: (token) => this.pairing.authenticate(token),
       local: (path, init) => fetch(this.url + path, init),
@@ -215,7 +215,7 @@ export class Hub {
   }
 
   private methodsFor(who: WorkerIdentity): Methods {
-    return agentMethods(this.agentTable, this.coord, who, { supervisor: this.supervisor,
+    return agentMethods(this.joinedMethods, this.coord, who, { supervisor: this.supervisor,
       submitUploaded: (p: UploadedHandoff) => this.capture(p.taskId, () => submitUploadedHandoff(this.coord, this.machineId, p)) });
   }
 

@@ -22,6 +22,7 @@ export function agentMethods(base: Methods, coord: Coordinator, who: WorkerIdent
     ...with_('project.resolve', async (p) => ({ ...await base['project.resolve'].fn(p), root: '' })),
     ...with_('board.text', () => boardText(coord, who.projectId, hooks.supervisor, { forMachine: who.machineId })),
     ...with_('task.add', (p) => coord.addTasks(who.projectId, p.tasks, p.createdBy, { origin: who.machineId })),
+    ...with_('session.claim', (p) => coord.claimForSession(p.sessionId, who.projectId, p.taskId, { forMachine: who.machineId })),
     // Notes reach the task they are for, and are not kept as the owner's own advice for every later task.
     ...with_('task.control', (p) => coord.control(p.id, p.action, p.by, p.note, { learn: false })),
     ...with_('msg.send', (p) => coord.sendMessage(who.projectId, p.from, p.to, p.body, p.taskId, who.machineId)),

@@ -1585,8 +1585,20 @@ export class Coordinator {
     return (projectId ? this.db.prepare(sql).all(projectId) : this.db.prepare(sql).all()) as { id: string; name: string; agent: string | null; cwd: string | null; last_seen: number }[];
   }
 
-  /** An interactive agent (Claude Code, Codex, T3...) takes a task to do in its own checkout. */
-  claimForSession(sessionId: string, projectId: string, taskId?: string): Task | null {
+  /** The same for a reader of one project. Others can hold a task up, as something it needs or through the shared budget. Their names and amounts stay out. */
+  blockerInProject(task: Task, now = Date.now(), reservationHolder?: string): string | null {
+    const why = this.blocker(task, now, reservationHolder);
+    if (why === null) return null;
+    const linked = [...this.depsOf(task.id), ...(task.wait_for ? [this.getTask(task.wait_for)] : [])];
+    if (linked.some((t) => t && t.project_id !== task.project_id && t.status !== 'done')) return 'Waiting for other work to finish.';
+    return this.blocker(task, now, reservationHolder, false) === null ? 'Waiting for the budget to allow it.' : why;
+  }
+
+  /**
+   * An interactive agent (Claude Code, Codex, T3...) takes a task to do in its own checkout. `forMachine` is the joined
+   * computer it works on.
+   */
+  claimForSession(sessionId: string, projectId: string, taskId?: string, opts: { forMachine?: string } = {}): Task | null {
     return tx(this.db, () => {
       const machine = (this.db.prepare('SELECT machine_id FROM sessions WHERE id = ?').get(sessionId) as { machine_id: string | null } | undefined)?.machine_id ?? null;
       const candidates = taskId ? [this.getTask(taskId)].filter((t): t is Task => !!t) : this.listTasks(projectId, ['queued']).sort((a, b) => b.priority - a.priority);
@@ -1606,7 +1618,11 @@ export class Coordinator {
           if (taskId) throw new Error(`${t.id} runs only on ${placeName(this, t.run_on)}.`);
           continue;
         }
-        const why = this.blocker(t, Date.now(), sessionId);
+        // What another computer handed in is not its to withdraw.
+        if (opts.forMachine && t.native_handoff && t.origin_machine !== opts.forMachine && parseHandoff(t.native_handoff)?.origin !== opts.forMachine) {
+          throw new Error(`${t.id} was handed in from another computer. Take it again there, or ask the user.`);
+        }
+        const why = opts.forMachine ? this.blockerInProject(t, Date.now(), sessionId) : this.blocker(t, Date.now(), sessionId);
         if (why) {
           if (taskId) throw new Error(`${t.id} cannot start yet: ${why}`);
           continue;

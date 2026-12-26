@@ -53,6 +53,25 @@ test('an agent on a joined computer adds work that stays there, and cannot act a
   assert.equal(w.hub.coord.listTasks(w.project.id).length, 1);
 });
 
+test('no answer to a joined computer tells what another project does or costs, whatever its link allows', { timeout: 40_000 }, async (t) => {
+  const w = await world(t), { coord } = w.hub, projectId = w.project.id;
+  coord.db.prepare('INSERT INTO projects (id, name, root, base_branch, created_at) VALUES (?, ?, ?, ?, ?)').run('p-other', 'Private', '/x', 'main', Date.now() + 1000);
+  const [secret] = coord.addTasks('p-other', [{ title: 'Buy the secret company' }], 'you').created;
+  coord.db.prepare("INSERT INTO usage_ledger (run_id, sequence, task_id, project_id, day, cost_delta_micros, day_cost_micros, tokens_in_delta, tokens_out_delta, provenance, recorded_at) VALUES ('r-1', 1, ?, 'p-other', date('now', 'localtime'), 41000000, 41000000, 0, 0, 'actual', 1)").run(secret!.id);
+  assert.ok(coord.configFor(projectId).budget.dailyUsd! < 41, 'the shared budget is used up');
+  const add = (task: { title: string; after?: string[] }) => coord.addTasks(projectId, [{ agent: 'nobody', ...task }], 'you').created[0]!.id;
+  const costly = add({ title: 'Costs money' }), later = add({ title: 'Comes later', after: [secret!.id] });
+  for (const [machine, may] of [['m-both', undefined], ['m-chat', ['agents']]] as const) {
+    const { client, session } = await agentsOn(w, machine, may && [...may]), sessionId = await session('chat');
+    const [waited] = await client['task.wait']({ ids: [costly], timeoutSec: 0 }) as { waiting: string }[];
+    const said = [(await client['task.get']({ id: costly })).waiting!, waited!.waiting];
+    for (const taskId of [costly, later]) said.push(await client['session.claim']({ projectId, sessionId, taskId }).then(() => 'taken', (e: Error) => e.message));
+    assert.deepEqual(said, ['Waiting for the budget to allow it.', 'Waiting for the budget to allow it.',
+      `${costly} cannot start yet: Waiting for the budget to allow it.`, `${later} cannot start yet: Waiting for other work to finish.`], machine);
+  }
+  assert.match((await w.hub.client['task.get']({ id: costly })).waiting!, /\$41\.00 spent/, 'the owner reads it all');
+});
+
 test('a computer that only has agents is listed with its name, and its access is only for that', { timeout: 40_000 }, async (t) => {
   const w = await world(t);
   const box = await agentsOn(w, 'm-box', ['agents']);

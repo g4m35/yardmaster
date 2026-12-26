@@ -79,7 +79,7 @@ export interface HubHooks {
     /** Where another computer can reach this hub, with the key it must find there, or why it cannot yet. */
     joinAddress: () => { hub: string; hubKey: string } | { problem: string };
   };
-  /** For agents on a joined computer, which see one project: reasons that would tell about others are left out. */
+  /** For joined computers, whose access is to one project: reasons that would tell about others are left out. */
   oneProject?: boolean;
   /** Ends open connections that use a revoked credential. */
   credentialRevoked?: (credentialId: string) => void;
@@ -155,15 +155,8 @@ function pausedProjects(coord: Coordinator) {
   });
 }
 
-/** Other projects can hold a task up, as something it needs or through the shared budget. Their names and amounts stay out. */
-function hiddenWaiting(coord: Coordinator, task: Task, now: number): string | null {
-  const linked = [...coord.depsOf(task.id), ...(task.wait_for ? [coord.getTask(task.wait_for)] : [])];
-  if (linked.some(t => t && t.project_id !== task.project_id && t.status !== 'done')) return 'Waiting for other work to finish.';
-  return coord.blocker(task, now, undefined, false) === null && coord.blocker(task, now) !== null ? 'Waiting for the budget to allow it.' : null;
-}
-
 function queueWaiting(coord: Coordinator, task: Task, now: number, machines: Machine[], oneProject = false): string | null {
-  const blocked = (oneProject ? hiddenWaiting(coord, task, now) : null) ?? coord.blocker(task, now);
+  const blocked = oneProject ? coord.blockerInProject(task, now) : coord.blocker(task, now);
   if (blocked || task.native_handoff) return blocked;
   const place = placeWait(coord, task, machines, now);
   if (place) return place;
