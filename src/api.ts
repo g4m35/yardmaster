@@ -95,7 +95,7 @@ const Generation = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const Owner = z.object({ generation: Generation.optional(), attempt: z.number().int().optional(), assignee: z.string(), statuses: z.array(z.enum(['running', 'verifying', 'ready'])).optional() });
 const StatusList = z.array(z.enum(TASK_STATUSES)).optional();
 
-/** `gone` tells a method that waits that nobody waits for its answer any more. */
+/** `gone` tells a method that waits to end, with the reason: nobody waits for its answer any more, or the hub stops. */
 function method<S extends z.ZodType, R>(schema: S, fn: (p: z.infer<S>, gone?: AbortSignal) => R | Promise<R>) {
   return { schema, fn };
 }
@@ -697,7 +697,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
           return tasks.map((t, i) => (t ? { id: t.id, title: t.title, status: t.status, label: STATUS_LABEL[t.status], summary: clip(t.summary, 400), attention: t.attention, waiting: t.status === 'queued' ? queueWaiting(coord, t, now, machines, hooks.oneProject) : null, asksPlace: asksPlace(t) } : { id: p.ids[i]!, status: 'missing' as const }));
         }
         await new Promise((r) => setTimeout(r, 1000));
-        if (gone?.aborted) throw new Error('Nobody waits for this any more.');
+        gone?.throwIfAborted();
       }
     }),
 

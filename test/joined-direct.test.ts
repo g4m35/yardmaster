@@ -30,8 +30,8 @@ async function holding(t: TestContext, options: HubOptions = {}) {
   t.after(() => { for (const req of requests) req.destroy(); });
   const open = (method: string, path: string, headers: Record<string, string | number> = {}) => {
     const req = request(`${w.hub.url}${path}`, { method, agent: false, headers: { authorization: `Bearer ${token}`, ...headers } });
-    const seen = { req, closed: false, status: 0, retryAfter: '' };
-    req.on('response', (res: IncomingMessage) => { seen.status = res.statusCode!; seen.retryAfter = res.headers['retry-after'] ?? ''; res.on('error', () => undefined); if (method === 'POST') res.resume(); });
+    const seen = { req, closed: false, status: 0, retryAfter: '', said: '' };
+    req.on('response', (res: IncomingMessage) => { seen.status = res.statusCode!; seen.retryAfter = res.headers['retry-after'] ?? ''; res.on('error', () => undefined); if (method === 'POST') res.on('data', (part: Buffer) => { seen.said += part; }); });
     req.on('error', () => undefined);
     req.on('close', () => { seen.closed = true; });
     requests.push(req);
@@ -92,9 +92,11 @@ test('a slow download ends when its access is removed, also one that could not g
   }
 });
 
-test('the hub stops at once, whatever a computer still sends or leaves unread', { timeout: 60_000 }, async (t) => {
+test('the hub stops at once, whatever a computer still sends, leaves unread or waits for', { timeout: 60_000 }, async (t) => {
   const w = await holding(t);
   await finishedFile(w, 'base.bin', 24 * MB);
+  const waits = w.open('POST', '/api/rpc/task.wait', { 'content-type': 'application/json' });
+  waits.req.end(JSON.stringify({ ids: [w.id], timeoutSec: 50 }));
   const body = { 'content-type': 'application/json', 'content-length': 1000 };
   const slow = [await w.upload(), w.open('POST', '/api/rpc/task.list', body), w.open('POST', '/api/nothing', body), w.open('POST', '/api/pair', body)];
   for (const seen of slow.slice(1)) seen.req.write('{');
@@ -102,6 +104,7 @@ test('the hub stops at once, whatever a computer still sends or leaves unread', 
   unread.req.end();
   (await once(unread.req, 'response') as [IncomingMessage])[0].pause();
   await arriving();
+  assert.deepEqual([waits.closed, waits.status], [false, 0], 'it still waits');
   const drip = setInterval(() => { for (const seen of slow) if (!seen.closed) seen.req.write(' '); }, 50);
   t.after(() => clearInterval(drip));
   const started = Date.now();
@@ -109,6 +112,7 @@ test('the hub stops at once, whatever a computer still sends or leaves unread', 
   const took = Date.now() - started;
   t.diagnostic(`stopped after ${took} ms`);
   assert.ok(took < 4_000, `${took} ms`);
+  assert.match(await until(() => waits.said, Boolean, 2_000, 'the answer'), /Your hub is stopping, so it ended this wait/);
   assert.deepEqual([keptFiles(), readdirSync(paths.tmp()).filter((name) => name.endsWith('.bundle'))], [[], []]);
   assert.equal(existsSync(paths.transfers()), true);
 });

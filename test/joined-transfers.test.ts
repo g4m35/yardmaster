@@ -7,6 +7,7 @@ import { fleetClient, joinFleet } from '../src/fleet-client.ts';
 import { hubFetch } from '../src/hub-fetch.ts';
 import { Hub } from '../src/hub.ts';
 import { paths } from '../src/paths.ts';
+import type { TransferLimits } from '../src/transfers.ts';
 import { fetchFromHub, sendBundle } from '../src/transport.ts';
 import { blob, FINISHED, finishedFile, joinedWorld, keptFiles, MB, mock, nothingKept, type World } from './joined-harness.ts';
 import { sh, until } from './helpers.ts';
@@ -23,15 +24,15 @@ async function computer(w: World, machineId: string) {
 }
 
 /** A task that a session on this computer holds, and a commit for it with a file of this size. */
-async function handedIn(w: World, box: Awaited<ReturnType<typeof computer>>, machineId: string, bytes: number) {
-  const copy = w.clone(`${machineId}-copy`);
-  const session = await box.client['session.register']({ name: 'chat', agent: 'test', projectId: w.project.id, cwd: copy, machineId });
-  const [task] = w.hub.coord.addTasks(w.project.id, [mock('Do it here', 'x', ['big/**'], { agent: 'nobody' })], 'you').created;
+async function handedIn(w: World, box: Awaited<ReturnType<typeof computer>>, machineId: string, bytes: number, folder = 'big') {
+  const copy = w.clone(`${machineId}-${folder}`);
+  const session = await box.client['session.register']({ name: `chat-${folder}`, agent: 'test', projectId: w.project.id, cwd: copy, machineId });
+  const [task] = w.hub.coord.addTasks(w.project.id, [mock('Do it here', 'x', [`${folder}/**`], { agent: 'nobody' })], 'you').created;
   const { generation } = (await box.client['session.claim']({ sessionId: session, projectId: w.project.id, taskId: task!.id }))!;
-  sh(copy, 'sh', ['-c', 'git checkout -q -b work && mkdir big']);
-  writeFileSync(join(copy, 'big/file.bin'), randomBytes(bytes));
-  sh(copy, 'sh', ['-c', 'git add -A && git commit -qm work && git bundle create -q ../work.bundle work ^main']);
-  const head = sh(copy, 'git', ['rev-parse', 'HEAD']), file = join(w.root, 'work.bundle');
+  sh(copy, 'sh', ['-c', `git checkout -q -b work && mkdir ${folder}`]);
+  writeFileSync(join(copy, folder, 'file.bin'), randomBytes(bytes));
+  sh(copy, 'sh', ['-c', `git add -A && git commit -qm work && git bundle create -q ../${folder}.bundle work ^main`]);
+  const head = sh(copy, 'git', ['rev-parse', 'HEAD']), file = join(w.root, `${folder}.bundle`);
   const path = (over: object = {}) => `/api/sessions/${session.slice(8)}/tasks/${task!.id}/bundle?${new URLSearchParams({ branch: 'work', head, generation: String(generation), ...over })}`;
   return { copy, session, task: task!, generation, head, file, path };
 }
@@ -140,6 +141,27 @@ test('nobody else can continue or read a transfer, not even the same computer wi
   for (const { id: credential } of credentials) await w.hub.client['fleet.revoke']({ id: credential });
   assert.deepEqual(keptFiles(), [], 'access that ends takes its files along');
 });
+
+const TOGETHER: [string, Partial<TransferLimits>][] = [['at the same time', {}], ['one after the other when there is room for one', { filesPerComputer: 1 }]];
+for (const [when, transfers] of TOGETHER) {
+  test(`work of two sessions on one computer arrives ${when}, however slow the first is`, { timeout: 60_000 }, async (t) => {
+    const w = await joinedWorld(t, { transfers });
+    const box = await computer(w, 'm-box');
+    const slow = await handedIn(w, box, 'm-box', 2 * MB, 'slow'), next = await handedIn(w, box, 'm-box', 2 * MB, 'next');
+    const content = readFileSync(slow.file), half = content.length >> 1;
+    const goOn = Promise.withResolvers<void>();
+    const first = box.ask(slow.path({ sha256: sha(content), size: String(content.length), from: '0' }), { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'content-length': String(content.length) },
+      body: new ReadableStream({ async start(c) { c.enqueue(new Uint8Array(content.subarray(0, half))); await goOn.promise; c.enqueue(new Uint8Array(content.subarray(half))); c.close(); } }) as unknown as BodyInit, duplex: 'half' } as RequestInit);
+    await until(() => keptFiles().length, (n) => n === 1, 5_000, 'the first to arrive');
+    const said: string[] = [];
+    const second = sendBundle(box, next.path(), next.file, AbortSignal.timeout(40_000), { say: (line) => { said.push(line); goOn.resolve(); }, patience: { stallMs: 1_500, noProgressMs: 3_000 } });
+    try { assert.equal(await second, next.head); } finally { goOn.resolve(); }
+    assert.deepEqual(said, transfers.filesPerComputer ? ['Your hub is busy with other uploads. This upload waits for its turn.'] : []);
+    assert.deepEqual(await (await first).json(), { ok: true, result: { head: slow.head } });
+    for (const [work, folder] of [[slow, 'slow'], [next, 'next']] as const) assert.equal(blob(w.repo, `refs/yardmaster/uploaded/${work.task.id}:${folder}/file.bin`), blob(work.copy, `work:${folder}/file.bin`));
+    await nothingKept();
+  });
+}
 
 test('the owner token gets no transfer through the relay, and the claim on a task is renewed while its download moves', { timeout: 40_000 }, async (t) => {
   const w = await joinedWorld(t);

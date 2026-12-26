@@ -90,8 +90,8 @@ class Attempts {
     this.patience = { ...PATIENCE, ...opts.patience };
   }
 
-  /** More of the file is there than before. */
-  moved(): void { this.stuckSince = this.unsure = null; this.tries = 0; }
+  /** More of the file is there than before, so the hub had a place for it too. */
+  moved(): void { this.stuckSince = this.unsure = null; this.tries = 0; this.admitted(); }
 
   /** The connection broke while a part was sent. It counts as progress until the hub says how much it has. */
   sentSome(why: unknown): void { this.unsure = { since: Date.now(), why }; }
@@ -123,7 +123,10 @@ class Attempts {
   /** The hub has no place for it now. Waits as long as the hub asks, but not forever. */
   async busy(retryAfter: string | null): Promise<void> {
     const from = Date.now();
-    this.busySince ||= from;
+    if (!this.busySince) {
+      this.busySince = from;
+      this.say(`Your hub is busy with other ${this.what}s. This ${this.what} waits for its turn.`);
+    }
     if (from - this.busySince >= this.patience.answerMs) throw new Error(`Your hub was busy with other ${this.what}s for too long. Try again later.`);
     await delay(bundleRetryDelay(retryAfter, this.refusals++), undefined, { signal: this.signal });
     // Waiting for a place says nothing about the connection.
@@ -353,6 +356,7 @@ export async function sendBundle(hub: HubAddress, path: string, file: string, si
         if (have > had) attempts.moved(); else attempts.stayed();
         if (broke) attempts.goesOn(have, size);
       }
+      broke = false;
       had = have;
       answer = await tried(sendRest(have));
     }
@@ -368,7 +372,6 @@ export async function sendBundle(hub: HubAddress, path: string, file: string, si
     if (code !== 'damaged') throw new Error(error ?? `upload failed (${answer.status})`);
     attempts.startsAgain('The file did not arrive as it was sent.');
     had = 0;
-    broke = false;
   }
 }
 

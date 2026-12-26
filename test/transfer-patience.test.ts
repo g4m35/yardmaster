@@ -20,6 +20,9 @@ function answering(t: TestContext, fetch: (url: URL, init: RequestInit) => Promi
   globalThis.fetch = (url, init = {}) => fetch(new URL(String(url)), init);
 }
 
+const full = (): Leg => ({ takes: 0, refuses: Response.json({ ok: false, error: 'The hub has no room.' }, { status: 429, headers: { 'retry-after': '0' } }) });
+const WAITS = 'Your hub is busy with other uploads. This upload waits for its turn.';
+
 /** What one request that sends does: takes this much, this slowly, and breaks unless the file is complete. */
 interface Leg { takes: number; everyMs?: number; keeps?: boolean; refuses?: Response }
 
@@ -74,12 +77,19 @@ test('an upload of which nothing arrives ends with the reason, however often the
 });
 
 test('an upload waits for a place on the hub as long as that takes, but not forever', { timeout: 30_000 }, async (t) => {
-  const full = () => ({ takes: 0, refuses: Response.json({ ok: false, error: 'The hub has no room.' }, { status: 429, headers: { 'retry-after': '0' } }) });
-  const up = uploads(t, MB, [full(), full()]);
+  const up = uploads(t, MB, [full(), full(), full()], [() => { throw gone(); }]);
   assert.equal(await up.send({ noProgressMs: 100 }), HEAD);
-  assert.equal(up.seen.posts, 3);
+  assert.equal(up.seen.posts, 4);
+  assert.deepEqual(up.said, ['The connection to your hub broke. The upload goes on at 0.0 of 1.0 MB.', WAITS], 'one break and one wait, each said once');
   const never = uploads(t, MB, Array.from({ length: 50 }, full));
   await assert.rejects(never.send({ answerMs: 1_000 }), /Your hub was busy with other uploads for too long/);
+});
+
+test('an upload that moved may wait for a place as long as before', { timeout: 30_000 }, async (t) => {
+  const up = uploads(t, 3 * MB, [full(), { takes: 2 * MB, everyMs: 40 }, full()]);
+  assert.equal(await up.send({ answerMs: 700 }), HEAD);
+  assert.deepEqual([up.seen.posts, up.seen.sent], [4, 3 * MB]);
+  assert.deepEqual(up.said, [WAITS, 'The connection to your hub broke. The upload goes on at 2.1 of 3.1 MB.', WAITS]);
 });
 
 test('a transfer does not wait for a hub that has long been away', { timeout: 30_000 }, async (t) => {

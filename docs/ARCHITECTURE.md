@@ -87,7 +87,7 @@ NK does not identify the computer. The credential does, inside the encrypted con
 - An upload names the SHA-256 and size of its file. `GET` with the same address answers `{"have":BYTES}`, or the commit when the work was taken and only the answer was lost. `POST` with `from=BYTE` appends. A part belongs to one credential, computer, task or session, claim generation, branch, commit and checksum.
 - Only one request uses a kept file. A newer one ends the one before, which may hang on the broken connection. Work that arrived completely is taken to the end first.
 - The hub hashes the finished file from disk, and only then imports it. The guards on the claim run before the transfer, after it, before the commit is kept and as it is kept, as for an upload in one piece.
-- Every request that moves a file is known by its credential, whether its file is kept or not. Revoking the credential and stopping the hub end it. Each renewal of the claim runs the guards first.
+- Every request that moves a file is known by its credential, whether its file is kept or not. Revoking the credential and stopping the hub end it. A stopping hub also ends calls that wait for tasks. Each renewal of the claim runs the guards first.
 - For an upload only the hub's answer to `GET` counts as progress. When it has less than before, the upload starts again.
 - An older hub ignores the new parameters on a download and answers 404 to the `GET`, and the file is sent whole. An older computer never sends them.
 

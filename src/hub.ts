@@ -134,8 +134,6 @@ export class Hub {
   private readonly privateDashboardOrigin: string | undefined;
   private baseBundles = 0;
   private readonly workerBaseBundles = new Map<string, number>();
-  /** Computers that are sending work for a session now. */
-  private readonly sessionBundles = new Map<string, Promise<unknown>>();
   private readonly transfers: TransferStore;
   /** Requests that are not answered yet, and those whose content is still arriving. */
   private readonly requests = new Set<Promise<void>>();
@@ -549,7 +547,10 @@ export class Hub {
     this.releaseLock();
   }
 
-  /** Answers what was asked, but lets no computer keep the hub from stopping with a request that it never finishes. */
+  /**
+   * Answers what was asked, but lets no computer hold this up: a request that is still arriving ends here, and transfers
+   * and calls that wait were ended before.
+   */
   private async closeServer(): Promise<void> {
     const { server } = this;
     if (!server) return;
@@ -561,6 +562,16 @@ export class Hub {
     clearTimeout(rest);
     // Ones that came on an open connection meanwhile. They must not outlive the hub either.
     await Promise.allSettled([...this.requests]);
+  }
+
+  /** Runs a call that may wait for long. The wait ends when nobody is there for its answer, and when the hub stops. */
+  private async whileWanted(res: ServerResponse, call: (gone: AbortSignal) => Promise<unknown>): Promise<unknown> {
+    const gone = new AbortController(), hub = this.captureAbort.signal;
+    const stopping = () => gone.abort(new Error('Your hub is stopping, so it ended this wait. Ask again when it is back.'));
+    res.once('close', () => gone.abort(new Error('Nobody waits for this any more.')));
+    if (hub.aborted) stopping();
+    hub.addEventListener('abort', stopping);
+    try { return await call(gone.signal); } finally { hub.removeEventListener('abort', stopping); }
   }
 
   // ---------------- HTTP ----------------
@@ -681,10 +692,8 @@ export class Hub {
             this.coord.event(worker.projectId, null, 'info', 'machine.left', `${this.coord.getMachine(worker.machineId)?.name ?? worker.machineId} left this hub.`);
             return json(res, 200, { ok: true, result: null });
           }
-          const gone = new AbortController();
-          res.once('close', () => gone.abort());
           const table = !worker ? this.httpMethods : authorizeMachineRpc(this.coord, worker, method, params) === 'agents' ? this.methodsFor(worker) : this.workerMethods;
-          const result = await dispatch(table, method, params, gone.signal);
+          const result = await this.whileWanted(res, (gone) => dispatch(table, method, params, gone));
           if (device && !this.dashboardSessions.active(device.deviceId)) return this.dashboardSessionRequired(res);
           return json(res, 200, { ok: true, result: result ?? null });
         } catch (err) {
@@ -724,8 +733,7 @@ export class Hub {
         const upload = up ? this.taskUpload(up[1]!, query.get('machine') ?? '', claim, worker) : await this.sessionUpload(worker!, { sessionId: `session:${handIn![1]}`, taskId: handIn![2]!, ...claim });
         if (req.method === 'GET') return await this.tellUpload(res, upload, partOf(query));
         if ('error' in upload) return json(res, upload.status, { ok: false, error: upload.error });
-        const take = () => (up ? this.takeBundle(req, res, upload, partOf(query)) : this.takeSessionBundle(req, res, upload, partOf(query)));
-        if (!await this.transfers.during(upload.owner.credential, () => req.destroy(), take)) req.destroy();
+        if (!await this.transfers.during(upload.owner.credential, () => req.destroy(), () => this.takeBundle(req, res, upload, partOf(query)))) req.destroy();
         return;
       }
 
@@ -1036,17 +1044,6 @@ export class Hub {
       upload.guard();
     } catch (err) { return json(res, 409, { ok: false, error: (err as Error).message }); }
     return json(res, 200, { ok: true, result: { have: arrivedOf(file) } });
-  }
-
-  private async takeSessionBundle(req: IncomingMessage, res: ServerResponse, upload: Upload, part: Part | null) {
-    const { computer } = upload.owner, file = this.partFile(upload, part);
-    if (file) await this.transfers.quiet(file);
-    // Each one takes disk space here, and an agent hands in one at a time. The one before may still be tidying up.
-    await this.sessionBundles.get(computer);
-    if (this.sessionBundles.has(computer)) return tooManyUploads(res);
-    const taken = this.takeBundle(req, res, upload, part).finally(() => this.sessionBundles.delete(computer));
-    this.sessionBundles.set(computer, taken);
-    return await taken;
   }
 
   /** Receives a branch, whole or from where an earlier request stopped, and takes it once all of it is here. */
