@@ -531,11 +531,11 @@ export class Integrator {
       await git(path, ['reset', '--hard', before]);
       this.coord.setMeta(`integrating:${project.id}`, null);
       for (const t of merged) this.transition(t, ['merging'], result.serviceStatus === 'unknown'
-        ? { status: 'needs_human', attention: `Combined provider verification is unknown. Inspect service receipts before retrying. ${clip(result.output, 1000)}` }
+        ? { status: 'needs_human', attention: 'An external check did not return a clear pass or fail, so merging paused. Check the service results in the activity log (or run ym providers pending) before trying again.' }
         : { status: 'ready' });
       for (const t of merged) this.trainFailed.add(t.id);
       if (!result.ok) this.coord.event(project.id, null, 'warn', 'integration.train_failed', result.serviceStatus === 'unknown'
-        ? 'Combined provider verification needs inspection; no individual provider replay was started.'
+        ? `An external check did not return a clear pass or fail; no individual replay was started. ${clip(result.output, 1000)}`
         : `The combined checks failed; merging those ${merged.length} tasks one at a time to find which one breaks.`);
       return result.serviceStatus === 'unknown';
     }

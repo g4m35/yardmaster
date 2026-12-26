@@ -61,7 +61,7 @@ export class Supervisor {
       if (integrationProcess && /"held"\s*:\s*true/.test(integrationProcess)) {
         const key = `integration-process:${project.id}`;
         keep(key);
-        this.raise({ key, kind: 'integration_hold', projectId: project.id, taskId: null, message: `Integration for ${project.name} is held until its previous process is confirmed stopped. Work is preserved. Restart the hub for identity-proven recovery; only for an unregistered spawning window, inspect the processes and use ym recover --confirm-stopped ${project.id} --note "how exit was verified".` }, now);
+        this.raise({ key, kind: 'integration_hold', projectId: project.id, taskId: null, message: `Merging for ${project.name} is on hold until an earlier process is confirmed stopped. Your work is still there. Restart the hub to check automatically. If it stays on hold, check the running processes and run ym recover --confirm-stopped ${project.id} --note "how you checked".` }, now);
       }
 
       // Running agents that are burning time and money without touching any files.
@@ -72,7 +72,7 @@ export class Supervisor {
         const key = `slow:${run.id}`;
         if (minutes >= cfg.slowProgressMinutes && run.touched.length === 0) {
           keep(key);
-          this.raise({ key, kind: 'slow_progress', taskId: t.id, projectId: project.id, message: `"${clip(t.title, 60)}" has run ${minutes < 1 ? 'for under a minute' : `${Math.round(minutes)} min`} without changing any files (${formatUsd(run.cost_usd)} so far). Check its activity, redirect it, or stop it.` }, now);
+          this.raise({ key, kind: 'slow_progress', taskId: t.id, projectId: project.id, message: `"${clip(t.title, 60)}" has run ${minutes < 1 ? 'for under a minute' : `for ${Math.round(minutes)} minutes`} without changing any files (${formatUsd(run.cost_usd)} so far). Open it to check its activity, guide it, or stop it.` }, now);
         }
       }
 
@@ -94,12 +94,12 @@ export class Supervisor {
           ? 'no machine is online. Start the hub with "ym hub start".'
           : !capable.length
             ? t.agent
-              ? `no online machine has ${t.agent} installed for this repo.`
-              : `no online machine has an agent from the ${t.tier} list (${routingFor(this.coord.configFor(project.id), t.tier).join(', ')}) for this repo.`
+              ? `no online machine has ${t.agent} installed for this project.`
+              : `no online machine has a coding agent from the ${t.tier} list (${routingFor(this.coord.configFor(project.id), t.tier).join(', ')}) for this project.`
             : capable.every((m) => m.info.running >= m.info.maxParallel)
-              ? 'every agent slot is busy. It will start when one frees up, or raise maxParallel.'
-              : 'machines are holding new work (low disk, high load, or low memory). See Machines.');
-        this.raise({ key, kind: 'queue_stall', detail: why, taskId: t.id, projectId: project.id, message: `"${clip(t.title, 60)}" is ready but hasn't started: ${why}` }, now, 'info');
+              ? 'every coding agent slot is busy. It will start when one frees up, or raise maxParallel.'
+              : 'machines are pausing new work because of low disk space, high load, or low memory. Check System.');
+        this.raise({ key, kind: 'queue_stall', detail: why, taskId: t.id, projectId: project.id, message: `"${clip(t.title, 60)}" is waiting to start: ${why}` }, now, 'info');
       }
 
       // Reservations held by sessions that went away, blocking queued work.

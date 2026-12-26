@@ -118,7 +118,7 @@ for (const step of ['agent ended', 'agent registered', 'agent allowed', 'agent a
     }
     s.coord.updateTask(s.task.id, { lease_until: Date.now() - 1 });
     await recover(s.coord, 'm-hub', new Set());
-    assert.match(s.coord.getTask(s.task.id)!.attention!, /^Remote recovery is waiting/);
+    assert.match(s.coord.getTask(s.task.id)!.attention!, /^Waiting for the machine that ran this task to reconnect/);
     away = false;
     assert.equal((await journal.recover(client)).size, 0);
     assert.equal(groupAlive(child.pid!), step.startsWith('agent allowed'), 'only a process of this run is stopped');

@@ -260,7 +260,7 @@ test('a task for a computer that is away waits, and every place that says why sa
     const supervisor = new Supervisor(f.coord);
     supervisor.check(Date.now()); 
     const said = supervisor.check(Date.now() + 4 * 60_000).map((w) => w.message).join('\n');
-    assert.match(said, /"On the server" is ready but hasn't started: .*vps/);
+    assert.match(said, /"On the server" is waiting to start: .*vps/);
     f.beat('m-vps', 'vps', 'linux', { holding: 'load 2.00/cpu' });
     assert.match((await f.waiting(t[0]!.id))!, /^vps is not starting new work: load 2/);
     f.beat('m-vps', 'vps', 'linux', { agents: ['codex'] });

@@ -31,7 +31,7 @@ export const listed = (text: string) => [...new Set(splitPatterns(String(text)).
 
 /** Files the hub refused because they were outside the list, minus any the current list already allows. */
 export function outsideFiles(lastError: string | null | undefined, scope: string[]): { files: string[]; more: boolean } {
-  const rejected = /Changed files outside its declared scope: (.+?)\. Only change /.exec(lastError || '');
+  const rejected = /Changed files outside its (?:declared scope|allowed list): (.+?)\. Only change /.exec(lastError || '');
   if (!rejected) return { files: [], more: false };
   const allowed = scope.map(globToRegExp);
   const files = listed(rejected[1]!.replace(/…$/, '')).filter((file) => !allowed.some((pattern) => pattern.test(file)));

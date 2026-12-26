@@ -159,7 +159,7 @@ test('the supervisor explains stalls, frees abandoned reservations, flags slow a
     20_000,
     'all three supervisor warnings',
   );
-  assert.match(warnings, /Port to the new framework" is ready but hasn't started: no online machine has aider/);
+  assert.match(warnings, /Port to the new framework" is waiting to start: no online machine has aider/);
   assert.ok(s.hub.coord.eventsSince(0, null, 300).some((e) => e.kind === 'supervisor.released'), 'abandoned reservation released');
   const b = await s.wait(blocked!.id, settled, 'blocked task done');
   assert.equal(b.status, 'done');

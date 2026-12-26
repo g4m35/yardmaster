@@ -31,7 +31,7 @@ export function defaultPanel(t: TaskRecord): Panel {
   if (t.status === 'running' || t.status === 'verifying') return 'happened';
   if (t.status === 'queued') return 'details';
   // Work stopped for changing other files is repaired in the change; anything else stopped is explained by what happened.
-  if (t.status === 'needs_human' || t.status === 'failed') return /Changed files outside its declared scope/.test(t.last_error ?? '') ? 'change' : 'happened';
+  if (t.status === 'needs_human' || t.status === 'failed') return /Changed files outside its (?:declared scope|allowed list)/.test(t.last_error ?? '') ? 'change' : 'happened';
   return 'change';
 }
 

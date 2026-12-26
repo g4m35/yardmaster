@@ -513,7 +513,7 @@ export async function recover(coord: Coordinator, machineId: string, activeTaskI
       coord.confirmRecoveredRunExit(run.id, { ...result, reason: 'process recovery confirmed group exit' } as import('./proc.ts').TerminateResult);
       const task = coord.getTask(run.task_id);
       if (run.status === 'cleanup_failed' && task?.status === 'needs_human' && task.generation === run.generation && task.machine_id === run.machine_id &&
-          (!task.attention || task.attention.startsWith('Process recovery'))) coord.updateTask(task.id, { attention: 'Process exit is now confirmed. Your work is preserved; retry when ready.' });
+          (!task.attention || task.attention.startsWith('Process recovery'))) coord.updateTask(task.id, { attention: 'The earlier process has stopped. Your files are still there. Try the task again when you are ready.' });
     } else {
       holdUnconfirmedExit(coord, run, result.reason ?? 'Owned process exit is unconfirmed; allowance remains held.');
     }
@@ -547,7 +547,8 @@ export async function recover(coord: Coordinator, machineId: string, activeTaskI
       const fresh = coord.getTask(t.id);
       if (!fresh || fresh.generation !== t.generation || fresh.assignee !== t.assignee || !['running', 'verifying'].includes(fresh.status)) continue;
       if (uncertain) {
-        coord.updateTask(t.id, { status: 'needs_human', attention: `Process recovery is unverified: ${uncertain} Work is preserved and held; inspect the recorded process before retrying.`, lease_until: null });
+        coord.event(t.project_id, t.id, 'warn', 'task.recovery_unverified', `Process recovery could not confirm exit: ${uncertain}`);
+        coord.updateTask(t.id, { status: 'needs_human', attention: 'Process recovery could not confirm that an earlier process stopped. Your files are still there, and this task is on hold. Check the running process on the machine before trying again. Details are in the activity log.', lease_until: null });
         continue;
       }
       coord.abandonUnlaunchedClaim(t.id, t.generation, t.machine_id);
@@ -567,7 +568,7 @@ export async function recover(coord: Coordinator, machineId: string, activeTaskI
             coord.setMeta(`recovery:${run.id}`, 'remote_lease_expired');
             coord.updateRun(run.id, { status: 'cleanup_failed', stop_reason: 'Remote worker must confirm owned process-group exit before work can restart.' });
           }
-          coord.updateTask(fresh.id, { status: 'needs_human', attention: 'Remote recovery is waiting for this worker to reconnect and confirm every owned process stopped. Work is preserved.', lease_until: null });
+          coord.updateTask(fresh.id, { status: 'needs_human', attention: 'Waiting for the machine that ran this task to reconnect and confirm its earlier process stopped. Your files are still there.', lease_until: null });
           return;
         }
         coord.abandonUnlaunchedClaim(fresh.id, fresh.generation, fresh.machine_id);

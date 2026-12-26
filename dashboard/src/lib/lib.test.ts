@@ -69,11 +69,22 @@ describe('one list of what needs the owner', () => {
     expect(lists.queued).toHaveLength(22);
     expect(statusSentence(b, lists, null)).toBe('3 tasks need you. 1 task working. 22 tasks queued');
   });
-  test('an older hub without kinds still tells a question from a failure', () => {
-    const old = board({ attention: [{ id: 'a', title: 'A', status: 'needs_human', why: 'The agent stopped to ask a question: "Which one?". Answer it by adding details to the task and retrying.' }] });
-    const [item] = workLists(old).needs;
-    expect(item!.kind).toBe('question');
-    expect(item!.question).toBe('Which one?');
+  test('an older or newer hub without kinds still tells questions and scope stops from failures', () => {
+    const b = board({
+      attention: [
+        { id: 'a', title: 'A', status: 'needs_human', why: 'The agent stopped to ask a question: "Which one?". Answer it by adding details to the task and retrying.' },
+        { id: 'b', title: 'B', status: 'needs_human', why: 'The coding agent stopped to ask a question: "Which two?". Reply below to continue.' },
+        { id: 'c', title: 'C', status: 'needs_human', why: 'Changed files outside its declared scope: docs/a.md. Only change src/**.' },
+        { id: 'd', title: 'D', status: 'needs_human', why: 'Changed files outside its allowed list: docs/b.md. Only change src/**.' },
+      ],
+    });
+    const byId = new Map(workLists(b).needs.map((n) => [n.id, n]));
+    expect(byId.get('a')!.kind).toBe('question');
+    expect(byId.get('a')!.question).toBe('Which one?');
+    expect(byId.get('b')!.kind).toBe('question');
+    expect(byId.get('b')!.question).toBe('Which two?');
+    expect(byId.get('c')!.kind).toBe('scope');
+    expect(byId.get('d')!.kind).toBe('scope');
   });
   test('the sentence for quiet, paused and empty hubs', () => {
     expect(statusSentence(board(), workLists(board()), null)).toBe('All quiet. Nothing is running');
@@ -101,11 +112,20 @@ describe('warnings', () => {
     expect(groups.map((g) => [g.kind, g.items.length, g.title])).toEqual([['slow_progress', 2, '2 tasks are running without changing any files']]);
     expect(queueReason(warnings, [])).toBe('Every agent slot is busy. It will start when one frees up, or raise maxParallel.');
   });
+  test('warnings without kinds still match both old and new stall messages', () => {
+    const oldOnly = [{ taskId: 't1', message: '"T1" is ready but hasn\'t started: no machine is online.' }];
+    const newOnly = [{ taskId: 't2', message: '"T2" is waiting to start: no machine is online.' }];
+    expect(warningGroups(oldOnly)).toEqual([]);
+    expect(warningGroups(newOnly)).toEqual([]);
+    expect(queueReason(oldOnly, [])).toBe('No machine is online.');
+    expect(queueReason(newOnly, [])).toBe('No machine is online.');
+  });
 });
 
 describe('allowed files', () => {
   test('files a pattern already allows are not reported again; braces are one pattern', () => {
     expect(outsideFiles('Changed files outside its declared scope: docs/ledger.md, src/chat/new.ts, src/privacy/map.ts. Only change src/chat/**, docs/ledger.json.', ['src/chat/**', 'docs/ledger.json']).files).toEqual(['docs/ledger.md', 'src/privacy/map.ts']);
+    expect(outsideFiles('Changed files outside its allowed list: docs/ledger.md, src/chat/new.ts, src/privacy/map.ts. Only change src/chat/**, docs/ledger.json.', ['src/chat/**', 'docs/ledger.json']).files).toEqual(['docs/ledger.md', 'src/privacy/map.ts']);
     expect(outsideFiles('Changed files outside its declared scope: src/client/app.ts, docs/guide/a.md, gen/out.md, ab.ts, lib/x.ts. Only change src/{client,server}/**, docs, gen/**/out.md, a?.ts.', ['src/{client,server}/**', 'docs', 'gen/**/out.md', 'a?.ts']).files).toEqual(['lib/x.ts']);
     expect(listed('src/{client,server}/**, docs, docs')).toEqual(['src/{client,server}/**', 'docs']);
   });
