@@ -1,10 +1,10 @@
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { selfCommand, shQuote, ymCommand } from './connect.ts';
+import { isThisInstall, selfCommand, shQuote, ymCommand } from './connect.ts';
 import { yardHomePath } from './paths.ts';
 import { run, type RunResult } from './proc.ts';
-import { programOf, readContents, readServiceFile, renderService, samePath, serviceName, servicePath, type ServiceAccount, type ServiceFile, type ServiceRole } from './service-file.ts';
+import { isOurProgram, programOf, readContents, readServiceFile, renderService, samePath, serviceName, servicePath, type ServiceAccount, type ServiceFile, type ServiceRole } from './service-file.ts';
 
 /**
  * Process supervision for the hub, or for the worker of a joined computer: the OS service manager restarts it if it
@@ -72,6 +72,21 @@ export function otherWorkerService(d = serviceDeps('worker')): string | null {
   return (borrowedHome(d) ? null : readServiceFile(d))?.otherWork ?? null;
 }
 
+/**
+ * Whether the installed file plainly runs `ym worker` for what this computer joined. A wrapper, a systemd drop-in or a
+ * file of variables that cannot be read could name another hub, so with one of those it is not plain.
+ */
+export function runsJoinedWorker(d = serviceDeps('worker')): boolean {
+  const file = currentFile(d);
+  if (!file || existsSync(`${file.path}.d`)) return false;
+  const program = programOf(file.args, d), [, script] = program;
+  return file.args.slice(program.length).join(' ') === serviceName(d).command.join(' ')
+    && isOurProgram(program) && (script === undefined || isThisInstall(script))
+    && readContents(file.text, d).envFiles.every(isReadable);
+}
+
+const isReadable = (path: string): boolean => { try { accessSync(path, constants.R_OK); return true; } catch { return false; } };
+
 /** The installed service file when a person wrote it. */
 export function ownServiceFile(d = serviceDeps()): string | null {
   const file = currentFile(d);
@@ -85,6 +100,9 @@ function otherHome(d: ServiceDeps): string | null {
 }
 
 const stopOwnCommand = (d: ServiceDeps) => (d.platform === 'darwin' ? `launchctl bootout gui/${d.uid}/${serviceName(d).label};` : `systemctl --user disable --now ${serviceName(d).unit} &&`);
+
+/** How a person stops their own service until its next start or login. */
+export const stopNowCommand = (d = serviceDeps()) => (d.platform === 'darwin' ? `launchctl bootout gui/${d.uid}/${serviceName(d).label}` : `systemctl --user stop ${serviceName(d).unit}`);
 
 /** How a person stops and deletes their own service file, which Yardmaster will not do for them. */
 export const removeOwnCommand = (d = serviceDeps()) => `${stopOwnCommand(d)} rm ${shQuote(servicePath(d))}`;

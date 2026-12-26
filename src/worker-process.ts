@@ -6,7 +6,7 @@ import { allows, joinedByLink, type SavedWorkerCredential } from './fleet-client
 import { readHubEnv } from './hub-env.ts';
 import { paths } from './paths.ts';
 import { isAlive, isWithin, processStartTime } from './proc.ts';
-import { earlierService, installService, removeOwnCommand, otherWorkerService, restoreService, serviceBlocker, serviceDeps, serviceFiles, serviceLog, serviceRunsThisInstall, serviceStatus, stageService, startService, stopService, uninstallService, unstage, type EarlierService, type ServiceDeps, type ServiceStatus, type StagedService } from './service.ts';
+import { earlierService, installService, removeOwnCommand, otherWorkerService, restoreService, runsJoinedWorker, serviceBlocker, serviceDeps, serviceFiles, serviceLog, serviceRunsThisInstall, serviceStatus, stageService, startService, stopNowCommand, stopService, uninstallService, unstage, type EarlierService, type ServiceDeps, type ServiceStatus, type StagedService } from './service.ts';
 
 /** The one process that runs tasks on a joined computer, as an OS service where possible, else in the background. */
 
@@ -95,15 +95,16 @@ async function runsSomethingElse(service: ServiceStatus, d: ServiceDeps): Promis
 
 /**
  * Whether a person's own service was on without this computer's worker in it. Between two starts it has no process that
- * could show what it runs, and it can be a worker for another hub that is out of reach now.
+ * could show what it runs, and it can be a worker for another hub that is out of reach now. A file that plainly runs this
+ * computer's worker is one that keeps failing.
  */
 const wasOnForSomething = async (service: ServiceStatus, d: ServiceDeps): Promise<boolean> =>
-  service.ownFile !== null && !await inService(await runningWorker(), service) && (await earlierService(d)).active;
+  service.ownFile !== null && !runsJoinedWorker(d) && !await inService(await runningWorker(), service) && (await earlierService(d)).active;
 
 export interface Stopped {
   /** Whether a worker was running. */
   worker: boolean;
-  /** A person's own service that goes on, because it does not run this computer's worker. */
+  /** A person's own service that goes on, because it did not start this computer's worker. */
   left: string | null;
 }
 
@@ -115,6 +116,10 @@ export async function stopWorker(d = serviceDeps('worker')): Promise<Stopped> {
   const worker = await endWithService(service, d);
   return { worker, left: unclear && await goesOnWithoutWorker(d) ? service.ownFile : null };
 }
+
+/** What a person should know about their own service that was left running. It may still start this worker one day. */
+export const leftRunning = (file: string): string => `Your own service file ${file} did not start this computer's worker just now, so it was left running.`;
+export const stopLeftService = (d = serviceDeps('worker')): string => `If it starts one later, stop it with: ${stopNowCommand(d)}`;
 
 /** Starts a person's own service again, unless that brings this computer's worker back. Returns whether it goes on. */
 async function goesOnWithoutWorker(d: ServiceDeps): Promise<boolean> {
@@ -197,7 +202,12 @@ export async function ensureWorker(opts: { service: boolean; restart?: boolean }
     if (!current) { await endWorker(running); await startDetached(); }
     return await kept(d, 'background', { why: `your own service file ${service.ownFile} runs something else, so it was left alone` });
   }
-  if (service.ownFile) return current && await inService(running, service) ? await byService(d) : await useOwnService(service.ownFile, service, d);
+  if (service.ownFile) {
+    if (current && await inService(running, service)) return await byService(d);
+    // Finding out what the service runs would interrupt the tasks of a worker that serves everything.
+    if (current && await wasOnForSomething(service, d)) return await kept(d, 'background', { why: `your own service file ${service.ownFile} is on but does not run it now, so it was left alone` });
+    return await useOwnService(service.ownFile, service, d);
+  }
   const why = await noService(opts.service || service.installed, service, d);
   if (why) {
     if (!current) { await stopWorker(d); await startDetached(); }
@@ -278,7 +288,7 @@ export async function removeWorker(d: ServiceDeps = serviceDeps('worker')): Prom
   const service = await serviceStatus(d);
   if (service.unreachable) throw new Error(`Nothing was changed. ${service.unreachable}`);
   const { left } = await stopWorker(d);
-  if (left) return [`Your own service file ${left} does not run this computer's worker, so it was left running. If you do not need it, run: ${removeOwnCommand(d)}`];
+  if (left) return [`${leftRunning(left)} If you do not need it, run: ${removeOwnCommand(d)}`];
   if (service.ownFile) return [`Your own service file ${service.ownFile} was not changed, and would start a worker again at your next login. To remove it, run: ${removeOwnCommand(d)}`];
   const copy = service.installed ? await uninstallService(d) : null;
   return copy ? [`The worker service file had other settings than Yardmaster writes now. A copy is in ${copy}`] : [];

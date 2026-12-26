@@ -182,7 +182,7 @@ export const readContents = (text: string, d: ServiceAccount): Contents => (d.pl
 export const programOf = (args: string[], d: Pick<ServiceAccount, 'role'>) => args.slice(0, args.indexOf(serviceName(d).command[0]!));
 
 /** Whether Yardmaster could have written this program: its binary, under any name it is released or installed as, or its script run by Node. */
-function isOurProgram([program = '', script, ...more]: string[]): boolean {
+export function isOurProgram([program = '', script, ...more]: string[]): boolean {
   if (more.length) return false;
   return script === undefined ? /^(?:ym|yardmaster(?:-(?:darwin|linux)-(?:arm64|x64))?)$/.test(basename(program))
     : /^node(?:js)?[\d.-]*$/.test(basename(program)) && /^cli\.[jt]s$/.test(basename(script));

@@ -3,13 +3,15 @@ import type { Coordinator } from './coordinator.ts';
 import { routingFor } from './config.ts';
 import { fits } from './placement.ts';
 import type { Pending } from './machine-gateway.ts';
+import { HIDING } from './printable.ts';
 import type { Machine, MachineInfo } from './types.ts';
 
 /** What the hub knows about the computers that run its work. */
 
 /** Names and reasons are shown in terminals, where control characters would do things. */
 export const Shown = (max: number) => z.string().max(max).regex(/^\P{Cc}*$/u);
-export const MachineName = Shown(200).min(1);
+/** A computer chooses its own name, and the owner reads it where they decide what may run on which computer. */
+export const MachineName = Shown(200).min(1).refine((name) => !HIDING.test(name), 'The name of this computer has characters that do not show. Rename the computer and try again.');
 const Count = z.number().int().min(0).max(10_000);
 /** Not a number at all when a computer cannot measure it, which JSON writes as null. */
 const Measure = z.number().min(0).max(1e12).nullish();

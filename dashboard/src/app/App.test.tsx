@@ -600,15 +600,18 @@ describe('adding work', () => {
   });
 
   test('work that an agent on another computer wants done elsewhere waits for the owner, with its whole request', async () => {
-    const why = 'An agent on vps added this and wants it to run on studio. Read what it asks for. Approve it to let it run there, or cancel it.';
+    // A name saved by an earlier version can still hold a character that reverses the rest of the sentence.
+    const why = 'An agent on vps\u202e added this and wants it to run on studio. Read what it asks for. Approve it to let it run there, or cancel it.';
     const task = { title: 'Do it there', status: 'needs_human' as const, attention: why, place_pending: true, prompt: `Read the config. ${'x'.repeat(5000)} The end.\u{e0063}\u200b`, scope: ['docs/**', 'docs/run\u200b this'] };
     const hub = fakeHub((m) => m === 'board.status' ? board({ attention: [{ id: 't-ask', title: task.title, status: 'needs_human', why, kind: 'place', question: null }] } as never)
       : m === 'registry.list' ? registry([]) : m === 'events.since' ? [] : m === 'task.get' ? detail('t-ask', task) : m === 'task.control' ? {} : null);
     page();
     expect(await screen.findByText('Where it may run')).toBeTruthy();
+    expect(screen.getByText(/^An agent on vps\\u202e added this and wants it to run on studio\./)).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Read the request' }));
     const decision = await screen.findByRole('region', { name: 'Decision' });
     expect(decision.textContent).toMatch(/Read the config\..*The end\.\\u\{e0063\}\\u200b/);
+    expect(decision.textContent).toContain('An agent on vps\\u202e added this');
     expect(decision.textContent).toContain('Files: docs/**, docs/run\\u200b this');
     await userEvent.click(within(decision).getByRole('button', { name: 'Let it run there' }));
     expect(hub.calls.find((c) => c.method === 'task.control')!.params).toEqual({ id: 't-ask', action: 'approve', place: true, by: 'dashboard' });

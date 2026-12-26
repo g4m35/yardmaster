@@ -659,7 +659,8 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
           }).filter((l) => l.includes(' '))
         : [];
       return {
-        deps: coord.depsOf(task.id).map(winner).filter((d) => d.status === 'done').map((d) => ({ id: d.id, title: titleOf(d), summary: passes(d.origin_machine) && passes(d.summary_machine) ? clip(d.summary, 500) : '' })),
+        // A report written here can still repeat what an earlier attempt on another computer said, such as its error.
+        deps: coord.depsOf(task.id).map(winner).filter((d) => d.status === 'done').map((d) => ({ id: d.id, title: titleOf(d), summary: [d.origin_machine, d.summary_machine, ...d.joined_by].every(passes) ? clip(d.summary, 500) : '' })),
         others,
         messages: coord.inbox(task.project_id, task.id, [], passes),
         guidance: task.guidance,

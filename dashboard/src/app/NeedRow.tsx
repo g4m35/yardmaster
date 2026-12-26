@@ -158,7 +158,7 @@ export function AgreePlace({ item, primary, disabled, prompt, files, onRead }: {
   const done = state.status === 'done';
   return (
     <>
-      <Why text={item.why} />
+      <Why text={printable(item.why)} />
       {prompt && <blockquote className={styles.question}>{printable(prompt)}</blockquote>}
       {files && files.length > 0 && <p className={styles.why}>Files: {printable(files.join(', '))}</p>}
       {state.status === 'error' && <Failed error={state.error} />}

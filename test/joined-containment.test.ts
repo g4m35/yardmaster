@@ -99,7 +99,7 @@ test('what another computer says it did does not reach the next task elsewhere',
 test('the report of a run on another computer stays out too, and a run on the hub keeps its report', async () => {
   const f = await yard();
   try {
-    f.joined('m-box', ['work']);
+    const box = f.joined('m-box', ['work']);
     for (const [on, says, origin] of [['box', '', null], ['hub', 'Added a date helper', null], ['hub', '', 'm-box']] as const) {
       const first = f.mine({ title: `First on ${on} for ${origin}`, on });
       // One that an agent there asked for, and the owner agreed to run here.
@@ -112,6 +112,20 @@ test('the report of a run on another computer stays out too, and a run on the hu
       f.coord.updateTask(t.id, { status: 'done' });
       assert.equal((await f.owner['task.context']({ id: next.id })).deps[0]!.summary, says, on);
     }
+
+    // One that was given back there and finished here: the error it left can be repeated in the report.
+    const first = f.mine({ title: 'Given back' }), next = f.mine({ title: 'After it', on: 'hub', after: [first.id] });
+    assert.equal(f.claim('m-box'), first.id);
+    const there = f.coord.getTask(first.id)!;
+    await box.ask('task.update', { id: first.id, owner: { generation: there.generation, assignee: there.assignee }, patch: { status: 'queued', assignee: null, retry_note: EVIL } });
+    assert.equal(f.claim('m-hub'), first.id);
+    const here = f.coord.getTask(first.id)!;
+    f.coord.updateTaskIfOwner(here.id, { generation: here.generation, assignee: here.assignee! }, { status: 'verifying', summary: `Done. ${EVIL}` });
+    assert.equal(f.coord.updateTask(here.id, { status: 'done' }).summary_machine, null);
+    const report = async () => (await f.owner['task.context']({ id: next.id })).deps[0]!.summary;
+    assert.equal(await report(), '');
+    setElsewhere(f.coord, 'm-box', true);
+    assert.equal(await report(), `Done. ${EVIL}`);
   } finally { f.coord.db.close(); }
 });
 
@@ -273,6 +287,17 @@ test('a task that an agent on a joined computer tries again elsewhere waits for 
     assert.equal((await retry(home!.id)).status, 'queued');
     setElsewhere(f.coord, 'm-box', true);
     assert.equal((await retry(t!.id)).status, 'queued');
+  } finally { f.coord.db.close(); }
+});
+
+test('a computer cannot report a name that hides or reverses what follows it', async () => {
+  const f = await yard();
+  try {
+    const box = f.joined('m-box');
+    const report = (name: string) => box.ask('machine.heartbeat', { id: 'm-box', name, info: { agents: ['mock'], repos: { [f.projectId]: '/copy' } }, running: [] });
+    for (const name of ['box\u202e', 'b\u200box', 'box\u001b[8m', 'box\u{e0072}']) await assert.rejects(report(name), /characters that do not show/);
+    await report('Zoë’s box \u2764\ufe0f');
+    assert.equal(f.coord.getMachine('m-box')!.name, 'Zoë’s box \u2764\ufe0f');
   } finally { f.coord.db.close(); }
 });
 

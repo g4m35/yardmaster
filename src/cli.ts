@@ -32,7 +32,7 @@ import { describeUses, type MachineUse } from './machine-uses.ts';
 import { PLATFORMS } from './placement.ts';
 import { previewJoinSteps, renderJoin, runJoin, runLeave, startJoined, type JoinResult } from './join.ts';
 import { WorkerHost, type ServedProject } from './worker-host.ts';
-import { checkWorkerRestart, clearWorkerState, ensureWorker, runningWorker, servingList, serviceNotes, servingWithout, stopWorker, workerLog, writeWorkerState } from './worker-process.ts';
+import { checkWorkerRestart, clearWorkerState, ensureWorker, leftRunning, runningWorker, servingList, serviceNotes, servingWithout, stopLeftService, stopWorker, workerLog, writeWorkerState } from './worker-process.ts';
 import { processStartTime } from './proc.ts';
 import { resolveEffort, describeEffort } from './effort.ts';
 import { RELAY_PACE, Semaphore } from './runner.ts';
@@ -1118,8 +1118,8 @@ async function cmdWorker(a: Args) {
   if (sub === 'stop') {
     const { installed, ownFile } = await serviceStatus(serviceDeps('worker')), { worker, left } = await stopWorker();
     console.log(worker ? green('✔ This computer stopped taking tasks. Unfinished work goes back to your hub.') : dim('This computer was not taking tasks.'));
-    if (left) console.log(dim(`Your own service file, ${left}, does not run this computer's worker, so it was left running.`));
-    else if (ownFile) console.log(dim(`It ran from your own service file, ${ownFile}, which may start it again at your next login.`));
+    if (left) console.log(dim(`${leftRunning(left)} ${stopLeftService()}`));
+    else if (ownFile) console.log(dim(`Your own service file, ${ownFile}, may start it again at your next login.`));
     else if (installed) console.log(dim('It starts again at your next login.'));
     return console.log(dim('To start again: ym start. To leave the hub for good: ym leave'));
   }
