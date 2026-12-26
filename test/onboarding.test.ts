@@ -256,6 +256,12 @@ test('CLI help, dry setup, first-run setup and doctor use isolated homes and pre
     assert.match(help.stdout, /ym start/); assert.match(help.stdout, /ym pair invite/); assert.match(help.stdout, /ym help all/);
     const helpAll = await cli(f.box, ['help', 'all']); assert.equal(helpAll.code, 0);
     assert.match(helpAll.stdout, /ym setup/); assert.match(helpAll.stdout, /ym pair invite/); assert.match(helpAll.stdout, /ym worker/);
+    // Help for one command is about that command, wherever the full list mentions it.
+    const one = await cli(f.box, ['approve', '--help']); assert.equal(one.code, 0);
+    assert.match(one.stdout, /approve/); assert.doesNotMatch(one.stdout, /ym setup|ym worker/);
+    assert.equal((await cli(f.box, ['help', 'approve'])).stdout, one.stdout);
+    assert.match((await cli(f.box, ['help', 'add'])).stdout, /ym add "what you want"[\s\S]*--outcome/);
+    assert.equal((await cli(f.box, ['help', 'no-such-command'])).stdout, helpAll.stdout);
     const before = readFileSync(join(f.box.repo, 'yardmaster.json'), 'utf8');
     const dry = await cli(f.box, ['setup', '--agent', 'codex', '--dry-run']);
     assert.equal(dry.code, 0, dry.stderr); assert.match(dry.stdout, /Setup plan/);

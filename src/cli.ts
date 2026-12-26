@@ -202,7 +202,7 @@ ${bold('Dashboard on any device')}
   ym cloud setup --url <url> [--code "..."]  Turn on remote access through your relay
   ym cloud invite                          Create a 10-minute one-time code and QR link for a device
 
-Run ym help all for every command (demo, call, plan, features, hub, service, worker, pause, clean, local models, CI, recovery, devices, providers, plugins).
+Run ym help <command> for one command, or ym help all for every command (demo, call, plan, features, hub, service, worker, pause, clean, local models, CI, recovery, devices, providers, plugins).
 `;
 
 const HELP_ALL = `${bold('Yardmaster')} ${VERSION}: every command.
@@ -290,6 +290,13 @@ ${bold('Recovery, devices, providers, and plugins')}
   ym version [--json]          Show version and build information
   ym licenses                  Show third-party licenses and notices
 `;
+
+/** What the full list says about one command, or the whole list when it does not name it. */
+function commandHelp(command: string): string {
+  const entries = HELP_ALL.split(/\n(?=\S|  ym |$)/).filter((entry) => entry.startsWith('  ym '));
+  const named = /^[\w-]+$/.test(command) ? entries.filter((entry) => new RegExp(`\\bym (?:[\\w-]+\\|)*${command}(?![\\w-])`).test(entry)) : [];
+  return named.length ? named.join('\n') : HELP_ALL;
+}
 
 async function cmdInit(a: Args) {
   const root = await mainRepoRoot(process.cwd());
@@ -1983,8 +1990,9 @@ async function main() {
   if ((a.flags.version && !cmd) || cmd === 'version' || cmd === '--version') {
     return console.log(a.flags.json ? JSON.stringify(BUILD) : VERSION);
   }
-  if (cmd === 'help' && (a._[1] === 'all' || a.flags.all)) return console.log(HELP_ALL);
-  if (!cmd || a.flags.help || cmd === 'help') return console.log(HELP);
+  const about = cmd === 'help' ? a._[1] : a.flags.help ? cmd : undefined;
+  if (about) return console.log(about === 'all' ? HELP_ALL : commandHelp(about));
+  if (!cmd || a.flags.help || cmd === 'help') return console.log(cmd === 'help' && a.flags.all ? HELP_ALL : HELP);
   if (a.flags.repo && typeof a.flags.repo === 'string' && cmd !== 'worker') process.chdir(expandHome(a.flags.repo));
   switch (cmd) {
     case 'init': return cmdInit(a);
