@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { rmSync, writeFileSync } from 'node:fs';
+import { renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fleetClient, joinFleet, previewJoin } from '../src/fleet-client.ts';
 import { hubFetch } from '../src/hub-fetch.ts';
@@ -290,4 +290,29 @@ test('leaving ends the connection, so access that is gone holds no place on the 
   await until(() => lost, (l) => l.length > 0, 3000, 'the connection to end');
   assert.match(lost[0]!, /access to a project was removed/);
   letGo();
+});
+
+test('nobody joins under the id of the hub or of another computer, and the refused code still works', async (t) => {
+  const w = await joinedWorld(t);
+  const first = await joined(w);
+  const { hub, code, hubKey: key } = await w.invite();
+  const joinAs = (machineId: string) => joinFleet({ hub, code, hubKey: key, machineId });
+  await assert.rejects(joinAs('m-hub'), /same id as this one/);
+  await assert.rejects(previewJoin({ hub, code, hubKey: key, machineId: 'm-hub' }), /same id as this one/);
+  // The one test home stands in for both computers, so what the first saved is put out of the second's reach.
+  const saved = join(w.home, 'worker-credentials');
+  renameSync(saved, `${saved}.first`);
+  await assert.rejects(joinAs('m-far'), /ym pair revoke[\s\S]*still works/);
+  w.hub.coord.heartbeatMachine('m-direct', 'works with the owner token', { agents: ['mock'], repos: {} } as never);
+  await assert.rejects(joinAs('m-direct'), /same id as this one/);
+  rmSync(saved, { recursive: true });
+  renameSync(`${saved}.first`, saved);
+  assert.equal((await joinAs('m-far')).identity.machineId, 'm-far', 'the computer that has the id joins again');
+  await first.client['task.list']({ projectId: w.project.id });
+
+  const { credentials } = await w.hub.client['fleet.devices']({});
+  for (const { id } of credentials) await w.hub.client['fleet.revoke']({ id });
+  rmSync(saved, { recursive: true });
+  const again = await w.invite();
+  assert.equal((await joinFleet({ hub, code: again.code, hubKey: key, machineId: 'm-far' })).identity.machineId, 'm-far', 'once its old access is revoked, so does one that lost it');
 });

@@ -55,6 +55,8 @@ const BUNDLE_WITHIN_MS = 11 * 60_000;
 /** The same work is announced again after this long, in case the computer could not take it then. */
 const REMIND_MS = 5 * 60_000;
 
+/** Says that a request on this computer's own address came from another computer. */
+export const CHANNEL_HEADER = 'x-yardmaster-channel';
 const WORKER_TOKEN = /^Bearer (ymw_[A-Za-z0-9_-]{43})$/;
 const Head = z.strictObject({
   method: z.enum(['GET', 'POST']),
@@ -234,7 +236,7 @@ export class MachineGateway {
       const small = kind === 'pair' ? MAX_PAIR_BYTES : MAX_RPC_BYTES;
       const body = kind === 'download' ? undefined : kind === 'upload' ? streamed(stream) : await collected(stream, small);
       const res = await this.deps.local(head.path, {
-        method: head.method, headers: head.headers, redirect: 'error', body, duplex: 'half',
+        method: head.method, headers: { ...head.headers, [CHANNEL_HEADER]: channel.id }, redirect: 'error', body, duplex: 'half',
         signal: AbortSignal.any([abort.signal, AbortSignal.timeout(kind === 'rpc' || kind === 'pair' ? RPC_WITHIN_MS : BUNDLE_WITHIN_MS)]),
       } as RequestInit);
       if (kind === 'pair') { if (res.ok) this.expectSignIn(channel); else channel.refusals++; }

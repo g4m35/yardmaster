@@ -49,7 +49,14 @@ interface CredentialRow {
   created_at: number; expires_at: number; revoked_at: number | null;
 }
 const DAY = 86_400_000;
+/** A valid code that this computer may not use as it is. Unlike other refusals it says why, because only the code's holder sees it. */
+export class PairingRefused extends Error {}
+const TAKEN = 'Your hub already has another computer with the same id as this one. If this computer is a copy of that one, delete the file machine-id in ~/.yardmaster here. '
+  + 'If this computer lost its saved access, run ym pair list on your hub computer, then ym pair revoke with the id of each entry for it. Then use your link again. It still works.';
 const MAX_INVITED_PROJECTS = 100;
+/** What fits in a pairing request. */
+const MAX_PROOFS = 20;
+const IN_USE_MS = 90_000;
 function fail(): never { throw new Error('Worker access denied'); }
 function id(value: unknown): string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9:_.-]{0,199}$/.test(value)) fail();
@@ -128,6 +135,22 @@ export class PairingStore {
   /** What a code would give, without using it, so a computer in the wrong folder keeps its one-time code. */
   previewInvitation(code: string): { projects: InvitedProject[] } {
     return { projects: this.open(code, timestamp(this.now())).projects };
+  }
+  /**
+   * Work is fenced by machine id alone, so nobody may join under the id of the hub or of another computer. A computer
+   * that joins again shows a credential it still has. Checked before the code is used, for everyone not on this computer.
+   */
+  checkMachine(code: string, machineId: string, options: { hubMachineId: string; proof?: unknown }): void {
+    id(machineId);
+    const now = timestamp(this.now());
+    this.open(code, now);
+    const proven = Array.isArray(options.proof) && options.proof.slice(0, MAX_PROOFS).some((token) => typeof token === 'string' && this.authenticate(token)?.machineId === machineId);
+    if (machineId !== options.hubMachineId && proven) return;
+    const known = this.db.prepare('SELECT is_hub, last_seen FROM machines WHERE id = ?').get(machineId) as { is_hub: number; last_seen: number } | undefined;
+    const paired = this.db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(revoked_at IS NULL AND expires_at > ?), 0) AS live FROM fleet_credentials WHERE machine_id = ?').get(now, machineId) as { n: number; live: number };
+    // A computer that works here with the owner's own token has no credential to show, but it is still another computer.
+    const unpaired = known !== undefined && !paired.n && now - known.last_seen < IN_USE_MS;
+    if (machineId === options.hubMachineId || known?.is_hub || paired.live || unpaired) throw new PairingRefused(TAKEN);
   }
   /** A successful transaction consumes the invitation. Lost responses require a new invitation, never replay. */
   redeemInvitation(code: string, machineId: string): Grant & { grants: Grant[] } {

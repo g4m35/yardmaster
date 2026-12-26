@@ -32,13 +32,13 @@ import { BUILD, VERSION } from './version.ts';
 import { EventStream, RelayFeed } from './event-stream.ts';
 import { serviceWorkerSource } from './service-worker.ts';
 import { submitSessionHandoff } from './handoff.ts';
-import { PairingStore, authorizeWorkerRpc, authorizeWorkerBaseBundle, authorizeWorkerUpload, type WorkerIdentity } from './pairing.ts';
+import { PairingRefused, PairingStore, authorizeWorkerRpc, authorizeWorkerBaseBundle, authorizeWorkerUpload, type WorkerIdentity } from './pairing.ts';
 import { Portfolio } from './portfolio/service.ts';
 import { DashboardSessions } from './dashboard-session.ts';
 import { allowsDashboardRpc, dashboardCookie, dashboardOrigin, DashboardPairInput, dashboardToken, directDashboardOrigin,
   isLoopbackAddress, isPrivateDashboardRequest, sameDashboardOrigin } from './dashboard-auth.ts';
 import { CloudRelayClient } from './relay-client.ts';
-import { MachineGateway } from './machine-gateway.ts';
+import { CHANNEL_HEADER, MachineGateway } from './machine-gateway.ts';
 import { pendingFor } from './machines.ts';
 import { hubKey } from './hub-identity.ts';
 import { publicBytes } from './noise.ts';
@@ -541,11 +541,12 @@ export class Hub {
       }
       if (req.method === 'POST' && url.pathname === '/api/pair') {
         try {
-          const input = JSON.parse((await readBody(req, 2048)).toString('utf8')) as { code: string; machineId: string; preview?: unknown };
+          const input = JSON.parse((await readBody(req, 2048)).toString('utf8')) as { code: string; machineId: string; preview?: unknown; proof?: unknown };
+          if (!onThisComputer(req)) this.pairing.checkMachine(input.code, input.machineId, { hubMachineId: this.machineId, proof: input.proof });
           const result = input.preview === true ? this.pairing.previewInvitation(input.code) : this.pairing.redeemInvitation(input.code, input.machineId);
           res.setHeader('cache-control', 'no-store');
           return json(res, 200, { ok: true, result });
-        } catch { return json(res, 403, { ok: false, error: 'Pairing code is invalid, expired, revoked or already used. Create a new invitation on the owner hub.' }); }
+        } catch (err) { return json(res, 403, { ok: false, error: err instanceof PairingRefused ? err.message : 'Pairing code is invalid, expired, revoked or already used. Create a new invitation on the owner hub.' }); }
       }
       const isOwner = !remoteOrigin && this.authorized(req);
       const worker = isOwner ? null : this.pairing.authenticate((req.headers.authorization ?? '').replace(/^Bearer\s+/i, ''));
@@ -826,6 +827,13 @@ export class Hub {
       rmSync(file, { force: true });
     }
   }
+}
+
+/** Whoever is on this computer can read the hub's own files anyway. Nothing that came through a relay or a proxy counts. */
+function onThisComputer(req: IncomingMessage): boolean {
+  const { remoteAddress, localAddress } = req.socket;
+  const passedOn = Object.keys(req.headers).some((name) => name === CHANNEL_HEADER || name === 'forwarded' || name.startsWith('x-forwarded-') || name.startsWith('tailscale-'));
+  return !passedOn && (isLoopbackAddress(remoteAddress) || (remoteAddress !== undefined && remoteAddress === localAddress));
 }
 
 function json(res: ServerResponse, status: number, body: unknown) {

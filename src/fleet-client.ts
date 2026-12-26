@@ -227,10 +227,15 @@ function joinRequest(input: JoinInput): string {
   return normalizeHubUrl(input.hub, input);
 }
 
+/** Shows the hub that this is the computer it already knows by this id, not another one that took it. */
+function proofFor(hub: string, id: string): string[] {
+  return savedWorkers(id).joined.filter((j) => j.hub === hub).sort((a, b) => b.expiresAt - a.expiresAt).slice(0, 20).map((j) => j.token);
+}
+
 /** Which projects a code opens, without using it. Only hubs that serve joined computers through a relay know this. */
 export async function previewJoin(input: JoinInput): Promise<InvitedProject[]> {
   const hub = joinRequest(input);
-  return (await request<{ projects: InvitedProject[] }>(hub, '/api/pair', { code: input.code, machineId: input.machineId, preview: true }, undefined, PAIR_WITHIN_MS, input.hubKey)).projects;
+  return (await request<{ projects: InvitedProject[] }>(hub, '/api/pair', { code: input.code, machineId: input.machineId, preview: true, proof: proofFor(hub, input.machineId) }, undefined, PAIR_WITHIN_MS, input.hubKey)).projects;
 }
 
 /** Uses the code and saves access to every project it covers. `repos` says where this computer keeps them. */
@@ -238,7 +243,7 @@ export async function joinFleet(input: JoinInput & { projectId?: string; repos?:
   const hub = joinRequest(input);
   // Verify storage before consuming the one-use invitation.
   workerCredentialDirectory();
-  const result = await request<Grant & { grants?: Grant[] }>(hub, '/api/pair', { code: input.code, machineId: input.machineId }, undefined, PAIR_WITHIN_MS, input.hubKey);
+  const result = await request<Grant & { grants?: Grant[] }>(hub, '/api/pair', { code: input.code, machineId: input.machineId, proof: proofFor(hub, input.machineId) }, undefined, PAIR_WITHIN_MS, input.hubKey);
   const grants = result?.grants?.length ? result.grants : [result];
   const checked = grants.map((grant) => {
     const identity = workerIdentity(grant?.identity);
