@@ -1,11 +1,11 @@
 ---
 name: yardmaster
-description: Run work in parallel across several coding agents without collisions, using Yardmaster. Use when a request splits into independent parts, when the user asks to "parallelize", "fan out", "run in the background", "use other agents", or when you need to know what other agents are changing in this repo before editing shared files.
+description: Run work in parallel across several coding agents without collisions, using Yardmaster. Use when a request splits into independent parts, when the user asks to "parallelize", "fan out", "run in the background", "use other agents", or when you need to know what other agents are changing in this project before editing shared files.
 ---
 
 # Working with Yardmaster
 
-Yardmaster runs background agents in their own copies of the repo, runs the repo's checks, reviews risky changes and
+Yardmaster runs background agents in their own copies of the project, runs its checks, reviews risky changes and
 collects finished work on `yardmaster/integration`. It never touches the user's branch.
 
 If the `yard_` tools are missing, run the same ones from the shell: `ym call yard_status`, or

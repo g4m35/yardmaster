@@ -199,7 +199,7 @@ async function reserve(ctx: HookContext, paths: string[]): Promise<string | null
   return there ? `Heads up from Yardmaster: ${there.pattern} is also being changed on ${there.machine} by ${there.holder}${why(there)}. That is a separate copy, so you can go on, but the two changes will have to be merged. Coordinate with yard_send.` : null;
 }
 
-const INTRO = 'Yardmaster coordinates the coding agents on this repo and reserves files you edit. Separate parts? yard_add_tasks, keep one part, yard_wait, tell the user, ask, then run `ym land`. No yard_ tools? Use `ym call`.';
+const INTRO = 'Yardmaster coordinates the coding agents on this project and reserves files you edit. Separate parts? yard_add_tasks, keep one part, yard_wait, tell the user, ask, then run `ym land`. No yard_ tools? Use `ym call`.';
 
 /** Session start: a short briefing (board + the repo's most useful lessons). Re-sent after compaction. */
 export async function sessionStart(input: HookInput, client: ClientFactory): Promise<HookResult> {
@@ -215,7 +215,7 @@ export async function sessionStart(input: HookInput, client: ClientFactory): Pro
     const lessons = all.filter((l) => l.source === 'you' || l.source === 'review').slice(0, 3);
     remember(input, board);
     const parts = [INTRO, `Now: ${clip(board, 900)}`];
-    if (lessons.length) parts.push(`Lessons for this repo:\n${lessons.map((l) => `- ${clip(l.text, 200)}`).join('\n')}`);
+    if (lessons.length) parts.push(`Lessons for this project:\n${lessons.map((l) => `- ${clip(l.text, 200)}`).join('\n')}`);
     return say(parts.join('\n\n'));
   } catch (err) {
     if (!ctx.far) throw err;
