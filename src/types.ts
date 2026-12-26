@@ -84,6 +84,8 @@ export interface Task {
   origin_machine: string | null;
   /** The joined computer that wrote the summary. Null when the hub did. Set with the summary, never by a request. */
   summary_machine: string | null;
+  /** Every joined computer that held this task at some time, so its work, errors and reports may be theirs. Never set by a request. */
+  joined_by: string[];
   created_at: number;
   updated_at: number;
   started_at: number | null;

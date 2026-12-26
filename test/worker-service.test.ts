@@ -145,3 +145,35 @@ for (const platform of ['linux', 'darwin'] as const) {
     assert.deepEqual([await c.pid(), joinedByLink().length, existsSync(os.path)], [pid, 1, true]);
   });
 }
+
+test('a worker for another hub that runs from a person\'s own service file is left alone, also when only its process shows it', { timeout: 120_000 }, async (t) => {
+  const c = await joinedComputer(t, 'linux'), { os } = c;
+  const bin = join(dirname(c.wrapper), 'office'), env = join(c.ymHome, 'office.env');
+  writeFileSync(bin, '#!/bin/sh\nexec sleep 600\n', { mode: 0o755 });
+  const alone = async (why: RegExp) => {
+    os.calls.length = 0;
+    const office = (await serviceStatus(os.deps)).pid ?? (await os.deps.run('systemctl', ['--user', 'show'])).stdout.match(/MainPID=(\d+)/)![1], text = c.file();
+    for (const restart of [false, true]) {
+      const kept = await ensureWorker({ service: true, restart }, os.deps);
+      assert.deepEqual([kept.by, kept.state?.connected], ['background', true]);
+      assert.match(kept.why, why);
+    }
+    const mine = await c.pid();
+    assert.equal((await ensureWorker({ service: true }, os.deps)).state?.pid, mine, 'a worker that serves everything goes on');
+    assert.equal(await stopWorker(os.deps), true);
+    assert.equal(await c.pid(), null);
+    const notes = (await removeWorker(os.deps)).join();
+    assert.deepEqual([c.file(), String((/MainPID=(\d+)/.exec((await os.deps.run('systemctl', ['--user', 'show'])).stdout))![1])], [text, String(office)]);
+    assert.ok(!os.calls.some((x) => /^(?:stop|start|restart|enable|disable)$/.test(x)), os.calls.join(' '));
+    return notes;
+  };
+  // Its command says nothing about the hub, and neither does a file that cannot be read.
+  c.write(`[Service]\nEnvironmentFile=${env}\nEnvironment=YARDMASTER_HOME=${c.ymHome}\nExecStart=${bin} worker\nRestart=always\n`);
+  os.start();
+  assert.match(await alone(/your own service file .*yardmaster-worker\.service runs something else, so it was left alone/), /runs something else, so it was left running/);
+
+  writeFileSync(env, '# office\nYARDMASTER_TOKEN=fixture\nYARDMASTER_HUB="https://office.example"\n');
+  await alone(/takes tasks for https:\/\/office\.example/);
+  c.write(`[Service]\nEnvironment=YARDMASTER_HOME=${c.ymHome}\nExecStart=${bin} worker --repo /srv/app --token=fixture\n`);
+  await alone(/has options of its own \(--repo, --token\)$/);
+});

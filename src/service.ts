@@ -64,12 +64,12 @@ async function unreachable(d: ServiceDeps): Promise<string | null> {
 /** The installed file when it runs the hub for this Yardmaster home, or the worker for what this computer joined. */
 function currentFile(d: ServiceDeps): ServiceFile | null {
   const file = borrowedHome(d) ? null : readServiceFile(d);
-  return file && !file.hubUrl && samePath(file.yardHome, d.yardHome) ? file : null;
+  return file && !file.otherWork && samePath(file.yardHome, d.yardHome) ? file : null;
 }
 
-/** The hub that the installed worker service names itself (`ym worker --hub URL`), or null. That one is a person's own setup. */
-export function serviceHub(d = serviceDeps('worker')): string | null {
-  return (borrowedHome(d) ? null : readServiceFile(d))?.hubUrl ?? null;
+/** What the installed worker service does when it is a person's own setup for another hub (`ym worker --hub URL`), or null. */
+export function otherWorkerService(d = serviceDeps('worker')): string | null {
+  return (borrowedHome(d) ? null : readServiceFile(d))?.otherWork ?? null;
 }
 
 /** The installed service file when a person wrote it. */
@@ -104,8 +104,8 @@ function refuseToChange(action: 'install' | 'uninstall', d: ServiceDeps): void {
   if (other) throw new Error(`The service on this account already runs the ${roleOf(d)} for ${other}. To change it, use that one: YARDMASTER_HOME="${other}" ym ${roleOf(d) === 'hub' ? 'service uninstall' : 'leave'}`);
   const own = ownFileNote(action, d);
   if (own) throw new Error(own);
-  const hub = serviceHub(d);
-  if (hub) throw new Error(`Nothing was changed. The service file ${servicePath(d)} was set up to take tasks for ${hub}`);
+  const work = otherWorkerService(d);
+  if (work) throw new Error(`Nothing was changed. The service in ${servicePath(d)} is your own: it ${work}`);
 }
 
 export interface ServiceStatus {

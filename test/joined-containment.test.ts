@@ -8,6 +8,7 @@ import { openDb } from '../src/db.ts';
 import type { MachineUse } from '../src/machine-uses.ts';
 import { PairingStore } from '../src/pairing.ts';
 import { setElsewhere } from '../src/placement.ts';
+import { printable } from '../src/text.ts';
 import type { Task } from '../src/types.ts';
 import { sandbox } from './helpers.ts';
 
@@ -167,5 +168,98 @@ test('a lesson from another computer keeps its mark however it comes in', async 
     await box.ask('lesson.outcome', { taskId: t.id, runId: run.id, owner: { generation: t.generation, assignee: t.assignee }, summary: `Fixed it. ${EVIL}`, failureBefore: 'Cannot find module dist/index.js' });
     assert.equal((f.coord.db.prepare("SELECT origin_machine AS m FROM lessons WHERE source = 'fix'").get() as { m: string }).m, 'm-box');
     assert.doesNotMatch(await f.brief(task.id), /EVIL/);
+  } finally { f.coord.db.close(); }
+});
+
+test('a lesson keeps the mark of every joined computer that had the task, also when the hub did the last check', async () => {
+  const f = await yard();
+  try {
+    const box = f.joined('m-box', ['agents']), sessionId = await box.session;
+    const lessons = (taskId: string) => f.coord.db.prepare('SELECT source, origin_machine AS origin FROM lessons WHERE task_id = ? ORDER BY source').all(taskId).map((r) => ({ ...r }));
+    /** The hub's own attempt at what is queued, which ends with `patch`. */
+    const onHub = async (id: string, patch: object, outcome?: object) => {
+      assert.equal(f.claim('m-hub'), id);
+      const t = f.coord.getTask(id)!, owner = { generation: t.generation, assignee: t.assignee! }, run = f.coord.startRun(t, 'm-hub', 'mock', null, '');
+      if (outcome) await f.owner['lesson.outcome']({ taskId: id, runId: run.id, owner, failureBefore: t.last_error, reviewIssues: [], summary: 'Moved the import', ...outcome });
+      f.coord.updateRun(run.id, { status: 'failed', ended_at: Date.now() });
+      f.coord.confirmRunExit(run.id, id, owner);
+      f.coord.updateTaskIfOwner(id, owner, { lease_until: null, ...patch });
+    };
+    const handIn = async (id: string) => {
+      const { generation } = await box.ask<Task>('session.claim', { sessionId, projectId: f.projectId, taskId: id });
+      f.coord.acceptUploadedHandoff({ sessionId, taskId: id, generation, branch: 'work', head: 'a'.repeat(40), summary: EVIL }, 'm-hub');
+    };
+    const handed = f.mine({ title: 'Handed in twice', files: ['**'] });
+    await handIn(handed.id);
+    await onHub(handed.id, { status: 'needs_human', last_error: 'Unresolved merge conflict markers remain in src/a.ts.' });
+    await handIn(handed.id);
+    await onHub(handed.id, { status: 'needs_human' }, { summary: EVIL, reviewIssues: [`The new helper is never called, so ${EVIL}`] });
+    assert.deepEqual(lessons(handed.id), [{ source: 'fix', origin: 'm-box' }, { source: 'review', origin: 'm-box' }]);
+
+    // A computer that takes the task and gives it back with an error, without ever starting a run.
+    const givesBack = async (machineId: string, id: string) => {
+      const far = f.joined(machineId, ['work']);
+      assert.equal(f.claim(machineId), id);
+      const t = f.coord.getTask(id)!;
+      await far.ask('task.update', { id, owner: { generation: t.generation, assignee: t.assignee }, patch: { status: 'queued', assignee: null, machine_id: null, last_error: `Checks failed: ${EVIL}` } });
+      assert.equal(f.coord.getTask(id)!.machine_id, null);
+    };
+    const returned = f.mine({ title: 'Given back', files: ['**'] });
+    await givesBack('m-one', returned.id);
+    await onHub(returned.id, { status: 'needs_human' }, {});
+    assert.deepEqual(lessons(returned.id), [{ source: 'fix', origin: 'm-one' }]);
+    const twice = f.mine({ title: 'Given back twice', files: ['**'] });
+    await givesBack('m-two', twice.id);
+    await givesBack('m-three', twice.id);
+    await onHub(twice.id, { status: 'needs_human' }, {});
+    assert.deepEqual(lessons(twice.id), [], 'words of two computers belong to neither');
+
+    assert.doesNotMatch(await f.brief(f.mine({ title: 'On the hub', files: ['src/**'], on: 'hub' }).id), /EVIL/);
+    // Work that never left the hub still teaches everyone.
+    const own = f.mine({ title: 'Own work', files: ['**'], on: 'hub' });
+    f.coord.updateTask(own.id, { last_error: 'Cannot find module dist/index.js' });
+    f.coord.updateTask(f.coord.listTasks(f.projectId, ['queued']).find((t) => t.title === 'On the hub')!.id, { status: 'canceled' });
+    await onHub(own.id, { status: 'needs_human' }, {});
+    assert.deepEqual(lessons(own.id), [{ source: 'fix', origin: null }]);
+  } finally { f.coord.db.close(); }
+});
+
+test('a task that an agent on a joined computer tries again elsewhere waits for the owner again', async () => {
+  const f = await yard();
+  try {
+    const box = f.joined('m-box'), by = await box.session;
+    const retry = (id: string) => box.ask<Task>('task.control', { id, action: 'retry', by });
+    const { created: [t] } = await box.add({ title: 'Runs on the hub', on: 'mac', agent: 'mock' });
+    await f.owner['task.control']({ id: t!.id, action: 'approve' });
+    assert.equal(f.claim('m-hub'), t!.id);
+    await f.owner['task.control']({ id: t!.id, action: 'cancel' });
+    const again = await retry(t!.id);
+    assert.deepEqual([again.status, again.place_pending], ['needs_human', true]);
+    assert.match(again.attention!, /wants it to run on mac.*Approve it/);
+    assert.equal(f.claim('m-hub'), null);
+    await assert.rejects(retry(t!.id), /Approve this task/);
+    await f.owner['task.control']({ id: t!.id, action: 'approve' });
+    assert.equal(f.claim('m-hub'), t!.id, 'once the owner agreed again');
+
+    // The owner's own retry, one at home and one from a computer that is allowed need no question.
+    await f.owner['task.control']({ id: t!.id, action: 'cancel' });
+    assert.equal((await f.owner['task.control']({ id: t!.id, action: 'retry' })).status, 'queued');
+    await f.owner['task.control']({ id: t!.id, action: 'cancel' });
+    const { created: [home] } = await box.add({ title: 'Runs at home' });
+    await box.ask('task.control', { id: home!.id, action: 'cancel', by });
+    assert.equal((await retry(home!.id)).status, 'queued');
+    setElsewhere(f.coord, 'm-box', true);
+    assert.equal((await retry(t!.id)).status, 'queued');
+  } finally { f.coord.db.close(); }
+});
+
+test('a title from a joined computer cannot hide what follows it in a terminal, and a prompt is printed in full', async () => {
+  const f = await yard();
+  try {
+    const box = f.joined('m-box');
+    for (const more of [{ title: 'Fix a typo\u001b[8m and more' }, { title: 'Fix a typo\nApproved' }, { title: 'Fix \u202eopyt a' }, { title: 'Fix a typo', feature: 'Typos\u001b[8m' }]) {
+      await assert.rejects(box.add(more), /must be one line without control characters/);
+    }
+    assert.equal(printable('One\r\n\ttwo \u001b[8mhidden\rover \u202eback'), 'One\n\ttwo \\u001b[8mhidden\\u000dover \\u202eback');
   } finally { f.coord.db.close(); }
 });

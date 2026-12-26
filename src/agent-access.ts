@@ -1,8 +1,9 @@
 import * as z from 'zod/v4';
 import type { Coordinator } from './coordinator.ts';
 import { AccessDenied, authorizeWorkerRpc, bounded, expandedTask, fail, id, principal, project, record, task, type WorkerIdentity } from './pairing.ts';
-import { mayGoElsewhere } from './placement.ts';
+import { needsNoOwner } from './placement.ts';
 import { ScopePattern } from './run-schema.ts';
+import { HIDING } from './text.ts';
 import { NewTaskSchema, type Task } from './types.ts';
 
 /**
@@ -13,9 +14,13 @@ import { NewTaskSchema, type Task } from './types.ts';
 
 /** Patterns are printed in terminals and in the briefs of other agents, where a new line could pass for a new section. */
 const PlainPattern = ScopePattern.refine((p) => !/\p{Cc}/u.test(p), 'File patterns must not contain control characters or line breaks.');
+/** The owner reads these in a terminal before agreeing to the task, where such a character can hide the rest of the line. */
+const readable = (s: string) => !HIDING.test(s);
 /** The fields a person may set in the dashboard, and the ones that only make the work stricter. Never check commands, which are run as they are. */
 const AgentTask = NewTaskSchema.pick({ key: true, title: true, prompt: true, files: true, tier: true, agent: true, after: true, feature: true, outcome: true, on: true, bestOf: true, allowNoChanges: true })
-  .extend({ review: z.literal('always').optional(), files: z.array(PlainPattern).max(200).optional() }).strict();
+  .extend({ review: z.literal('always').optional(), files: z.array(PlainPattern).max(200).optional(),
+    title: NewTaskSchema.shape.title.refine(readable, 'The title must be one line without control characters.'),
+    feature: NewTaskSchema.shape.feature.refine((name) => name === undefined || readable(name), 'The feature must be one line without control characters.') }).strict();
 
 /** Names and folders are shown on the board and in terminals. */
 const Shown = (max: number) => z.string().min(1).max(max).regex(/^\P{Cc}+$/u);
@@ -64,8 +69,7 @@ function steered(coord: Coordinator, who: WorkerIdentity, p: Record<string, unkn
   if (p.remote !== undefined || p.expectedCommit !== undefined) fail();
   if (t.origin_machine !== who.machineId) refuse('Agents on a joined computer can change only tasks that were added from this computer. Ask the user to do it on the hub computer or in the dashboard.');
   // The owner agreed to what the task said then. New words for it would be carried out there without being asked about.
-  const staysHere = t.run_on === `machine:${who.machineId}` || mayGoElsewhere(coord, who.machineId);
-  if (p.note !== undefined && !staysHere) refuse('This task may run on another computer, so only the owner can give it new instructions. Add a new task instead, or ask the user.');
+  if (p.note !== undefined && !needsNoOwner(coord, t, who.machineId)) refuse('This task may run on another computer, so only the owner can give it new instructions. Add a new task instead, or ask the user.');
   return t;
 }
 

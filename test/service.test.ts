@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { loadHubEnv, readHubEnv } from '../src/hub-env.ts';
-import { earlierService, installedAddress, installService, ownFileNote, restoreService, serviceBlocker, serviceHub, serviceLog, serviceRunsThisInstall, serviceFiles, serviceStatus, startService, stopService, uninstallService, type ServiceDeps } from '../src/service.ts';
+import { earlierService, installedAddress, installService, ownFileNote, restoreService, otherWorkerService, serviceBlocker, serviceLog, serviceRunsThisInstall, serviceFiles, serviceStatus, startService, stopService, uninstallService, type ServiceDeps } from '../src/service.ts';
 import { readServiceFile } from '../src/service-file.ts';
 import { signInVariables } from '../src/proc.ts';
 import { tempDir } from './helpers.ts';
@@ -480,7 +480,7 @@ test('a worker service file is told apart like the hub\'s: Yardmaster\'s own, a 
     assert.equal(origin(platform === 'linux' ? files.content.replace('RestartSec=10', 'RestartSec=20') : files.content.replace('  <key>RunAtLoad', '  <key>Nice</key><integer>5</integer>\n  <key>RunAtLoad')), 'edited');
     const withHub = platform === 'linux' ? files.content.replace(' worker\n', ' worker --hub https://hub.example\n') : files.content.replace('<string>worker</string>', '<string>worker</string>\n    <string>--hub=https://hub.example</string>');
     assert.equal(origin(withHub), 'edited');
-    assert.deepEqual([serviceHub(worker), (await serviceStatus(worker)).installed], ['https://hub.example', false]);
+    assert.deepEqual([otherWorkerService(worker), (await serviceStatus(worker)).installed], ['takes tasks for https://hub.example', false]);
     await assert.rejects(installService(files, worker), /Nothing was changed.* tasks for https:\/\/hub\.example/);
     assert.equal(readFileSync(files.path, 'utf8'), withHub);
     assert.equal(origin(own), 'own');

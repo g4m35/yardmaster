@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { createInterface as createLineReader } from 'node:readline';
 import { homedir as homedirPath, hostname, networkInterfaces, tmpdir } from 'node:os';
@@ -8,16 +8,17 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { buildMethods, localClient, remoteClient, type Client } from './api.ts';
 import { Coordinator } from './coordinator.ts';
 import { openDb } from './db.ts';
-import { expandHome, hubToken, machineId, paths, yardHome } from './paths.ts';
-import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, type Config, type Tier } from './config.ts';
+import { expandHome, hubToken, machineId, paths } from './paths.ts';
+import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, worktreeRootOf, type Config, type Tier } from './config.ts';
 import { agentExecutable, detectAgents, getAdapter } from './adapters/index.ts';
 import { clearHubInfo, Hub, readHubInfo, readNotices, writeHubInfo } from './hub.ts';
 import { ACCESS_CODE_MIN_LEN, accessCodeProblem, DashboardSessions } from './dashboard-session.ts';
 import { disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
 import { createCleanupSession, type CleanPlan } from './janitor.ts';
+import { freeGb } from './disk.ts';
 import { mainRepoRoot, repoRoot, projectIdFor, git, requireFullHistory, revParse } from './git.ts';
 import { missingProgram, run, which } from './proc.ts';
-import { ago, clip, formatUsd, taskTitle } from './text.ts';
+import { ago, clip, formatUsd, printable, taskTitle } from './text.ts';
 import { STATUS_LABEL, type Task } from './types.ts';
 import { FLAG_LABEL, STAGE_LABEL } from './features-types.ts';
 import { noteLanded } from './features.ts';
@@ -30,7 +31,7 @@ import { describeUses, type MachineUse } from './machine-uses.ts';
 import { PLATFORMS } from './placement.ts';
 import { previewJoinSteps, renderJoin, runJoin, runLeave, startJoined, type JoinResult } from './join.ts';
 import { WorkerHost, type ServedProject } from './worker-host.ts';
-import { checkWorkerRestart, clearWorkerState, ensureWorker, runningWorker, servingList, serviceNotes, servingWithout, stopWorker, workerLog, writeWorkerState } from './worker-process.ts';
+import { checkWorkerRestart, clearWorkerState, ensureWorker, runningWorker, runsSomethingElse, servingList, serviceNotes, servingWithout, stopWorker, workerLog, writeWorkerState } from './worker-process.ts';
 import { processStartTime } from './proc.ts';
 import { resolveEffort, describeEffort } from './effort.ts';
 import { RELAY_PACE, Semaphore } from './runner.ts';
@@ -355,7 +356,7 @@ function taskLine(t: { id: string; title: string; status: string; label: string;
   const color = STATUS_COLOR[t.status] ?? ((s: string) => s);
   const who = t.assignee?.startsWith('session:') ? t.assignee.slice(8) : t.agent ?? '';
   const detail = t.waiting ?? t.lastActivity ?? '';
-  return `  ${color(t.label.padEnd(14))} ${bold(t.id)} ${clip(t.title, 50)}${who ? dim(` · ${who}`) : ''}${t.cost ? dim(` · ${formatUsd(t.cost)}`) : ''}${detail ? `\n${' '.repeat(17)}${dim(clip(detail, 100))}` : ''}`;
+  return `  ${color(t.label.padEnd(14))} ${bold(t.id)} ${printable(clip(t.title, 50))}${who ? dim(` · ${who}`) : ''}${t.cost ? dim(` · ${formatUsd(t.cost)}`) : ''}${detail ? `\n${' '.repeat(17)}${dim(printable(clip(detail, 100)))}` : ''}`;
 }
 
 async function cmdStatus(a: Args) {
@@ -382,7 +383,7 @@ async function cmdStatus(a: Args) {
     if (b.budgetRunsOutAt) lines.push(yellow(`At this pace today's budget runs out around ${new Date(b.budgetRunsOutAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`));
     if (b.attention.length) {
       lines.push('', yellow(bold(`Needs you (${b.attention.length})`)));
-      for (const t of b.attention) lines.push(`  ${yellow('!')} ${bold(t.id)} ${clip(t.title, 60)}\n    ${clip(t.why, 220)}`);
+      for (const t of b.attention) lines.push(`  ${yellow('!')} ${bold(t.id)} ${printable(clip(t.title, 60))}\n    ${printable(clip(t.why, 220))}`);
     }
     if (b.warnings.length) {
       lines.push('', bold('Heads up'));
@@ -394,7 +395,7 @@ async function cmdStatus(a: Args) {
     }
     if (b.recentDone.length) {
       lines.push('', bold('Recently done'));
-      for (const t of b.recentDone) lines.push(`  ${green('✔')} ${bold(t.id)} ${clip(t.title, 60)}${t.summary ? dim(` · ${clip(t.summary, 70)}`) : ''}`);
+      for (const t of b.recentDone) lines.push(`  ${green('✔')} ${bold(t.id)} ${printable(clip(t.title, 60))}${t.summary ? dim(` · ${printable(clip(t.summary, 70))}`) : ''}`);
     }
     if (!b.active.length && !b.attention.length && !b.recentDone.length) lines.push('', dim('Nothing queued. Try: ym add "describe a change"'));
     if (a.flags.watch && tty) process.stdout.write('\x1b[2J\x1b[H');
@@ -404,20 +405,26 @@ async function cmdStatus(a: Args) {
   if (a.flags.watch) setInterval(() => void render(), 2000);
 }
 
+/** All that a task from another computer asks for. Once the owner agrees, an agent carries it out where it wants to run. */
+function placeRequest(t: Task): string {
+  return `${yellow(printable(t.attention ?? 'An agent on another computer asks to run this elsewhere.'))}\n\n${bold('What it asks for')}\n${printable(t.prompt)}\n`;
+}
+
 async function cmdShow(a: Args) {
   const id = a._[1] ?? die('Which task? ym show <id>');
   const client = await getClient(a);
   const d = await client['task.get']({ id });
   if (a.flags.json) return console.log(JSON.stringify(d, null, 2));
   const t = d.task;
-  console.log(`${bold(t.id)} ${t.title}\n${(STATUS_COLOR[t.status] ?? dim)(d.label)}  attempt ${t.attempts}/${t.max_attempts}  tier ${t.tier}  ${formatUsd(t.cost_usd)}  created ${ago(t.created_at)} ago`);
+  console.log(`${bold(t.id)} ${printable(t.title)}\n${(STATUS_COLOR[t.status] ?? dim)(d.label)}  attempt ${t.attempts}/${t.max_attempts}  tier ${t.tier}  ${formatUsd(t.cost_usd)}  created ${ago(t.created_at)} ago`);
   if (d.waiting) console.log(yellow(`Waiting: ${d.waiting}`));
-  if (t.attention) console.log(yellow(`Needs you: ${t.attention}`));
+  if (t.place_pending) console.log(placeRequest(t));
+  else if (t.attention) console.log(yellow(`Needs you: ${printable(t.attention)}`));
   if (t.scope.length) console.log(`Files: ${t.scope.join(', ')}${t.scope_inferred ? dim(' (guessed from the request)') : ''}`);
   if (d.deps.length) console.log(`After: ${d.deps.map((x) => `${x.id} (${x.status})`).join(', ')}`);
   if (t.branch) console.log(`Branch: ${t.branch}${t.worktree ? dim(`  worktree ${t.worktree}`) : ''}`);
-  if (t.summary) console.log(`\n${bold('Summary')}\n${t.summary}`);
-  if (t.last_error && t.status !== 'done') console.log(`\n${bold('Last problem')}\n${clip(t.last_error, 1500)}`);
+  if (t.summary) console.log(`\n${bold('Summary')}\n${printable(t.summary)}`);
+  if (t.last_error && t.status !== 'done') console.log(`\n${bold('Last problem')}\n${printable(clip(t.last_error, 1500))}`);
   if (d.runs.length) {
     console.log(`\n${bold('Runs')}`);
     for (const r of d.runs) {
@@ -428,7 +435,7 @@ async function cmdShow(a: Args) {
     if (t.race_group) console.log(dim(`  part of a race: ${t.race_group}`));
   }
   console.log(`\n${bold('Recent events')}`);
-  for (const e of d.events.slice(-12)) console.log(`  ${dim(new Date(e.ts).toLocaleTimeString())} ${e.message}`);
+  for (const e of d.events.slice(-12)) console.log(`  ${dim(new Date(e.ts).toLocaleTimeString())} ${printable(e.message)}`);
 }
 
 async function cmdLogs(a: Args) {
@@ -484,9 +491,10 @@ async function cmdControl(a: Args, action: 'retry' | 'cancel' | 'stop' | 'approv
   const note = 'note' in a.flags ? flag(a, 'note')?.trim() || die('Pass the note after --note, for example ym retry <id> --note "use the existing date helper".') : undefined;
   const client = await getClient(a);
   // A task that waits to run on another computer is agreed to as that, so running this twice never approves a merge.
-  const place = action === 'approve' && (await client['task.get']({ id })).task.place_pending;
+  const asked = action === 'approve' ? (await client['task.get']({ id })).task : null, place = asked?.place_pending;
+  if (asked && place) console.log(`${bold(asked.id)} ${printable(asked.title)}\n${placeRequest(asked)}`);
   const t = await client['task.control']({ id, action, by: 'you', ...(note ? { note } : {}), ...(place ? { place } : {}) });
-  if (place) return console.log(green(`✔ ${t.id} may run there now.`) + ' Its finished change goes through your usual checks and approval.');
+  if (place) return console.log(green(`✔ ${t.id} may run there now.`) + ` Its finished change goes through your usual checks and approval. To stop it: ym cancel ${t.id}`);
   console.log(green(`✔ ${t.id} is now ${STATUS_LABEL[t.status]}${note ? ', with your note for its next attempt' : ''}`));
 }
 
@@ -1105,9 +1113,10 @@ async function restartWorker(): Promise<void> {
 async function cmdWorker(a: Args) {
   const sub = a._[1];
   if (sub === 'stop') {
-    const { installed, ownFile } = await serviceStatus(serviceDeps('worker'));
-    console.log(await stopWorker() ? green('✔ This computer stopped taking tasks. Unfinished work goes back to your hub.') : dim('This computer was not taking tasks.'));
-    if (ownFile) console.log(dim(`It ran from your own service file, ${ownFile}, which may start it again at your next login.`));
+    const service = await serviceStatus(serviceDeps('worker')), { installed, ownFile } = service, other = await runsSomethingElse(service);
+    console.log(await stopWorker(undefined, other) ? green('✔ This computer stopped taking tasks. Unfinished work goes back to your hub.') : dim('This computer was not taking tasks.'));
+    if (other) console.log(dim(`Your own service file, ${ownFile}, runs something else, so it was left running.`));
+    else if (ownFile) console.log(dim(`It ran from your own service file, ${ownFile}, which may start it again at your next login.`));
     else if (installed) console.log(dim('It starts again at your next login.'));
     return console.log(dim('To start again: ym start. To leave the hub for good: ym leave'));
   }
@@ -1654,14 +1663,14 @@ async function cmdDoctor(a: Args) {
   const url = remote ? normalizeHubUrl(remote, { privateNetwork }) : await runningHubUrl();
   // A joined computer uses the hub of another one, and must not be told to start its own.
   const joined = remote || url ? undefined : joinedByLink()[0];
+  const ended = remote || url || joined ? null : joinedNotice();
   checks.push(joined ? ['joined a hub', true, `through ${new URL(joined.hub).host}`]
+    : ended ? ['joined a hub', false, ended, undefined, 'worth-fixing']
     : [remote ? 'hub endpoint configured' : 'hub running', !!url, url ?? 'not now. It starts when needed, or run: ym hub start']);
-  try {
-    const fs = statfsSync(yardHome());
-    const freeGb = (fs.bavail * fs.bsize) / 1e9;
-    checks.push(['disk space for worktrees', freeGb > 5, `${freeGb.toFixed(1)} GB free${freeGb > 5 ? '' : '. New work waits when a disk is this full. To see what can go, run: ym disk'}`, undefined, 'worth-fixing']);
-  } catch {
-    // statfs unsupported
+  // The limit and the disk that new work really waits for, which are this computer's and not the project's.
+  const machine = loadConfig(), free = freeGb(worktreeRootOf(machine)), { minFreeGb } = machine.disk;
+  if (Number.isFinite(free)) {
+    checks.push(['disk space for worktrees', free >= minFreeGb, `${free.toFixed(1)} GB free${free >= minFreeGb ? '' : `. New work waits until ${minFreeGb} GB are free (disk.minFreeGb). To see what can go, run: ${joined || ended ? 'ym disk --scan' : 'ym disk'}`}`, undefined, 'worth-fixing']);
   }
   notes.push(`Cost coverage: provider-reported / estimated / local (zero API cost) / unknown; missing usage is not free. JEV classifier cost is excluded from task totals. Configured task/day budgets: ${config.budget.perTaskUsd ?? 'unset'} / ${config.budget.dailyUsd ?? 'unset'} USD; native hard caps only where supported, other limits use admission/reactive checks.`);
   if (url) {

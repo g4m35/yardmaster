@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fleetClient, joinFleet } from '../src/fleet-client.ts';
+import { httpTransport } from '../src/transport.ts';
 import { joinedComputer, joinedWorld, mock } from './joined-harness.ts';
 import { settleTasks, sh, until } from './helpers.ts';
 
@@ -114,4 +116,53 @@ test('a joined computer that is short of space says so on the board and in the t
   const row = await until(async () => (await w.hub.client['board.status']({})), (b) => Boolean(b.machines.find((m) => m.id === 'm-far')?.holding), 10_000, 'the reason');
   assert.match(row.machines.find((m) => m.id === 'm-far')!.holding!, /GB free on the worktree disk/);
   assert.match(row.active.find((a) => a.id === created[0]!.id)!.waiting!, /^far is not starting new work: only .* GB free/);
+});
+
+for (const trainSize of [1, 2]) test(`the hub checks what a joined computer calls ready, and never takes its word (${trainSize === 1 ? 'one at a time' : 'in a batch'})`, { timeout: 60_000 }, async (t) => {
+  const w = await joinedWorld(t, {}, { integration: { trainSize } }), { coord } = w.hub, projectId = w.project.id;
+  const { hub, code, hubKey } = await w.invite();
+  const [grant] = (await joinFleet({ hub, code, hubKey, machineId: 'm-box' })).projects, copy = w.clone('box');
+  const client = fleetClient(hub, grant!.token, { hubKey }), transport = httpTransport(hub, grant!.token, 'm-box', hubKey);
+  const git = (...args: string[]) => sh(copy, 'git', args);
+  /** Commits one file and reports it ready from the hub's newest commit, without running a check. */
+  const deliver = async (title: string, text: string) => {
+    const [added] = coord.addTasks(projectId, [mock(title, 'x', [`${title}/**`], { on: undefined })], 'you').created;
+    const claim = (await client['worker.claim']({ machineId: 'm-box', agents: ['mock'], repos: { [projectId]: copy } }))!;
+    assert.equal(claim.task.id, added!.id);
+    await transport.fetchBase(claim.project, copy, claim.startPoint, AbortSignal.timeout(20_000));
+    git('checkout', '-q', '-B', claim.task.branch!, claim.startPoint);
+    mkdirSync(join(copy, title)); writeFileSync(join(copy, title, 'a.txt'), text);
+    git('add', '-A'); git('commit', '-qm', title);
+    const head_sha = git('rev-parse', 'HEAD');
+    return async () => {
+      const ready = await client['task.update']({ id: claim.task.id, owner: { generation: claim.task.generation, assignee: claim.task.assignee! },
+        patch: { status: 'ready', ready_at: Date.now(), base_sha: claim.startPoint, head_sha, machine_id: null } });
+      await transport.uploadBranch(ready, copy, claim.task.branch!, claim.startPoint);
+      return claim.task.id;
+    };
+  };
+  const merged = () => sh(w.repo, 'git', ['ls-tree', '-r', '--name-only', 'yardmaster/integration']).split('\n');
+  const bad = await (await deliver('bad', 'BROKEN\n'))();
+  await until(() => coord.eventsSince(0, null, 200, bad).find((e) => e.kind === 'integration.reverify_failed'), Boolean, 20_000, 'the hub to refuse it');
+  assert.equal(coord.getTask(bad)!.status, 'queued');
+  assert.match(coord.getTask(bad)!.retry_note!, /^Checks failed on the hub computer .*check\.mjs/);
+  assert.ok(!merged().includes('bad/a.txt'));
+  coord.control(bad, 'cancel', 'you');
+
+  const good = await (await deliver('good', 'fine\n'))();
+  const [done] = await settleTasks(coord, [good], w.root, 20_000);
+  assert.equal(done!.status, 'done');
+  assert.ok(merged().includes('good/a.txt'));
+  assert.ok(coord.eventsSince(0, null, 200, good).some((e) => e.kind === 'integration.reverify' && /on the hub computer before merging/.test(e.message)));
+
+  if (trainSize === 1) return;
+  // Both start from the hub's newest commit, so nothing but who wrote them asks for the check.
+  const both = [await deliver('one', 'fine\n'), await deliver('two', 'BROKEN\n')] as const, { integrator } = w.hub, step = integrator.step.bind(integrator);
+  integrator.step = async () => false;
+  const first = await both[0](), second = await both[1]();
+  integrator.step = step;
+  await until(() => coord.getTask(first)!.status, (status) => status === 'done', 20_000, 'the good one to merge');
+  await until(() => coord.eventsSince(0, null, 200, second).find((e) => e.kind === 'integration.reverify_failed'), Boolean, 20_000, 'the hub to refuse the other');
+  assert.ok(coord.eventsSince(0, projectId).some((e) => e.kind === 'integration.train'), 'they were checked together first');
+  assert.deepEqual(merged().filter((f) => /^(one|two)\//.test(f)), ['one/a.txt']);
 });

@@ -45,6 +45,10 @@ export function fits(coord: Coordinator, runOn: string | null, machineId: string
 /** Whether the owner lets agents on this computer use the others without asking. */
 export const mayGoElsewhere = (coord: Coordinator, machineId: string): boolean => coord.getMeta(elsewhereKey(machineId)) === '1';
 
+/** Whether a task from this computer runs only on it, or anywhere without asking. For others the owner agreed to one start. */
+export const needsNoOwner = (coord: Coordinator, t: Pick<Task, 'run_on'>, machineId: string): boolean =>
+  t.run_on === here(machineId) || mayGoElsewhere(coord, machineId);
+
 /** Whether this computer joined, now or before. The hub and a computer with the owner's own token have no entry. */
 export const isJoined = (coord: Coordinator, machineId: string): boolean =>
   coord.db.prepare('SELECT 1 FROM fleet_credentials WHERE machine_id = ? LIMIT 1').get(machineId) !== undefined;

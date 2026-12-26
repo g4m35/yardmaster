@@ -69,6 +69,14 @@ export function tail(s: string, lines: number, maxChars = 4000): string {
   return out.length > maxChars ? out.slice(-maxChars) : out;
 }
 
+/** Characters that change what a terminal shows, such as ones that hide or reorder the text after them. */
+export const HIDING = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
+
+/** Text somebody else wrote, for a terminal: every character that could hide something is written out. Lines stay lines. */
+export function printable(s: string): string {
+  return s.replace(/\r\n/g, '\n').replace(new RegExp(HIDING, 'gu'), (c) => (c === '\n' || c === '\t' ? c : `\\u${c.codePointAt(0)!.toString(16).padStart(4, '0')}`));
+}
+
 export function clip(s: string | null | undefined, max: number): string {
   if (!s) return '';
   const one = s.replace(/\s+/g, ' ').trim();

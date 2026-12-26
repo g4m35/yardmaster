@@ -46,7 +46,7 @@ Each computer needs its own coding agents, installed and signed in.
 
 In a copy of a joined project, your agent has the same tools as on the hub computer: it sees the board, adds tasks, waits for them, reserves files, leaves notes and saves lessons. For you, `ym add`, `ym status`, `ym land` and `ym call` work there. Other commands say to run them on the hub computer. One agent can work in several projects, also when their hubs are on different computers.
 
-- **Tasks its agents add run on that computer.** If a task asks for another one, or the computer runs no tasks, it waits for you: approve it with `ym approve ID` on the hub computer or in the dashboard. To stop being asked for one computer, run `ym machines allow NAME` on the hub computer. `ym machines ask NAME` turns that off. Agreeing to where a task runs does not approve its change.
+- **Tasks its agents add run on that computer.** If a task asks for another one, or the computer runs no tasks, it waits for you: approve it with `ym approve ID` on the hub computer or in the dashboard. To stop being asked for one computer, run `ym machines allow NAME` on the hub computer. `ym machines ask NAME` turns that off. `ym show ID` prints all that it asks for. When an agent there tries such a task again, you are asked again. Agreeing to where a task runs does not approve its change.
 - **Handing in work.** An agent takes a task, commits to a local branch, and hands it in. Only its new commits go to your hub, which runs the usual checks, review and merge. If other work was finished meanwhile, the agent is told what to merge first.
 - **Getting finished work.** `ym land` there gets the finished work from your hub and moves that copy's branch forward. It never changes your branch on the hub computer.
 - **Files.** The same file on two computers is two copies, so nobody is stopped. Agents are told that someone else changes it too. On one computer, sessions still keep out of each other's way.
@@ -72,7 +72,7 @@ ym add "Run the load test" --on vps
 | Joined computer | `ym worker stop`, `ym start` | Stops taking tasks, and starts again. |
 | Joined computer | `ym leave` | Stops, and gives up its access. Your project folders stay as they are. |
 
-Where the system allows a service, the worker runs as one: `yardmaster-worker.service` on Linux, `dev.yardmaster.worker.plist` on macOS. A file with that name that you wrote yourself is never changed or removed. `ym start` and `ym worker stop` and `restart` work through it, and `ym leave` says how to remove it. A service that names its own hub (`ym worker --hub URL`) is left alone. A file Yardmaster wrote and you changed is copied beside it before it is replaced or removed, and when a new file does not start the worker, the earlier one comes back. `ym worker restart` checks `~/.yardmaster/env` before it stops a working worker.
+Where the system allows a service, the worker runs as one: `yardmaster-worker.service` on Linux, `dev.yardmaster.worker.plist` on macOS. A file with that name that you wrote yourself is never changed or removed. `ym start` and `ym worker stop` and `restart` work through it, and `ym leave` says how to remove it. A service with a hub or options of its own (`ym worker --hub URL`, also through an `EnvironmentFile`) is left alone, and so is one that runs something else than this computer's worker. A file Yardmaster wrote and you changed is copied beside it before it is replaced or removed, and when a new file does not start the worker, the earlier one comes back. `ym worker restart` checks `~/.yardmaster/env` before it stops a working worker.
 
 Keep versions in step: a computer that is older than its hub is marked, with the command that updates it.
 
@@ -83,20 +83,20 @@ A short break in the connection, such as a hub restart or another Wi-Fi, interru
 Join only computers you trust, and trust your hub from them:
 
 - **It can read** the code and history of the projects its link covers, and the tasks, prompts and lessons in them. Each project has its own credential, which opens nothing else.
-- **It can deliver** finished work for tasks it was given. Your hub runs the project's checks on that work before merging, so code from a joined computer also runs on your hub computer.
+- **It can deliver** finished work for tasks it was given. Your hub always runs the project's checks on that work itself before merging, so code from a joined computer also runs on your hub computer. A review is different: when the computer ran the task, it also ran the review, and your hub takes its word for that. To be sure, set `integration.requireApproval` and read the change before you approve it. When an agent there hands in work, the review runs on your hub.
 - **Its agents can**, unless the link is only for work, add tasks that run on that computer, take tasks, reserve files, and leave notes and lessons, always under their own names. They can stop, retry or redirect only tasks that were added there.
 - **It runs** what your hub sends: coding agents and check commands, as your user on that computer. Whoever controls your hub or a paired device can run code on every joined computer.
-- **It cannot** open the dashboard, add or remove computers, change settings, approve work, set check commands, or see other projects, not even what they cost. Your hub's owner key is refused on this path, even if someone has it.
+- **It cannot** open the dashboard, add or remove computers, change settings, approve work, set check commands, or see other projects, not even what they cost. It is told how much its own run may spend, which is less when little of today's budget is left. Your hub's owner key is refused on this path, even if someone has it.
 
 Credentials last 90 days. Use a new link then, or earlier: running tasks go on, and the new access takes over. The newest link decides what the computer may do. With one that allows less, earlier access loses the rest, and a computer that may no longer run tasks delivers its finished work first.
 
 A computer keeps one id, and your hub refuses a link for an id that another computer uses. That happens when a computer was copied, such as from a virtual machine image: delete the file `machine-id` in `~/.yardmaster` on the copy, and use the link again. A computer that lost its saved access joins again after you revoke its old entries with `ym pair revoke`.
 
-**What a joined computer says stays there.** Agents that run by themselves on your other computers do not get its notes, lessons, task titles or file lists in their instructions, nor its reports on finished tasks. A task that builds on work done there reads that the work is done, and finds the change in its copy. To share all of it, as for a server of your own, run `ym machines allow NAME`. That also lets its agents add tasks for your other computers.
+**What a joined computer says stays there.** Agents that run by themselves on your other computers do not get its notes, lessons, task titles or file lists in their instructions, nor its reports on finished tasks. What your hub learns from fixing or reviewing work that was there counts as its words too. A task that builds on work done there reads that the work is done, and finds the change in its copy. To share all of it, as for a server of your own, run `ym machines allow NAME`. That also lets its agents add tasks for your other computers.
 
 **Joining a sandbox you trust less?** Do not allow it, and know what remains:
 
-- Your hub computer checks the work it delivers, which runs that code there.
+- Your hub computer checks the work it delivers, which runs that code there. For a task it ran, the review is its own word.
 - A reviewer on your hub computer may read that work. If an agent on the sandbox added the task and you did not agree to it, the reviewer does not see the request, and Claude Code reviews without tools. Other reviewers keep their read-only mode, which can read files on your hub computer. Agents on the sandbox can read what the reviewer answers.
 - An agent you chat with sees its notes, marked with its name, and its tasks on the board.
 - If it runs your tasks, the error of a failed attempt is shown to the next attempt, which can run elsewhere. Use `--only-agents` for a computer that needs no tasks.

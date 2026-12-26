@@ -25,7 +25,7 @@ import type { CloudStatus } from './cloud-config.ts';
 import { COST_PROVENANCES } from './usage.ts';
 import type { Supervisor } from './supervisor.ts';
 import { diskReport } from './janitor.ts';
-import { dayKey } from './budgets.ts';
+import { BudgetDenied, dayKey } from './budgets.ts';
 import type { UsageCoverage } from './features-types.ts';
 import { buildReport } from './report.ts';
 import { addLesson, creditLessons, lessonFromFix, lessonsFor, listLessons, markUsed, renderLessons } from './lessons.ts';
@@ -33,7 +33,7 @@ import { coupling, filesIn } from './imports.ts';
 import { joinLink } from './join-link.ts';
 import { PairingStore } from './pairing.ts';
 import { MACHINE_USES, savedUses, type MachineUse } from './machine-uses.ts';
-import { fits, isJoined, mayGoElsewhere, placeWait, PLATFORMS, setElsewhere, shortName, wordsReach } from './placement.ts';
+import { fits, mayGoElsewhere, placeWait, PLATFORMS, setElsewhere, shortName, wordsReach } from './placement.ts';
 import { buildRegistry } from './registry.ts';
 import { literalPattern, normalizePattern, scopesOverlap } from './scope.ts';
 import { tx } from './transaction.ts';
@@ -105,6 +105,15 @@ const EventsSinceSchema = z.object({ after: z.number().int().default(0), project
 /** What a paired worker reads for events.since: the same page without the owner-only Projects events. */
 export function workerEventsSince(coord: Coordinator) {
   return method(EventsSinceSchema, (p) => coord.eventsSince(p.after, p.projectId, p.limit, p.taskId, { ownerOnly: false }));
+}
+
+/** The amounts behind a refused budget, for the owner only. Written after the refused step was rolled back. */
+function withOwnerDetail<T>(coord: Coordinator, taskId: string, step: () => T): T {
+  try { return step(); } catch (err) {
+    const task = err instanceof BudgetDenied && err.ownerDetail ? coord.getTask(taskId) : null;
+    if (task) coord.event(task.project_id, task.id, 'warn', 'owner.budget', (err as BudgetDenied).ownerDetail!);
+    throw err;
+  }
 }
 
 export function activityLogPath(runId: string): string {
@@ -525,7 +534,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
         deps: coord.depsOf(task.id).map((d) => ({ id: d.id, title: d.title, status: d.status })),
         dependents: coord.dependentsOf(task.id).map((d) => ({ id: d.id, title: d.title, status: d.status })),
         runs: coord.runsFor(task.id),
-        events: coord.eventsSince(0, null, 40, task.id),
+        events: coord.eventsSince(0, null, 40, task.id, { ownerOnly: !hooks.oneProject }),
         devices: deviceEvidence(coord.db, { taskId: task.id, limit: 3 }),
       };
     }),
@@ -805,7 +814,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       if (!project) throw new Error('Unknown worker project.');
       return project;
     }),
-    'run.start': method(z.object({ taskId: TaskId, machineId: Id, agent: Id, model: z.string().nullish(), logPath: z.string(), role: z.enum(['implement', 'review']).default('implement'), lessons: z.array(z.string()).max(20).default([]), owner: Owner.optional(), implementationExited: RunId.optional() }), (p) => tx(coord.db, () => {
+    'run.start': method(z.object({ taskId: TaskId, machineId: Id, agent: Id, model: z.string().nullish(), logPath: z.string(), role: z.enum(['implement', 'review']).default('implement'), lessons: z.array(z.string()).max(20).default([]), owner: Owner.optional(), implementationExited: RunId.optional() }), (p) => withOwnerDetail(coord, p.taskId, () => tx(coord.db, () => {
       const task = coord.getTask(p.taskId);
       if (!task) throw new Error(`No task ${p.taskId}`);
       coord.assertTaskOwner(p.taskId, p.owner);
@@ -821,7 +830,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
         markUsed(coord, lessons);
       }
       return run.id;
-    })),
+    }))),
     'lesson.add': method(z.object({ projectId: Id, text: z.string().min(12).max(1000), files: z.array(z.string()).default([]), source: z.enum(['you', 'agent', 'review', 'fix']).default('agent'), taskId: z.string().nullish() }), (p) =>
       addLesson(coord, p.projectId, p.text, p.source, p.files, p.taskId ?? null),
     ),
@@ -833,10 +842,11 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       const task = coord.getTask(p.taskId);
       if (!task) return null;
       const cfg = coord.configFor(task.project_id);
-      const run = coord.getRun(p.runId);
-      const origin = run && isJoined(coord, run.machine_id) ? run.machine_id : null;
-      creditLessons(coord, run?.lessons ?? [], task.attempts <= 1 && task.review_rounds === 0);
-      if (!cfg.learning.lessons) return null;
+      creditLessons(coord, coord.getRun(p.runId)?.lessons ?? [], task.attempts <= 1 && task.review_rounds === 0);
+      // The checks may have run here, but the summary, the earlier error and what a reviewer said about the work can hold
+      // the words of any computer that had the task. Words of several computers belong to none of them.
+      if (!cfg.learning.lessons || task.joined_by.length > 1) return null;
+      const origin = task.joined_by[0] ?? null;
       if (p.failureBefore) {
         const text = lessonFromFix(task, p.failureBefore, p.summary);
         if (text) addLesson(coord, task.project_id, text, 'fix', task.scope, task.id, origin);

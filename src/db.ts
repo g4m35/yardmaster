@@ -177,6 +177,11 @@ const MIGRATIONS: (string | ((db: Db) => void))[] = [
   ALTER TABLE messages ADD COLUMN origin_machine TEXT;
   ALTER TABLE lessons ADD COLUMN origin_machine TEXT;
   `,
+  // Which joined computers had a hand in a task. Paired computers ran tasks before this, so their runs are looked up once.
+  `ALTER TABLE tasks ADD COLUMN joined_by TEXT NOT NULL DEFAULT '[]';
+  UPDATE tasks SET joined_by = (SELECT json_group_array(DISTINCT r.machine_id) FROM runs r WHERE r.task_id = tasks.id AND r.machine_id IN (SELECT machine_id FROM fleet_credentials))
+    WHERE id IN (SELECT task_id FROM runs WHERE machine_id IN (SELECT machine_id FROM fleet_credentials));
+  `,
 ];
 
 export type Db = DatabaseSync;

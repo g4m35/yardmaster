@@ -48,8 +48,8 @@ export interface ServiceFile {
   yardHome: string;
   host?: string;
   port?: string;
-  /** The hub that a worker's command or environment names. One that uses what this computer joined names none. */
-  hubUrl?: string;
+  /** What a worker's file runs when that is not the worker for what this computer joined, which has no hub or option of its own. */
+  otherWork?: string;
   /** The file it logs to, when it names one. */
   log: string | null;
 }
@@ -113,7 +113,8 @@ WantedBy=default.target
 `;
 }
 
-export type Contents = Pick<ServiceFile, 'args' | 'env' | 'log'>;
+/** `envFiles`: files that systemd reads more variables from. */
+export type Contents = Pick<ServiceFile, 'args' | 'env' | 'log'> & { envFiles: string[] };
 
 function readPlist(text: string): Contents {
   const plain = text.replace(/<!--[\s\S]*?-->/g, '');
@@ -123,6 +124,7 @@ function readPlist(text: string): Contents {
     args: [...block('ProgramArguments', 'array').matchAll(/<string>([^<]*)<\/string>/g)].map((m) => unxml(m[1]!)),
     env: [...block('EnvironmentVariables', 'dict').matchAll(/<key>([^<]*)<\/key>\s*<string>([^<]*)<\/string>/g)].map((m) => [unxml(m[1]!), unxml(m[2]!)]),
     log: log ? unxml(log) : null,
+    envFiles: [],
   };
 }
 
@@ -155,7 +157,7 @@ function unitWords(value: string): string[] {
 function readUnit(text: string, d: ServiceAccount): Contents {
   const known = specifiers(d);
   const expand = (s: string) => s.replace(/%(.)/g, (all, name: string) => known[name] ?? all);
-  const out: Contents = { args: [], env: [], log: null };
+  const out: Contents = { args: [], env: [], log: null, envFiles: [] };
   let section = '';
   // A comment inside a continued line does not end it.
   for (const raw of text.replace(/^[ \t]*[#;].*(?:\n|$)/gm, '').replace(/\\\r?\n/g, ' ').split('\n')) {
@@ -168,6 +170,7 @@ function readUnit(text: string, d: ServiceAccount): Contents {
       const pairs = unitWords(value).map(expand).filter((w) => w.includes('=')).map((w): [string, string] => [w.slice(0, w.indexOf('=')), w.slice(w.indexOf('=') + 1)]);
       out.env = value ? [...out.env, ...pairs] : [];
     }
+    if (key === 'EnvironmentFile') out.envFiles = value ? [...out.envFiles, ...unitWords(value).map((w) => expand(w).replace(/^-/, ''))] : [];
     if (key === 'StandardOutput' || key === 'StandardError') out.log = /^(?:append|file|truncate):(.+)$/.exec(expand(value))?.[1] ?? out.log;
   }
   return out;
@@ -214,6 +217,24 @@ function originOf(text: string, read: Contents, yardHome: string, d: ServiceAcco
   return kept ? 'edited' : 'own';
 }
 
+/** The variables systemd reads from a file. One that cannot be read says nothing. */
+function readEnvFile(path: string): [string, string][] {
+  let text = '';
+  try { text = readFileSync(path, 'utf8'); } catch { return []; }
+  return text.split(/\r?\n/).flatMap((line) => {
+    const [, name, value = ''] = /^\s*(\w+)\s*=(.*)$/.exec(line) ?? [];
+    return name ? [[name, unitWords(value).join(' ')] as [string, string]] : [];
+  });
+}
+
+/** The names of a worker's own options only, because one of them can hold its token. */
+function otherWork(words: string[], hub: string | undefined): string | undefined {
+  if (hub) return `takes tasks for ${hub}`;
+  const at = words.lastIndexOf('worker');
+  const options = at < 0 ? [] : words.slice(at + 1).filter((w) => w.startsWith('--')).map((w) => w.split('=')[0]!);
+  return options.length ? `has options of its own (${options.join(', ')})` : undefined;
+}
+
 /** The installed service file, or null when there is none. */
 export function readServiceFile(d: ServiceAccount): ServiceFile | null {
   const path = servicePath(d);
@@ -227,13 +248,14 @@ export function readServiceFile(d: ServiceAccount): ServiceFile | null {
   // A command can also be one string given to a shell, or set its variables through env.
   const command = new RegExp(`\\s${serviceName(d).command.join('\\s+')}\\b`);
   const words = read.args.flatMap((a) => (command.test(a) ? a.split(/\s+/) : [a]));
-  const env = new Map(read.env);
+  const env = new Map([...read.env, ...read.envFiles.flatMap(readEnvFile)]);
   const inCommand = (name: string) => words.find((w) => w.startsWith(`${name}=`))?.slice(name.length + 1);
   // Files of earlier releases name the home only when it is not the default one.
   const yardHome = resolve(d.home, inCommand('YARDMASTER_HOME') || env.get('YARDMASTER_HOME') || join(env.get('HOME') || d.home, '.yardmaster'));
   const host = option(words, 'host'), port = option(words, 'port');
-  const hubUrl = d.role === 'worker' ? option(words, 'hub') ?? (inCommand('YARDMASTER_HUB') || env.get('YARDMASTER_HUB')) : undefined;
-  return { path, text, ...read, origin: linked ? 'own' : originOf(text, read, yardHome, d), yardHome, ...(host ? { host } : {}), ...(port ? { port } : {}), ...(hubUrl ? { hubUrl } : {}) };
+  const other = d.role === 'worker' ? otherWork(words, option(words, 'hub') ?? (inCommand('YARDMASTER_HUB') || env.get('YARDMASTER_HUB'))) : undefined;
+  const { args, env: ownEnv, log } = read;
+  return { path, text, args, env: ownEnv, log, origin: linked ? 'own' : originOf(text, read, yardHome, d), yardHome, ...(host ? { host } : {}), ...(port ? { port } : {}), ...(other ? { otherWork: other } : {}) };
 }
 
 /** Whether two paths lead to the same place. */

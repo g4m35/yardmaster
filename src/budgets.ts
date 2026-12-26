@@ -373,6 +373,20 @@ function holdReason(a: Allowance, minMicros: number): string {
   }
 }
 
+/**
+ * Why a phase may not start. The daily budget is shared by every project, and this text ends up in tasks that joined
+ * computers read, so its amounts and the other work are only in `ownerDetail`.
+ */
+export class BudgetDenied extends Error {
+  override name = 'BudgetDenied';
+  readonly ownerDetail: string | null;
+  constructor(phase: 'implement' | 'review', denied: { reason: string; allowance: Allowance }) {
+    const shared = denied.allowance.basis === 'daily' || denied.allowance.unboundedHeld > 0;
+    super(shared ? `Today's budget does not allow ${phase === 'review' ? 'a review' : 'this run'} now. Raise budget.dailyUsd, or try again when other work has finished, or tomorrow.` : `Budget admission denied: ${denied.reason}`);
+    this.ownerDetail = shared ? denied.reason : null;
+  }
+}
+
 /** The same explanation used by reserve(), for queued-task display without reserving anything. */
 export function describeBudgetHold(allowance: Allowance, minUsd = .01): string {
   return holdReason(allowance, usd('minUsd', minUsd));

@@ -850,6 +850,15 @@ export async function processStartTime(pid: number): Promise<number | null> {
   return Number.isNaN(t) ? null : t;
 }
 
+/** Whether a process is this one, or was started by it or by one that it started. */
+export async function isWithin(pid: number, ancestor: number): Promise<boolean> {
+  for (let at = pid, depth = 0; at > 1 && depth < 8; depth++) {
+    if (at === ancestor) return true;
+    at = Number((await runUnscoped('ps', ['-o', 'ppid=', '-p', String(at)], { timeoutMs: 5000 })).stdout.trim());
+  }
+  return false;
+}
+
 /** Shell words that are not programs, so their absence from PATH says nothing. */
 const SHELL_WORDS = new Set(['cd', 'test', 'export', 'set', 'unset', 'source', 'eval', 'exec', 'command', 'type', 'ulimit', 'umask', 'wait', 'trap', 'if', 'for', 'while', 'until', 'case', 'time',
   'true', 'false', 'echo', 'printf', 'read', 'shift', 'exit', 'return', 'function', 'select', 'let', 'local', 'declare', 'alias',

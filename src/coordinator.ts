@@ -37,13 +37,13 @@ import { LEASE_MS } from './worker-policy.ts';
 import type { TerminateResult } from './proc.ts';
 import type { UsageSnapshot } from './usage.ts';
 import { utilitiesStopped, utilities, recordUtility, runUtilityKey, forgetStoppedUtilities, taskHasPendingUtilities, PENDING_UTILITY_SQL, hasUnregisteredUtilities, attestUtilitiesStopped } from './utility-records.ts';
-import { attachRun, createAllowanceReader, describeBudgetHold, enforcementFor, listHeld, observedSpendUsd, readAllowance, recordUsageDelta, release, requireHeld, reserve, type AllowanceQuery, type Reservation } from './budgets.ts';
+import { attachRun, BudgetDenied, createAllowanceReader, describeBudgetHold, enforcementFor, listHeld, observedSpendUsd, readAllowance, recordUsageDelta, release, requireHeld, reserve, type AllowanceQuery, type Reservation } from './budgets.ts';
 
 type Row = Record<string, unknown>;
 
 export { LEASE_MS };
 /** Events of this kind belong to the owner-only Projects view; a paired worker never reads them. */
-export const OWNER_ONLY_EVENT_PREFIX = 'portfolio.';
+const OWNER_ONLY_EVENT_PREFIXES = ['portfolio.', 'owner.'];
 
 function toTask(r: Row): Task {
   return {
@@ -58,6 +58,7 @@ function toTask(r: Row): Task {
     place_pending: Boolean(r.place_pending),
     needs_approval: Boolean(r.needs_approval),
     policies: JSON.parse(String(r.policies ?? '[]')) as string[],
+    joined_by: JSON.parse(String(r.joined_by ?? '[]')) as string[],
   };
 }
 
@@ -84,7 +85,7 @@ export interface ClaimOwner {
   statuses?: string[];
 }
 
-export type TaskPatch = Partial<Omit<Task, 'id' | 'project_id' | 'created_at' | 'created_by' | 'fingerprint' | 'summary_machine'>>;
+export type TaskPatch = Partial<Omit<Task, 'id' | 'project_id' | 'created_at' | 'created_by' | 'fingerprint' | 'summary_machine' | 'joined_by'>>;
 
 export interface ClaimRequest {
   machineId: string;
@@ -574,7 +575,16 @@ export class Coordinator {
     }
     const t = this.getTask(id);
     if (!t) throw new Error(`Unknown task ${id}`);
-    return t;
+    // Every claim passes here with who holds it. A computer that gives the task back clears that again, so it is kept.
+    return patch.assignee ? this.keepHolder(t) : t;
+  }
+
+  private keepHolder(t: Task): Task {
+    const holder = this.reporter(t);
+    if (holder === null || t.joined_by.includes(holder)) return t;
+    const joined_by = [...t.joined_by, holder];
+    this.db.prepare('UPDATE tasks SET joined_by = ? WHERE id = ?').run(JSON.stringify(joined_by), t.id);
+    return { ...t, joined_by };
   }
 
   /** The joined computer whose agent reports on this task now, or null when that is the hub's own. */
@@ -646,7 +656,7 @@ export class Coordinator {
    * Queues a stopped task again. With a note, the restart and the note are one transaction: both happen, or the call
    * fails and nothing changes. Without one, the last attempt's notes are kept for the next attempt, as before.
    */
-  private retry(id: string, by: string, note?: string, review?: { commit: string; path: string; line: number }, learn = true): Task {
+  private retry(id: string, by: string, note?: string, review?: { commit: string; path: string; line: number }, learn = true, askPlace = false): Task {
     return tx(this.db, () => {
       const t = this.getTask(id);
       if (!t) throw new Error(`No task ${id}`);
@@ -675,7 +685,9 @@ export class Coordinator {
       });
       if (review) this.event(t.project_id, id, 'info', 'task.review_changes', `${by} requested changes on ${review.path}:${review.line}`, review);
       else this.event(t.project_id, id, 'info', 'task.retry', `${by} asked to retry "${t.title}"${note !== undefined ? ` with a note: ${clip(note, 160)}` : ''}`);
-      return fresh;
+      if (!askPlace) return fresh;
+      this.db.prepare('UPDATE tasks SET place_pending = 1 WHERE id = ?').run(id);
+      return this.waitForPlace(id);
     });
   }
 
@@ -683,8 +695,8 @@ export class Coordinator {
     return this.retry(id, by, note, review);
   }
 
-  /** User and agent controls. All are safe to repeat. */
-  control(id: string, action: 'retry' | 'cancel' | 'stop' | 'approve' | 'prioritize' | 'redirect' | 'confirm-stopped', by: string, note?: string, options: { remote?: boolean; expectedCommit?: string; learn?: boolean; place?: boolean } = {}): Task {
+  /** User and agent controls. All are safe to repeat. `askPlace`: a retry waits until the owner agrees again to where it runs. */
+  control(id: string, action: 'retry' | 'cancel' | 'stop' | 'approve' | 'prioritize' | 'redirect' | 'confirm-stopped', by: string, note?: string, options: { remote?: boolean; expectedCommit?: string; learn?: boolean; place?: boolean; askPlace?: boolean } = {}): Task {
     const t = this.getTask(id);
     if (!t) throw new Error(`No task ${id}`);
     switch (action) {
@@ -739,10 +751,10 @@ export class Coordinator {
         });
       }
       case 'retry': {
-        if (note === undefined) return this.retry(id, by);
+        if (note === undefined) return this.retry(id, by, undefined, undefined, undefined, options.askPlace);
         const text = note.trim();
         if (!text) throw new Error('Write the note, or leave it out to try the task again without one.');
-        return this.retry(id, by, text, undefined, options.learn);
+        return this.retry(id, by, text, undefined, options.learn, options.askPlace);
       }
       case 'cancel': {
         if (TERMINAL_STATUSES.includes(t.status)) return t;
@@ -1136,7 +1148,7 @@ export class Coordinator {
     const admission = reserve(this.db, { phase, projectId: task.project_id, taskId: task.id,
       taskCapUsd: task.budget_usd, dailyCapUsd: cfg.budget.dailyUsd,
       phaseCapUsd: phase === 'review' ? cfg.review.budgetUsd : null, enforcement: enforcementFor(agent) });
-    if (!admission.ok) throw new Error(`Budget admission denied: ${admission.reason}`);
+    if (!admission.ok) throw new BudgetDenied(phase, admission);
     if (phase === 'implement') this.db.prepare('UPDATE budget_reservations SET claim_generation = ?, claim_machine = ? WHERE id = ?').run(task.generation, task.machine_id, admission.reservation.id);
     return admission.reservation;
   }
@@ -1761,13 +1773,13 @@ export class Coordinator {
       .run(projectId, taskId, level, kind, message, data === undefined ? null : JSON.stringify(data), Date.now());
   }
 
-  /** `ownerOnly: false` leaves out events only the owner may read (the Projects view's), for paired workers. */
+  /** `ownerOnly: false` leaves out events only the owner may read (the Projects view's, and amounts of the shared budget), for paired workers. */
   eventsSince(afterId: number, projectId?: string | null, limit = 200, taskId?: string | null, opts: { ownerOnly?: boolean } = {}): YardEvent[] {
     const where = ['id > ?'];
     const params: (string | number)[] = [afterId];
     if (opts.ownerOnly === false) {
-      where.push('kind NOT LIKE ?');
-      params.push(`${OWNER_ONLY_EVENT_PREFIX}%`);
+      where.push(...OWNER_ONLY_EVENT_PREFIXES.map(() => 'kind NOT LIKE ?'));
+      params.push(...OWNER_ONLY_EVENT_PREFIXES.map((prefix) => `${prefix}%`));
     }
     if (projectId) {
       where.push('(project_id = ? OR project_id IS NULL)');

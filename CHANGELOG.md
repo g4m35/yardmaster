@@ -23,7 +23,7 @@
 - They can take a task, and hand in the finished branch from their own copy. Your hub runs the same checks, review and merge.
 - `ym land` on a joined computer brings finished work into the copy there. `ym add`, `ym status` and `ym call` work there too.
 - An invitation says what the computer may do. `ym pair invite` allows running tasks and agents, `--only-work` or `--only-agents` one of them. `ym machines` and the System page show it. Computers that joined before only run tasks until they get a new link.
-- Tasks that agents on a joined computer add run on that computer. To run elsewhere they wait for your OK, unless you allow that computer with `ym machines allow NAME` or on the System page. Agreeing to where a task runs never approves its change.
+- Tasks that agents on a joined computer add run on that computer. To run elsewhere they wait for your OK, unless you allow that computer with `ym machines allow NAME` or on the System page. `ym show ID` and `ym approve ID` print all that such a task asks for, and one that an agent there tries again asks you again. Agreeing to where a task runs never approves its change.
 - What a joined computer writes, such as notes, lessons and reports on finished tasks, is kept out of the instructions of agents that run by themselves on your other computers, unless you allow it.
 - The newest link decides what a computer may do. One that allows less takes the rest away.
 - Choose where a task runs: `ym add "..." --on NAME`, or `macos`, `linux` or `windows`. Agents and the dashboard's task form can choose too. A task for a computer that is away waits, and says so.
@@ -32,12 +32,14 @@
 - A joined computer no longer downloads the whole history when the hub has nothing new.
 
 ### Checks and capacity
+- Your hub always runs the project's checks itself on work that a joined computer did, whatever that computer reports.
 - `ym doctor` starts with what is ready and what to fix. Policies, cost coverage and routes moved to `ym doctor --details`. `--json` is unchanged.
+- `ym doctor` compares free disk space with your own limit (`disk.minFreeGb`), and says on a computer whose access ended how to join again.
 - On the System page, a remote CI host that is the hub's own computer is no longer listed a second time as offline.
 
 ### Upgrade notes
 - Update your relay too: run `npm run relay:deploy` again.
-- The database gains migrations 22 (projects of an invitation) and 23 (what a joined computer may do, and where tasks run). A database upgraded by this version cannot be opened by an older one, so update the hub and its other computers together, when no work is running.
+- The database gains migrations 22 (projects of an invitation), 23 (what a joined computer may do, and where tasks run) and 24 (which joined computers had a task). A database upgraded by this version cannot be opened by an older one, so update the hub and its other computers together, when no work is running.
 
 ## 0.13.0
 
