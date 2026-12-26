@@ -495,11 +495,11 @@ describe('live, stale and offline', () => {
     const hub = withBoard(board());
     page();
     await screen.findByRole('heading', { level: 1, name: 'All quiet. Nothing is running' });
-    expect(screen.getByText(/^Checking every/)).toBeTruthy();
+    expect(screen.getByText('Updating')).toBeTruthy();
     await act(async () => { hub.streams[0]!.push(': keepalive\n\n'); await settle(); });
     expect(screen.getByText('Live')).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(7000); await settle(); });
-    expect(screen.getByText(/^Checking every/)).toBeTruthy();
+    expect(screen.getByText('Updating')).toBeTruthy();
   });
 
   test('a stopped hub is not shown as fresh: an offline band, no green status, and actions off', async () => {
