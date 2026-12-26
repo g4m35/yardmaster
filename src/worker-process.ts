@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { selfCommand } from './connect.ts';
-import { joinedByLink, type SavedWorkerCredential } from './fleet-client.ts';
+import { allows, joinedByLink, type SavedWorkerCredential } from './fleet-client.ts';
 import { paths } from './paths.ts';
 import { isAlive, processStartTime } from './proc.ts';
 import { installService, serviceBlocker, serviceDeps, serviceFiles, serviceRunsThisInstall, serviceStatus, stopService, uninstallService, type ServiceDeps } from './service.ts';
@@ -46,7 +46,7 @@ export async function runningWorker(): Promise<WorkerState | null> {
 
 const served = (j: Pick<SavedWorkerCredential, 'hub' | 'projectId'>) => `${j.hub} ${j.projectId} `;
 /** One entry per project with a folder here. New access to a project that is served already needs no restart. */
-export const servingList = (joined: SavedWorkerCredential[]): string[] => joined.filter((j) => j.repo && existsSync(j.repo)).map((j) => `${served(j)}${j.hubKey ?? ''} ${j.repo}`).sort();
+export const servingList = (joined: SavedWorkerCredential[]): string[] => joined.filter((j) => allows(j, 'work') && j.repo && existsSync(j.repo)).map((j) => `${served(j)}${j.hubKey ?? ''} ${j.repo}`).sort();
 /** Without a project whose access ended, so that joining it again starts a worker that serves it. */
 export const servingWithout = (serving: string[], ended: Pick<SavedWorkerCredential, 'hub' | 'projectId'>): string[] => serving.filter((entry) => !entry.startsWith(served(ended)));
 

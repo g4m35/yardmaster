@@ -5,12 +5,18 @@ import { mainRepoRoot, projectIdFor, repoRoot } from './git.ts';
 import { paths, machineId } from './paths.ts';
 import { clip, sha1 } from './text.ts';
 import { claudeSessionName, nativeSessionName } from './hookclient.ts';
+import { joinFor } from './hub-connections.ts';
+import { relayHubId } from './join-link.ts';
 import { joinedNotice } from './joined.ts';
+import { editedByOther, noteEdits } from './local-edits.ts';
 
 /**
  * Hooks are the cheapest way to coordinate an interactive agent: they run outside the model, so they cost no
  * tool calls and add context only when there is something new. One set of handlers serves Claude Code and Codex
  * (same JSON shapes). Every handler fails open: if the hub is down or anything goes wrong, the agent carries on.
+ *
+ * On a joined computer the hub is behind a relay. Session start and prompts ask it as they do here. Edits look at what
+ * other sessions on the same computer did, and the hub hears about them once a minute.
  */
 
 export interface HookInput {
@@ -28,7 +34,8 @@ export interface HookResult {
   stderr?: string;
 }
 
-type ClientFactory = () => Promise<Client | null>;
+/** The hub for a project, or null when there is none for it here. */
+type ClientFactory = (projectId: string | null) => Promise<Client | null>;
 
 export function parseHookInput(stdin: string): HookInput | null {
   try {
@@ -78,15 +85,12 @@ async function repoInfo(cwd: string, client: ClientFactory): Promise<{ info: Rep
   const cache = readRepoCache();
   const hit = cache[cwd];
   const ttl = hit?.managed ? 30 * 60_000 : 2 * 60_000;
-  if (hit && Date.now() - hit.at < ttl) return { info: hit, c: hit.managed ? await client() : null };
+  if (hit && Date.now() - hit.at < ttl) return { info: hit, c: hit.managed ? await client(hit.projectId) : null };
   const [checkout, root] = await Promise.all([repoRoot(cwd), mainRepoRoot(cwd)]);
-  let projectId: string | null = null;
-  let managed = false;
-  const c = checkout && root ? await client() : null;
-  if (c && root) {
-    projectId = await projectIdFor(root).catch(() => null);
-    if (projectId) managed = await c['project.resolve']({ projectId }).then(() => true, () => false);
-  }
+  const projectId = checkout && root ? await projectIdFor(root).catch(() => null) : null;
+  const c = checkout && root ? await client(projectId) : null;
+  // Joining a project says that its hub manages it, so there is nothing to ask.
+  const managed = c && projectId ? joinedTo(projectId) !== null || await c['project.resolve']({ projectId }).then(() => true, () => false) : false;
   const info: RepoInfo = { checkout, root, projectId, managed, at: Date.now() };
   // The hub being unreachable says nothing about the repo, so don't remember that.
   if (c || !checkout) {
@@ -97,7 +101,17 @@ async function repoInfo(cwd: string, client: ClientFactory): Promise<{ info: Rep
   return { info, c };
 }
 
-async function context(input: HookInput, client: ClientFactory) {
+const joinedTo = (projectId: string) => (process.env.YARDMASTER_HUB ? null : joinFor(projectId));
+
+interface HookContext {
+  c: Client; cwd: string; checkout: string; root: string; projectId: string; sessionName: string;
+  /** The hub is reached through a relay, where every connection counts. */
+  far: boolean;
+  /** Registers this session with the hub, and returns its id there. */
+  session: () => Promise<string>;
+}
+
+async function context(input: HookInput, client: ClientFactory): Promise<HookContext | null> {
   if (process.env.YARDMASTER_TASK_ID) return null; // background agents are briefed and isolated already
   const cwd = real(input.cwd ?? process.cwd());
   const { info, c } = await repoInfo(cwd, client);
@@ -107,8 +121,9 @@ async function context(input: HookInput, client: ClientFactory) {
   // its own session id here, so it keeps its own identity.
   const claude = input.session_id && process.env.CLAUDE_CODE_SESSION_ID === input.session_id;
   const sessionName = nativeSessionName(claude ? claudeSessionName(input.session_id!) : `hook-${sha1(input.session_id ?? String(process.ppid)).slice(0, 8)}`);
-  const sessionId = await c['session.register']({ name: sessionName, agent: 'hooked-agent', projectId, cwd, machineId: machineId() });
-  return { c, cwd, checkout, root, projectId, sessionName, sessionId };
+  const joined = joinedTo(projectId);
+  return { c, cwd, checkout, root, projectId, sessionName, far: joined !== null && relayHubId(joined.hub) !== null,
+    session: () => c['session.register']({ name: sessionName, agent: 'hooked-agent', projectId, cwd, machineId: machineId() }) };
 }
 
 /** Physical path, so /tmp vs /private/tmp (or any symlinked folder) can't hide a file from its repo. */
@@ -142,8 +157,12 @@ export async function preEdit(input: HookInput, client: ClientFactory): Promise<
   // Separate worktrees don't share files; any overlap surfaces at merge time instead.
   if (ctx.checkout !== ctx.root) return { code: 0 };
   const rel = files.map((f) => relToRoot(ctx.root, ctx.cwd, f));
+  if (ctx.far) {
+    const here = editedByOther(ctx.projectId, ctx.sessionName, rel);
+    return here ? { code: 2, stderr: `Yardmaster: ${here.path} was just changed by another agent session on this computer (${here.session}). Work on something else for now, or ask the user.` } : { code: 0 };
+  }
   // Registration returns the exact project/machine identity; other sessions in this folder remain independent.
-  const other = await ctx.c['hook.check']({ projectId: ctx.projectId, paths: rel, cwd: ctx.cwd, sessionId: ctx.sessionId });
+  const other = await ctx.c['hook.check']({ projectId: ctx.projectId, paths: rel, cwd: ctx.cwd, sessionId: await ctx.session() });
   if (!other) return { code: 0 };
   const blocked = `Yardmaster: ${other.path} is being changed by ${other.holder} (${other.detail}).`;
   const otherwise = 'work on something else for now, or ask the user. The yard_who and yard_send tools help coordinate.';
@@ -162,40 +181,57 @@ export async function postEdit(input: HookInput, client: ClientFactory): Promise
   if (!ctx || ctx.checkout !== ctx.root) return { code: 0 };
   const rel = files.map((f) => relToRoot(ctx.root, ctx.cwd, f)).filter((f) => !f.startsWith('..'));
   if (!rel.length) return { code: 0 };
-  const r = await ctx.c['hook.reserve']({ projectId: ctx.projectId, sessionName: ctx.sessionName, cwd: ctx.cwd, paths: rel, machineId: machineId() });
-  if (!r.ok && r.conflicts.length) {
-    const c = r.conflicts[0]!;
-    return { code: 0, stdout: contextOutput('PostToolUse', `Heads up from Yardmaster: ${c.pattern} is also being changed by ${c.holder}${c.reason ? ` (${c.reason})` : ''}. Coordinate before editing it further.`) };
-  }
-  return { code: 0 };
+  const tell = ctx.far ? noteEdits(ctx.projectId, ctx.sessionName, rel) : rel;
+  const text = tell.length ? await reserve(ctx, tell) : null;
+  return text ? { code: 0, stdout: contextOutput('PostToolUse', text) } : { code: 0 };
+}
+
+/** Returns what to tell the agent when someone else changes one of these files too. */
+async function reserve(ctx: HookContext, paths: string[]): Promise<string | null> {
+  const r = await ctx.c['hook.reserve']({ projectId: ctx.projectId, sessionName: ctx.sessionName, cwd: ctx.cwd, paths, machineId: machineId() });
+  const why = (c: { reason: string | null }) => (c.reason ? ` (${c.reason})` : '');
+  const [here] = r.ok ? [] : r.conflicts;
+  if (here) return `Heads up from Yardmaster: ${here.pattern} is also being changed by ${here.holder}${why(here)}. Coordinate before editing it further.`;
+  const [there] = r.elsewhere ?? [];
+  return there ? `Heads up from Yardmaster: ${there.pattern} is also being changed on ${there.machine} by ${there.holder}${why(there)}. That is a separate copy, so you can go on, but the two changes will have to be merged. Coordinate with yard_send.` : null;
 }
 
 const INTRO = 'Yardmaster coordinates the coding agents on this repo and reserves files you edit. Separate parts? yard_add_tasks, keep one part, yard_wait, tell the user, ask, then run `ym land`. No yard_ tools? Use `ym call`.';
 
 /** Session start: a short briefing (board + the repo's most useful lessons). Re-sent after compaction. */
 export async function sessionStart(input: HookInput, client: ClientFactory): Promise<HookResult> {
-  const notice = await client() ? null : joinedNotice();
-  if (notice) return { code: 0, stdout: contextOutput('SessionStart', notice) };
+  const say = (text: string) => ({ code: 0, stdout: contextOutput('SessionStart', text) });
   const ctx = await context(input, client);
-  if (!ctx) return { code: 0 };
-  const board = await ctx.c['board.text']({ projectId: ctx.projectId });
-  const lessons = (await ctx.c['lesson.list']({ projectId: ctx.projectId })).filter((l) => l.source === 'you' || l.source === 'review').slice(0, 3);
-  remember(input, board);
-  const parts = [INTRO, `Now: ${clip(board, 900)}`];
-  if (lessons.length) parts.push(`Lessons for this repo:\n${lessons.map((l) => `- ${clip(l.text, 200)}`).join('\n')}`);
-  return { code: 0, stdout: contextOutput('SessionStart', parts.join('\n\n')) };
+  if (!ctx) {
+    const { info, c } = await repoInfo(real(input.cwd ?? process.cwd()), client);
+    const notice = c || !info.projectId || process.env.YARDMASTER_TASK_ID ? null : joinedNotice(info.projectId);
+    return notice ? say(notice) : { code: 0 };
+  }
+  try {
+    const [board, all] = await Promise.all([ctx.c['board.text']({ projectId: ctx.projectId }), ctx.c['lesson.list']({ projectId: ctx.projectId }), ctx.session()]);
+    const lessons = all.filter((l) => l.source === 'you' || l.source === 'review').slice(0, 3);
+    remember(input, board);
+    const parts = [INTRO, `Now: ${clip(board, 900)}`];
+    if (lessons.length) parts.push(`Lessons for this repo:\n${lessons.map((l) => `- ${clip(l.text, 200)}`).join('\n')}`);
+    return say(parts.join('\n\n'));
+  } catch (err) {
+    if (!ctx.far) throw err;
+    return say(`Yardmaster's hub is on another computer and does not answer now: ${(err as Error).message} Work as usual. The yard_ tools work again when it is back.`);
+  }
 }
 
 /** Before each prompt: only what changed on the board since this session last heard, and nothing if nothing did. */
 export async function promptSubmit(input: HookInput, client: ClientFactory): Promise<HookResult> {
   const ctx = await context(input, client);
   if (!ctx) return { code: 0 };
-  const board = await ctx.c['board.text']({ projectId: ctx.projectId });
+  // Edits that the hub has not heard about yet travel on the same connection.
+  const untold = ctx.far ? noteEdits(ctx.projectId, ctx.sessionName, []) : [];
+  const [board] = await Promise.all([ctx.c['board.text']({ projectId: ctx.projectId }), untold.length ? reserve(ctx, untold) : ctx.session()]);
   const prev = recall(input);
   remember(input, board);
   if (prev === null) return { code: 0 };
   const before = new Set(prev.split('\n'));
-  const fresh = board.split('\n').filter((l) => !before.has(l) && !l.startsWith('Tasks:'));
+  const fresh = board.split('\n').filter((l) => !before.has(l) && !/^(?:Tasks|Machines):/.test(l));
   if (!fresh.length) return { code: 0 };
   return { code: 0, stdout: contextOutput('UserPromptSubmit', `Yardmaster update:\n${clip(fresh.join('\n'), 800)}`) };
 }
@@ -213,11 +249,21 @@ function recall(input: HookInput): string | null {
   return existsSync(f) ? readFileSync(f, 'utf8') : null;
 }
 
+/** Shorter than the time the agent gives each hook (src/connect.ts), so a slow hub costs a moment and never an error. */
+const WITHIN_MS: Record<string, number> = { 'session-start': 8_000, prompt: 3_500, 'pre-edit': 4_000, 'claude-pretool': 4_000, 'post-edit': 8_000 };
+
 export const HOOK_EVENTS = ['session-start', 'prompt', 'pre-edit', 'post-edit'] as const;
 
 export async function runHook(event: string, stdin: string, client: ClientFactory): Promise<HookResult> {
   const input = parseHookInput(stdin);
   if (!input) return { code: 0 };
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<HookResult>((resolve) => { timer = setTimeout(() => resolve({ code: 0 }), WITHIN_MS[event] ?? 8_000); });
+  try { return await Promise.race([answer(event, input, client), late]); }
+  finally { clearTimeout(timer); }
+}
+
+async function answer(event: string, input: HookInput, client: ClientFactory): Promise<HookResult> {
   try {
     switch (event) {
       case 'pre-edit':

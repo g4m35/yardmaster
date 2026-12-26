@@ -2,34 +2,41 @@ import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { detectAgents } from './adapters/index.ts';
-import { ymCommand } from './connect.ts';
+import { connectPreview, ymCommand } from './connect.ts';
 import { loadConfig } from './config.ts';
-import { endedJoins, fleetClient, forgetWorkerCredential, joinedByLink, joinFleet, normalizeHubUrl, previewJoin, saveWorkerCredential, type InvitedProject, type SavedWorkerCredential } from './fleet-client.ts';
+import { allows, endedJoins, fleetClient, forgetWorkerCredential, joinedByLink, joinFleet, normalizeHubUrl, previewJoin, saveWorkerCredential, type InvitedProject, type SavedWorkerCredential } from './fleet-client.ts';
 import { git, mainRepoRoot, projectIdFor, requireFullHistory } from './git.ts';
 import { runningHubUrl } from './hub-process.ts';
-import { joinedNotice } from './joined.ts';
+import { joinedNotice, writeJoinedRoots } from './joined.ts';
+import { describeUses, type MachineUse } from './machine-uses.ts';
 import { parseJoinLink } from './join-link.ts';
 import { expandHome, machineId, paths } from './paths.ts';
 import { serviceStatus } from './service.ts';
-import { missingSignInStep, sandboxWarning } from './start.ts';
+import { agentsStep, agentSteps, HOOKS_TEXT, missingSignInStep, sandboxWarning, type StartedAgent } from './start.ts';
 import { fetchFromHub } from './transport.ts';
-import { ensureWorker, removeWorker, workerLog, type WorkerKept } from './worker-process.ts';
+import { ensureWorker, removeWorker, runningWorker, workerLog, type WorkerKept } from './worker-process.ts';
 import { WorkerJournal } from './worker-journal.ts';
 
-/** `ym start --join LINK`: from a pasted link to a computer that runs tasks, and keeps doing so. */
+/** `ym start --join LINK`: from a pasted link to a computer that does what the link allows, and keeps doing so. */
 
-export interface JoinOptions { clone?: string; service: boolean }
+export interface JoinOptions { clone?: string; service: boolean; agents: 'all' | string[]; hooks: boolean }
 export interface JoinResult {
   ok: boolean;
   relay: string;
-  worker: { state: 'running' | 'failed'; keepsRunning: 'service' | 'background' | 'no'; connected: boolean };
+  /** What the link lets this computer do. */
+  may: MachineUse[];
+  worker: { state: 'running' | 'failed' | 'off'; keepsRunning: 'service' | 'background' | 'no'; connected: boolean };
   projects: { id: string; name: string; folder: string | null }[];
   agents: string[];
+  /** Agents here that have the Yardmaster tools, connected to the joined hub. */
+  connected: StartedAgent[];
+  /** Files this run wrote. */
+  changed: string[];
   problems: string[];
   needsUser: string[];
   next: string[];
 }
-type Report = Pick<JoinResult, 'problems' | 'needsUser' | 'next'>;
+type Report = Pick<JoinResult, 'changed' | 'problems' | 'needsUser' | 'next'>;
 interface Here { root: string; id: string }
 
 const quoted = (names: string[]) => names.map((n) => `"${n}"`).join(', ');
@@ -85,28 +92,40 @@ export async function startJoined(opts: JoinOptions): Promise<JoinResult> {
 }
 
 async function finish(opts: JoinOptions): Promise<JoinResult> {
-  const report: Report = { problems: [], needsUser: [], next: [] };
+  const report: Report = { changed: [], problems: [], needsUser: [], next: [] };
   if (opts.clone) for (const missing of joinedByLink().filter((j) => !j.repo || !existsSync(j.repo))) {
     try { saveWorkerCredential({ ...missing, repo: await cloneFromHub(missing, opts.clone) }); }
     catch (err) { report.problems.push(`No copy of "${nameOf(missing)}" was made: ${(err as Error).message}`); }
   }
   const joined = joinedByLink();
   const projects = joined.map((j) => ({ id: j.projectId, name: nameOf(j), folder: j.repo && existsSync(j.repo) ? j.repo : null }));
+  writeJoinedRoots();
+  const may = (['work', 'agents'] as const).filter((use) => joined.some((j) => allows(j, use)));
+  const works = may.includes('work');
   const config = loadConfig();
   const agents = detectAgents(config, process.env.YARDMASTER_ENABLE_MOCK === '1');
-  if (!agents.length) report.needsUser.push('Install a coding agent such as Claude Code or Codex here, and sign in to it. This computer takes no tasks until then');
-  const warning = sandboxWarning(config);
+  if (!works) { if (!agents.length) report.needsUser.push('Install a coding agent such as Claude Code or Codex here, and sign in to it'); }
+  else if (!agents.length) report.needsUser.push('Install a coding agent such as Claude Code or Codex here, and sign in to it. This computer takes no tasks until then');
+  const warning = works ? sandboxWarning(config) : null;
   if (warning) report.needsUser.push(warning);
   const waiting = projects.filter((p) => !p.folder).map((p) => p.name);
   if (waiting.length) report.next.push(`This computer has no copy of ${quoted(waiting)} yet. To work on them here, run ${ymCommand()} start in a copy, or get copies from your hub: ${ymCommand()} start --clone ~/code`);
-  const worker = await workerStep(opts, projects.some((p) => p.folder), report);
+  const worker = await workerStep(opts, works, joined.some((j) => allows(j, 'work') && j.repo && existsSync(j.repo)), report);
+  const connected = may.includes('agents') ? await agentsStep(opts, report) : [];
+  report.needsUser.push(...agentSteps(connected));
+  if (connected.some((a) => a.connected)) {
+    report.next.push(`Until your agent restarts, use the tools from the shell, in the project folder: ${ymCommand()} call yard_status`);
+    report.next.push('Read ~/.agents/skills/yardmaster/SKILL.md to learn how to use Yardmaster');
+  }
   report.next.push('To see this computer, open the dashboard and go to System, or run ym machines on your hub computer');
   report.next.push(`To stop working for this hub: ${ymCommand()} leave`);
-  return { ok: !report.problems.length, relay: new URL(joined[0]!.hub).host, worker, projects, agents, ...report };
+  return { ok: !report.problems.length, relay: new URL(joined[0]!.hub).host, may, worker, projects, agents, connected, ...report };
 }
 
-async function workerStep(opts: JoinOptions, anything: boolean, report: Report): Promise<JoinResult['worker']> {
-  if (!anything) return { state: 'failed', keepsRunning: 'no', connected: false };
+async function workerStep(opts: JoinOptions, works: boolean, anything: boolean, report: Report): Promise<JoinResult['worker']> {
+  // A new link can allow less than the one before.
+  if (!anything && await runningWorker()) await removeWorker();
+  if (!anything) return { state: works ? 'failed' : 'off', keepsRunning: 'no', connected: false };
   let kept: WorkerKept;
   try { kept = await ensureWorker({ service: opts.service }); }
   catch (err) {
@@ -176,7 +195,8 @@ export function previewJoinSteps(link: string | null, opts: JoinOptions): string
   return [
     host ? `Would join this computer to your hub through ${host}, using the one-time code in the link` : 'Would keep this computer joined to its hub',
     opts.clone ? `Would get a copy of each project that has none here, in ${expandHome(opts.clone)}` : 'Would use the project in this folder',
-    opts.service ? 'Would start taking tasks, as a system service where possible' : 'Would start taking tasks in the background',
+    `If the link lets this computer run tasks: would start taking them, ${opts.service ? 'as a system service where possible' : 'in the background'}`,
+    ...connectPreview(opts.agents, { hooks: opts.hooks }).map((l) => `If the link lets agents here use Yardmaster: would connect ${l}`),
   ];
 }
 
@@ -188,7 +208,10 @@ export function renderJoin(r: JoinResult): string {
     ...group('Ready', [
       `Joined your hub through ${r.relay}${r.worker.connected ? ', and connected' : ''}. What is sent through it is encrypted between this computer and your hub`,
       ...r.projects.filter((p) => p.folder).map((p) => `Project: ${p.name}, in ${short(p.folder!)}`),
+      `This computer may ${describeUses(r.may)}`,
       ...(r.agents.length ? [`Coding agents found: ${r.agents.join(', ')} (sign-in was not tested)`] : []),
+      ...r.connected.filter((a) => a.connected).map((a) => `${a.name}: has the Yardmaster tools${HOOKS_TEXT[a.hooks]}`),
+      ...(r.changed.length ? [`Changed files: ${r.changed.map(short).join(', ')}`] : []),
       ...(r.worker.state === 'running' ? [`Takes tasks: ${kept}`] : []),
     ]),
     ...group('Did not work', r.problems),

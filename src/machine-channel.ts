@@ -57,6 +57,8 @@ export class MachineChannel {
   readonly hub: string;
   /** The hub's version, once connected. */
   hubVersion: string | null = null;
+  /** How long it stays open after the last request, when nobody holds it. */
+  lingerMs = IDLE_MS;
   private readonly hubKey: Buffer;
   private readonly hubId: string;
   private line: Line | null = null;
@@ -143,7 +145,7 @@ export class MachineChannel {
 
   private closeWhenIdle(): void {
     if (this.idle) clearTimeout(this.idle);
-    this.idle = setTimeout(() => { this.idle = null; if (!this.busy && !this.listener) this.close(); }, IDLE_MS);
+    this.idle = setTimeout(() => { this.idle = null; if (!this.busy && !this.listener) this.close(); }, this.lingerMs);
   }
 
   private connect(): Promise<Line> {

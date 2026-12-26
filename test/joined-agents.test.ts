@@ -1,12 +1,17 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { createReadStream, statSync } from 'node:fs';
+import { createReadStream, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { fleetClient, joinFleet } from '../src/fleet-client.ts';
 import { hubFetch } from '../src/hub-fetch.ts';
+import { hubsHere } from '../src/hub-connections.ts';
+import { land } from '../src/land.ts';
+import { buildTools } from '../src/mcp.ts';
+import { machineId } from '../src/paths.ts';
+import { fetchFromHub } from '../src/transport.ts';
 import { joinedComputer, joinedWorld, mock, type World } from './joined-harness.ts';
-import { settleTasks, sh } from './helpers.ts';
+import { settleTasks, sh, until } from './helpers.ts';
 
 /** Agents on a joined computer, through the real hub, relay, encryption and checks. */
 
@@ -93,4 +98,107 @@ test('work sent for a session is refused unless that session holds the task now,
   w.hub.coord.control(task!.id, 'cancel', 'you');
   await assert.rejects(finish(), /no longer owned|canceled/i);
   assert.equal(w.hub.coord.getTask(task!.id)!.native_handoff, null);
+});
+
+/** The tools of an agent in a folder of the joined computer, as `ym mcp` serves them. */
+function toolsIn(cwd: string) {
+  const claims = new Map<string, number>();
+  const tools = buildTools({ hubs: hubsHere(async () => { throw new Error('A second hub would start here.'); }), cwd, identity: '', agentName: null, sessionName: 'chat', claims, claimOwners: new Map() });
+  return Object.assign((name: string, input: unknown) => { const t = tools.get(name)!; return t.run(t.schema.parse(input)); }, { claims });
+}
+
+test('an agent on a second computer hands in its work, which is checked and merged on the hub and landed back there', { timeout: 90_000 }, async (t) => {
+  const w = await world(t);
+  // This process plays the second computer, whose saved access is under its own id.
+  await agentsOn(w, machineId());
+  const copy = w.clone('laptop'), git = (...args: string[]) => sh(copy, 'git', args);
+  const call = toolsIn(copy);
+  const [task] = w.hub.coord.addTasks(w.project.id, [{ title: 'Add a greeting', files: ['greeting/**'], on: undefined }], 'you').created;
+  w.hub.coord.updateTask(task!.id, { status: 'queued', agent: 'nobody' });
+  assert.match(await call('yard_take_task', { id: task!.id }), /You have t-/);
+  assert.equal(w.hub.coord.getTask(task!.id)!.status, 'running');
+
+  const finish = () => call('yard_finish_task', { id: task!.id, summary: 'Says hello', branch: 'greeting' });
+  git('switch', '-qc', 'greeting');
+  await assert.rejects(finish(), /no commits of its own/);
+  sh(copy, 'mkdir', ['greeting']);
+  writeFileSync(join(copy, 'greeting/hello.txt'), 'hello\n');
+  await assert.rejects(finish(), /dirty/);
+  git('add', '-A'); git('commit', '-qm', 'Say hello');
+  await assert.rejects(call('yard_finish_task', { id: task!.id, summary: 'x', branch: 'main' }), /no longer on the submitted branch/);
+  git('switch', '-qc', 'yardmaster/mine');
+  await assert.rejects(call('yard_finish_task', { id: task!.id, summary: 'x', branch: 'yardmaster/mine' }), /reserved yardmaster\//);
+  git('switch', '-q', 'greeting');
+  // Other work is merged meanwhile, so the branch has to take it in before it is worth checking.
+  writeFileSync(join(w.repo, 'other.txt'), 'other\n');
+  sh(w.repo, 'git', ['add', '-A']); sh(w.repo, 'git', ['commit', '-qm', 'Other work']);
+  await until(() => w.hub.integrator.head(w.project.id), (h) => h === sh(w.repo, 'git', ['rev-parse', 'HEAD']), 10_000, 'the integration branch to have it');
+  const behind = await finish().then(() => '', (e: Error) => e.message);
+  assert.match(behind, /git merge refs\/yardmaster\/hub\/yardmaster\/integration/);
+  git('merge', '-q', '--no-edit', 'refs/yardmaster/hub/yardmaster/integration');
+  const head = git('rev-parse', 'HEAD');
+
+  // The answer is lost on the way: the tool asks once more and nothing is handed in twice.
+  const submitted = w.hub.coord.acceptUploadedHandoff.bind(w.hub.coord);
+  let handed = 0;
+  w.hub.coord.acceptUploadedHandoff = (...args) => { const done = submitted(...args); if (++handed === 1) w.cut(); return done; };
+  const said = await finish();
+  assert.match(said, /is now (?:queued|running|verifying|ready|merging|done)\./);
+  assert.equal(git('branch', '--show-current'), 'greeting');
+  assert.equal(git('status', '--porcelain'), '');
+  const [done] = await settleTasks(w.hub.coord, [task!.id], w.root, 40_000);
+  assert.equal(done!.status, 'done', JSON.stringify(done));
+  assert.equal(w.hub.coord.eventsSince(0, null, 200, task!.id).filter((e) => e.kind === 'session.handoff').length, 1);
+  assert.equal(sh(w.repo, 'git', ['show', 'yardmaster/integration:greeting/hello.txt']), 'hello');
+  assert.deepEqual(w.hub.coord.runsFor(task!.id).map((r) => [r.agent, r.machine_id]), [['native', 'm-hub']], 'checked on the hub, and written by no other agent');
+  assert.equal(sh(w.repo, 'git', ['for-each-ref', 'refs/yardmaster/uploaded']), '');
+  assert.equal(sh(w.repo, 'git', ['branch', '--list', 'greeting']), '', 'no branch of the user appears on the hub');
+
+  const { joined } = await hubsHere(async () => { throw new Error('no'); }).for(w.project.id);
+  const from = await fetchFromHub({ url: joined!.hub, token: joined!.token, hubKey: joined!.hubKey }, w.project.id, copy, AbortSignal.timeout(20_000));
+  await assert.rejects(land(copy, 'main', from), /Switch to main first/);
+  git('switch', '-q', 'main');
+  writeFileSync(join(copy, 'README.md'), 'changed\n');
+  await assert.rejects(land(copy, 'main', from), /uncommitted changes/);
+  git('checkout', '-q', 'README.md');
+  const landed = await land(copy, 'main', from);
+  assert.equal(landed.state, 'landed');
+  assert.equal(git('show', 'HEAD:greeting/hello.txt'), 'hello');
+  assert.equal(git('merge-base', '--is-ancestor', head, 'HEAD'), '');
+  assert.deepEqual(await land(copy, 'main', from), { state: 'up-to-date' });
+  // With nothing new on the hub, it says so instead of sending the whole history.
+  const again = await hubFetch(joined!.hub, `/api/projects/${w.project.id}/base-bundle?have=${git('rev-parse', 'HEAD')}&same=1`, { headers: { authorization: `Bearer ${joined!.token}` } }, joined!.hubKey);
+  assert.deepEqual([(await again.arrayBuffer()).byteLength, again.headers.get('x-yardmaster-head')], [0, git('rev-parse', from)]);
+  assert.equal(await fetchFromHub({ url: joined!.hub, token: joined!.token, hubKey: joined!.hubKey }, w.project.id, copy, AbortSignal.timeout(20_000)), from);
+  // Work that went elsewhere is never forced into the branch.
+  git('reset', '-q', '--hard', 'HEAD~1'); git('commit', '-q', '--allow-empty', '-m', 'Own work');
+  assert.deepEqual(await land(copy, 'main', from), { state: 'diverged' });
+});
+
+test('the tools on a joined computer do everything else an agent needs, and say where to go for what they cannot', { timeout: 60_000 }, async (t) => {
+  const w = await world(t);
+  await agentsOn(w, machineId());
+  const copy = w.clone('laptop'), call = toolsIn(copy);
+  w.hub.coord.heartbeatMachine('m-hub', 'mac (hub)', { agents: ['mock'], repos: { [w.project.id]: w.repo }, maxParallel: 1, running: 0, loadPerCpu: 0, freeMemMb: 1, platform: 'darwin', version: '0' }, true);
+  assert.match(await call('yard_status', {}), /Machines: mac \(hub, macOS; mock; 0\/1 busy\)/);
+  const asked = await call('yard_add_tasks', { tasks: [{ title: 'Build the app', prompt: '@mock write app/a.txt a', files: ['app/**'], agent: 'mock', on: 'mac' }] });
+  const id = /\+ (t-[a-z0-9]+)/.exec(asked)![1]!;
+  assert.match(asked, new RegExp(`Waiting for the user to let it run on another computer: ${id}`));
+  assert.match(await call('yard_wait', { ids: [id], timeoutSec: 1 }), /Approve it to let it run there/);
+  await assert.rejects(call('yard_control', { id, action: 'approve' }), /Only the owner/);
+  await assert.rejects(call('yard_devices', {}), /hub computer/);
+  assert.match(await call('yard_task', { id }), /Needs you/);
+  assert.match(await call('yard_claim_files', { patterns: ['src/a.ts'] }), /Reserved src\/a\.ts/);
+  const hubChat = w.hub.coord.registerSession('h', 'test', w.project.id, w.repo, 'm-hub');
+  w.hub.coord.claimLocks(w.project.id, hubChat, ['src/b.ts'], null, 5);
+  assert.match(await call('yard_claim_files', { patterns: ['src/b.ts'] }), /Reserved src\/b\.ts.*\nAlso being changed on mac: src\/b\.ts/);
+  assert.match(await call('yard_release_files', {}), /Released 2/);
+  assert.equal(await call('yard_send', { to: hubChat, body: 'I need the API' }), 'Sent.');
+  assert.equal(w.hub.coord.inbox(w.project.id, hubChat)[0]!.machine !== null, true);
+  w.hub.coord.sendMessage(w.project.id, hubChat, '*', 'Use port 3000');
+  assert.match(await call('yard_inbox', {}), /Use port 3000/);
+  assert.match(await call('yard_learn', { text: 'Run npm run build before the tests' }), /Saved/);
+  assert.equal(w.hub.coord.db.prepare('SELECT origin_machine AS m FROM lessons').get()!.m, machineId());
+  assert.match(await call('yard_control', { id, action: 'cancel' }), /canceled/);
+  await assert.rejects(toolsIn(w.root)('yard_status', {}), /full path of the project folder/);
 });

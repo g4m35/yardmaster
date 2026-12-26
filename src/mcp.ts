@@ -11,6 +11,8 @@ import { clip, formatUsd } from './text.ts';
 import { machineId } from './paths.ts';
 import { VERSION } from './version.ts';
 import { claudeSessionName, nativeSessionName } from './hookclient.ts';
+import { oneHub, type HubLink, type Hubs } from './hub-connections.ts';
+import { handInFromHere } from './handoff-client.ts';
 import { evidenceLine } from './device-evidence.ts';
 import { describeOwned } from './leases.ts';
 
@@ -26,9 +28,12 @@ export const INSTRUCTIONS = `Yardmaster runs other coding agents on this project
 - Tell the user what changed, ask, then run \`ym land\`. Until then it is not in their branch.
 - yard_learn saves what the next agent should know.`;
 
-type SessionRegistration = { identity: string; cwd: string };
+type SessionRegistration = HubLink & { identity: string; cwd: string; at: number };
+/** Who this connection is for a task, and where to ask about it. */
+type TaskHome = Pick<HubLink, 'client'> & { identity: string };
 type Ctx = {
-  client: Client; cwd: string; identity: string; agentName: string | null; profile?: 'full' | 'minimal';
+  /** The one hub for everything, or `hubs` to choose it for each project. */
+  client?: Client; hubs?: Hubs; cwd: string; identity: string; agentName: string | null; profile?: 'full' | 'minimal';
   claims?: Map<string, number>; claimOwners?: Map<string, string>;
   claimSources?: Map<string, string>;
   /**
@@ -37,7 +42,14 @@ type Ctx = {
    */
   sessionName?: string | (() => string);
   sessions?: Map<string | null, SessionRegistration>;
+  /** Tasks added or taken here. Their ids alone do not say which hub they are on. */
+  homes?: Map<string, TaskHome>;
 };
+
+const hubFor = (ctx: Ctx, projectId: string | null): Promise<HubLink> => (ctx.hubs ?? oneHub(ctx.client!)).for(projectId);
+/** A hub behind a relay hears about a session this often, and the others every minute. */
+const REGISTER_MS = 60_000;
+const REGISTER_FAR_MS = 5 * REGISTER_MS;
 
 const sessionNameOf = (ctx: Ctx): string | undefined => (typeof ctx.sessionName === 'function' ? ctx.sessionName() : ctx.sessionName);
 
@@ -60,27 +72,53 @@ async function checkoutFor(ctx: Ctx, repo?: string): Promise<string | null> {
   return (await inside(ctx.cwd)) ?? (opened ? await inside(opened) : null);
 }
 
-async function projectId(ctx: Ctx, repo?: string): Promise<{ id: string; root: string; identity: string; checkout: string }> {
+type Here = HubLink & { id: string; root: string; identity: string; checkout: string };
+
+async function projectId(ctx: Ctx, repo?: string): Promise<Here> {
   const cwd = await checkoutFor(ctx, repo);
   const root = cwd && await mainRepoRoot(cwd);
   if (!cwd || !root) throw new Error('I could not tell which project you mean. Call this again with repo set to the full path of the project folder.');
   const id = await projectIdFor(root);
-  try {
-    await ctx.client['project.resolve']({ projectId: id });
-  } catch {
-    await ctx.client['project.register']({ cwd: root });
+  const { client, joined } = await hubFor(ctx, id);
+  if (!joined) {
+    try {
+      await client['project.resolve']({ projectId: id });
+    } catch {
+      await client['project.register']({ cwd: root });
+    }
   }
-  let identity = ctx.identity;
-  const sessionName = sessionNameOf(ctx);
-  if (sessionName) {
-    identity = await ctx.client['session.register']({ name: sessionName, agent: ctx.agentName, projectId: id, cwd, machineId: machineId() });
-    (ctx.sessions ??= new Map()).set(id, { identity, cwd });
-  }
-  return { id, root, identity, checkout: cwd };
+  return { client, joined, id, root, identity: await sessionIn(ctx, id, cwd, { client, joined }), checkout: cwd };
 }
 
-async function projectIdOnly(ctx: Ctx, repo?: string): Promise<string> {
-  return (await projectId(ctx, repo)).id;
+async function sessionIn(ctx: Ctx, id: string, cwd: string, link: HubLink): Promise<string> {
+  const name = sessionNameOf(ctx);
+  if (!name) return ctx.identity;
+  const known = ctx.sessions?.get(id);
+  // Every request to a hub behind a relay counts there, and this one says nothing new.
+  if (link.joined && known?.client === link.client && known.cwd === cwd && Date.now() - known.at < REGISTER_FAR_MS) return known.identity;
+  const identity = await link.client['session.register']({ name, agent: ctx.agentName, projectId: id, cwd, machineId: machineId() });
+  (ctx.sessions ??= new Map()).set(id, { ...link, identity, cwd, at: Date.now() });
+  return identity;
+}
+
+/** Where a task is: remembered when it was added or taken here, else the hub of the project folder. */
+async function taskHome(ctx: Ctx, id: string, repo?: string): Promise<TaskHome> {
+  const known = ctx.homes?.get(id);
+  if (known && !repo) return known;
+  const cwd = await checkoutFor(ctx, repo), root = cwd && await mainRepoRoot(cwd);
+  const link = await hubFor(ctx, root ? await projectIdFor(root) : null);
+  return link.joined ? await projectId(ctx, repo) : { client: link.client, identity: ctx.identity };
+}
+
+const remember = (ctx: Ctx, ids: string[], { client, identity }: TaskHome): void => { for (const id of ids) (ctx.homes ??= new Map()).set(id, { client, identity }); };
+
+/** Tasks of several hubs are waited for together. The first one that finishes anywhere ends it. */
+async function waitForAny(ctx: Ctx, ids: string[], timeoutSec: number, repo?: string) {
+  const at = new Map<Client, string[]>();
+  for (const id of ids) { const { client } = await taskHome(ctx, id, repo); at.set(client, [...at.get(client) ?? [], id]); }
+  const wait = (sec: number) => [...at].map(([client, some]) => client['task.wait']({ ids: some, timeoutSec: sec, until: 'any' }));
+  if (at.size > 1) await Promise.race(wait(timeoutSec));
+  return (await Promise.all(wait(at.size > 1 ? 0 : timeoutSec))).flat();
 }
 
 const text = (s: string) => ({ content: [{ type: 'text' as const, text: s }] });
@@ -108,7 +146,7 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
 
   tool('yard_status', 'What every agent is doing here, what is waiting and why, and what needs the user.', z.object(repoArg), async (a) => {
     const p = await projectId(ctx, a.repo);
-    return await ctx.client['board.text']({ projectId: p.id });
+    return await p.client['board.text']({ projectId: p.id });
   });
 
   tool(
@@ -118,16 +156,19 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
     z.object({ tasks: z.array(NewTaskSchema).min(1).max(30), ...repoArg }),
     async (a) => {
       const p = await projectId(ctx, a.repo);
-      const r = await ctx.client['task.add']({ projectId: p.id, tasks: a.tasks, createdBy: p.identity });
+      const r = await p.client['task.add']({ projectId: p.id, tasks: a.tasks, createdBy: p.identity });
+      remember(ctx, [...r.created.map((t) => t.id), ...r.duplicates.map((d) => d.existing)], p);
       const lines = r.created.map((t) => `+ ${t.id} ${clip(t.title, 70)} [${t.tier}${t.scope.length ? `; ${t.scope.join(', ')}` : ''}]`);
       for (const d of r.duplicates) lines.push(`= skipped "${clip(d.title, 50)}": same as ${d.existing}`);
+      const asks = r.created.filter((t) => t.place_pending).map((t) => t.id);
+      if (asks.length) lines.push(`Waiting for the user to let it run on another computer: ${asks.join(', ')}. Tell them. They approve it on the hub computer or in the dashboard.`);
       lines.push('Do your own part, then call yard_wait with these ids.');
       return lines.join('\n');
     },
   );
 
-  tool('yard_wait', 'Wait until any task finishes or needs help. Then call again with only the ids it lists as still working.', z.object({ ids: z.array(z.string()).min(1).max(30), timeoutSec: z.number().min(1).max(300).default(50) }), async (a) => {
-    const rs = await ctx.client['task.wait']({ ids: a.ids, timeoutSec: a.timeoutSec, until: 'any' });
+  tool('yard_wait', 'Wait until any task finishes or needs help. Then call again with only the ids it lists as still working.', z.object({ ids: z.array(z.string()).min(1).max(30), timeoutSec: z.number().min(1).max(300).default(50), ...repoArg }), async (a) => {
+    const rs = await waitForAny(ctx, a.ids, a.timeoutSec, a.repo);
     const lines = rs.map((t) => `${t.id} [${'label' in t ? t.label : t.status}] ${'summary' in t && t.summary ? clip(t.summary, 200) : ''}${'attention' in t && t.attention ? ` ! ${clip(t.attention, 200)}` : ''}${'waiting' in t && t.waiting ? ` (${t.waiting})` : ''}`);
     const idsWhere = (pred: (t: (typeof rs)[number]) => boolean) => rs.filter(pred).map((t) => t.id).join(', ');
     // Worked out here and not by the hub, which can still run the version before this one.
@@ -141,8 +182,9 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
     return lines.join('\n');
   });
 
-  tool('yard_task', 'Details for one task: status, why it is waiting, summary, last error, branch.', z.object({ id: z.string() }), async (a) => {
-    const d = await ctx.client['task.get']({ id: a.id });
+  tool('yard_task', 'Details for one task: status, why it is waiting, summary, last error, branch.', z.object({ id: z.string(), ...repoArg }), async (a) => {
+    const { client } = await taskHome(ctx, a.id, a.repo);
+    const d = await client['task.get']({ id: a.id });
     const t = d.task;
     const run = d.runs.at(-1);
     return [
@@ -157,8 +199,9 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
   });
 
   tool('yard_devices', 'Device verification for a task or this repo: simulator/build/physical-device leases on the hub machine and evidence (commit, artifact sha256, device, runtime). A simulator pass never counts as a physical-device pass.', z.object({ taskId: z.string().regex(/^t-[a-z0-9]+$/).optional(), ...repoArg }), async (a) => {
-    const projectId = a.taskId ? undefined : (await projectIdOnly(ctx, a.repo));
-    const d = await ctx.client['devices.status']({ projectId, taskId: a.taskId, limit: 5 });
+    const here = a.taskId ? await taskHome(ctx, a.taskId, a.repo) : await projectId(ctx, a.repo);
+    if ('joined' in here && here.joined) throw new Error('Devices are on the hub computer, so only agents there can see them. The checks of a task that uses them run there too.');
+    const d = await here.client['devices.status']({ projectId: 'id' in here ? here.id : undefined, taskId: a.taskId, limit: 5 });
     const leases = d.leases.map((l) => `- ${l.pool} ${l.state}${l.position ? ` #${l.position}` : ''} ${l.holder}${l.owned.length ? ` (owns ${l.owned.map(describeOwned).join(', ')})` : ''}`);
     const evidence = d.evidence.map(({ evidence: e, receiptPath }) => `${evidenceLine(e)}\n  ${clip(e.summary, 300)}${receiptPath ? `\n  receipt ${receiptPath}` : ''}`);
     return [leases.length ? `Leases on ${d.machineId}:\n${leases.join('\n')}` : `No device leases on ${d.machineId}.`,
@@ -168,41 +211,49 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
   tool('yard_claim_files', 'Reserve files before you edit them. Only needed when hooks do not reserve them for you. Says who holds them if taken.', z.object({ patterns: z.array(z.string()).min(1), reason: z.string().optional(), minutes: z.number().min(1).max(480).default(30), ...repoArg }), async (a) => {
     const p = await projectId(ctx, a.repo);
     const patterns = a.patterns.map((x) => (x.startsWith('/') ? relative(p.root, x) : x));
-    const r = await ctx.client['lock.claim']({ projectId: p.id, holder: p.identity, patterns, reason: a.reason ?? null, ttlMinutes: a.minutes });
-    if (r.ok) return `Reserved ${patterns.join(', ')} for ${a.minutes} min.`;
+    const r = await p.client['lock.claim']({ projectId: p.id, holder: p.identity, patterns, reason: a.reason ?? null, ttlMinutes: a.minutes });
+    // A hub from before this says nothing about other computers.
+    const elsewhere = (r.elsewhere ?? []).map((c) => `\nAlso being changed on ${c.machine}: ${c.pattern} by ${c.holder}. That is a separate copy, so go on, but the changes will have to be merged. Coordinate with yard_send.`).join('');
+    if (r.ok) return `Reserved ${patterns.join(', ')} for ${a.minutes} min.${elsewhere}`;
     return `Not reserved. Taken:\n${r.conflicts.map((c) => `- ${c.pattern} by ${c.holder}${c.reason ? ` (${c.reason})` : ''}`).join('\n')}\nWork on something else, or coordinate with yard_send.`;
   });
 
   tool('yard_release_files', 'Release files you reserved (all of them if none listed).', z.object({ patterns: z.array(z.string()).optional(), ...repoArg }), async (a) => {
     const p = await projectId(ctx, a.repo);
-    const n = await ctx.client['lock.release']({ projectId: p.id, holder: p.identity, patterns: a.patterns });
+    const n = await p.client['lock.release']({ projectId: p.id, holder: p.identity, patterns: a.patterns });
     return `Released ${n} reservation(s).`;
   });
 
   tool('yard_who', 'Who is working on these paths right now?', z.object({ paths: z.array(z.string()).min(1), ...repoArg }), async (a) => {
     const p = await projectId(ctx, a.repo);
-    const r = await ctx.client['lock.check']({ projectId: p.id, paths: a.paths.map((x) => (x.startsWith('/') ? relative(p.root, x) : x)) });
+    const r = await p.client['lock.check']({ projectId: p.id, paths: a.paths.map((x) => (x.startsWith('/') ? relative(p.root, x) : x)) });
     return r.length ? r.map((h) => `${h.path}: ${h.holder} (${h.detail})`).join('\n') : 'Nobody. Free to edit.';
   });
 
   tool('yard_take_task', 'Do a queued task yourself in this chat (the next one if no id), or take back one of yours that needs changes.', z.object({ id: z.string().optional(), ...repoArg }), async (a) => {
     const p = await projectId(ctx, a.repo);
-    const t = await ctx.client['session.claim']({ sessionId: p.identity, projectId: p.id, taskId: a.id });
+    const t = await p.client['session.claim']({ sessionId: p.identity, projectId: p.id, taskId: a.id });
     if (!t) return 'Nothing is ready to take right now.';
+    remember(ctx, [t.id], p);
     claims.set(t.id, t.generation);
     claimOwners.set(t.id, p.identity);
     claimSources.set(t.id, p.checkout);
-    if (t.scope.length) await ctx.client['lock.claim']({ projectId: p.id, holder: p.identity, patterns: t.scope, reason: t.title, ttlMinutes: 60 }).catch(() => undefined);
+    if (t.scope.length) await p.client['lock.claim']({ projectId: p.id, holder: p.identity, patterns: t.scope, reason: t.title, ttlMinutes: 60 }).catch(() => undefined);
     return `You have ${t.id}: ${t.title}\n${t.prompt !== t.title ? t.prompt + '\n' : ''}${t.scope.length ? `Files: ${t.scope.join(', ')}\n` : ''}When finished call yard_finish_task with a short summary${t.allow_no_changes ? '.' : ' and the committed local branch to verify.'}`;
   });
 
-  tool('yard_finish_task', 'Submit a task this connection took. Code work requires a committed clean local branch for full checks, review and integration without rerunning coding. Only explicit allowNoChanges report/research tasks may finish without a branch. Remote native export is unsupported.', z.object({ id: z.string(), summary: z.string(), outcome: z.enum(['done', 'failed']).default('done'), branch: z.string().optional() }), async (a) => {
+  tool('yard_finish_task', 'Submit a task this connection took. Code work requires a committed clean local branch for full checks, review and integration without rerunning coding. Only explicit allowNoChanges report/research tasks may finish without a branch.', z.object({ id: z.string(), summary: z.string(), outcome: z.enum(['done', 'failed']).default('done'), branch: z.string().optional() }), async (a) => {
     const generation = claims.get(a.id);
     if (generation === undefined) throw new Error('This connection has no captured claim for that task. Do not finish a claim owned by another or restarted connection; retry/reclaim it through Yardmaster first.');
-    const identity = claimOwners.get(a.id) ?? ctx.identity;
-    const t = await ctx.client['session.finish']({ sessionId: identity, taskId: a.id, generation, summary: a.summary, outcome: a.outcome, branch: a.branch, sourceCwd: claimSources.get(a.id) }).catch(async error => {
+    const home = await taskHome(ctx, a.id);
+    const identity = claimOwners.get(a.id) ?? home.identity;
+    const done = { sessionId: identity, taskId: a.id, generation, summary: a.summary, outcome: a.outcome };
+    const joined = [...ctx.sessions?.values() ?? []].find((x) => x.identity === identity)?.joined;
+    const submit = joined ? a.branch ? handInFromHere(joined, home.client, { ...done, branch: a.branch, checkout: claimSources.get(a.id)! }) : home.client['session.finish'](done)
+      : home.client['session.finish']({ ...done, branch: a.branch, sourceCwd: claimSources.get(a.id) });
+    const t = await submit.catch(async (error: unknown) => {
       // A rejected capture may have durably retired this generation. Never borrow a new one on retry/restart.
-      const current = await ctx.client['task.peek']({ id: a.id }).catch(() => null);
+      const current = await home.client['task.peek']({ id: a.id }).catch(() => null);
       if (current && (current.generation !== generation || current.assignee !== identity || current.status !== 'running')) {
         claims.delete(a.id);
         claimOwners.delete(a.id);
@@ -219,24 +270,25 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
 
   tool('yard_send', 'Leave a short note for a task id, a session, or "*" for everyone (handoffs, warnings about shared APIs).', z.object({ to: z.string(), body: z.string().max(2000), taskId: z.string().optional(), ...repoArg }), async (a) => {
     const p = await projectId(ctx, a.repo);
-    await ctx.client['msg.send']({ projectId: p.id, from: p.identity, to: a.to, body: a.body, taskId: a.taskId });
+    await p.client['msg.send']({ projectId: p.id, from: p.identity, to: a.to, body: a.body, taskId: a.taskId });
     return 'Sent.';
   });
 
   tool('yard_inbox', 'Notes other agents left for you.', z.object(repoArg), async (a) => {
     const p = await projectId(ctx, a.repo);
-    const msgs = await ctx.client['msg.inbox']({ projectId: p.id, reader: p.identity, aliases: process.env.YARDMASTER_TASK_ID ? [process.env.YARDMASTER_TASK_ID] : [] });
-    return msgs.length ? msgs.map((m) => `${m.from}: ${m.body}`).join('\n') : 'No new notes.';
+    const msgs = await p.client['msg.inbox']({ projectId: p.id, reader: p.identity, aliases: process.env.YARDMASTER_TASK_ID ? [process.env.YARDMASTER_TASK_ID] : [] });
+    return msgs.length ? msgs.map((m) => `${m.from}${m.machine ? ` on ${m.machine}` : ''}: ${m.body}`).join('\n') : 'No new notes.';
   });
 
-  tool('yard_control', 'Steer a task. redirect (needs a note) when it goes the wrong way; retry (optional note) when it failed; approve merges it and needs the user\'s yes; also stop, cancel, prioritize.', z.object({ id: z.string(), action: z.enum(['retry', 'cancel', 'stop', 'approve', 'prioritize', 'redirect']), note: z.string().max(2000).optional() }), async (a) => {
-    const t = await ctx.client['task.control']({ id: a.id, action: a.action, by: ctx.identity || 'agent', note: a.note });
+  tool('yard_control', 'Steer a task. redirect (needs a note) when it goes the wrong way; retry (optional note) when it failed; approve merges it and needs the user\'s yes; also stop, cancel, prioritize.', z.object({ id: z.string(), action: z.enum(['retry', 'cancel', 'stop', 'approve', 'prioritize', 'redirect']), note: z.string().max(2000).optional(), ...repoArg }), async (a) => {
+    const { client, identity } = await taskHome(ctx, a.id, a.repo);
+    const t = await client['task.control']({ id: a.id, action: a.action, by: identity || 'agent', note: a.note });
     return `${t.id} is now ${t.status}.`;
   });
 
   tool('yard_learn', 'Record something future agents on this repo should know (a required build step, a convention, a trap). It is added to the briefing of related tasks.', z.object({ text: z.string().min(12).max(1000), files: z.array(z.string()).default([]), ...repoArg }), async (a) => {
     const p = await projectId(ctx, a.repo);
-    const l = await ctx.client['lesson.add']({ projectId: p.id, text: a.text, files: a.files, source: 'agent', taskId: process.env.YARDMASTER_TASK_ID ?? null });
+    const l = await p.client['lesson.add']({ projectId: p.id, text: a.text, files: a.files, source: 'agent', taskId: process.env.YARDMASTER_TASK_ID ?? null });
     return l ? 'Saved. Related tasks will be briefed with it.' : 'Too short to be useful; add a bit more detail.';
   });
 
@@ -285,40 +337,49 @@ export function buildMcpServer(ctx: Ctx, instructions = INSTRUCTIONS): McpServer
   return server;
 }
 
-/** `noHub` is why there is no hub here. Every tool then answers with it, and there is nothing to register with. */
-export async function runMcp(client: Client, opts: { cwd?: string; noHub?: string | null } = {}): Promise<void> {
+/** Serves projects of this computer's own hub and of every hub it joined, each through its own access. */
+export async function runMcp(hubs: Hubs, opts: { cwd?: string } = {}): Promise<void> {
   const requestedCwd = opts.cwd ?? process.cwd();
   const cwd = await repoRoot(requestedCwd).catch(() => null) ?? requestedCwd;
   const taskId = process.env.YARDMASTER_TASK_ID;
   const agentName = process.env.YARDMASTER_AGENT ?? null;
   const claudeSession = process.env.CLAUDE_CODE_SESSION_ID;
   const fallback = `mcp-${randomUUID()}`;
-  const ctx: Ctx = { client, cwd, identity: taskId ?? '', agentName, claims: new Map(), claimOwners: new Map(),
-    sessions: new Map(), profile: process.env.YARDMASTER_MCP_PROFILE === 'minimal' ? 'minimal' : 'full' };
-  const server = buildMcpServer(ctx, opts.noHub ?? INSTRUCTIONS);
-  if (!taskId && !opts.noHub) {
+  const ctx: Ctx = { hubs, cwd, identity: taskId ?? '', agentName, claims: new Map(), claimOwners: new Map(),
+    sessions: new Map(), homes: new Map(), profile: process.env.YARDMASTER_MCP_PROFILE === 'minimal' ? 'minimal' : 'full' };
+  const root = await mainRepoRoot(cwd).catch(() => null);
+  const here = root ? await projectIdFor(root).catch(() => null) : null;
+  // Without a hub the tools stay connected and answer with the reason: an agent cannot see why a server failed to start.
+  const link = await hubs.for(here).catch((err: Error) => ({ why: err.message }));
+  const server = buildMcpServer(ctx, 'why' in link ? link.why : INSTRUCTIONS);
+  if (!taskId) {
     const nameNow = () => mcpSessionName(fallback, claudeSession, server.server.getClientVersion()?.name);
     ctx.sessionName = nameNow;
-    const register = async () => {
-      const root = await mainRepoRoot(cwd).catch(() => null);
-      const pid = root ? await projectIdFor(root).catch(() => null) : null;
-      ctx.identity = await client['session.register']({ name: nameNow(), agent: agentName, projectId: pid, cwd, machineId: machineId() });
-      ctx.sessions!.set(pid, { identity: ctx.identity, cwd });
-    };
-    // Until the client has introduced itself, a Claude Code session id may belong to a different client that inherited it.
-    if (claudeSession && nameNow() === fallback) server.server.oninitialized = () => void register().catch(() => undefined);
-    else await register();
-    setInterval(() => {
-      for (const [projectId, session] of ctx.sessions!) {
-        void client['session.register']({ name: nameNow(), agent: agentName, projectId, cwd: session.cwd, machineId: machineId() }).catch(() => undefined);
-        const claims = [...ctx.claims!].filter(([id]) => ctx.claimOwners!.get(id) === session.identity).map(([taskId, generation]) => ({ taskId, generation }));
-        if (claims.length) void client['session.heartbeat']({ sessionId: session.identity, claims }).then((results) => {
-          for (const r of results) if (!r.renewed) { ctx.claims!.delete(r.taskId); ctx.claimOwners!.delete(r.taskId); ctx.claimSources?.delete(r.taskId); }
-        }).catch(() => undefined);
-      }
-    }, 60_000).unref();
+    if (!('why' in link) && !link.joined) {
+      const { client } = link;
+      const register = async () => {
+        ctx.identity = await client['session.register']({ name: nameNow(), agent: agentName, projectId: here, cwd, machineId: machineId() });
+        ctx.sessions!.set(here, { ...link, identity: ctx.identity, cwd, at: Date.now() });
+      };
+      // Until the client has introduced itself, a Claude Code session id may belong to a different client that inherited it.
+      if (claudeSession && nameNow() === fallback) server.server.oninitialized = () => void register().catch(() => undefined);
+      else await register();
+    }
+    setInterval(() => { for (const [projectId, session] of ctx.sessions!) keepSession(ctx, projectId, session, nameNow()); }, REGISTER_MS).unref();
   }
   await server.connect(new StdioServerTransport());
+}
+
+/** Shows that this session is still here, and keeps the tasks it took. */
+function keepSession(ctx: Ctx, projectId: string | null, session: SessionRegistration, name: string): void {
+  const { client, joined, cwd, identity } = session;
+  if (joined && Date.now() - session.at < REGISTER_FAR_MS - REGISTER_MS / 2) return;
+  session.at = Date.now();
+  void client['session.register']({ name, agent: ctx.agentName, projectId, cwd, machineId: machineId() }).catch(() => undefined);
+  const claims = [...ctx.claims!].filter(([id]) => ctx.claimOwners!.get(id) === identity).map(([taskId, generation]) => ({ taskId, generation }));
+  if (claims.length) void client['session.heartbeat']({ sessionId: identity, claims }).then((results) => {
+    for (const r of results) if (!r.renewed) { ctx.claims!.delete(r.taskId); ctx.claimOwners!.delete(r.taskId); ctx.claimSources?.delete(r.taskId); }
+  }).catch(() => undefined);
 }
 
 /** These keep their claim in the connection's memory, and each shell command is a new process. */
@@ -344,13 +405,13 @@ export function describeTools(): string {
 }
 
 /** Run one tool for a shell command, with the schemas and handlers the MCP server uses. */
-export async function callTool(client: Client, tool: string, json: string, opts: { cwd: string; session?: string }): Promise<string> {
+export async function callTool(hubs: Hubs, tool: string, json: string, opts: { cwd: string; session?: string }): Promise<string> {
   const name = tool.startsWith('yard_') ? tool : `yard_${tool}`;
   const taskId = process.env.YARDMASTER_TASK_ID;
   // Codex started from a Claude Code shell inherits that session's id; it must not act as that session.
   const claude = process.env.CODEX_THREAD_ID ? undefined : process.env.CLAUDE_CODE_SESSION_ID;
   const own = process.env.YARDMASTER_SESSION || opts.session || (claude && claudeSessionName(claude));
-  const ctx: Ctx = { client, cwd: opts.cwd, identity: taskId ?? '', agentName: process.env.YARDMASTER_AGENT ?? null,
+  const ctx: Ctx = { hubs, cwd: opts.cwd, identity: taskId ?? '', agentName: process.env.YARDMASTER_AGENT ?? null,
     sessionName: taskId ? undefined : own || 'ym-call' };
   const handler = buildTools(ctx).get(name);
   if (!handler) throw new Error(`No tool called ${name}. Run "ym call" to list them.`);
@@ -361,6 +422,11 @@ export async function callTool(client: Client, tool: string, json: string, opts:
   catch (err) { throw new Error(`The input is not valid JSON: ${(err as Error).message}`); }
   const parsed = handler.schema.safeParse(input);
   if (!parsed.success) throw new Error(`${z.prettifyError(parsed.error)}\n${name} takes { ${fieldsOf(handler)} }`);
-  if (ctx.sessionName) ctx.identity = await client['session.register']({ name: sessionNameOf(ctx)!, agent: ctx.agentName, projectId: null, cwd: opts.cwd, machineId: machineId() });
+  if (ctx.sessionName) {
+    const root = await mainRepoRoot(opts.cwd).catch(() => null);
+    // A joined project's hub knows a session only inside its project, where each tool registers it.
+    const link = await hubs.for(root ? await projectIdFor(root).catch(() => null) : null).catch(() => null);
+    if (link && !link.joined) ctx.identity = await link.client['session.register']({ name: sessionNameOf(ctx)!, agent: ctx.agentName, projectId: null, cwd: opts.cwd, machineId: machineId() });
+  }
   return await handler.run(parsed.data);
 }

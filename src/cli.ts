@@ -15,15 +15,17 @@ import { clearHubInfo, Hub, readHubInfo, readNotices, writeHubInfo } from './hub
 import { ACCESS_CODE_MIN_LEN, accessCodeProblem, DashboardSessions } from './dashboard-session.ts';
 import { disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
 import { createCleanupSession, type CleanPlan } from './janitor.ts';
-import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, requireFullHistory, revParse } from './git.ts';
+import { mainRepoRoot, repoRoot, projectIdFor, git, requireFullHistory, revParse } from './git.ts';
 import { missingProgram, run, which } from './proc.ts';
 import { ago, clip, formatUsd, taskTitle } from './text.ts';
 import { STATUS_LABEL, type Task } from './types.ts';
 import { FLAG_LABEL, STAGE_LABEL } from './features-types.ts';
 import { noteLanded } from './features.ts';
 import { MachineSlots, WorkerLoop } from './worker.ts';
-import { connectWorker, fleetClient, endWorkerCredential, joinedByLink, joinFleet, isLoopbackHub, normalizeHubUrl, SavedAccess, workerCredentialDirectory } from './fleet-client.ts';
-import { joinedNotice } from './joined.ts';
+import { allows, connectWorker, fleetClient, endWorkerCredential, joinedByLink, joinFleet, isLoopbackHub, normalizeHubUrl, SavedAccess, workerCredentialDirectory } from './fleet-client.ts';
+import { joinedNotice, onlyOnHub, writeJoinedRoots } from './joined.ts';
+import { hubsHere, joinedClient, joinFor, oneHub, type Hubs } from './hub-connections.ts';
+import { land } from './land.ts';
 import { describeUses, type MachineUse } from './machine-uses.ts';
 import { PLATFORMS } from './placement.ts';
 import { previewJoinSteps, renderJoin, runJoin, runLeave, startJoined, type JoinResult } from './join.ts';
@@ -32,7 +34,7 @@ import { clearWorkerState, ensureWorker, runningWorker, servingList, servingWith
 import { processStartTime } from './proc.ts';
 import { resolveEffort, describeEffort } from './effort.ts';
 import { RELAY_PACE, Semaphore } from './runner.ts';
-import { httpTransport } from './transport.ts';
+import { fetchFromHub, httpTransport } from './transport.ts';
 import { connectAgents, connectPreview, describeConnection, inspectAgents, isKnownAgent, manualConnect } from './connect.ts';
 import { agentPrompt, joinCommand, joinPrompt, UPDATE_JOINED } from './onboarding-text.ts';
 import { missingSignInStep, previewStart, registerRepo, renderStart, runStart, sandboxWarning } from './start.ts';
@@ -136,7 +138,7 @@ async function getClient(a: Args, opts: { needHub?: boolean } = {}): Promise<Cli
   }
   let url = await runningHubUrl();
   // A second hub here would only split the work, and its empty board would look like lost tasks.
-  const joined = url ? null : joinedNotice();
+  const joined = url ? null : onlyOnHub();
   if (joined) throw new Error(joined);
   if (!url && opts.needHub && !a.flags['no-hub']) {
     url = await startHubInBackground();
@@ -157,6 +159,18 @@ async function currentProject(client: Client, cwd = process.cwd()) {
   } catch {
     return await client['project.register']({ cwd: root });
   }
+}
+
+/** This folder's project on a hub that this computer joined, with a session to act as there. Null when its hub is here. */
+async function joinedProject(a: Args, cwd = process.cwd()) {
+  if (flag(a, 'hub') ?? process.env.YARDMASTER_HUB) return null;
+  const root = await mainRepoRoot(cwd);
+  const projectId = root && joinFor(await projectIdFor(root).catch(() => null))?.projectId;
+  const joined = joinFor(projectId || null);
+  if (!root || !joined) return null;
+  const client = joinedClient(joined);
+  return { client, joined, root, projectId: joined.projectId,
+    session: () => client['session.register']({ name: 'ym-cli', agent: 'cli', projectId: joined.projectId, cwd: root, machineId: machineId() }) };
 }
 
 // ---------- commands ----------
@@ -270,15 +284,17 @@ async function cmdInit(a: Args) {
 async function cmdAdd(a: Args) {
   const title = a._.slice(1).join(' ').trim();
   if (!title) die('Say what you want done: ym add "fix the login redirect"');
-  const client = await getClient(a, { needHub: true });
-  const project = await currentProject(client);
   if (a.flags.on === true) die('Name a computer after --on: ym add "..." --on NAME. See ym machines. macos, linux and windows work too.');
   const tier = flag(a, 'tier') as Tier | undefined;
   if (tier && !TIERS.includes(tier)) die(`--tier must be one of ${TIERS.join(', ')}`);
+  const joined = await joinedProject(a);
+  if (joined && a.flags.force) die('--force works only on the hub computer.');
+  const client = joined?.client ?? await getClient(a, { needHub: true });
+  const project = joined ? { id: joined.projectId } : await currentProject(client);
   const res = await client['task.add']({
     projectId: project.id,
-    createdBy: 'cli',
-    force: Boolean(a.flags.force),
+    createdBy: joined ? await joined.session() : 'cli',
+    force: joined ? undefined : Boolean(a.flags.force),
     tasks: [{
       title: taskTitle(title),
       prompt: flag(a, 'prompt') ?? title,
@@ -297,7 +313,10 @@ async function cmdAdd(a: Args) {
       on: flag(a, 'on'),
     }],
   });
-  for (const t of res.created) console.log(green(`✔ Queued ${bold(t.id)}`) + ` ${t.title} ${dim(`[${t.tier}${t.scope.length ? `; files ${t.scope.join(', ')}` : ''}]`)}`);
+  for (const t of res.created) {
+    console.log(green(`✔ Queued ${bold(t.id)}`) + ` ${t.title} ${dim(`[${t.tier}${t.scope.length ? `; files ${t.scope.join(', ')}` : ''}]`)}`);
+    if (t.place_pending) console.log(yellow(`  It waits for you to let it run on another computer. On the hub computer run ym approve ${t.id}, or use the dashboard.`));
+  }
   for (const d of res.duplicates) console.log(yellow(`= Already queued as ${d.existing} "${d.existingTitle}". Use --force to add it anyway.`));
 }
 
@@ -340,6 +359,11 @@ function taskLine(t: { id: string; title: string; status: string; label: string;
 }
 
 async function cmdStatus(a: Args) {
+  const joined = await joinedProject(a);
+  if (joined) {
+    if (a.flags.json || a.flags.watch) die('On a joined computer ym status shows plain text once. Open the dashboard for more.');
+    return console.log(await joined.client['board.text']({ projectId: joined.projectId }));
+  }
   const client = await getClient(a);
   const projectId = a.flags.all ? null : (await currentProject(client).catch(() => null))?.id ?? null;
   const render = async () => {
@@ -661,28 +685,39 @@ async function cmdService(a: Args) {
 
 async function cmdLand(a: Args) {
   const root = (await mainRepoRoot(process.cwd())) ?? die('Run inside the repository.');
-  const config = loadConfig(root);
-  const client = await getClient(a);
-  const project = await currentProject(client, root);
-  const integration = config.integration.branch;
-  if (!(await revParse(root, integration))) die('Nothing has been merged yet.');
-  const branch = await currentBranch(root);
-  const ahead = (await git(root, ['rev-list', '--count', `${project.base_branch}..${integration}`])).stdout.trim();
-  if (ahead === '0') return console.log(green('✔ Your branch already has all finished work.'));
-  if (branch !== project.base_branch) die(`Switch to ${project.base_branch} first (you are on ${branch ?? 'a detached HEAD'}).`);
-  const tracked = (await git(root, ['status', '--porcelain', '--untracked-files=no'])).stdout.trim();
-  if (tracked) die('You have uncommitted changes to tracked files. Commit or stash them, then run ym land again.');
+  const joined = await landingHub(a, root);
+  const client = joined ? null : await getClient(a);
+  const project = joined ?? await currentProject(client!, root);
   // Read before the branch moves: work that finishes while it moves is not in this landing.
   const finishedBefore = Date.now();
-  const ff = await git(root, ['merge', '--ff-only', integration], { allowFail: true });
-  if (ff.code === 0) {
-    console.log(green(`✔ ${project.base_branch} now includes ${ahead} commit(s) of finished agent work.`));
-    const warning = await noteLanded((p) => client['features.landed'](p), { projectId: project.id, finishedBefore });
-    if (warning) console.log(yellow(warning));
-    return;
+  const from = joined ? await joined.fetch() : loadConfig(root).integration.branch;
+  const done = await land(root, project.base_branch, from);
+  switch (done.state) {
+    case 'nothing': return die('Nothing has been merged yet.');
+    case 'up-to-date': return console.log(green('✔ Your branch already has all finished work.'));
+    case 'landed': {
+      console.log(green(`✔ ${project.base_branch} now includes ${done.commits} commit(s) of finished agent work.`));
+      // A joined computer has its own copy, and landing here says nothing about the owner's branch on the hub.
+      const warning = client && await noteLanded((p) => client['features.landed'](p), { projectId: project.id, finishedBefore });
+      if (warning) console.log(yellow(warning));
+      return;
+    }
+    case 'diverged':
+      console.log(yellow(`${project.base_branch} has new commits of its own, so this is not a fast-forward.`));
+      console.log(`Review and merge yourself:  ${cyan(`git merge ${from}`)}`);
   }
-  console.log(yellow(`${project.base_branch} has new commits of its own, so this is not a fast-forward.`));
-  console.log(`Review and merge yourself:  ${cyan(`git merge ${integration}`)}`);
+}
+
+/** Where finished work comes from on a joined computer. Any access to the project may read it. */
+async function landingHub(a: Args, root: string) {
+  if (flag(a, 'hub') ?? process.env.YARDMASTER_HUB) return null;
+  const id = await projectIdFor(root).catch(() => null);
+  const saved = joinFor(id) ?? (await runningHubUrl() ? null : joinedByLink().find((j) => j.projectId === id));
+  if (!saved) return null;
+  const client = joinedClient(saved);
+  const { base_branch } = allows(saved, 'agents') ? await client['project.resolve']({ projectId: saved.projectId }) : await client['worker.project']({ projectId: saved.projectId });
+  console.log(dim('Getting finished work from your hub...'));
+  return { id: saved.projectId, base_branch, fetch: () => fetchFromHub({ url: saved.hub, token: new SavedAccess(saved), hubKey: saved.hubKey }, saved.projectId, root, AbortSignal.timeout(10 * 60_000)) };
 }
 
 function printPlan(plan: CleanPlan, executed: boolean) {
@@ -813,18 +848,18 @@ async function cmdPair(a: Args) {
     if (a.flags.json) return console.log(JSON.stringify(result, null, 2));
     const minutes = Math.round((result.invitation.expiresAt - result.invitation.createdAt) / 60_000);
     const covers = result.projects ? result.projects.map((p) => p.name).join(', ') : result.invitation.projectId;
-    const allows = `It lets that computer ${describeUses(result.invitation.may)}.`;
+    const allowed = `That computer may ${describeUses(result.invitation.may)}.`;
     if (result.link) {
       console.log(`${bold('Paste this into a coding agent on the other computer:')}\n\n${joinPrompt(result.link)}\n`);
       console.log(`${bold('Or run this there yourself, in your copy of the project:')}\n\n${joinCommand(result.link)}\n`);
       console.log(yellow('Keep the link private: whoever uses it first gets this access.'));
-      console.log(`It works once, for ${minutes} minute${minutes === 1 ? '' : 's'}, and covers: ${covers}. ${allows} It can also read these projects. End its access any time with ym pair revoke.`);
+      console.log(`It works once, for ${minutes} minute${minutes === 1 ? '' : 's'}, and covers: ${covers}. ${allowed} It can also read these projects. End its access any time with ym pair revoke.`);
       if (!may) console.log(dim('For less, add --only-work or --only-agents.'));
       return;
     }
     if (result.linkProblem) console.log(yellow(`There is no join link yet. ${result.linkProblem}`) + '\nA computer that can reach this hub directly can use this code instead:\n');
     console.log(`One-use pairing code: ${result.code}`);
-    console.log(`Works for ${minutes} minutes, and covers: ${covers} (invitation ${result.invitation.id}). ${allows}`);
+    console.log(`Works for ${minutes} minutes, and covers: ${covers} (invitation ${result.invitation.id}). ${allowed}`);
     console.log('On the other computer: ym pair join CODE --hub https://hub-host:7777 (then run ym worker there).');
     console.log('Only give this short-lived code to the intended worker. Do not share the owner token.');
   } else if (sub === 'list') {
@@ -847,7 +882,7 @@ function showJoin(a: Args, result: JoinResult): void {
 
 /** Also `ym pair join LINK`. Without a link, looks after a computer that already joined. */
 async function joinWithLink(a: Args, link: string | null): Promise<void> {
-  const opts = { clone: flag(a, 'clone'), service: !a.flags['no-service'] };
+  const opts = { clone: flag(a, 'clone'), service: !a.flags['no-service'], agents: startAgents(a), hooks: !a.flags['no-hooks'] };
   if (a.flags['dry-run']) {
     const plan = previewJoinSteps(link, opts);
     return console.log(a.flags.json ? JSON.stringify({ dryRun: true, plan }, null, 2) : plan.join('\n'));
@@ -884,12 +919,14 @@ async function cmdMachines(a: Args) {
   console.log(dim('\nAdd a computer: ym pair invite. Run a task on one: ym add "..." --on NAME'));
 }
 
+const startAgents = (a: Args): 'all' | string[] => (a.flags.agent === undefined || a.flags.agent === 'all' ? 'all' : list(a, 'agent') ?? []);
+
 async function cmdStart(a: Args) {
   const usage = "ym start [--agent all|claude,codex,cursor,opencode,gemini] [--no-hooks] [--no-service] [--no-project] [--join 'LINK'] [--clone DIR] [--dry-run] [--json]";
   const known = ['agent', 'no-hooks', 'no-service', 'no-project', 'join', 'clone', 'dry-run', 'json', 'repo'];
   const unknown = Object.keys(a.flags).find((name) => !known.includes(name));
   if (unknown || a._.length > 1) die(`Unknown option ${unknown ? `--${unknown}` : a._[1]}. ${usage}`);
-  const agents: 'all' | string[] = a.flags.agent === undefined || a.flags.agent === 'all' ? 'all' : list(a, 'agent') ?? [];
+  const agents = startAgents(a);
   const other = agents === 'all' ? undefined : agents.length ? agents.find((x) => !isKnownAgent(x)) : '';
   if (other !== undefined) die(other ? `ym start cannot connect "${other}". Run "ym connect ${other}" to see how to add it by hand.` : `Name the agents after --agent. ${usage}`);
   if (process.env.YARDMASTER_TASK_ID) die('This is a background task. It is already connected.');
@@ -944,8 +981,8 @@ async function runJoinedWorker(): Promise<void> {
   loadHubEnv();
   const other = await runningWorker();
   if (other) die(`This computer already takes tasks (pid ${other.pid}). To restart it: ym worker restart`);
-  const joined = joinedByLink();
-  const ended = joined.length ? null : joinedNotice();
+  const joined = joinedByLink().filter((j) => allows(j, 'work'));
+  const ended = joined.length ? null : joinedByLink().length ? 'This computer joined a hub for its agents only, so it runs no tasks.' : joinedNotice();
   // Not a failure, or the system service would start it again every few seconds.
   if (ended) return console.log(ended);
   if (!joined.length) die("This computer has not joined a hub. On your hub computer run ym pair invite, then use its link here: ym start --join 'LINK'. For a hub you reach directly: ym worker --hub URL");
@@ -1004,8 +1041,7 @@ async function runJoinedWorker(): Promise<void> {
   }
   if (!hosts.length) die('This computer has no copy of a project it joined. Go to a copy and run ym start, or get copies from your hub: ym start --clone ~/code');
   writeWorkerState(state);
-  // Lets the session-start hook say what this computer is, in these folders only.
-  if (!existsSync(paths.db())) writeFileSync(paths.managedRoots(), joined.flatMap((j) => j.repo ?? []).join('\n') + '\n');
+  writeJoinedRoots();
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());
   for (const host of hosts) host.start();
@@ -1018,7 +1054,7 @@ async function cmdWorker(a: Args) {
     return console.log(dim('To start again: ym start. To leave the hub for good: ym leave'));
   }
   if (sub === 'restart') {
-    if (!joinedByLink().length) die('This computer has not joined a hub.');
+    if (!joinedByLink().some((j) => allows(j, 'work'))) die('This computer has not joined a hub to run tasks.');
     // In the way it was set up: whoever chose no service must not get one from an update.
     const kept = await ensureWorker({ service: (await serviceStatus(serviceDeps('worker'))).installed, restart: true });
     return console.log(green(`✔ This computer takes tasks again${kept.by === 'service' ? '' : ', in the background'}.`));
@@ -1026,7 +1062,7 @@ async function cmdWorker(a: Args) {
   if (sub === 'status') {
     const state = await runningWorker();
     if (state) return console.log(`${state.connected ? green('● Taking tasks') : yellow('○ Not connected')}  ${state.status}${dim(`  (log: ${workerLog()})`)}`);
-    console.log(joinedByLink().length ? yellow('○ This computer joined a hub, but is not taking tasks. Start it with: ym start') : dim('This computer has not joined a hub.'));
+    console.log(joinedByLink().length && !joinedByLink().some((j) => allows(j, 'work')) ? dim('This computer joined a hub for its agents only, so it runs no tasks.') : joinedByLink().length ? yellow('○ This computer joined a hub, but is not taking tasks. Start it with: ym start') : dim('This computer has not joined a hub.'));
     process.exitCode = 1;
     return;
   }
@@ -1088,25 +1124,33 @@ async function cmdConnect(a: Args) {
   console.log(dim('Restart open agent sessions to load the tools. In Claude Code, "claude --continue" keeps the conversation. T3 Code uses its Claude Code and Codex agents.'));
 }
 
-/** The hub for an agent's tools: the configured one, else the local one, started quietly if needed. */
-async function agentClient(a: Args): Promise<Client> {
-  if (flag(a, 'hub') ?? process.env.YARDMASTER_HUB) return await getClient(a);
-  // Inside a background task the hub is whoever launched it; never start a stray one (on a remote worker there is
-  // no local hub, and the agent's tools then just say so).
-  if (process.env.YARDMASTER_TASK_ID && !(await runningHubUrl())) die('No Yardmaster hub on this machine for this background task.');
-  const running = await runningHubUrl();
-  const joined = running ? null : joinedNotice();
-  // The tools stay connected and answer with the reason: an agent cannot see why a server failed to start.
-  if (joined) return new Proxy({} as Client, { get: (_t, name) => (name === 'then' ? undefined : () => Promise.reject(new Error(joined))) });
-  const url = running ?? (await startHubInBackground());
-  return remoteClient(url, hubToken(), { ownerLocal: true });
+/**
+ * The hubs for an agent's tools: the configured one, else for each project the one this computer joined for it, else
+ * the local one, started quietly if needed. Never a second hub on a joined computer.
+ */
+async function agentHubs(a: Args, opts: { lingerMs?: number } = {}): Promise<Hubs> {
+  if (flag(a, 'hub') ?? process.env.YARDMASTER_HUB) return oneHub(await getClient(a));
+  let local: Client | null = null;
+  return hubsHere(async (projectId) => {
+    if (local) return local;
+    let url = await runningHubUrl();
+    const joined = url ? null : joinedNotice(projectId);
+    if (joined) throw new Error(joined);
+    // Inside a background task the hub is whoever launched it; never start a stray one.
+    if (!url && process.env.YARDMASTER_TASK_ID) throw new Error('No Yardmaster hub on this machine for this background task.');
+    url ??= await startHubInBackground();
+    return local = remoteClient(url, hubToken(), { ownerLocal: true });
+  }, opts);
 }
 
+/** Agents call tools in bursts, and each new connection through a relay counts there. */
+const MCP_LINGER_MS = 45_000;
+
 async function cmdMcp(a: Args) {
-  const client = await agentClient(a);
+  const hubs = await agentHubs(a, { lingerMs: MCP_LINGER_MS });
   // Loaded only for the tools: the MCP SDK is the slowest import, and every other command skips it.
   const { runMcp } = await import('./mcp.ts');
-  await runMcp(client, { noHub: process.env.YARDMASTER_HUB || await runningHubUrl() ? null : joinedNotice() });
+  await runMcp(hubs);
 }
 
 async function cmdCall(a: Args) {
@@ -1119,7 +1163,7 @@ async function cmdCall(a: Args) {
     input = '';
     for await (const chunk of process.stdin) input += chunk;
   }
-  console.log(await callTool(await agentClient(a), tool, input, { cwd: process.cwd(), session: flag(a, 'session') }));
+  console.log(await callTool(await agentHubs(a), tool, input, { cwd: process.cwd(), session: flag(a, 'session') }));
 }
 
 async function cmdHook(a: Args) {
@@ -1129,7 +1173,7 @@ async function cmdHook(a: Args) {
   for await (const chunk of process.stdin) stdin += chunk;
   // The same fast path as the npm build's hook entry (the standalone binary comes through here): no health check
   // round trip, and a short timeout so a stuck hub never holds up the agent.
-  const r = await runHook(event, stdin, async () => hookClient());
+  const r = await runHook(event, stdin, async (projectId) => hookClient(projectId));
   if (r.stdout) process.stdout.write(r.stdout + '\n');
   if (r.stderr) process.stderr.write(r.stderr + '\n');
   process.exit(r.code);
