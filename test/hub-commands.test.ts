@@ -171,6 +171,33 @@ for (const platform of ['linux', 'darwin'] as const) {
     } finally { await c.end(); taken.close(); }
   });
 
+  test(`${platform}: a service file that cannot be written leaves the running hub alone`, { timeout: 60_000 }, async () => {
+    const c = await serviceComputer(platform);
+    const { os } = c, folder = dirname(os.path);
+    mkdirSync(folder, { recursive: true });
+    try {
+      await startHubInBackground([], os.deps);
+      const background = await c.pid();
+      chmodSync(folder, 0o555);
+      const first = await ensureService({}, { reinstall: true }, os.deps);
+      assert.deepEqual([first.by, first.url, await c.pid()], ['background', c.url, background]);
+      assert.match(first.by === 'background' ? first.why : '', /could not be written/);
+      chmodSync(folder, 0o755);
+
+      await ensureService({}, { reinstall: true }, os.deps);
+      const text = c.file().replace('/usr/bin', '/srv/added:/usr/bin');
+      c.write(text);
+      const pid = await c.pid();
+      chmodSync(folder, 0o555);
+      const kept = await ensureService({ port: '1' }, { reinstall: true }, os.deps);
+      assert.ok(kept.by === 'service');
+      assert.match(kept.undone!, /could not be written/);
+      const status = await serviceStatus(os.deps);
+      assert.deepEqual([kept.url, status.running, status.pid, await c.pid()], [c.url, true, pid, pid]);
+      assert.deepEqual([c.file(), readdirSync(folder)], [text, [basename(os.path)]]);
+    } finally { chmodSync(folder, 0o755); await c.end(); }
+  });
+
   test(`${platform}: a service manager that cannot be reached is named, and no second hub starts`, { timeout: 60_000 }, async () => {
     const c = await serviceComputer(platform);
     const { os } = c;

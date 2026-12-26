@@ -610,7 +610,7 @@ async function cmdService(a: Args) {
     const { installed } = await serviceStatus();
     const copy = await uninstallService();
     console.log(installed ? green('✔ Removed the hub service. Start it by hand with "ym hub start" when needed.') : dim('No hub service is installed.'));
-    if (copy) console.log(`You had changed the service file. A copy is in ${copy}`);
+    if (copy) console.log(`The service file had other settings than Yardmaster writes now. A copy is in ${copy}`);
     return;
   }
   if (sub !== 'status') die('ym service install [--host H] [--port P] | uninstall | status');
@@ -637,7 +637,7 @@ async function installHubService(a: Args) {
   }
   readHubEnv(); // An unsafe file would keep the new service from starting; say so before changing anything.
   const kept = await ensureService(at, { reinstall: true });
-  const failed = installProblem(kept);
+  const failed = installProblem(kept, (await serviceStatus()).installed);
   if (failed) {
     console.log(yellow(`✖ ${failed}`));
     process.exitCode = 1;
@@ -649,10 +649,10 @@ async function installHubService(a: Args) {
   for (const step of [kept.lingerCommand && `This computer stops the hub when you log out. To keep it running: ${kept.lingerCommand}`, missingSignInStep()]) if (step) console.log(yellow(`! ${step}`));
 }
 
-function installProblem(kept: HubKept): string | null {
+function installProblem(kept: HubKept, installed: boolean): string | null {
   if (kept.by === 'unknown') return `Nothing was changed. ${kept.why}`;
   if (kept.by === 'service') return kept.undone && `The service was not changed. ${kept.undone}\nThe earlier service is back and runs the hub at ${kept.url}.`;
-  return `The service is not installed: ${kept.why.replace(/\.$/, '')}.\nThe hub runs in the background for now, at ${kept.url}. It stops when this computer or container stops.\nIn a container, make "ym hub run" its main process.`;
+  return `${installed ? 'The service was not changed, and does not run the hub now' : 'The service is not installed'}: ${kept.why.replace(/\.$/, '')}.\nThe hub runs in the background for now, at ${kept.url}. It stops when this computer or container stops.\nIn a container, make "ym hub run" its main process.`;
 }
 
 async function cmdLand(a: Args) {

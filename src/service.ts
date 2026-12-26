@@ -1,10 +1,10 @@
-import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { selfCommand, shQuote, ymCommand } from './connect.ts';
 import { yardHomePath } from './paths.ts';
 import { run, type RunResult } from './proc.ts';
-import { LABEL, readServiceFile, renderService, samePath, servicePath, UNIT, type ServiceAccount, type ServiceFile } from './service-file.ts';
+import { LABEL, programOf, readContents, readServiceFile, renderService, samePath, servicePath, UNIT, type ServiceAccount, type ServiceFile } from './service-file.ts';
 
 /**
  * Process supervision for the hub itself: the OS service manager restarts it if it crashes and starts it at
@@ -168,27 +168,52 @@ async function must(d: ServiceDeps, cmd: string, args: string[]): Promise<void> 
 
 const attempt = (d: ServiceDeps, cmd: string, args: string[]) => d.run(cmd, args).catch(() => undefined);
 
-/** Replaces the file in one step, so a full disk or a crash cannot leave half of one. */
-function writeFile(path: string, content: string, mode: number): void {
-  const next = `${path}.new`;
-  writeFileSync(next, content, { mode });
-  chmodSync(next, mode);
-  renameSync(next, path);
+const nextTo = (path: string) => `${path}.new`;
+
+/** Removes a file nothing uses. One that cannot be removed is not worth losing the hub over. */
+function removeSpare(path: string): void {
+  try { rmSync(path, { force: true }); } catch { /* It stays, beside the file. */ }
+}
+
+/** Writes the text beside the file. Renaming it into place is one step, so a full disk or a crash cannot leave half a file. */
+function writeNext(path: string, text: string, mode: number): void {
+  writeFileSync(nextTo(path), text, { mode });
+  chmodSync(nextTo(path), mode);
 }
 
 /** Copies a file a person had changed to a name that is still free, and returns that name. */
 function keepCopy(path: string): string {
   let copy = `${path}.yardmaster-backup`;
   for (let i = 2; existsSync(copy); i++) copy = `${path}.yardmaster-backup-${i}`;
-  copyFileSync(path, copy);
+  try {
+    copyFileSync(path, copy);
+  } catch (err) {
+    removeSpare(copy); // A full disk can leave half of it.
+    throw err;
+  }
   return copy;
 }
 
-/** Whether replacing the file would lose something a person put there. A PATH entry is the one change its form cannot show. */
-function holdsChanges(file: ServiceFile, content: string): boolean {
-  const lost = (file.env.find(([name]) => name === 'PATH')?.[1] ?? '').split(delimiter).filter((dir) => dir && !content.includes(dir));
-  return file.text !== content && (file.origin === 'edited' || lost.length > 0);
+/** Whether a file runs a program that is there and is not the one in `next`. One that is gone was an install that moved. */
+function runsOtherProgram(file: ServiceFile, next: string[]): boolean {
+  const program = programOf(file.args);
+  return program.every((part) => existsSync(part)) && !(program.length === next.length && program.every((part, i) => samePath(part, next[i]!)));
 }
+
+/**
+ * Whether a person may have put something in the file that is not in what this install writes. A changed PATH,
+ * program or address does not show in the file's form, so any difference there counts.
+ */
+function holdsChanges(file: ServiceFile, content: string, d: ServiceDeps): boolean {
+  if (file.text === content) return false;
+  const next = readContents(content, d);
+  const path = (env: [string, string][]) => env.find(([name]) => name === 'PATH')?.[1];
+  const address = (args: string[]) => args.slice(programOf(args).length).join(' ');
+  return file.origin === 'edited' || path(file.env) !== path(next.env) || runsOtherProgram(file, programOf(next.args))
+    || (address(file.args) !== 'hub run' && address(file.args) !== address(next.args));
+}
+
+const modeOf = (file: ServiceFile) => statSync(file.path).mode & 0o777;
 
 /** The service as it was before a change, so that a change that fails can be taken back. */
 export interface EarlierService { file: { text: string; mode: number } | null; enabled: boolean; active: boolean }
@@ -198,15 +223,36 @@ export async function earlierService(d = serviceDeps()): Promise<EarlierService>
   if (!file) return { file: null, enabled: false, active: false };
   const { active } = d.platform === 'darwin' ? await launchdState(d) : await systemdState(d);
   const enabled = d.platform === 'darwin' || (await attempt(d, 'systemctl', ['--user', 'is-enabled', UNIT]))?.code === 0;
-  return { file: { text: file.text, mode: statSync(file.path).mode & 0o777 }, enabled, active };
+  return { file: { text: file.text, mode: modeOf(file) }, enabled, active };
 }
 
 /** Puts the earlier service back: its file, whether it starts at login, and whether it runs now. */
 export async function restoreService(earlier: EarlierService, d = serviceDeps(), copy: string | null = null): Promise<void> {
   const path = servicePath(d);
   // The file first: whatever the service manager says next, the earlier service is what starts at the next login.
-  if (earlier.file) writeFile(path, earlier.file.text, earlier.file.mode);
-  if (copy) rmSync(copy, { force: true });
+  const problem = earlier.file ? putBack(path, earlier.file, copy) : null;
+  const failed = await reactivate(earlier, path, d).then(() => null, (err: Error) => err);
+  if (problem) throw new Error(`The earlier service file could not be put back: ${problem}${copy ? `. A copy is in ${copy}` : ''}`);
+  if (failed) throw failed;
+}
+
+/** Puts the earlier file in place, unless it still is. Returns why it could not, because the service has to start again anyway. */
+function putBack(path: string, file: { text: string; mode: number }, copy: string | null): string | null {
+  try {
+    if (existsSync(path) && readFileSync(path, 'utf8') === file.text) {
+      if (copy) removeSpare(copy);
+      return null;
+    }
+    if (!copy) writeNext(path, file.text, file.mode);
+    renameSync(copy ?? nextTo(path), path); // Moving the copy works on a full disk too.
+    return null;
+  } catch (err) {
+    removeSpare(nextTo(path));
+    return (err as Error).message;
+  }
+}
+
+async function reactivate(earlier: EarlierService, path: string, d: ServiceDeps): Promise<void> {
   if (d.platform === 'darwin') {
     await attempt(d, 'launchctl', ['bootout', `gui/${d.uid}/${LABEL}`]);
     if (!earlier.file) rmSync(path, { force: true });
@@ -221,19 +267,39 @@ export async function restoreService(earlier: EarlierService, d = serviceDeps(),
   if (earlier.active) await must(d, 'systemctl', ['--user', 'restart', UNIT]);
 }
 
-/**
- * Installs and activates the service, or throws and leaves things as they were. Stop a running hub first, and pass
- * what `earlierService` said before that. Returns the copy it kept of a file a person had changed.
- */
-export async function installService(f: ServiceFiles, d = serviceDeps(), before?: EarlierService): Promise<string | null> {
+/** A new service file that waits beside the installed one, and the copy kept of a file a person had changed. */
+export interface StagedService { next: string; copy: string | null }
+
+/** Everything about a new service that needs room on the disk or a writable folder, done while the earlier hub still runs. */
+export function stageService(f: ServiceFiles, d = serviceDeps()): StagedService {
   if (borrowedHome(d)) throw new Error(BORROWED_HOME);
   refuseToChange('install', d);
-  const earlier = before ?? await earlierService(d);
   const file = currentFile(d);
-  const copy = file && holdsChanges(file, f.content) ? keepCopy(f.path) : null;
-  mkdirSync(dirname(f.path), { recursive: true });
   try {
-    writeFile(f.path, f.content, earlier.file?.mode ?? 0o644);
+    mkdirSync(dirname(f.path), { recursive: true });
+    writeNext(f.path, f.content, file ? modeOf(file) : 0o644);
+    return { next: nextTo(f.path), copy: file && holdsChanges(file, f.content, d) ? keepCopy(f.path) : null };
+  } catch (err) {
+    removeSpare(nextTo(f.path));
+    throw new Error(`The service file could not be written: ${(err as Error).message}`);
+  }
+}
+
+export function unstage({ next, copy }: StagedService): void {
+  removeSpare(next);
+  if (copy) removeSpare(copy);
+}
+
+/**
+ * Installs and activates the service, or throws and leaves things as they were. To replace a running hub, stage the
+ * file first, then stop the hub, and pass what `earlierService` said before that. Returns the copy it kept of a file
+ * a person had changed.
+ */
+export async function installService(f: ServiceFiles, d = serviceDeps(), before?: EarlierService, staged?: StagedService): Promise<string | null> {
+  const { next, copy } = staged ?? stageService(f, d);
+  const earlier = before ?? await earlierService(d);
+  try {
+    renameSync(next, f.path);
     if (f.kind === 'launchd') {
       await attempt(d, 'launchctl', ['bootout', `gui/${d.uid}/${LABEL}`]);
       await must(d, 'launchctl', ['bootstrap', `gui/${d.uid}`, f.path]);
@@ -243,7 +309,7 @@ export async function installService(f: ServiceFiles, d = serviceDeps(), before?
       await must(d, 'systemctl', ['--user', 'restart', UNIT]);
     }
   } catch (err) {
-    rmSync(`${f.path}.new`, { force: true });
+    removeSpare(next);
     await restoreService(earlier, d, copy).catch(() => undefined); // The reason the install failed is the one to report.
     throw err;
   }
@@ -284,7 +350,7 @@ export async function uninstallService(d = serviceDeps()): Promise<string | null
   if (!file) return null;
   const problem = await unreachable(d);
   if (problem) throw new Error(`Nothing was changed. ${problem}`);
-  const copy = file.origin === 'edited' ? keepCopy(file.path) : null;
+  const copy = holdsChanges(file, serviceFiles(installedAddress(d), d).content, d) ? keepCopy(file.path) : null;
   await stopService(d);
   if (d.platform !== 'darwin') await attempt(d, 'systemctl', ['--user', 'disable', UNIT]);
   rmSync(file.path, { force: true });

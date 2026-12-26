@@ -150,6 +150,10 @@ test('a changed Yardmaster file is told apart from one a person wrote', () => {
   }).read().origin;
   assert.equal(change('linux', 'Restart=on-failure', 'Restart=always\nOOMScoreAdjust=100'), 'edited');
   assert.equal(change('linux', 'ExecStart=', 'ExecStart=/usr/bin/nice -n 5 '), 'edited');
+  assert.equal(change('linux', '/.local/bin/ym hub', '/.local/bin/hub-with-secrets.sh hub'), 'edited');
+  assert.equal(change('darwin', '    <string>/opt/yardmaster/dist/cli.js</string>\n', ''), 'edited');
+  assert.equal(change('darwin', '/opt/node/bin/node', '/srv/bin/traced-node'), 'edited');
+  assert.equal(change('linux', '/.local/bin/ym hub', '/bin/yardmaster-linux-x64 hub'), 'yardmaster');
   assert.equal(change('linux', 'Environment=HOME', 'Environment=EXTRA=1\nEnvironment=HOME'), 'edited');
   assert.equal(change('linux', 'Yardmaster hub (coordinates coding agents)', 'My hub'), 'own');
   assert.equal(change('darwin', '  <key>RunAtLoad</key>', '  <key>Nice</key><integer>5</integer>\n  <key>RunAtLoad</key>'), 'edited');
@@ -231,6 +235,65 @@ test('a changed file is copied before it is replaced or removed, and an unchange
   // Its form cannot show a folder added to PATH, so losing one keeps a copy too.
   const path = withFile('darwin', (home) => EARLIER_PLIST(home).replace('/usr/bin:/bin', '/usr/bin:/bin:/srv/added'));
   assert.ok(await installService(serviceFiles({}, path.deps), path.deps));
+});
+
+test('a changed command or PATH is copied before the file is replaced or removed', async () => {
+  for (const platform of ['linux', 'darwin'] as const) for (const act of ['install', 'uninstall'] as const) {
+    const changed = async (edit: (text: string, home: string) => string) => {
+      const f = fake(platform, () => undefined);
+      const files = serviceFiles({ port: '8123' }, f.deps);
+      await installService(files, f.deps);
+      const text = edit(files.content, f.home);
+      writeFileSync(files.path, text);
+      const copy = act === 'install' ? await installService(files, f.deps) : await uninstallService(f.deps);
+      if (copy) assert.equal(readFileSync(copy, 'utf8'), text);
+      assert.equal(readdirSync(dirname(files.path)).length, (act === 'install' ? 1 : 0) + (copy ? 1 : 0));
+      return copy !== null;
+    };
+    const command = (text: string, to: string) => (platform === 'linux' ? text.replace(/ExecStart=.* hub run/, `ExecStart=${to} hub run`)
+      : text.replace(/<array>[\s\S]*<string>hub</, `<array>\n    <string>${to}</string>\n    <string>hub<`));
+    const path = process.env.PATH!, about = `${platform} ${act}`;
+    assert.equal(await changed((text) => text), false, about);
+    assert.equal(await changed((text) => command(text, '/srv/bin/hub-with-secrets.sh')), true, about);
+    assert.equal(await changed((text) => text.replace(path, `${path}:/srv/added`)), true, about);
+    assert.equal(await changed((text) => text.replace(path, `${dirname(path.split(':')[0]!)}:${path}`)), true, `${about}: part of another entry`);
+    // A wrapper can have the name of the real program. One that is gone was an install that moved.
+    assert.equal(await changed((text, home) => { writeFileSync(join(home, 'ym'), ''); return command(text, join(home, 'ym')); }), true, about);
+    assert.equal(await changed((text) => command(text, '/gone/ym')), false, about);
+    // Removing the service gives up its address too, and that one can be the address it was installed with.
+    assert.equal(await changed((text) => text.replace('8123', '9001')), act === 'install', about);
+  }
+});
+
+test('a failed update of a changed file leaves that file and no copy, also when the earlier service cannot start', async () => {
+  for (const [platform, failing] of [['linux', 'systemctl --user restart'], ['darwin', 'launchctl bootstrap']] as const) {
+    const f = fake(platform, (line) => line.startsWith(failing) ? { code: 1, stderr: 'it broke' }
+      : line.includes(' show ') ? { stdout: 'LoadState=loaded\nActiveState=active\nMainPID=1\n' } : undefined);
+    const files = serviceFiles({}, f.deps);
+    mkdirSync(dirname(files.path), { recursive: true });
+    const text = files.content.replace(process.env.PATH!, `/srv/added:${process.env.PATH}`);
+    writeFileSync(files.path, text, { mode: 0o600 });
+    await assert.rejects(installService(files, f.deps), /it broke/);
+    assert.deepEqual([readFileSync(files.path, 'utf8'), statSync(files.path).mode & 0o777, readdirSync(dirname(files.path))], [text, 0o600, [basename(files.path)]]);
+  }
+});
+
+test('the earlier service starts again also when its folder cannot be written', async () => {
+  for (const platform of ['linux', 'darwin'] as const) {
+    const f = fake(platform, (line) => line.includes(' show ') ? { stdout: 'LoadState=loaded\nActiveState=active\nMainPID=1\n' } : undefined);
+    const files = serviceFiles({}, f.deps), folder = dirname(files.path);
+    await installService(files, f.deps);
+    const earlier = await earlierService(f.deps);
+    chmodSync(folder, 0o555);
+    try {
+      f.calls.length = 0;
+      await assert.rejects(installService(serviceFiles({ port: '9' }, f.deps), f.deps, earlier), /could not be written.*EACCES/);
+      assert.deepEqual(f.calls, [], 'nothing was stopped, so there is nothing to take back');
+      await restoreService(earlier, f.deps);
+      assert.ok(f.calls.includes(platform === 'linux' ? 'systemctl --user restart yardmaster-hub.service' : `launchctl bootstrap gui/501 ${files.path}`), f.calls.join('\n'));
+    } finally { chmodSync(folder, 0o755); }
+    assert.deepEqual([readFileSync(files.path, 'utf8'), readdirSync(folder)], [files.content, [basename(files.path)]]);
+  }
 });
 
 test('taking a change back restores the file, whether it starts at login, and whether it ran', async () => {

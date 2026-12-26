@@ -5,7 +5,7 @@ import { clearHubInfo, readHubInfo } from './hub.ts';
 import { readHubEnv } from './hub-env.ts';
 import { paths } from './paths.ts';
 import { isAlive, run } from './proc.ts';
-import { earlierService, installedAddress, installService, ownFileNote, restoreService, serviceBlocker, serviceDeps, serviceFiles, serviceLog, serviceRunsThisInstall, serviceStatus, startService, stopService, type ServiceDeps, type ServiceStatus } from './service.ts';
+import { earlierService, installedAddress, installService, ownFileNote, restoreService, serviceBlocker, serviceDeps, serviceFiles, serviceLog, serviceRunsThisInstall, serviceStatus, stageService, startService, stopService, unstage, type ServiceDeps, type ServiceStatus, type StagedService } from './service.ts';
 
 /** Finding, starting and stopping this machine's hub, as an OS service when one is installed, else as a plain process. */
 
@@ -193,16 +193,29 @@ async function useOwnService(service: ServiceStatus, hub: RunningHub | null, d: 
   }
 }
 
+/** What keeps a hub running that was never stopped, because the new service file could not be written. */
+async function stillRunning(hub: RunningHub, why: string, d: ServiceDeps): Promise<HubKept> {
+  const service = await serviceStatus(d);
+  return service.running ? byService(hub.url, service, { undone: why }) : { url: hub.url, by: 'background', why };
+}
+
 /** Installs a new service file and moves the hub to it. When that fails, what ran before runs again. */
 async function replaceService(at: Address, hub: RunningHub | null, d: ServiceDeps): Promise<HubKept> {
   const current = { ...installedAddress(d), ...(hub ? await addressOf(hub.pid) : {}) };
   const earlier = await earlierService(d);
-  if (hub) await stopHub(d);
   const wanted = { host: at.host ?? current.host, port: at.port ?? current.port };
   const files = serviceFiles(wanted, d);
   let why: string;
+  let staged: StagedService | undefined;
   try {
-    const copy = await installService(files, d, earlier);
+    staged = stageService(files, d);
+  } catch (err) {
+    if (hub) return await stillRunning(hub, (err as Error).message, d);
+    // Without a hub to protect, installing meets the same problem below and what ran before is started.
+  }
+  if (hub) await stopHub(d).catch((err: unknown) => { if (staged) unstage(staged); throw err; });
+  try {
+    const copy = await installService(files, d, earlier, staged);
     const url = await waitForService(d);
     if (url) return byService(url, await serviceStatus(d), { copy, changed: [...(earlier.file?.text === files.content ? [] : [files.path]), ...(copy ? [copy] : [])] });
     why = `The new service did not start the hub. Its log: ${serviceLog(d)}`;

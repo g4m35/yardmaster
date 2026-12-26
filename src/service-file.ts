@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 
 /** The service file on disk: writing Yardmaster's own, reading any, and telling the two apart. */
 
@@ -85,7 +85,7 @@ WantedBy=default.target
 `;
 }
 
-type Contents = Pick<ServiceFile, 'args' | 'env' | 'log'>;
+export type Contents = Pick<ServiceFile, 'args' | 'env' | 'log'>;
 
 function readPlist(text: string): Contents {
   const plain = text.replace(/<!--[\s\S]*?-->/g, '');
@@ -144,6 +144,18 @@ function readUnit(text: string, d: ServiceAccount): Contents {
   return out;
 }
 
+export const readContents = (text: string, d: ServiceAccount): Contents => (d.platform === 'darwin' ? readPlist(text) : readUnit(text, d));
+
+/** The program a hub command runs, with what stands before `hub`. */
+export const programOf = (args: string[]) => args.slice(0, args.indexOf('hub'));
+
+/** Whether Yardmaster could have written this program: its binary, under any name it is released or installed as, or its script run by Node. */
+function isOurProgram([program = '', script, ...more]: string[]): boolean {
+  if (more.length) return false;
+  return script === undefined ? /^(?:ym|yardmaster(?:-(?:darwin|linux)-(?:arm64|x64))?)$/.test(basename(program))
+    : /^node(?:js)?[\d.-]*$/.test(basename(program)) && /^cli\.[jt]s$/.test(basename(script));
+}
+
 /** The value of a hub option, as `--port 1` or `--port=1`. */
 function option(words: string[], name: string): string | undefined {
   const at = words.findLastIndex((w) => w === `--${name}` || w.startsWith(`--${name}=`));
@@ -162,10 +174,8 @@ function keepsOurLines(text: string): boolean {
 }
 
 function originOf(text: string, read: Contents, yardHome: string, d: ServiceAccount): ServiceFile['origin'] {
-  const at = read.args.indexOf('hub');
-  const program = read.args.slice(0, at);
-  const ours = program.length === 1 || (program.length === 2 && /[\\/]cli\.[jt]s$/.test(program[1]!));
-  const plainArgs = ours && /^hub run(?: --host \S+)?(?: --port \S+)?$/.test(read.args.slice(at).join(' '));
+  const program = programOf(read.args);
+  const plainArgs = isOurProgram(program) && /^hub run(?: --host \S+)?(?: --port \S+)?$/.test(read.args.slice(program.length).join(' '));
   const names = read.env.map(([name]) => name).join(' ');
   const plainEnv = /^PATH HOME(?: YARDMASTER_HOME)?$/.test(names) && read.env[1]![1] === d.home;
   if (plainArgs && plainEnv && renderService(d.platform, read.args, read.env, join(yardHome, 'hub.log')) === text) return 'yardmaster';
@@ -182,7 +192,7 @@ export function readServiceFile(d: ServiceAccount): ServiceFile | null {
   const linked = stat.isSymbolicLink();
   let text = '';
   try { text = readFileSync(path, 'utf8'); } catch (err) { if (!linked) throw err; }
-  const read = d.platform === 'darwin' ? readPlist(text) : readUnit(text, d);
+  const read = readContents(text, d);
   // A command can also be one string given to a shell, or set its variables through env.
   const words = read.args.flatMap((a) => (/\shub\s+run\b/.test(a) ? a.split(/\s+/) : [a]));
   const env = new Map(read.env);

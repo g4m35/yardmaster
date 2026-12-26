@@ -21,7 +21,7 @@
 ### Keep the hub running
 - `ym start` and `ym service install` install a service that restarts the hub and starts it at login. `ym service` says whether it really runs. On Linux, Yardmaster prints the command that keeps it running after you log out.
 - A service file you wrote yourself is never overwritten, disabled or deleted. `ym start` and `ym hub start`, `stop`, `restart` and `status` work through it and say so.
-- When an update of the service does not start the hub, the earlier service comes back. If you had changed the file, a copy is kept beside it. Setting up again keeps the address the service was installed with.
+- When a new service file cannot be written, the running hub is left alone. When the new service does not start the hub, the earlier one comes back. If you had changed the file, a copy is kept beside it. Setting up again keeps the address the service was installed with.
 - `ym hub restart` checks your environment file first, and leaves a working hub running when the file has a problem. When the system's service manager cannot be reached, Yardmaster says so and does not start a second hub.
 - Agents that sign in through a variable work under the service too: put it in `~/.yardmaster/env`, a file only you may read. Setup names the variables that are missing, never their values.
 - `ym hub status` exits 1 when no hub is running.
