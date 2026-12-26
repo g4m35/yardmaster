@@ -1,10 +1,15 @@
 import type { MachineChannel, Nudge } from './machine-channel.ts';
-import { AccessEnded } from './fleet-client.ts';
+import { AccessEnded, type SavedAccess } from './fleet-client.ts';
 import type { MachineSlots, WorkerLoop } from './worker.ts';
 
 /** Keeps this computer working for its hub: reporting in, looking for work, and stopping cleanly. */
 
-export interface ServedProject { name: string; loop: WorkerLoop }
+export interface ServedProject {
+  name: string;
+  loop: WorkerLoop;
+  /** Names are folder names, so two projects can share one. This says which it is. */
+  access?: SavedAccess;
+}
 
 export interface WorkerHostOptions {
   projects: ServedProject[];

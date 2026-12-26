@@ -22,11 +22,11 @@ import { STATUS_LABEL, type Task } from './types.ts';
 import { FLAG_LABEL, STAGE_LABEL } from './features-types.ts';
 import { noteLanded } from './features.ts';
 import { MachineSlots, WorkerLoop } from './worker.ts';
-import { connectWorker, fleetClient, endWorkerCredential, joinedByLink, joinFleet, isLoopbackHub, normalizeHubUrl, workerCredentialDirectory } from './fleet-client.ts';
+import { connectWorker, fleetClient, endWorkerCredential, joinedByLink, joinFleet, isLoopbackHub, normalizeHubUrl, SavedAccess, workerCredentialDirectory } from './fleet-client.ts';
 import { joinedNotice } from './joined.ts';
 import { previewJoinSteps, renderJoin, runJoin, runLeave, startJoined, type JoinResult } from './join.ts';
 import { WorkerHost, type ServedProject } from './worker-host.ts';
-import { clearWorkerState, ensureWorker, runningWorker, servingList, stopWorker, workerLog, writeWorkerState } from './worker-process.ts';
+import { clearWorkerState, ensureWorker, runningWorker, servingList, servingWithout, stopWorker, workerLog, writeWorkerState } from './worker-process.ts';
 import { processStartTime } from './proc.ts';
 import { resolveEffort, describeEffort } from './effort.ts';
 import { RELAY_PACE, Semaphore } from './runner.ts';
@@ -39,7 +39,7 @@ import { hookClient, hubCredential } from './hookclient.ts';
 import { creatorPrompt, loadPlugins, scaffoldPlugin, testPlugin } from './plugins.ts';
 import { PlanError, planGoal } from './planner.ts';
 import { BUILD, VERSION } from './version.ts';
-import { serviceFiles, serviceStatus, uninstallService } from './service.ts';
+import { serviceDeps, serviceFiles, serviceStatus, uninstallService } from './service.ts';
 import { ensureService, runningHubUrl, startHubInBackground, stopHub } from './hub-process.ts';
 import { loadHubEnv, readHubEnv } from './hub-env.ts';
 import { inSea } from './assets.ts';
@@ -96,7 +96,6 @@ const looksLikeOption = (arg: string) => arg === '--' || /^--[A-Za-z][\w-]*(=|$)
 const flag = (a: Args, k: string) => (typeof a.flags[k] === 'string' ? (a.flags[k] as string) : undefined);
 const list = (a: Args, k: string) => flag(a, k)?.split(',').map((s) => s.trim()).filter(Boolean);
 
-const CONNECTED = 'Connected to your hub.';
 
 // ---------- output helpers ----------
 
@@ -934,9 +933,15 @@ async function runJoinedWorker(): Promise<void> {
   const slots = new MachineSlots();
   const verifySlots = new Semaphore(verifySlotsFor(loadConfig()));
   const state = { pid: process.pid, startedAt: await processStartTime(process.pid), serving: servingList(joined), connected: false, status: 'Connecting to your hub.' };
+  const left = new Set(joined.map((j) => j.hub));
+  const away = new Set(left);
+  const reach = (hubUrl: string, reached: boolean) => {
+    if (reached) away.delete(hubUrl); else away.add(hubUrl);
+    state.connected = !away.size;
+    writeWorkerState(state);
+  };
   const say = (hubUrl: string, line: string) => {
-    state.connected = line === CONNECTED;
-    state.status = line;
+    state.status = left.size > 1 ? `${new URL(hubUrl).host}: ${line}` : line;
     writeWorkerState(state);
     console.log(`${new Date().toISOString()} ${new URL(hubUrl).host}: ${line}`);
   };
@@ -950,7 +955,6 @@ async function runJoinedWorker(): Promise<void> {
     clearWorkerState();
     process.exit(0);
   };
-  const left = new Set(joined.map((j) => j.hub));
   for (const hubUrl of [...left]) {
     const projects: ServedProject[] = [];
     for (const j of joined.filter((x) => x.hub === hubUrl)) {
@@ -960,15 +964,22 @@ async function runJoinedWorker(): Promise<void> {
         if (j.repo) say(hubUrl, `The copy of ${name} is no longer at ${j.repo}. In a copy of it, run ym start.`);
         continue;
       }
-      projects.push({ name, loop: new WorkerLoop({
-        hub: hubUrl, client: fleetClient(hubUrl, j.token, { hubKey: j.hubKey }), machineId: id, repos: () => ({ [j.projectId]: root }),
-        agents: () => detectAgents(loadConfig(), process.env.YARDMASTER_ENABLE_MOCK === '1'), localConfig: () => loadConfig(), transport: httpTransport(hubUrl, j.token, id, j.hubKey),
+      const access = new SavedAccess(j);
+      projects.push({ name, access, loop: new WorkerLoop({
+        hub: hubUrl, client: fleetClient(hubUrl, access, { hubKey: j.hubKey }), machineId: id, repos: () => ({ [j.projectId]: root }),
+        agents: () => detectAgents(loadConfig(), process.env.YARDMASTER_ENABLE_MOCK === '1'), localConfig: () => loadConfig(), transport: httpTransport(hubUrl, access, id, j.hubKey),
         verifySlots, slots, pace: RELAY_PACE, partial: true,
       }) });
     }
-    if (!projects.length) { left.delete(hubUrl); continue; }
+    if (!projects.length) { left.delete(hubUrl); reach(hubUrl, true); continue; }
     hosts.push(new WorkerHost({ projects, slots, channel: machineChannel(hubUrl, joined.find((j) => j.hub === hubUrl)!.hubKey!), say: (line) => say(hubUrl, line),
-      onEnded: ({ name }) => { for (const j of joinedByLink()) if (j.hub === hubUrl && (j.name ?? j.projectId) === name) endWorkerCredential(j); },
+      onReach: (reached) => reach(hubUrl, reached),
+      onEnded: ({ access }) => {
+        if (!endWorkerCredential(access!)) return false;
+        state.serving = servingWithout(state.serving, access!.saved);
+        writeWorkerState(state);
+        return true;
+      },
       onAllEnded: () => { left.delete(hubUrl); if (!left.size) void shutdown(); } }));
   }
   if (!hosts.length) die('This computer has no copy of a project it joined. Go to a copy and run ym start, or get copies from your hub: ym start --clone ~/code');
@@ -988,7 +999,8 @@ async function cmdWorker(a: Args) {
   }
   if (sub === 'restart') {
     if (!joinedByLink().length) die('This computer has not joined a hub.');
-    const kept = await ensureWorker({ service: true, restart: true });
+    // In the way it was set up: whoever chose no service must not get one from an update.
+    const kept = await ensureWorker({ service: (await serviceStatus(serviceDeps('worker'))).installed, restart: true });
     return console.log(green(`✔ This computer takes tasks again${kept.by === 'service' ? '' : ', in the background'}.`));
   }
   if (sub === 'status') {

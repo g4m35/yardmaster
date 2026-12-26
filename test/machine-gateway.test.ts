@@ -338,3 +338,20 @@ test('an answer nobody reads gives its place back, and waiting for a place can b
   await Promise.all(waits);
   assert.equal((await list(AbortSignal.timeout(3_000))).status, 200);
 });
+
+test('a relay from before joined computers, and one that cannot be reached, each say what to do', async (t) => {
+  const native = { fetch: globalThis.fetch, WebSocket: globalThis.WebSocket };
+  t.after(() => Object.assign(globalThis, native));
+  // An older relay answers the connection with a page, which a WebSocket reports as a plain failure.
+  globalThis.WebSocket = class extends EventTarget {
+    static readonly OPEN = 1;
+    readyState = 3;
+    constructor() { super(); setImmediate(() => this.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }))); }
+    close() { /* Never opened. */ }
+  } as unknown as typeof WebSocket;
+  const ask = () => new MachineChannel('https://relay.example/h/hub-0123456789abcdef', publicBytes(generateKey()).toString('base64url')).fetch('/api/pair', { method: 'POST', body: '{}' });
+  globalThis.fetch = async () => Response.json({ ok: true, name: 'yardmaster-cloud', relay: true });
+  await assert.rejects(ask(), /Your relay is too old for this\. Update it .*npm run relay:deploy/);
+  globalThis.fetch = async () => { throw new TypeError('fetch failed'); };
+  await assert.rejects(ask(), /could not reach your relay at relay\.example/);
+});

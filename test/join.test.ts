@@ -165,3 +165,52 @@ test('a second project is served after ym start in its copy, by the same process
   await w.ok(w.far.ym(['worker', 'stop'], copy));
   assert.equal((await w.far.ym(['worker', 'status'], copy)).code, 1);
 });
+
+test('access that ended comes back with a new link, and new access is never thrown away with the old', { timeout: 170_000 }, async (t) => {
+  const w = await world(t);
+  const second = join(w.root, 'elsewhere', 'repo');
+  mkdirSync(second, { recursive: true });
+  sh(second, 'git', ['init', '-q', '-b', 'main']);
+  writeFileSync(join(second, 'yardmaster.json'), JSON.stringify({ verify: ['true'] }));
+  sh(second, 'git', ['add', '-A']); sh(second, 'git', ['commit', '-qm', 'a second project with the same name']);
+  const id = async (dir: string) => /id (p-[0-9a-f]+)/.exec(await w.ok(w.hub.ym(['init'], dir)))![1]!;
+  const [one, two] = [await id(w.repo), await id(second)];
+  const copy = join(w.root, 'second-copy');
+  sh(w.root, 'git', ['clone', '-q', '--no-local', second, copy]);
+  await w.ok(w.far.ym(['start', '--join', (await w.invite()).link], w.clone));
+  await w.ok(w.far.ym(['start'], copy));
+  type State = { pid: number; serving: string[]; connected: boolean };
+  const state = () => JSON.parse(readFileSync(join(w.far.ymHome, 'worker.json'), 'utf8')) as State;
+  const files = (ending: string) => readdirSync(join(w.far.ymHome, 'worker-credentials')).filter((f) => f.endsWith(ending)).length;
+  const revoke = async (projectId: string, which: 'oldest' | 'newest') => {
+    const { credentials } = JSON.parse(await w.ok(w.hub.ym(['pair', 'list', '--json'], w.repo))) as { credentials: { id: string; projectId: string; createdAt: number; revokedAt: number | null }[] };
+    const live = credentials.filter((c) => c.projectId === projectId && !c.revokedAt).sort((a, b) => a.createdAt - b.createdAt);
+    await w.ok(w.hub.ym(['pair', 'revoke', live.at(which === 'oldest' ? 0 : -1)!.id], w.repo));
+  };
+  const runs = async (dir: string, name: string) => {
+    await w.ok(w.hub.ym(['add', `Write ${name}\n@mock write ${name}/a.txt ${name}`, '--agent', 'mock', '--files', `${name}/**`], dir));
+    await until(() => sh(dir, 'sh', ['-c', `git show yardmaster/integration:${name}/a.txt 2>/dev/null || true`]), (s) => s === name, 40_000, `${name} to be done: ${readFileSync(join(w.far.ymHome, 'worker.log'), 'utf8')}`);
+  };
+  assert.equal(state().serving.length, 2);
+
+  await revoke(two, 'newest');
+  await until(state, (s) => s.serving.length === 1, 20_000, 'the worker to stop serving it');
+  assert.equal(files('.ended'), 1, 'only the project that ended, although both have the same name');
+  await until(state, (s) => s.connected, 20_000, 'the worker to be back');
+  assert.match(await w.ok(w.far.ym(['worker', 'status'], copy)), /Taking tasks/, 'it still works on the other project');
+  await runs(w.repo, 'still');
+  await w.ok(w.far.ym(['start', '--join', (await w.invite('--project', two)).link], copy));
+  assert.equal(state().serving.length, 2);
+  await runs(second, 'back');
+
+  // Joined again before the old access ends, as before it expires. The worker keeps running and changes over.
+  const { pid } = state();
+  await w.ok(w.far.ym(['start', '--join', (await w.invite('--project', one)).link], w.clone));
+  assert.equal(state().pid, pid, 'nothing is interrupted');
+  await revoke(one, 'oldest');
+  await new Promise((r) => setTimeout(r, 4_000));
+  await runs(w.repo, 'renewed');
+  assert.deepEqual([state().pid, state().serving.length, files('.ended'), files('.json')], [pid, 2, 0, 2]);
+  await w.ok(w.far.ym(['worker', 'restart'], copy));
+  assert.equal((JSON.parse(await w.ok(w.far.ym(['start', '--json'], copy))) as JoinResult).worker.keepsRunning, 'background');
+});

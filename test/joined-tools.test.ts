@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { endWorkerCredential, saveWorkerCredential } from '../src/fleet-client.ts';
+import { endWorkerCredential, SavedAccess, saveWorkerCredential } from '../src/fleet-client.ts';
 import { joinedNotice } from '../src/joined.ts';
 import { hookCommand } from '../src/connect.ts';
 import { machineId } from '../src/paths.ts';
@@ -51,7 +51,7 @@ test('a computer whose access ended says so, still starts no hub, and is free ag
   };
   const credential = { version: 1 as const, kind: 'worker' as const, hub: 'https://relay.example/h/hub-0123456789abcdef', machineId: machineId(), projectId: 'p-1', expiresAt: Date.now() + 1e8, token: `ymw_${'a'.repeat(43)}`, repo: box.repo };
   saveWorkerCredential({ ...credential, hubKey: 'k'.repeat(43) });
-  endWorkerCredential({ ...credential, hubKey: 'k'.repeat(43) });
+  endWorkerCredential(new SavedAccess({ ...credential, hubKey: 'k'.repeat(43) }));
   for (const args of [['call', 'yard_status'], ['add', 'Something'], ['start']]) {
     const r = ym(...args);
     assert.equal(r.code, 1, args.join(' '));

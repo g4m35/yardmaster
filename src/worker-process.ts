@@ -44,8 +44,11 @@ export async function runningWorker(): Promise<WorkerState | null> {
   return state.startedAt !== null && await processStartTime(state.pid) !== state.startedAt ? null : state;
 }
 
-/** One entry per project with a folder here. */
-export const servingList = (joined: SavedWorkerCredential[]): string[] => joined.filter((j) => j.repo).map((j) => `${j.hub} ${j.projectId} ${j.repo}`).sort();
+const served = (j: Pick<SavedWorkerCredential, 'hub' | 'projectId'>) => `${j.hub} ${j.projectId} `;
+/** One entry per project with a folder here. New access to a project that is served already needs no restart. */
+export const servingList = (joined: SavedWorkerCredential[]): string[] => joined.filter((j) => j.repo && existsSync(j.repo)).map((j) => `${served(j)}${j.hubKey ?? ''} ${j.repo}`).sort();
+/** Without a project whose access ended, so that joining it again starts a worker that serves it. */
+export const servingWithout = (serving: string[], ended: Pick<SavedWorkerCredential, 'hub' | 'projectId'>): string[] => serving.filter((entry) => !entry.startsWith(served(ended)));
 
 async function waitForWorker(seconds: number, ready: (state: WorkerState) => boolean = () => true): Promise<WorkerState | null> {
   let last: WorkerState | null = null;

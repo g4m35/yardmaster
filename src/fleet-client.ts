@@ -71,12 +71,48 @@ async function request<T>(hub: string, path: string, params: unknown, token: str
   return body.result as T;
 }
 
-export function fleetClient(input: string, token: string, opts: PrivateTransport = {}): Client {
+/**
+ * This computer's saved access to one project. After joining again there is newer access in its place, which work that
+ * is already running picks up when the hub refuses the old one.
+ */
+export class SavedAccess {
+  token: string;
+  readonly saved: SavedWorkerCredential;
+  constructor(saved: SavedWorkerCredential) { this.saved = saved; this.token = saved.token; }
+
+  get file(): string { return workerCredentialPath(this.saved.hub, this.saved.projectId, { privateNetwork: true }); }
+
+  /** Whether there is another token to try than the one that was refused. */
+  renew(refused: string): boolean {
+    if (this.token !== refused) return true;
+    let newer: SavedWorkerCredential;
+    // Nothing saved, or expired: this access really ended.
+    try { newer = loadWorkerCredential(this.saved.hub, this.saved.projectId, this.saved.machineId, { privateNetwork: true }); } catch { return false; }
+    if (newer.token === refused || newer.hubKey !== this.saved.hubKey) return false;
+    this.token = newer.token;
+    return true;
+  }
+}
+export type Access = string | SavedAccess;
+export const tokenOf = (access: Access): string => (typeof access === 'string' ? access : access.token);
+export const renewed = (access: Access, refused: string): boolean => typeof access !== 'string' && access.renew(refused);
+
+export function fleetClient(input: string, access: Access, opts: PrivateTransport = {}): Client {
   const hub = normalizeHubUrl(input, opts);
+  const call = async (name: string, params: unknown): Promise<unknown> => {
+    const token = tokenOf(access);
+    const ask = () => request(hub, `/api/rpc/${name}`, params, tokenOf(access), rpcDeadline(name, params), opts.hubKey);
+    try { return await ask(); }
+    catch (err) {
+      // Refused before the hub looked at the request, so asking again is always safe.
+      if (err instanceof AccessEnded && renewed(access, token)) return await ask();
+      throw err;
+    }
+  };
   return new Proxy({} as Client, {
     get: (_target, name: string) => name === 'then' ? undefined : (params: unknown) => {
       if (!/^[a-z][a-zA-Z.]+$/.test(name)) throw new Error('Invalid RPC method');
-      return request(hub, `/api/rpc/${name}`, params, token, rpcDeadline(name, params), opts.hubKey);
+      return call(name, params);
     },
   });
 }
@@ -189,10 +225,14 @@ export function savedWorkers(machineId: string): { joined: SavedWorkerCredential
 
 const endedFile = (file: string) => file.replace(/\.json$/, '.ended');
 
-/** Remembers that the hub ended this access, so this computer is not taken for one that never joined. */
-export function endWorkerCredential(value: SavedWorkerCredential): void {
-  const file = workerCredentialPath(value.hub, value.projectId, { privateNetwork: true });
-  renameSync(file, endedFile(file));
+/**
+ * Remembers that the hub ended this access, so this computer is not taken for one that never joined. False when it has
+ * newer access by now, which stays.
+ */
+export function endWorkerCredential(ended: SavedAccess): boolean {
+  if (ended.renew(ended.token)) return false;
+  if (existsSync(ended.file)) renameSync(ended.file, endedFile(ended.file));
+  return true;
 }
 
 /** Files of joins that the hub ended, or that expired. */
