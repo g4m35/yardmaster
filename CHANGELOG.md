@@ -29,6 +29,18 @@
 - `ym pair invite` now covers every project unless you name one. The database is upgraded, so an older version cannot open it afterwards.
 - Update your relay for this: run `npm run relay:deploy` again.
 
+### Use Yardmaster from any computer
+- Coding agents on a joined computer now have the Yardmaster tools: the board, tasks, reservations, notes and lessons. `ym start --join` connects the installed ones. One agent can work in projects whose hubs are on different computers.
+- They can take a task, and hand in the finished branch from their own copy. Your hub runs the same checks, review and merge.
+- `ym land` on a joined computer brings finished work into the copy there. `ym add`, `ym status` and `ym call` work there too.
+- An invitation says what the computer may do. `ym pair invite` allows running tasks and agents, `--only-work` or `--only-agents` one of them. `ym machines` and the System page show it. Computers that joined before only run tasks until they get a new link.
+- Tasks that agents on a joined computer add run on that computer. To run elsewhere they wait for your OK, unless you allow that computer with `ym machines allow NAME` or on the System page.
+- Choose where a task runs: `ym add "..." --on NAME`, or `macos`, `linux` or `windows`. Agents and the dashboard's task form can choose too. A task for a computer that is away waits, and says so.
+- `yard_status` and the session briefing list your computers with their system, agents and load.
+- Reserving a file that someone changes on another computer now warns instead of refusing, because the copies are separate.
+- A joined computer no longer downloads the whole history when the hub has nothing new.
+- The database is upgraded, so an older version cannot open it afterwards.
+
 ### Dashboard
 - The dashboard on the hub computer opens again. A character in the built page made browsers refuse its script, which left the page blank.
 

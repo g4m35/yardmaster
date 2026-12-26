@@ -74,19 +74,20 @@ test('yard_wait knows a finished task on a hub that still runs the version befor
   } finally { f.coord.db.close(); }
 });
 
-test('the guidance agents load covers the whole loop and costs no more than before', async () => {
+test('the guidance agents load covers the whole loop and stays small', async () => {
   const f = await local();
   try {
-    // Sizes of the 0.13.0 texts and tool definitions. Every connected session pays for these.
-    assert.ok(INSTRUCTIONS.length <= 438, `instructions: ${INSTRUCTIONS.length}`);
+    // Measured sizes. Every connected session pays for these. They grew by 9, 1 and 3 percent for choosing a computer.
+    assert.ok(INSTRUCTIONS.length <= 477, `instructions: ${INSTRUCTIONS.length}`);
     const definitions = [...f.tools].reduce((n, [, t]) => n + t.description.length, 0);
-    assert.ok(definitions <= 2109, `tool descriptions: ${definitions}`);
+    assert.ok(definitions <= 2137, `tool descriptions: ${definitions}`);
     const skill = readFileSync(join(import.meta.dirname, '../skills/yardmaster/SKILL.md'), 'utf8');
-    assert.ok(Buffer.byteLength(skill) <= 3629, `skill: ${Buffer.byteLength(skill)}`);
+    assert.ok(Buffer.byteLength(skill) <= 3723, `skill: ${Buffer.byteLength(skill)}`);
     const start = await runHook('session-start', JSON.stringify({ cwd: f.repo, session_id: 's' }), async () => f.client);
     const intro = (JSON.parse(start.stdout!).hookSpecificOutput.additionalContext as string).split('\n\n')[0]!;
     assert.ok(intro.length <= 245, `briefing: ${intro.length}`);
     for (const text of [INSTRUCTIONS, skill]) for (const word of [/yard_add_tasks/, /keep one part/i, /yard_wait/, /redirect/, /\bask\b/i, /ym land/, /yard_learn/]) assert.match(text, word);
+    for (const text of [INSTRUCTIONS, skill, f.tools.get('yard_add_tasks')!.description]) assert.match(text, /["`]on["`]/);
     for (const word of [/tier/, /review/, /bestOf/, /ym call/, /If it fails again, ask the user/]) assert.match(skill, word);
     for (const word of [/yard_add_tasks/, /ym land/, /ym call/]) assert.match(intro, word);
     assert.doesNotMatch(`${INSTRUCTIONS}${skill}${intro}`, /\u2014/);

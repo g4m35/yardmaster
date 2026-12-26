@@ -23,7 +23,7 @@ import { describeOwned } from './leases.ts';
  */
 
 export const INSTRUCTIONS = `Yardmaster runs other coding agents on this project in their own copies and checks their work.
-- Two or more separate parts? yard_add_tasks once, listing the files each changes. Keep one part yourself.
+- Two or more separate parts? yard_add_tasks once, listing the files each changes. Keep one part yourself. "on" picks a computer from yard_status.
 - yard_wait for the rest. On a problem: yard_task, then yard_control redirect with a note.
 - Tell the user what changed, ask, then run \`ym land\`. Until then it is not in their branch.
 - yard_learn saves what the next agent should know.`;
@@ -144,14 +144,14 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
     handlers.set(name, { description, schema, run: (a) => run(a as z.infer<S>), readOnly: READ_ONLY.has(name) });
   };
 
-  tool('yard_status', 'What every agent is doing here, what is waiting and why, and what needs the user.', z.object(repoArg), async (a) => {
+  tool('yard_status', 'What every agent is doing here, what is waiting and why, which computers run tasks, and what needs the user.', z.object(repoArg), async (a) => {
     const p = await projectId(ctx, a.repo);
     return await p.client['board.text']({ projectId: p.id });
   });
 
   tool(
     'yard_add_tasks',
-    'Queue work for background agents. Use it when a request has two or more parts in different files. Each task runs in its own copy; tasks with overlapping "files" never run at once; "after" orders them; "key" names a task for "after". ' +
+    'Queue work for background agents. Use it when a request has two or more parts in different files. Each task runs in its own copy; tasks with overlapping "files" never run at once; "after" orders them; "key" names a task for "after"; "on" picks a computer from yard_status. ' +
       'The other agent cannot see this chat, so "prompt" must hold everything it needs. Give every task a "feature" (what a person will be able to do, for example "Renters can pay a deposit"; the same name for tasks that build the same thing) and an "outcome" (one sentence on what the owner will see), in plain words, never PR, CI, merge or refactor.',
     z.object({ tasks: z.array(NewTaskSchema).min(1).max(30), ...repoArg }),
     async (a) => {

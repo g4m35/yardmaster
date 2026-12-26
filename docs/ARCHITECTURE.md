@@ -54,6 +54,8 @@ queued ──claim──▶ running ──agent exits──▶ verifying ──c
 
 ## Connections of joined computers
 
+Each credential is for one computer and one project, and says what it is for: running queued work (`authorizeWorkerRpc` in `src/pairing.ts`), its agents (`src/agent-access.ts`), or both. What agents add carries the computer it came from (`origin_machine`), taken from the credential. `src/placement.ts` decides from that where a task may run (`run_on`), and holds it for the owner (`place_pending`) when it would leave that computer.
+
 A computer that joined with a link talks to its hub through the relay (`src/machine-channel.ts` there, `src/machine-gateway.ts` on the hub, `relay/src/worker.ts` between them).
 
 ```

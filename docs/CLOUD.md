@@ -94,7 +94,7 @@ A relay for one person fits the free plan. The [limits](https://developers.cloud
 | 100,000 requests | Each request a page makes. An open page uses about 270 an hour while nothing changes. While work changes all the time it uses up to about 1,800 an hour, and about twice that with a running task open. |
 | 13,000 GB-seconds of running time | The relay runs only while it handles something and sleeps in between, open pages included. A page still open from an earlier version keeps it awake: one, all day, uses about 11,000. Reload such pages after you deploy. |
 
-A computer that runs tasks for your hub uses about 5 requests an hour while idle and up to about 300 while a task is running, plus about 15 to start and finish a task.
+A computer that runs tasks for your hub uses about 5 requests an hour while idle and up to about 300 while a task is running, plus about 15 to start and finish a task. An open coding agent session there adds about 12 an hour while idle.
 
 A hidden page and a closed one use nothing, and a hub with no page open uses almost nothing: Cloudflare answers its connection checks without waking the relay or charging for them. When a limit is reached, the link stops working until 00:00 UTC. Your hub and its work are not affected.
 

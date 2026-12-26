@@ -1,6 +1,6 @@
-# Run tasks on more computers
+# Use Yardmaster on more computers
 
-Your hub (Yardmaster on your main computer) can hand tasks to any other computer you own: a laptop, a desktop, a VPS, a container or a cloud sandbox. Joining takes one command. The other computer connects out through your relay, so nothing needs an open port, a VPN or a certificate.
+Your hub (Yardmaster on your main computer) can work with any other computer you own: a laptop, a desktop, a VPS, a container or a cloud sandbox. That computer can run tasks, and the coding agents on it can use Yardmaster as they do on the hub computer. Joining takes one command. The other computer connects out through your relay, so nothing needs an open port, a VPN or a certificate.
 
 ## Add a computer
 
@@ -20,9 +20,19 @@ Your hub (Yardmaster on your main computer) can hand tasks to any other computer
 
    With Yardmaster already installed, `ym start --join 'LINK'` is enough. `ym pair join 'LINK'` does the same.
 
-That computer now takes tasks. It keeps doing so after you close the terminal, and after a restart where the system allows a service. Where it does not, as in most containers, the command says so: run `ym start` again after a restart, or make `ym worker` the container's main process.
+That computer now takes tasks, and the coding agents installed there get the Yardmaster tools. Restart open agent sessions to load them. It keeps taking tasks after you close the terminal, and after a restart where the system allows a service. Where it does not, as in most containers, the command says so: run `ym start` again after a restart, or make `ym worker` the container's main process.
 
 Keep the link private. It works once, for 10 minutes, and whoever uses it first gets the access.
+
+**What the computer may do** is part of the link, and the invitation says it:
+
+| Command | The computer runs queued tasks | Its agents use Yardmaster |
+|---|---|---|
+| `ym pair invite` | yes | yes |
+| `ym pair invite --only-work` | yes | no |
+| `ym pair invite --only-agents` | no | yes |
+
+A computer that joined before this existed only runs tasks. Give it a new link to let its agents in.
 
 **No copy of the project there?** Add `--clone ~/code`. Yardmaster makes the copy from your hub, in a folder named after the project, so the computer needs no GitHub access. The copy starts at your hub's finished work and has no `origin`.
 
@@ -32,11 +42,31 @@ Keep the link private. It works once, for 10 minutes, and whoever uses it first 
 
 Each computer needs its own coding agents, installed and signed in.
 
+## Work from a joined computer
+
+In a copy of a joined project, your agent has the same tools as on the hub computer: it sees the board, adds tasks, waits for them, reserves files, leaves notes and saves lessons. For you, `ym add`, `ym status`, `ym land` and `ym call` work there. Other commands say to run them on the hub computer. One agent can work in several projects, also when their hubs are on different computers.
+
+- **Tasks its agents add run on that computer.** If a task asks for another one, or the computer runs no tasks, it waits for you: approve it with `ym approve ID` on the hub computer or in the dashboard. To stop being asked for one computer, run `ym machines allow NAME` on the hub computer. `ym machines ask NAME` turns that off.
+- **Handing in work.** An agent takes a task, commits to a local branch, and hands it in. Only its new commits go to your hub, which runs the usual checks, review and merge. If other work was finished meanwhile, the agent is told what to merge first.
+- **Getting finished work.** `ym land` there gets the finished work from your hub and moves that copy's branch forward. It never changes your branch on the hub computer.
+- **Files.** The same file on two computers is two copies, so nobody is stopped. Agents are told that someone else changes it too. On one computer, sessions still keep out of each other's way.
+
+If the hub computer is away, the tools say so. They never start a second hub.
+
+## Choose where a task runs
+
+```sh
+ym add "Build the iOS app" --on macos
+ym add "Run the load test" --on vps
+```
+
+`--on` takes a name or an id from `ym machines`, `macos`, `linux`, `windows` or `any`. Agents use `on` in `yard_add_tasks`, and the dashboard has **Computer** under **Task options**. Such a task waits while that computer is away, and says so.
+
 ## Look after joined computers
 
 | Where | Command | What it does |
 |---|---|---|
-| Hub computer | `ym machines` | Lists each computer: system, version, agents, and why it is not starting work. The dashboard shows the same under **System**. |
+| Hub computer | `ym machines` | Lists each computer: system, version, agents, what it may do, and why it is not starting work. The dashboard shows the same under **System**. |
 | Hub computer | `ym pair list`, `ym pair revoke ID` | Lists access, and ends it for one project. An open connection closes at once. |
 | Joined computer | `ym worker status` | Says whether it takes tasks. |
 | Joined computer | `ym worker stop`, `ym start` | Stops taking tasks, and starts again. |
@@ -46,20 +76,21 @@ Keep versions in step: a computer that is older than its hub is marked, with the
 
 A short break in the connection, such as a hub restart or another Wi-Fi, interrupts nothing: running tasks wait for it to return. The hub computer must be awake, though. When it sleeps, joined computers stop their current tasks within about 90 seconds, keep the work, and connect again by themselves. Finished work that was not delivered yet is delivered then.
 
-On a joined computer, the Yardmaster tools for agents and commands such as `ym add` do not work yet. They say so and never start a second hub. Add and check tasks on the hub computer or in the dashboard.
-
 ## What a joined computer can do
 
 Join only computers you trust, and trust your hub from them:
 
 - **It can read** the code and history of the projects its link covers, and the tasks, prompts and lessons in them. Each project has its own credential, which opens nothing else.
 - **It can deliver** finished work for tasks it was given. Your hub runs the project's checks on that work before merging, so code from a joined computer also runs on your hub computer.
+- **Its agents can**, unless the link is only for work, add tasks that run on that computer, take tasks, reserve files, and leave notes and lessons, always under their own names. They can stop, retry or redirect only tasks that were added there.
 - **It runs** what your hub sends: coding agents and check commands, as your user on that computer. Whoever controls your hub or a paired device can run code on every joined computer.
-- **It cannot** open the dashboard, add or remove computers, change settings, approve work, or see other projects. Your hub's owner key is refused on this path, even if someone has it.
+- **It cannot** open the dashboard, add or remove computers, change settings, approve work, set check commands, or see other projects, not even what they cost. Your hub's owner key is refused on this path, even if someone has it.
 
 Credentials last 90 days. Use a new link then, or earlier: running tasks go on, and the new access takes over.
 
 A computer keeps one id, and your hub refuses a link for an id that another computer uses. That happens when a computer was copied, such as from a virtual machine image: delete the file `machine-id` in `~/.yardmaster` on the copy, and use the link again. A computer that lost its saved access joins again after you revoke its old entries with `ym pair revoke`.
+
+**Joining a sandbox you trust less?** Its agents cannot start work elsewhere without you. Their notes, lessons and task titles are kept from agents that run by themselves on your other computers, unless you allowed that computer. Three things remain. Work it delivers is checked on your hub computer, which runs that code. An agent you chat with sees its notes, marked with its name. And if it runs tasks, what it reports about them can reach the next attempt or a task that comes after, wherever that runs. Use `--only-agents` for a computer that needs no tasks.
 
 ## What the relay can see
 
@@ -84,7 +115,7 @@ Graceful hub shutdown waits for admitted scheduling, heartbeat, graph and cleanu
 3. Review and commit `yardmaster.json`, particularly `verify` and review policy. Setup detects possible checks; it does not prove they pass. Restart the selected client to load its tools.
 4. Run `ym dashboard` for the local owner dashboard and `ym doctor` for configured checks, review requirement, effort conflicts and available connection/registry coverage. Setup prints these commands; it does not start a browser, alter services or create a network.
 
-The existing `ym init`, `ym connect AGENT --dry-run` and `ym connect AGENT` still work independently. Connected interactive sessions keep their native editor workflow; managed background tasks use worker-local provider credentials. Scoped worker credentials are for `ym worker`, not for configuring a remote owner MCP/dashboard connection.
+The existing `ym init`, `ym connect AGENT --dry-run` and `ym connect AGENT` still work independently. Connected interactive sessions keep their native editor workflow; managed background tasks use worker-local provider credentials. A joined computer's access serves `ym worker`, and its agents' tools and hooks when its invitation allows that. It never opens the dashboard or owner commands.
 
 ## Submit work from a native session
 
@@ -96,7 +127,9 @@ The hub worker creates its own branch and isolated worktree under the configured
 
 Yardmaster never commits, switches, resets or deletes the native source branch/worktree. Historical verification checkouts remain linked to their recorded native run and task. Only clean merged artifacts are eligible for ordinary guarded cleanup; retiring an older checkout never clears the current checkout pointer; dirty, detached and unmerged manual source work is retained. Submission releases only this task's unshared session scope reservations. Other task/manual reservations can continue to block verification safely.
 
-This path supports a native checkout of the hub's Git repository (including linked worktrees) registered with the hub machine ID. Its source must be outside Yardmaster-owned worktree roots and the reserved `yardmaster/` branch namespace, so another task's cleanup cannot own it. A separate remote clone cannot submit a native branch through worker credentials. Native binary export/upload is unsupported: it would need a narrowly scoped, generation-bound immutable bundle transport with cancellation, size limits, source identity and replay-safe acknowledgment. No owner/session/admin authority is granted to paired workers, and the existing managed remote fleet transport is unchanged.
+On the hub computer this path takes a native checkout of the hub's Git repository (including linked worktrees). Its source must be outside Yardmaster-owned worktree roots and the reserved `yardmaster/` branch namespace, so another task's cleanup cannot own it. 
+
+On a joined computer the client makes the same checks on its own copy (committed, attached, clean, outside `yardmaster/` and Yardmaster's worktrees, and containing the hub's finished work). It sends the branch's new commits as a bundle to `POST /api/sessions/SESSION/tasks/TASK/bundle`, which holds them in `refs/yardmaster/uploaded/TASK`. Then `session.finish` names the commit. The hub checks that this session of this computer still holds the task under the same generation before the transfer, after it, before keeping the commit, and once more in the step that takes the task from the session. A lost answer is safe to repeat. The hub is the verifying machine from then on. One computer sends one such bundle at a time, of at most 2 GB.
 
 ## Choose private transport
 
@@ -174,7 +207,7 @@ This is bounded onboarding evidence. These tests do not cover real TLS/overlay r
 
 ## Remote CLI and hook credentials
 
-`--hub` and `YARDMASTER_HUB` use the same URL validation as fleet workers. Only loopback endpoints discover the local owner token. For a remote CLI, set `YARDMASTER_TOKEN` explicitly or use an existing pairing credential for that exact hub URL, local machine and project (`--project ID`, or the current repository's project). A paired credential retains its worker permissions; it does not grant owner dashboard or administrative access. Hooks can select that credential with `YARDMASTER_PROJECT_ID`. Missing, expired or mismatched credentials fail without falling back to the local owner token.
+`--hub` and `YARDMASTER_HUB` use the same URL validation as fleet workers. Only loopback endpoints discover the local owner token. For a remote CLI, set `YARDMASTER_TOKEN` explicitly or use an existing pairing credential for that exact hub URL, local machine and project (`--project ID`, or the current repository's project). A paired credential keeps what its invitation allowed; it does not grant owner dashboard or administrative access. Hooks can select a credential that lets agents use the hub with `YARDMASTER_PROJECT_ID`; projects this computer joined need no variable. Missing, expired or mismatched credentials fail without falling back to the local owner token.
 
 Use HTTPS, or acknowledge an existing encrypted overlay using `--private-network`; hooks and environment-driven clients use `YARDMASTER_PRIVATE_NETWORK=1`. Authenticated RPCs never follow redirects. Update the hub URL to the final endpoint instead.
 

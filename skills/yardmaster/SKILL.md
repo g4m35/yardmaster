@@ -39,10 +39,18 @@ If the `yard_` tools are missing, run the same ones from the shell: `ym call yar
 | `review` | `always` for security, payments or data |
 | `bestOf` | `2` to race two agents on a hard bug |
 | `agent` | only if the user asks for one |
+| `on` | a computer by its name in `yard_status`, or `macos`, `linux`, `windows`, when the work needs it. It waits while that one is away |
 
 ## Files
 Files you edit are reserved for you when hooks are installed. Without hooks, `yard_claim_files` first and
 `yard_release_files` after. If a file is held, do something else or ask. `yard_who` says who has it, `yard_send` leaves a note.
+
+## When the hub is on another computer
+`yard_status` then names "this computer". Everything works the same, except:
+- Tasks you add run on this computer. With `on` for another one, they wait for the user to agree on the hub computer.
+- You cannot `approve`, or steer tasks that were added elsewhere.
+- `yard_finish_task` sends your committed branch to the hub. If it asks for a merge first, run the command it gives.
+- `ym land` brings finished work into this copy.
 
 ## Pushing and CI
 A push to a pull request can cost the user CI money.

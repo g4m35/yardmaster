@@ -178,17 +178,15 @@ Open the relay's address on the other device, then enter your code and a device 
 
 ## More machines
 
-Any other computer (a laptop, a VPS, a container) can run tasks for your hub. With [remote access](docs/CLOUD.md) on, run this on your hub computer:
+A laptop, a VPS or a container can run tasks for your hub, and the coding agents on it can use Yardmaster too. With [remote access](docs/CLOUD.md) on, run this on your hub computer:
 
 ```sh
 ym pair invite
 ```
 
-It prints a prompt to paste into a coding agent on the other computer, and the same thing as one command. That computer joins through your relay, with no open port or VPN, and keeps taking tasks after the terminal closes. What the two say to each other is encrypted between them. The link works once, for 10 minutes: keep it private.
+It prints a prompt for a coding agent on the other computer, and the same thing as one command. That computer joins through your relay, with no open port or VPN, and what the two say to each other is encrypted between them. The link works once, for 10 minutes: keep it private.
 
-`ym machines` lists your computers, and why one is not starting work. `ym leave` on a joined computer ends it. Each computer keeps its own coding agent logins and settings.
-
-A joined computer can read the projects you invite it to and runs what your hub sends it, so join only computers you trust. [docs/FLEET.md](docs/FLEET.md) has the details, and how to connect over HTTPS or a private network without a relay.
+`ym add "..." --on NAME` picks a computer. `ym land` works on each one. Tasks that agents on a joined computer add run there, and wait for your OK to run elsewhere. Join only computers you trust: [docs/FLEET.md](docs/FLEET.md).
 
 ## iPhone apps and devices
 
