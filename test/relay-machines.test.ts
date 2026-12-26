@@ -22,8 +22,8 @@ async function hub(relay: Relay, id: string, features: string[] | undefined = ['
   return h;
 }
 
-async function machine(relay: Relay, id: string, headers?: Record<string, string>) {
-  const m = listen(relay.openMachine(`wss://relay.example/h/${id}/connect`, headers));
+async function machine(relay: Relay, id: string, headers?: Record<string, string>, query = '') {
+  const m = listen(relay.openMachine(`wss://relay.example/h/${id}/connect${query}`, headers));
   await settle();
   return m;
 }
@@ -168,4 +168,61 @@ test('connections that never sign in cannot keep joined computers out', async (t
   const ipv6 = [];
   for (let i = 0; i < 17; i++) ipv6.push(await machine(relay, 'hub-one-1', { 'cf-connecting-ip': `2001:db8:0:ab${i.toString(16).padStart(2, '0')}::1` }));
   assert.equal(ipv6.at(-1)!.closed?.code, 4429, 'one /56 is one network');
+});
+
+test('a computer that can wait is kept for a hub that is between two connections, and nothing it said is lost', async (t) => {
+  restoring(t);
+  const relay = await startRelay();
+  assert.equal((await machine(relay, 'hub-one-1', undefined, '?wait=1')).closed?.code, 4503, 'a hub that was never here is not waited for');
+  const h = await hub(relay, 'hub-one-1');
+  h.ws.close();
+  await settle();
+  assert.equal((await machine(relay, 'hub-one-1')).closed?.code, 4503, 'an earlier version is refused as before');
+  const a = await machine(relay, 'hub-one-1', undefined, '?wait=1');
+  a.ws.send(Buffer.from('hello'));
+  await settle();
+  assert.deepEqual([a.closed, a.texts], [null, [{ type: 'waiting' }]]);
+  relay.hub.sleep();
+  const back = await hub(relay, 'hub-one-1');
+  const channel = back.texts.find((m) => m.type === 'machine_open')!.channel!;
+  assert.deepEqual(back.binary.map((m) => m.toString('hex')), [channel + Buffer.from('hello').toString('hex')]);
+  back.ws.send(Buffer.concat([Buffer.from(channel, 'hex'), Buffer.from('answer')]));
+  await settle();
+  assert.deepEqual(a.binary.map(String), ['answer']);
+
+  // A second one speaks on a tunnel that broke without the relay noticing.
+  const b = await machine(relay, 'hub-one-1', undefined, '?wait=1');
+  relay.hub.sockets.find((s) => s.tags.includes('hub'))!.dead = true;
+  b.ws.send(Buffer.from('lost?'));
+  await settle();
+  const third = await hub(relay, 'hub-one-1');
+  assert.equal(third.binary.length, 1);
+  assert.equal(third.binary[0]!.subarray(8).toString(), 'lost?');
+  assert.deepEqual([a.closed?.code, a.texts.at(-1)], [4503, { type: 'closed', code: 4503 }], 'the one whose keys the hub no longer has connects again, and hears so at once');
+  assert.equal(b.closed, null);
+  await hub(relay, 'hub-one-1', []);
+  assert.equal(b.closed?.code, 4426, 'a hub that cannot serve it says so');
+});
+
+test('a slow code directory holds up no answer of the hub, and a broken tunnel ends its channels however the platform reports it', async (t) => {
+  restoring(t);
+  const relay = await startRelay();
+  let answer = () => {};
+  relay.directory = new Promise((resolve) => { answer = resolve; });
+  const h = listen(relay.openHub('wss://relay.example/relay/hub/hub-one-1'));
+  await settle();
+  h.ws.send(JSON.stringify({ type: 'auth', hubId: 'hub-one-1', hubSecret: `ymcs_hub-one-1_${'x'.repeat(24)}`, name: 'one', version: '1', codeHashes: ['a'.repeat(64)], features: ['machines'] }));
+  await settle();
+  const a = await machine(relay, 'hub-one-1');
+  const channel = h.texts.find((m) => m.type === 'machine_open')!.channel!;
+  h.ws.send(Buffer.concat([Buffer.from(channel, 'hex'), Buffer.from('answer')]));
+  await settle();
+  assert.deepEqual(a.binary.map(String), ['answer']);
+  answer();
+  const end = relay.hub.sockets.find((s) => s.tags.includes('hub'))!;
+  end.readyState = 3;
+  relay.hub.sockets = relay.hub.sockets.filter((s) => s !== end);
+  await relay.hub.run((object) => object.webSocketError(end, new Error('The network failed.')));
+  await settle();
+  assert.equal(a.closed?.code, 4503);
 });

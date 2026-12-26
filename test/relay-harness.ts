@@ -33,6 +33,8 @@ export class FakeSocket extends EventTarget {
   sentBytes = 0;
   /** Lets a test change, drop or repeat what this end sends, as whoever runs the relay could. */
   alter: ((data: ArrayBuffer) => ArrayBuffer[]) | null = null;
+  /** The platform hands over a socket's next message only once the handler of the last one is done. */
+  handled: Promise<unknown> = Promise.resolve();
   onText: ((data: string | ArrayBuffer) => void) | null = null;
   onClose: ((code: number, reason?: string) => void) | null = null;
   private early: (string | ArrayBuffer)[] = [];
@@ -100,6 +102,7 @@ interface RelayObject {
   fetch(request: Request): Promise<Response>;
   webSocketMessage(ws: FakeSocket, data: string | ArrayBuffer): Promise<void>;
   webSocketClose(ws: FakeSocket): Promise<void>;
+  webSocketError(ws: FakeSocket, error: unknown): Promise<void>;
   alarm(): Promise<void>;
 }
 interface RelayModule {
@@ -156,7 +159,7 @@ export class HubObject {
       ws.listen((text) => this.message(ws, text), () => {
         ws.readyState = FakeSocket.CLOSED;
         this.sockets = this.sockets.filter((s) => s !== ws);
-        void this.run((object) => object.webSocketClose(ws));
+        ws.handled = ws.handled.then(() => this.run((object) => object.webSocketClose(ws)));
       });
     },
     getWebSockets: (tag?: string) => this.sockets.filter((ws) => !tag || ws.tags.includes(tag)),
@@ -164,6 +167,7 @@ export class HubObject {
     setWebSocketAutoResponse: (pair: AutoResponse) => { this.auto = pair; },
     getWebSocketAutoResponseTimestamp: (ws: FakeSocket) => ws.repliedAt,
     blockConcurrencyWhile: (fn: () => Promise<void>) => fn(),
+    waitUntil: (work: Promise<unknown>) => { void work; },
     storage: {
       get: async (key: string) => structuredClone(this.storage.get(key)),
       put: async (key: string, value: unknown) => { this.storage.set(key, structuredClone(value)); },
@@ -178,7 +182,7 @@ export class HubObject {
       return;
     }
     this.messages++;
-    void this.run((object) => object.webSocketMessage(ws, text));
+    ws.handled = ws.handled.then(() => this.run((object) => object.webSocketMessage(ws, text)));
   }
 
   /** Forgets what is in memory, as sleeping does. Never while something is still being answered. */
@@ -207,12 +211,16 @@ export interface Relay {
   /** The browser's `WebSocket`, with the page's cookie and origin. */
   openPage(url: string): WebSocket;
   cookie: string;
+  /** Node reports a closed socket only once the network connection under it ends. Here that never happens to a computer's. */
+  silentCloses: boolean;
+  /** Holds back every answer of the code directory. */
+  directory: Promise<void>;
 }
 
 export const RELAY_ORIGIN = 'https://relay.example';
 
 /** Gives an in-memory socket the events of a browser's WebSocket. */
-function browserSocket(connect: () => Promise<FakeSocket | null>, name: string, opened: (socket: FakeSocket) => void = () => undefined): WebSocket {
+function browserSocket(connect: () => Promise<FakeSocket | null>, name: string, silentCloses: () => boolean = () => false): WebSocket {
   const facade = new EventTarget() as EventTarget & Record<string, unknown>;
   let inner: FakeSocket | null = null;
   let state: number = FakeSocket.CONNECTING;
@@ -230,9 +238,8 @@ function browserSocket(connect: () => Promise<FakeSocket | null>, name: string, 
     if (state === FakeSocket.CLOSED) { socket?.close(); return; }
     if (!socket) { facade.dispatchEvent(new Event('error')); closed(1006); return; }
     inner = socket;
-    opened(socket);
     facade.dispatchEvent(new Event('open'));
-    socket.listen((data) => facade.dispatchEvent(Object.assign(new Event('message'), { data })), closed);
+    socket.listen((data) => facade.dispatchEvent(Object.assign(new Event('message'), { data })), (code, reason) => { if (!silentCloses()) closed(code, reason); });
   }, () => { facade.dispatchEvent(new Event('error')); closed(1006); });
   facade.toString = () => name;
   return facade as unknown as WebSocket;
@@ -250,7 +257,7 @@ export async function startRelay(): Promise<Relay> {
   const directory = new module.CodeDirectoryDO({ blockConcurrencyWhile: (fn: () => Promise<void>) => fn(), storage: { sql: { exec } } }, {});
   const toRequest = (url: string | Request, init?: RequestInit) => url instanceof Request ? url : new Request(url, init);
   const env = {
-    CODE_DIRECTORY: { idFromName: () => 'global', get: () => ({ fetch: (url: string, init: RequestInit) => directory.fetch(toRequest(url, init)) }) },
+    CODE_DIRECTORY: { idFromName: () => 'global', get: () => ({ fetch: async (url: string, init: RequestInit) => { await relay.directory; return await directory.fetch(toRequest(url, init)); } }) },
     HUB_RELAY: { idFromName: (name: string) => name, get: (name: string) => ({ fetch: (url: string | Request, init?: RequestInit) => objectFor(name).run((object) => object.fetch(toRequest(url, init))) }) },
     ASSETS: { fetch: async () => new Response('asset') },
   };
@@ -261,7 +268,7 @@ export async function startRelay(): Promise<Relay> {
     return hubs.get(name)!;
   };
   const relay: Relay = {
-    hub, hubs, requests: [], cookie: '',
+    hub, hubs, requests: [], cookie: '', silentCloses: false, directory: Promise.resolve(),
     fetch: async (path, init = {}) => {
       relay.requests.push(path);
       const headers = new Headers(init.headers);
@@ -283,7 +290,7 @@ export async function startRelay(): Promise<Relay> {
     openMachine: (url, headers = {}) => browserSocket(async () => {
       const res = await module.default.fetch(new Request(url.replace(/^ws/, 'http'), { headers: { upgrade: 'websocket', 'cf-connecting-ip': '192.0.2.77', ...headers } }), env) as RelayResponse;
       return res.webSocket;
-    }, 'machine'),
+    }, 'machine', () => relay.silentCloses),
     openPage: (url) => browserSocket(async () => {
       relay.requests.push(new URL(url, RELAY_ORIGIN).pathname);
       const headers = { upgrade: 'websocket', origin: RELAY_ORIGIN, 'sec-fetch-site': 'same-origin', cookie: relay.cookie };
