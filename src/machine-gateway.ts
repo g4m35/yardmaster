@@ -37,6 +37,8 @@ const CLOSE_REFUSED = 4400;
 const CLOSE_REVOKED = 4401;
 const CLOSE_WRONG_KEY = 4403;
 const CLOSE_NOT_SIGNED_IN = 4408;
+/** What arrived is not what was sent, or makes no sense. The computer connects again and repeats what was not answered. */
+const CLOSE_DAMAGED = 4409;
 const CLOSE_TOO_MANY = 4429;
 
 const SIGN_IN_WITHIN_MS = 10_000;
@@ -135,7 +137,7 @@ export class MachineGateway {
       const { reply, link } = answerHello(this.deps.key(), machinePrologue(this.tunnel!.hubId), sealed, { payload: Buffer.from(JSON.stringify({ version: this.deps.version })) });
       this.tunnel!.send(id, reply);
       channel.mux = new Mux({
-        link, send: (bytes) => this.tunnel?.send(id, bytes), fail: () => this.close(channel, CLOSE_REFUSED),
+        link, send: (bytes) => this.tunnel?.send(id, bytes), fail: () => this.close(channel, CLOSE_DAMAGED),
         onRequest: (stream, head) => { void this.serve(channel, stream, Head.parse(head)); },
       });
     } catch {

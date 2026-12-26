@@ -15,6 +15,7 @@ const unsent = (err: unknown): unknown => (err instanceof HubUnreachable ? new H
 /** The hub or the relay refused in a way that trying again does not change. */
 export class HubRefused extends Error {}
 
+const DAMAGED = 'The connection to your hub was damaged on the way. Trying again.';
 const HUB_AWAY = 'Your hub computer is offline. Wake it up or start Yardmaster there, then try again.';
 /** What each close code of relay/src/worker.ts and src/machine-gateway.ts means to a person. */
 const CLOSED: Record<number, [typeof HubUnreachable | typeof HubRefused, string]> = {
@@ -22,6 +23,7 @@ const CLOSED: Record<number, [typeof HubUnreachable | typeof HubRefused, string]
   4401: [HubUnreachable, 'This computer\'s access to a project was removed on the hub.'],
   4403: [HubRefused, 'This link does not belong to that hub. Make a new one on your hub computer with ym pair invite.'],
   4408: [HubUnreachable, 'The hub closed the connection because this computer did not sign in.'],
+  4409: [HubUnreachable, DAMAGED],
   4426: [HubRefused, 'Your hub is too old for this. Update Yardmaster on your hub computer, then try again.'],
   4429: [HubUnreachable, 'Too many connections from this network. Wait five minutes, then try again.'],
   4503: [HubUnreachable, HUB_AWAY],
@@ -203,7 +205,7 @@ export class MachineChannel {
           const { link, payload } = agreement.finish(Buffer.from(data as ArrayBuffer));
           this.hubVersion = versionIn(payload);
           const mux: Mux = new Mux({ link, send: (sealed) => { if (ws.readyState === WebSocket.OPEN) ws.send(sealed); },
-            fail: () => this.lost(line!, new HubUnreachable('The connection to your hub was damaged on the way. Trying again.')),
+            fail: () => this.lost(line!, new HubUnreachable(DAMAGED)),
             onNudge: (nudge) => this.listener?.onNudge(nudge as Nudge) });
           settled = true;
           clearTimeout(timer);

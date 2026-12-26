@@ -98,7 +98,7 @@ test('a result that is damaged on the way is noticed, sent again and arrives unc
   assert.equal(first, 1);
   assert.ok(damaged, 'the upload was damaged');
   assert.ok(passed - damaged > 8 * 1024 * 1024, `the whole file went out again after the damage: ${passed - damaged} bytes`);
-  assert.ok(far.said.some((line) => /lost|offline/.test(line)), far.said.join(' | '));
+  assert.deepEqual(far.said.slice(1), ['The connection to your hub was damaged on the way. Trying again.', 'Connected to your hub.']);
   assert.equal(done!.status, 'done', (done as unknown as { attention: string }).attention);
   const arrived = join(w.root, 'arrived.bin');
   sh(w.root, 'sh', ['-c', `git -C '${w.repo}' show yardmaster/integration:large/big.bin > '${arrived}'`]);

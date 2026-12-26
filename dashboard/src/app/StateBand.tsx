@@ -57,7 +57,7 @@ function Offline({ plain }: { plain: boolean }) {
   // The hub's own errors for an unreachable or failing hub already say to run ym doctor; say it once.
   const advice = /ym doctor/.test(error ?? '') ? '' : ' If this lasts, run ym hub start, then ym doctor.';
   const technical = `${error ? error + ' ' : ''}You can change work once the hub responds.${advice}`;
-  const retry = <Button size={tap} variant="secondary" loading={state.status === 'pending'} onClick={() => run(() => store.refresh())}>Try again</Button>;
+  const retry = <Button size={tap} variant="secondary" loading={state.status === 'pending'} onClick={() => run(() => store.refresh())}>Retry now</Button>;
   if (plain) {
     return (
       <Alert tone="danger" title="Your hub has stopped answering">
@@ -122,7 +122,7 @@ function Paused({ paused, now }: { paused: PauseView; now: number }) {
     : paused.projects.map((p) => store.act('fleet.resume', { projectId: p.id, by: 'dashboard' }))));
   return (
     <Alert tone="warning" title={names}>
-      <span className={styles.text}>Paused by {who}{at}. New tasks stay waiting.</span>
+      <span className={styles.text}>Paused by {who}{at}. New tasks wait until you resume.</span>
       {state.status === 'error' && <span className={styles.error} role="alert">{state.error}</span>}
       <Button size={tap} variant="secondary" loading={state.status === 'pending'} onClick={resume}>{paused.all ? 'Resume all projects' : paused.projects.length > 1 ? 'Resume projects' : 'Resume project'}</Button>
     </Alert>

@@ -35,7 +35,7 @@ describe('the owner\'s real situation', () => {
     page();
     expect(await screen.findByRole('heading', { level: 1, name: 'Paused. Nothing is running' })).toBeTruthy();
     expect(screen.getByText('my-app is paused')).toBeTruthy();
-    expect(screen.getByText(/Paused by you at .*New tasks stay queued/)).toBeTruthy();
+    expect(screen.getByText(/Paused by you at .*New tasks wait until you resume/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
     expect(screen.getByText('Connect a coding agent')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Resume project' }));
@@ -495,11 +495,11 @@ describe('live, stale and offline', () => {
     const hub = withBoard(board());
     page();
     await screen.findByRole('heading', { level: 1, name: 'All quiet. Nothing is running' });
-    expect(screen.getByText('Sync')).toBeTruthy();
+    expect(screen.getByText(/^Checking every/)).toBeTruthy();
     await act(async () => { hub.streams[0]!.push(': keepalive\n\n'); await settle(); });
     expect(screen.getByText('Live')).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(7000); await settle(); });
-    expect(screen.getByText('Sync')).toBeTruthy();
+    expect(screen.getByText(/^Checking every/)).toBeTruthy();
   });
 
   test('a stopped hub is not shown as fresh: an offline band, no green status, and actions off', async () => {
