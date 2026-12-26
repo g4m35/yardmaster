@@ -297,7 +297,7 @@ test('agent and check config pass lists reach real subprocesses independently', 
   } finally { restore(); }
 });
 
-type BundleSender = { sendBaseBundle(res: ServerResponse, project: string, have: string | null, guard?: () => void, workerId?: string): Promise<void> };
+type BundleSender = { sendBaseBundle(res: ServerResponse, project: string, known: string[], guard?: () => void, workerId?: string): Promise<void> };
 async function bundleFixture(bytes = 2 * 1024 * 1024, hubOpts: { bundleIdleMs?: number } = {}) {
   const box = sandbox();
   writeFileSync(join(box.repo, 'large.bin'), randomBytes(bytes));
@@ -322,7 +322,7 @@ test('base-bundle authorization failures and aborted streams always remove tempo
   let failed = false;
   const server = createServer((req, res) => {
     const guard = req.url === '/denied' ? () => { assert.ok(readdirSync(paths.tmp()).some(n => n.endsWith('.bundle'))); throw new Error('revoked'); } : undefined;
-    void f.sender.sendBaseBundle(res, f.project.id, null, guard, 'm-worker').catch(() => { failed = true; res.destroy(); }).finally(() => { error = true; });
+    void f.sender.sendBaseBundle(res, f.project.id, [], guard, 'm-worker').catch(() => { failed = true; res.destroy(); }).finally(() => { error = true; });
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address(); assert.ok(address && typeof address !== 'string');
@@ -349,7 +349,7 @@ test('a reader that stops reading without closing loses its download slot', asyn
   const f = await bundleFixture(24 * 1024 * 1024, { bundleIdleMs: 300 });
   let settled = false;
   const server = createServer((_req, res) => {
-    void f.sender.sendBaseBundle(res, f.project.id, null, undefined, 'm-worker').catch(() => { res.destroy(); }).finally(() => { settled = true; });
+    void f.sender.sendBaseBundle(res, f.project.id, [], undefined, 'm-worker').catch(() => { res.destroy(); }).finally(() => { settled = true; });
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address(); assert.ok(address && typeof address !== 'string');
@@ -380,7 +380,7 @@ test('base-bundle creation failure releases its temporary file and concurrency s
   const original = f.hub.integrator.withLock.bind(f.hub.integrator);
   f.hub.integrator.withLock = async (id, action) => original(id, async () => { await action(); throw new Error('creation interrupted'); });
   const server = createServer((_req, res) => {
-    void f.sender.sendBaseBundle(res, f.project.id, null, undefined, 'm-worker').catch(() => { if (!res.headersSent) { res.writeHead(503); res.end(); } else res.destroy(); });
+    void f.sender.sendBaseBundle(res, f.project.id, [], undefined, 'm-worker').catch(() => { if (!res.headersSent) { res.writeHead(503); res.end(); } else res.destroy(); });
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address(); assert.ok(address && typeof address !== 'string');
@@ -400,7 +400,7 @@ test('base-bundle requests are bounded per hub and per worker until finally rele
   let started = 0;
   f.hub.integrator.head = async id => { started++; await held; return head(id); };
   const server = createServer((req, res) => {
-    void f.sender.sendBaseBundle(res, f.project.id, null, undefined, req.url!.slice(1)).catch(() => res.destroy());
+    void f.sender.sendBaseBundle(res, f.project.id, [], undefined, req.url!.slice(1)).catch(() => res.destroy());
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address(); assert.ok(address && typeof address !== 'string');
@@ -556,7 +556,7 @@ test('six concurrent task base downloads survive per-worker contention', { timeo
     const setHeader = res.setHeader.bind(res);
     res.setHeader = (name, value) => setHeader(name, name.toLowerCase() === 'retry-after' ? '0' : value);
     res.on('finish', () => { if (res.statusCode === 429 && ++rejected >= 5) release(); });
-    void f.sender.sendBaseBundle(res, f.project.id, null, undefined, 'm-shared').catch(() => res.destroy());
+    void f.sender.sendBaseBundle(res, f.project.id, [], undefined, 'm-shared').catch(() => res.destroy());
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address(); assert.ok(address && typeof address !== 'string');
@@ -580,7 +580,7 @@ test('base-bundle unlink failures release both admission counters', async () => 
   };
   syncBuiltinESMExports();
   const server = createServer((_req, res) => {
-    void f.sender.sendBaseBundle(res, f.project.id, null, undefined, 'm-same').catch(() => { cleanupErrors++; res.destroy(); });
+    void f.sender.sendBaseBundle(res, f.project.id, [], undefined, 'm-same').catch(() => { cleanupErrors++; res.destroy(); });
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address(); assert.ok(address && typeof address !== 'string');
