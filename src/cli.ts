@@ -37,6 +37,7 @@ import { processStartTime } from './proc.ts';
 import { resolveEffort, describeEffort } from './effort.ts';
 import { RELAY_PACE, Semaphore } from './runner.ts';
 import { fetchFromHub, httpTransport } from './transport.ts';
+import { patientClient } from './patience.ts';
 import { connectAgents, connectPreview, describeConnection, inspectAgents, isKnownAgent, manualConnect } from './connect.ts';
 import { agentPrompt, joinCommand, joinPrompt, UPDATE_JOINED } from './onboarding-text.ts';
 import { missingSignInStep, previewStart, registerRepo, renderStart, runStart, sandboxWarning } from './start.ts';
@@ -774,16 +775,18 @@ async function cmdLand(a: Args) {
   }
 }
 
+const LAND_ANSWER_MS = 30_000;
 /** Where finished work comes from on a joined computer. Any access to the project may read it. */
 async function landingHub(a: Args, root: string) {
   if (flag(a, 'hub') ?? process.env.YARDMASTER_HUB) return null;
   const id = await projectIdFor(root).catch(() => null);
   const saved = joinFor(id) ?? (await runningHubUrl() ? null : joinedByLink().find((j) => j.projectId === id));
   if (!saved) return null;
-  const client = joinedClient(saved);
+  // A connection that breaks now is usually back within seconds.
+  const giveUp = Date.now() + LAND_ANSWER_MS, client = patientClient(joinedClient(saved), () => giveUp);
   const { base_branch } = allows(saved, 'agents') ? await client['project.resolve']({ projectId: saved.projectId }) : await client['worker.project']({ projectId: saved.projectId });
   console.log(dim('Getting finished work from your hub...'));
-  return { id: saved.projectId, base_branch, fetch: () => fetchFromHub({ url: saved.hub, token: new SavedAccess(saved), hubKey: saved.hubKey }, saved.projectId, root, AbortSignal.timeout(10 * 60_000)) };
+  return { id: saved.projectId, base_branch, fetch: () => fetchFromHub({ url: saved.hub, token: new SavedAccess(saved), hubKey: saved.hubKey }, saved.projectId, root, new AbortController().signal, { say: (line) => console.log(dim(line)) }) };
 }
 
 function printPlan(plan: CleanPlan, executed: boolean) {
@@ -1081,10 +1084,11 @@ async function runJoinedWorker(): Promise<void> {
     state.connected = !away.size;
     writeWorkerState(state);
   };
+  const note = (hubUrl: string, line: string) => console.log(`${new Date().toISOString()} ${new URL(hubUrl).host}: ${line}`);
   const say = (hubUrl: string, line: string) => {
     state.status = left.size > 1 ? `${new URL(hubUrl).host}: ${line}` : line;
     writeWorkerState(state);
-    console.log(`${new Date().toISOString()} ${new URL(hubUrl).host}: ${line}`);
+    note(hubUrl, line);
   };
   const { machineChannel } = await import('./machine-channel.ts');
   const hosts: WorkerHost[] = [];
@@ -1108,13 +1112,13 @@ async function runJoinedWorker(): Promise<void> {
       const access = new SavedAccess(j);
       projects.push({ name, access, loop: new WorkerLoop({
         hub: hubUrl, client: fleetClient(hubUrl, access, { hubKey: j.hubKey }), machineId: id, repos: () => ({ [j.projectId]: root }),
-        agents: () => detectAgents(loadConfig(), process.env.YARDMASTER_ENABLE_MOCK === '1'), localConfig: () => loadConfig(), transport: httpTransport(hubUrl, access, id, j.hubKey),
+        agents: () => detectAgents(loadConfig(), process.env.YARDMASTER_ENABLE_MOCK === '1'), localConfig: () => loadConfig(), transport: httpTransport(hubUrl, access, id, j.hubKey, (line) => note(hubUrl, line)),
         verifySlots, slots, pace: RELAY_PACE, partial: true,
       }) });
     }
     if (!projects.length) { left.delete(hubUrl); reach(hubUrl, true); continue; }
     hosts.push(new WorkerHost({ projects, slots, channel: machineChannel(hubUrl, joined.find((j) => j.hub === hubUrl)!.hubKey!), say: (line) => say(hubUrl, line),
-      note: (line) => console.log(`${new Date().toISOString()} ${new URL(hubUrl).host}: ${line}`),
+      note: (line) => note(hubUrl, line),
       onReach: (reached) => reach(hubUrl, reached),
       onEnded: ({ access }) => {
         if (!endWorkerCredential(access!)) return false;
@@ -1197,7 +1201,7 @@ async function cmdWorker(a: Args) {
   if (a.flags['adopt-legacy-journal'] && identity.kind !== 'owner') die('Legacy adoption requires an explicit owner channel and all affected repos; scoped credentials remain restricted.');
   const loop = new WorkerLoop({
     hub, adoptLegacyJournal: Boolean(a.flags['adopt-legacy-journal']), client, machineId: id, repos: () => repos, agents: () => detectAgents(loadConfig()), localConfig: () => loadConfig(),
-    transport: httpTransport(hub, token, id), verifySlots: new Semaphore(verifySlotsFor(loadConfig())),
+    transport: httpTransport(hub, token, id, undefined, (line) => console.error(dim(line))), verifySlots: new Semaphore(verifySlotsFor(loadConfig())),
   });
   await loop.heartbeat();
   console.log(green(`✔ ${hostname()} joined ${hub}`) + dim(` with ${Object.keys(repos).length} repo(s) and agents: ${detectAgents(loadConfig()).join(', ') || 'none'}`));

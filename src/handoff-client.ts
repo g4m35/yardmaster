@@ -13,7 +13,6 @@ import type { Task } from './types.ts';
 
 export interface HandIn { sessionId: string; taskId: string; generation: number; branch: string; summary: string; outcome: 'done' | 'failed'; checkout: string }
 
-const TRANSFER_WITHIN_MS = 10 * 60_000;
 /** Some agents stop waiting for a tool after a minute, and most of the call is over by now. */
 const ANSWER_WITHIN_MS = 30_000;
 
@@ -26,7 +25,7 @@ export async function handInFromHere(joined: SavedWorkerCredential, client: Clie
   const repo = await mainRepoRoot(p.checkout);
   if (!repo) throw new Error(`${p.checkout} is no longer a copy of this project.`);
   const head = await ownBranchHead(repo, p.checkout, p.branch);
-  const signal = AbortSignal.timeout(TRANSFER_WITHIN_MS);
+  const { signal } = new AbortController();
   const hub = { url: joined.hub, token: new SavedAccess(joined), hubKey: joined.hubKey };
   const finished = await fetchFromHub(hub, joined.projectId, repo, signal);
   // The hub would refuse it after the checks were waited for, so say it now.

@@ -147,6 +147,8 @@ export class HubObject {
   messages = 0;
   private readonly module: RelayModule;
   private readonly env: object;
+  /** Sees each connection before anything is said on it. */
+  onAccept: ((ws: FakeSocket) => void) | null = null;
   private live: RelayObject | null = null;
   private busy = 0;
 
@@ -156,6 +158,7 @@ export class HubObject {
     acceptWebSocket: (ws: FakeSocket, tags: string[]) => {
       ws.tags = tags;
       this.sockets.push(ws);
+      this.onAccept?.(ws);
       ws.listen((text) => this.message(ws, text), () => {
         ws.readyState = FakeSocket.CLOSED;
         this.sockets = this.sockets.filter((s) => s !== ws);

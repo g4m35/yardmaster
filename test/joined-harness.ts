@@ -1,4 +1,6 @@
 import type { TestContext } from 'node:test';
+import { randomBytes } from 'node:crypto';
+import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ensureCloudConfig } from '../src/cloud-config.ts';
 import { loadConfig, resolveConfig } from '../src/config.ts';
@@ -7,6 +9,7 @@ import { fleetClient, joinFleet } from '../src/fleet-client.ts';
 import { Hub, type HubOptions } from '../src/hub.ts';
 import { parseJoinLink } from '../src/join-link.ts';
 import { machineChannel } from '../src/machine-channel.ts';
+import { paths } from '../src/paths.ts';
 import { RELAY_PACE, Semaphore, type Pace } from '../src/runner.ts';
 import { httpTransport } from '../src/transport.ts';
 import { MachineSlots, WorkerLoop } from '../src/worker.ts';
@@ -58,7 +61,28 @@ export async function joinedWorld(t: TestContext, options: HubOptions = {}, conf
   const cut = () => { const { peer } = tunnel(); peer.close(1006); peer.onClose!(1006); };
   /** The same, but the relay's side hears nothing of it and goes on listing the connection. */
   const cutUnnoticed = () => { const end = tunnel(), { peer } = end; end.dead = true; peer.readyState = 3; peer.onClose!(1006); };
-  return { ...box, cut, cutUnnoticed, relay, hub, project, invite, clone, wires, tunnel, net, machines };
+  /**
+   * A bad network: the hub's connection breaks each time this much went one way, with what was under way. Counts
+   * everything that was sent that way, also what got lost.
+   */
+  const breakEvery = (bytes: number, way: 'to the hub' | 'from the hub') => {
+    const seen = { sent: 0, breaks: 0, stop: () => { relay.hub.onAccept = null; const now = tunnel() as FakeSocket | undefined; if (now) watch(now, null); } };
+    const watch = (ws: FakeSocket, limit: number | null) => {
+      const end = way === 'to the hub' ? ws : ws.peer;
+      let here = 0, broken = false;
+      end.alter = limit === null ? null : (data) => {
+        seen.sent += data.byteLength;
+        here += data.byteLength;
+        if (here <= limit) return [data];
+        if (!broken) { broken = true; seen.breaks++; queueMicrotask(() => { if (ws.readyState === 1) { ws.peer.close(1006); ws.peer.onClose!(1006); } }); }
+        return [];
+      };
+    };
+    relay.hub.onAccept = (ws) => { if (ws.tags.includes('hub')) watch(ws, bytes); };
+    watch(tunnel(), bytes);
+    return seen;
+  };
+  return { ...box, cut, cutUnnoticed, breakEvery, relay, hub, project, invite, clone, wires, tunnel, net, machines };
 }
 
 export type World = Awaited<ReturnType<typeof joinedWorld>>;
@@ -85,3 +109,21 @@ export async function joinedComputer(t: TestContext, w: World, opts: { maxParall
 }
 
 export const mock = (title: string, prompt: string, files: string[], more: object = {}) => ({ title, prompt, files, agent: 'mock', ...more });
+
+// Large files over a bad network.
+
+export const MB = 1024 * 1024;
+export const FINISHED = 'refs/yardmaster/hub/yardmaster/integration';
+export const keptFiles = () => (existsSync(paths.transfers()) ? readdirSync(paths.transfers()) : []);
+/** The last answer goes out just before the hub tidies up. */
+export const nothingKept = () => until(keptFiles, (names) => !names.length, 3_000, 'the kept files to go');
+/** Compared as git's own checksum of the content, which reads all of it. */
+export const blob = (repo: string, name: string) => sh(repo, 'git', ['rev-parse', name]);
+
+/** Finished work on the hub that no copy has yet. */
+export async function finishedFile(w: World, name: string, bytes: number): Promise<string> {
+  writeFileSync(join(w.repo, name), randomBytes(bytes));
+  sh(w.repo, 'git', ['add', '-A']); sh(w.repo, 'git', ['commit', '-qm', name]);
+  await until(() => w.hub.integrator.head(w.project.id), (head) => head === sh(w.repo, 'git', ['rev-parse', 'HEAD']), 20_000, 'the hub to have it');
+  return blob(w.repo, `HEAD:${name}`);
+}

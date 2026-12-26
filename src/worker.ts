@@ -19,8 +19,8 @@ import { VERSION } from './version.ts';
 export interface BranchTransport {
   /** Canonical hub identity for channel-local recovery. Wrappers may instead pass WorkerLoop.hub. */
   readonly hub?: string;
-  /** Make sure `sha` (the integration head on the hub) exists in the local clone. */
-  fetchBase(project: Project, repoPath: string, sha: string, signal?: AbortSignal): Promise<void>;
+  /** Make sure `sha` (the integration head on the hub) exists in the local clone. `claim` is the one it is needed for. */
+  fetchBase(project: Project, repoPath: string, sha: string, signal?: AbortSignal, claim?: { taskId: string; generation: number }): Promise<void>;
   /** Send the finished task branch to the hub so it can be merged there. */
   uploadBranch(task: Task, repoPath: string, branch: string, base: string, signal?: AbortSignal): Promise<{ head: string }>;
 }
@@ -439,7 +439,7 @@ export class WorkerLoop {
         const outcome = await runAttempt({
           api: this.journal?.wrap(patientClient(this.client, () => (this.stopped ? 0 : entry.leaseUntil)), { repo: repoPath, branch: task.branch ?? `yardmaster/${task.id}`, base: claim.startPoint }) ?? this.client, machineId: this.machineId, task, project, repoPath, agent: route.agent, model: route.model, config,
           prepareBase: this.transport ? async (signal) => {
-            if (!(await revParse(repoPath, claim.startPoint!))) await this.transport!.fetchBase(project, repoPath, claim.startPoint!, signal);
+            if (!(await revParse(repoPath, claim.startPoint!))) await this.transport!.fetchBase(project, repoPath, claim.startPoint!, signal, { taskId: task.id, generation: task.generation });
           } : undefined,
           startPoint: claim.startPoint, pace: this.pace, verifySlots: this.verifySlots, onSpawn: (stop) => {
             entry.stop = stop;

@@ -74,11 +74,11 @@ test('a 60 MB result that is cut off when the hub goes away arrives once the hub
   assert.equal(Number(sh(w.repo, 'git', ['cat-file', '-s', 'yardmaster/integration:large/big.bin'])), 60 * 1024 * 1024);
   assert.equal(w.hub.coord.runsFor(id).length, 1, 'the work was not done twice');
   assert.equal(w.hub.coord.eventsSince(0, null, 200, id).filter((e) => e.kind === 'task.branch_received').length, 1);
-  assert.ok(far.said.some((s) => /lost|offline/.test(s)), far.said.join(' | '));
-  assert.equal(far.said.at(-1), 'Connected to your hub.');
+  assert.deepEqual(far.said.slice(1), ['The connection to your hub broke. Connecting again; work here goes on.', 'Connected to your hub.'], 'and never called offline');
+  assert.ok(most < 45 * 1024 * 1024, `the second connection carried only the rest: ${most} bytes`);
 });
 
-test('a result that is damaged on the way is noticed, sent again and arrives unchanged', { timeout: 90_000 }, async (t) => {
+test('a result that is damaged on the way is noticed, continued and arrives unchanged', { timeout: 90_000 }, async (t) => {
   const w = await joinedWorld(t);
   const far = await joinedComputer(t, w);
   const big = join(w.root, 'big.bin');
@@ -97,7 +97,7 @@ test('a result that is damaged on the way is noticed, sent again and arrives unc
   const [done] = await settleTasks(w.hub.coord, [id], w.root, 70_000);
   assert.equal(first, 1);
   assert.ok(damaged, 'the upload was damaged');
-  assert.ok(passed - damaged > 8 * 1024 * 1024, `the whole file went out again after the damage: ${passed - damaged} bytes`);
+  assert.ok(passed < 10 * 1024 * 1024, `only what the damaged message broke went out again: ${passed} bytes in all`);
   assert.deepEqual(far.said.slice(1), ['The connection to your hub was damaged on the way. Trying again.', 'Connected to your hub.']);
   assert.equal(done!.status, 'done', (done as unknown as { attention: string }).attention);
   const arrived = join(w.root, 'arrived.bin');

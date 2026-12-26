@@ -181,7 +181,7 @@ async function cloneFromHub(joined: SavedWorkerCredential, into: string): Promis
   mkdirSync(target, { recursive: true });
   try {
     await git(target, ['init', '-q', '-b', base]);
-    const ref = await fetchFromHub({ url: joined.hub, token: joined.token, hubKey: joined.hubKey }, joined.projectId, target, AbortSignal.timeout(10 * 60_000));
+    const ref = await fetchFromHub({ url: joined.hub, token: joined.token, hubKey: joined.hubKey }, joined.projectId, target, new AbortController().signal);
     await git(target, ['reset', '-q', '--hard', ref]);
     if (await projectIdFor(target) !== joined.projectId) throw new Error('The hub sent a different project.');
     return target;

@@ -46,6 +46,8 @@ const PONG_WITHIN_MS = 10_000;
 const CONNECT_WITHIN_MS = 10_000;
 /** A hub that is there answers the first message in less. When it did not, the next try waits longer. */
 const ANSWER_WITHIN_MS = 4_000;
+/** A command waits this long for a hub that is between two connections. Hooks give up after eight seconds and then say nothing. */
+const COMMAND_WAITS_MS = 4_000;
 /** The relay sent its closing frame, but the network connection under it stays open. */
 const CLOSING_WITHIN_MS = 500;
 /** The clock moved this far between two ticks: this computer slept, and its old connection is gone. */
@@ -249,7 +251,12 @@ export class MachineChannel {
       ws.addEventListener('message', ({ data }) => {
         traffic.got(data as string | ArrayBuffer);
         const said = typeof data === 'string' ? fromRelay(data) : null;
-        if (said === 'waiting') { hubJustLeft = true; if (answer) clearTimeout(answer); return; }
+        if (said === 'waiting') {
+          hubJustLeft = true;
+          if (answer) clearTimeout(answer);
+          if (!this.listener) giveAfter(COMMAND_WAITS_MS, () => this.closedWith(CLOSE_HUB_AWAY, true));
+          return;
+        }
         if (said) return over(said.closed);
         if (line) return this.heard(line, data as string | ArrayBuffer);
         if (settled || !agreement || typeof data === 'string') return;

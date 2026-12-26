@@ -99,7 +99,7 @@ test('on a joined computer ym add, ym land, ym call and the hooks use the hub it
 
   await w.ok(w.hub.ym(['hub', 'stop'], w.repo));
   assert.match((await hook(w, 'session-start', {})).text, /hub is on another computer and does not answer now/);
-  assert.match((await w.far.ym(['call', 'yard_status'], w.clone)).err, /offline/);
+  assert.match((await w.far.ym(['call', 'yard_status'], w.clone)).err, /lost its connection a moment ago and is not back yet/);
   assert.equal(existsSync(join(w.far.ymHome, 'hub.json')), false);
 });
 

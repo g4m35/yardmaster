@@ -11,7 +11,7 @@ import { HubUnreachable } from './machine-channel.ts';
  * Calls that may be made twice when only the answer was lost. They read, or they say how things are now under the
  * claim's fence, so the second one changes nothing. The others (log lines, events) are not repeated once sent.
  */
-const REPEATABLE: ReadonlySet<string> = new Set<keyof Client>(['task.peek', 'task.get', 'task.context', 'task.update', 'task.touched', 'task.completeReport',
+const REPEATABLE: ReadonlySet<string> = new Set<keyof Client>(['worker.project', 'project.resolve', 'task.peek', 'task.get', 'task.context', 'task.update', 'task.touched', 'task.completeReport',
   'run.update', 'run.usage', 'run.utility', 'run.exit']);
 const TRY_EVERY_MS = 500;
 
