@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { selfCommand } from './connect.ts';
+import { selfCommand, ymCommand } from './connect.ts';
 import { allows, joinedByLink, type SavedWorkerCredential } from './fleet-client.ts';
 import { readHubEnv } from './hub-env.ts';
 import { paths } from './paths.ts';
@@ -203,10 +203,10 @@ export async function ensureWorker(opts: { service: boolean; restart?: boolean }
     return await kept(d, 'background', { why: `your own service file ${service.ownFile} runs something else, so it was left alone` });
   }
   if (service.ownFile) {
-    if (current && await inService(running, service)) return await byService(d);
-    // Finding out what the service runs would interrupt the tasks of a worker that serves everything.
-    if (current && await wasOnForSomething(service, d)) return await kept(d, 'background', { why: `your own service file ${service.ownFile} is on but does not run it now, so it was left alone` });
-    return await useOwnService(service.ownFile, service, d);
+    if (!current) return await useOwnService(service.ownFile, service, d);
+    if (await inService(running, service)) return await byService(d);
+    // Trying the service would interrupt the tasks of a worker that serves everything, each time when it cannot start one.
+    return await kept(d, 'background', { why: `your own service file ${service.ownFile} does not run it now. To try it, run: ${ymCommand()} worker restart` });
   }
   const why = await noService(opts.service || service.installed, service, d);
   if (why) {
