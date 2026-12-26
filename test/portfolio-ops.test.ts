@@ -46,15 +46,15 @@ test('resolveRemoteCiHost reads YARDMASTER_REMOTE_CI_HOST, DEV_CI_HOST, or ~/.lo
 
 test('a remote CI host that is the hub\'s own computer is recognised by name and address', async () => {
   const here = (settings: Record<string, string>, over: Partial<ThisComputer> = {}): ThisComputer => ({
-    hostname: 'ci-01', addresses: ['127.0.0.1', '100.64.0.7'], sshSettings: async () => Object.entries({ port: '22', ...settings }).map(([k, v]) => `${k} ${v}\n`).join(''),
-    resolve: async (name) => ({ 'vps.example': ['100.64.0.7'], 'other.example': ['100.64.0.9'], localhost: ['127.0.0.1'], 'ci-01.example': ['100.64.0.9'] })[name] ?? Promise.reject(new Error('ENOTFOUND')), ...over });
-  for (const hostname of ['ci-01', 'CI-01', 'vps.example', 'localhost']) assert.equal(await isThisComputer('ops@alias', here({ hostname })), true, hostname);
-  for (const hostname of ['other.example', 'ci-01.example', 'ci-02', 'unknown.example']) assert.equal(await isThisComputer('ops@alias', here({ hostname })), false, hostname);
+    hostname: 'builder-1', addresses: ['127.0.0.1', '100.64.0.7'], sshSettings: async () => Object.entries({ port: '22', ...settings }).map(([k, v]) => `${k} ${v}\n`).join(''),
+    resolve: async (name) => ({ 'vps.example': ['100.64.0.7'], 'other.example': ['100.64.0.9'], localhost: ['127.0.0.1'], 'builder-1.example': ['100.64.0.9'] })[name] ?? Promise.reject(new Error('ENOTFOUND')), ...over });
+  for (const hostname of ['builder-1', 'BUILDER-1', 'vps.example', 'localhost']) assert.equal(await isThisComputer('ops@alias', here({ hostname })), true, hostname);
+  for (const hostname of ['other.example', 'builder-1.example', 'builder-2', 'unknown.example']) assert.equal(await isThisComputer('ops@alias', here({ hostname })), false, hostname);
   // Something else can answer on another port here, or stand behind another computer.
   assert.equal(await isThisComputer('alias', here({ hostname: 'localhost', port: '2222' })), false);
   assert.equal(await isThisComputer('alias', here({ hostname: 'localhost', proxyjump: 'gate.example' })), false);
   const noSsh = here({}, { sshSettings: async () => { throw new Error('no ssh'); } });
-  assert.deepEqual([await isThisComputer('ops@ci-01', noSsh), await isThisComputer('ops@ci-02', noSsh)], [true, false]);
+  assert.deepEqual([await isThisComputer('ops@builder-1', noSsh), await isThisComputer('ops@builder-2', noSsh)], [true, false]);
 });
 
 test('the capacity list shows the hub\'s own computer once when it is also the remote CI host', async () => {
