@@ -73,6 +73,8 @@ test('the hub serves the built dashboard with a strict policy that matches its s
   assert.deepEqual(directives.get('object-src'), ["'none'"]);
   const scripts = [...body.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${createHash('sha256').update(m[1]!).digest('base64')}'`);
   assert.ok(scripts.length >= 1);
+  // A browser changes these characters while it reads the page, so the script would no longer match the policy.
+  assert.doesNotMatch(body, /[\0\r]/, 'the browser hashes exactly these bytes');
   assert.deepEqual(directives.get('script-src'), scripts, 'only the page\'s own script may run');
   assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
   assert.equal(res.headers.get('cache-control'), 'no-store');

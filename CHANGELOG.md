@@ -28,6 +28,9 @@
 - `ym pair invite` now covers every project unless you name one. The database is upgraded, so an older version cannot open it afterwards.
 - Update your relay for this: run `npm run relay:deploy` again.
 
+### Dashboard
+- The dashboard on the hub computer opens again. A character in the built page made browsers refuse its script, which left the page blank.
+
 ### Start with one prompt
 - Paste one prompt into any coding agent and it sets Yardmaster up: it installs `ym`, starts the hub, adds your project and connects your agents. The prompt is at the top of the README, at the end of the installer and on the Connections page. `ym prompt` prints it.
 - `ym start` does the whole setup in one command that you can run again at any time. It says what is ready, what you still need to do, what comes next, and which files it changed. It never asks a question. If another program called `ym` comes first on your PATH, it prints commands with the full path.
