@@ -148,3 +148,24 @@ test('a hub that leaves, or comes back over a new tunnel, ends the channels of t
   await settle();
   assert.equal(b.closed?.code, 4503);
 });
+
+test('connections that never sign in cannot keep joined computers out', async (t) => {
+  restoring(t);
+  const relay = await startRelay();
+  const h = await hub(relay, 'hub-one-1');
+  const from = (n: number) => ({ 'cf-connecting-ip': `198.51.100.${n}` });
+  const joined = await machine(relay, 'hub-one-1', from(1));
+  h.ws.send(JSON.stringify({ type: 'machine_ready', channel: h.texts.find((m) => m.type === 'machine_open')!.channel }));
+  await settle();
+  const strangers = [];
+  for (let i = 0; i < 70; i++) strangers.push(await machine(relay, 'hub-one-1', from(2 + i)));
+  assert.equal(strangers.filter((m) => !m.closed).length, 16);
+  assert.deepEqual([strangers[0]!.closed?.code, strangers.at(-1)!.closed], [4429, null], 'the oldest makes room');
+  assert.equal(joined.closed, null);
+  const back = await machine(relay, 'hub-one-1', from(1));
+  assert.equal(back.closed, null, 'a computer that lost its connection returns');
+  assert.equal(h.texts.filter((m) => m.type === 'machine_close').length, 55, 'the hub forgets those that made room');
+  const ipv6 = [];
+  for (let i = 0; i < 17; i++) ipv6.push(await machine(relay, 'hub-one-1', { 'cf-connecting-ip': `2001:db8:0:ab${i.toString(16).padStart(2, '0')}::1` }));
+  assert.equal(ipv6.at(-1)!.closed?.code, 4429, 'one /56 is one network');
+});

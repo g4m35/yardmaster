@@ -34,8 +34,12 @@ const CLOSE_HUB_AWAY = 4503;
 const CLOSE_HUB_OLD = 4426;
 const CLOSE_TOO_MANY = 4429;
 const CLOSE_REFUSED = 4400;
-/** Joined computers per hub, and per network, so nobody can use up a hub by opening connections to it. */
+/**
+ * Joined computers per hub, and per network, so nobody can use up a hub by opening connections to it. Connections that
+ * the hub has not confirmed yet have their own few places, and give them up to newer ones: a computer signs in at once.
+ */
 const MAX_MACHINES = 64;
+const MAX_WAITING_MACHINES = 16;
 const MAX_MACHINES_PER_NETWORK = 16;
 const MAX_KNOCKS_PER_NETWORK = 60;
 /** The longest message the machines' protocol makes (src/noise.ts). */
@@ -126,12 +130,22 @@ function savedCodes(value: unknown): string[] | undefined {
 
 /** One household or attacker usually controls a whole IPv6 /64, so its addresses share one limit. */
 function rateKey(ip: string): string {
+  return ip.includes(':') ? ipv6Groups(ip).slice(0, 4).join(':') : ip;
+}
+
+/** Like rateKey, but for a limit on open connections, where the /56 that providers commonly hand out counts as one. */
+function networkKey(ip: string): string {
   if (!ip.includes(':')) return ip;
+  const [a, b, c, d = '0'] = ipv6Groups(ip);
+  return [a, b, c, (parseInt(d, 16) >> 8).toString(16)].join(':');
+}
+
+function ipv6Groups(ip: string): string[] {
   const [head = '', tail] = ip.toLowerCase().split('::');
   const left = head.split(':').filter(Boolean);
   const right = (tail ?? '').split(':').filter(Boolean);
   const groups = tail === undefined ? left : [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
-  return groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, '')).join(':');
+  return groups.map((group) => group.replace(/^0+(?=.)/, ''));
 }
 
 /**
@@ -258,7 +272,7 @@ interface HubAttachment {
 
 interface PageAttachment { deviceId: string }
 
-interface MachineAttachment { channel: string; network: string }
+interface MachineAttachment { channel: string; network: string; openedAt: number; ready: boolean }
 
 interface PageStream { controller: ReadableStreamDefaultController<Uint8Array>; deviceId: string; end(): void }
 
@@ -492,7 +506,7 @@ export class HubRelayDO extends DurableObject<Env> {
   }
 
   private acceptMachine(ip: string | null): Response {
-    const network = rateKey(ip ?? 'unknown');
+    const network = networkKey(ip ?? 'unknown');
     if (this.knocksTooOften(network)) return this.refusePage(CLOSE_TOO_MANY, 'too many connections');
     const hub = this.hubSocket();
     if (!hub) return this.refusePage(CLOSE_HUB_AWAY, 'hub away');
@@ -503,13 +517,15 @@ export class HubRelayDO extends DurableObject<Env> {
     }
     if (!hub.machines) return this.refusePage(CLOSE_HUB_OLD, 'hub too old');
     const open = this.machineSockets();
-    if (open.length >= MAX_MACHINES || open.filter(({ machine }) => machine.network === network).length >= MAX_MACHINES_PER_NETWORK) {
+    const waiting = open.filter(({ machine }) => !machine.ready).sort((a, b) => a.machine.openedAt - b.machine.openedAt);
+    if (open.length - waiting.length >= MAX_MACHINES || open.filter(({ machine }) => machine.network === network).length >= MAX_MACHINES_PER_NETWORK) {
       return this.refusePage(CLOSE_TOO_MANY, 'too many connections');
     }
+    if (waiting.length >= MAX_WAITING_MACHINES) this.closeMachine(waiting[0]!.ws, waiting[0]!.machine, CLOSE_TOO_MANY, 'made room');
     const channel = toHex(crypto.getRandomValues(new Uint8Array(CHANNEL_BYTES)));
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
     this.ctx.acceptWebSocket(server, ['machine', channel]);
-    server.serializeAttachment({ channel, network } satisfies MachineAttachment);
+    server.serializeAttachment({ channel, network, openedAt: Date.now(), ready: false } satisfies MachineAttachment);
     hub.ws.send(JSON.stringify({ type: 'machine_open', channel }));
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -647,6 +663,11 @@ export class HubRelayDO extends DurableObject<Env> {
     if (msg.type === 'machine_close' && typeof msg.channel === 'string') {
       const code = typeof msg.code === 'number' && msg.code >= 4400 && msg.code < 4500 ? msg.code : CLOSE_REFUSED;
       for (const { ws: socket, machine } of this.machineSockets()) if (machine.channel === msg.channel) socket.close(code, 'closed by the hub');
+      return;
+    }
+
+    if (msg.type === 'machine_ready' && typeof msg.channel === 'string') {
+      for (const { ws: socket, machine } of this.machineSockets()) if (machine.channel === msg.channel) socket.serializeAttachment({ ...machine, ready: true } satisfies MachineAttachment);
       return;
     }
 
