@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { expect, test, vi } from 'vitest';
 import { board, fakeHub, registry, settle } from '@/test/fixtures';
 import { renderApp } from '@/test/render';
+import type { Machine } from '@/lib/types';
 
 const cloud = { enabled: true, connected: true, url: 'https://relay.example', hubId: 'hub-1', hasAccessCode: true, lastConnectedAt: 1, lastError: null };
 
@@ -38,7 +39,7 @@ test('a hub without a relay is told how to connect one', async () => {
   } finally { view.unmount(); location.hash = ''; }
 });
 
-const machines = [
+const machines: Machine[] = [
   { id: 'm-hub', name: 'studio (hub)', online: true, isHub: true, agents: ['claude'], running: 0, maxParallel: 3, platform: 'darwin', version: '1.2.0', outdated: false, holding: null, lastSeenAt: Date.now() },
   { id: 'm-vps', name: 'vps', online: true, agents: ['codex'], running: 1, maxParallel: 2, platform: 'linux', version: '1.1.0', outdated: true, may: ['work', 'agents'], elsewhere: false, holding: 'only 2.0 GB free on the worktree disk (minimum 5 GB)', lastSeenAt: Date.now() },
   { id: 'm-box', name: 'sandbox', online: true, agents: [], running: 0, maxParallel: 0, platform: 'linux', version: '1.2.0', outdated: false, may: ['agents'], elsewhere: false, holding: null, lastSeenAt: Date.now() },
