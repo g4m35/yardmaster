@@ -46,7 +46,7 @@ import { agentMethods, type UploadedHandoff } from './agent-methods.ts';
 import { hubKey } from './hub-identity.ts';
 import { publicBytes } from './noise.ts';
 import { relayAddress } from './join-link.ts';
-import { KEEP_FROM_BYTES, sha256Of, TransferStore, type Transfer, type TransferLimits, type TransferOwner } from './transfers.ts';
+import { arrivedOf, KEEP_FROM_BYTES, sha256Of, TransferStore, type Transfer, type TransferLimits, type TransferOwner } from './transfers.ts';
 
 /** What a joining computer says about itself. */
 const About = z.object({ name: MachineName, platform: Shown(50), version: Shown(50) });
@@ -83,7 +83,9 @@ const LAST_ANSWERS_MS = 1_000;
 interface Upload {
   projectId: string; branch: string; head: string;
   owner: TransferOwner;
-  /** Names the task or session, the claim and the commit, so nothing else can continue it. */
+  /** Names the task or session and its claim. */
+  claim: string;
+  /** The claim, the commit and the branch, so nothing else can continue it. */
   purpose: string;
   receiving: string;
   /** Throws once the claim or the access has ended. Runs before anything is kept, because both can end during a transfer. */
@@ -978,7 +980,7 @@ export class Hub {
     if (!task) return { status: 404, error: 'unknown task' };
     if (!BRANCH_RE.test(branch) || branch !== task.branch) return { status: 400, error: 'branch does not belong to this task' };
     if (!/^[0-9a-f]{40}$/.test(head)) return { status: 409, error: 'commit does not match the verified one' };
-    const receipt = `bundle:${taskId}:${generation}`;
+    const receipt = `bundle:${taskId}:${generation}`, claim = `task ${taskId} ${generation} ${machine}`;
     // Only the machine that owns the current attempt may deliver it, and only the commit it verified.
     const guard = () => {
       this.coord.assertBundleOwner(taskId, machine, generation, head, branch);
@@ -987,7 +989,7 @@ export class Hub {
     return {
       projectId: task.project_id, branch, head, receiving: `refs/yardmaster/receiving/${taskId}/${generation}`,
       owner: { credential: worker?.credentialId ?? 'owner', computer: worker?.machineId ?? machine, projectId: task.project_id },
-      purpose: `task ${taskId} ${generation} ${head} ${branch} ${machine}`,
+      claim, purpose: `${claim} ${head} ${branch}`,
       guard,
       keep: async (root) => {
         // Retain an immutable generation-specific ref so garbage collection cannot discard acknowledged work.
@@ -1013,12 +1015,12 @@ export class Hub {
     let task: Task;
     try { task = guard(); }
     catch (err) { return { status: 409, error: (err as Error).message }; }
-    const { id: projectId, root } = this.coord.getProject(task.project_id)!;
+    const { id: projectId, root } = this.coord.getProject(task.project_id)!, claim = `session ${p.sessionId} ${p.taskId} ${p.generation}`;
     if ((await git(root, ['check-ref-format', '--branch', p.branch], { allowFail: true })).code !== 0) return { status: 400, error: 'That is not a branch name.' };
     return {
       projectId, branch: p.branch, head: p.head, receiving: `refs/yardmaster/receiving/${p.taskId}/${p.generation}`, guard,
       owner: { credential: who.credentialId, computer: who.machineId, projectId },
-      purpose: `session ${p.sessionId} ${p.taskId} ${p.generation} ${p.head} ${p.branch}`,
+      claim, purpose: `${claim} ${p.head} ${p.branch}`,
       keep: async (into) => {
         await git(into, ['update-ref', uploadedRef(p.taskId), p.head]);
         return { head: p.head };
@@ -1058,10 +1060,11 @@ export class Hub {
     if (!place) return tooManyUploads(res);
     const { file } = place;
     let receiving = true;
+    const stillAllowed = this.stillAllowed(upload.guard, upload.renew);
     const receive = async () => {
       if (arrivedOf(place) !== from) return elsewhere();
       try {
-        await this.receiveInto(req, file, length, this.stillAllowed(upload.guard, upload.renew));
+        await this.receiveInto(req, file, length, () => { place.movedAt = Date.now(); stillAllowed(); });
         receiving = false;
         if (part && (statSync(file).size !== part.size || await sha256Of(file) !== part.sha256)) return json(res, 422, { ok: false, error: 'The work did not arrive as it was sent.', code: 'damaged' });
         return await this.importBundle(res, upload, file);
@@ -1077,17 +1080,21 @@ export class Hub {
   }
 
   /**
-   * The file this part belongs at the end of. One for each claim, so sending the same work again never takes more space.
-   * Null when the hub has no room for it now.
+   * The file this part belongs at the end of. One for each claim, so sending its work again never takes more space.
+   * Null when the hub has no room for it now, or something else for the claim is still arriving: two that replaced each
+   * other would both start again and again.
    */
   private async placeFor(upload: Upload, part: Part): Promise<Transfer | 'elsewhere' | null> {
-    const forClaim = () => this.transfers.find(upload.owner, (t) => t.purpose === upload.purpose);
-    let earlier = forClaim();
-    for (; earlier?.active; earlier = forClaim()) await this.transfers.quiet(earlier);
-    if (earlier && part.sha256 && earlier.sha256 === part.sha256 && earlier.size === part.size && arrivedOf(earlier) === part.from) return earlier;
+    const forClaim = () => this.transfers.find(upload.owner, (t) => t.purpose.startsWith(`${upload.claim} `));
+    for (let earlier = forClaim(); earlier; earlier = forClaim()) {
+      const same = part.sha256 !== '' && earlier.purpose === upload.purpose && earlier.sha256 === part.sha256 && earlier.size === part.size;
+      // A computer from before this sends the file whole, and does not come back later.
+      if (!same && part.sha256 && this.transfers.arriving(earlier)) return null;
+      if (earlier.active) await this.transfers.quiet(earlier);
+      else if (same) return arrivedOf(earlier) === part.from ? earlier : 'elsewhere';
+      else this.transfers.drop(earlier);
+    }
     if (part.from) return 'elsewhere';
-    // Packed again, or sent from the start again.
-    if (earlier) this.transfers.drop(earlier);
     return this.transfers.keep(upload.owner, upload.purpose, part.size, part.sha256);
   }
 
@@ -1112,7 +1119,9 @@ export class Hub {
     // Into a private namespace: never clobbers a branch that is checked out on the hub.
     // Isolate generations and concurrent requests; a stale stream cannot overwrite another delivery.
     const ref = `${upload.receiving}/${shortId('u')}`;
-    return await this.integrator.withTransfer(upload.projectId, async () => {
+    return await this.integrator.withTransfer(upload.projectId, upload.owner.computer, async () => {
+      // The access or the claim can end while this waits for its turn.
+      upload.guard();
       try {
         const r = await git(root, ['fetch', '--no-tags', file, `+refs/heads/${upload.branch}:${ref}`], { allowFail: true });
         upload.guard();
@@ -1124,8 +1133,6 @@ export class Hub {
     });
   }
 }
-
-const arrivedOf = (file: Transfer | null): number => (file && !file.gone && existsSync(file.file) ? statSync(file.file).size : 0);
 
 function tooManyDownloads(res: ServerResponse) {
   res.setHeader('retry-after', '5');

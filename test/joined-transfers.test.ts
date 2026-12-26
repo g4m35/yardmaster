@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fleetClient, joinFleet } from '../src/fleet-client.ts';
 import { hubFetch } from '../src/hub-fetch.ts';
 import { Hub } from '../src/hub.ts';
@@ -162,6 +163,85 @@ for (const [when, transfers] of TOGETHER) {
     await nothingKept();
   });
 }
+
+test('the same work sent twice at once, packed differently, arrives without either deleting the part of the other', { timeout: 60_000 }, async (t) => {
+  const w = await joinedWorld(t);
+  const box = await computer(w, 'm-box'), work = await handedIn(w, box, 'm-box', 3 * MB);
+  const repacked = join(w.root, 'repacked.bundle');
+  sh(work.copy, 'git', ['-c', 'core.compression=0', '-c', 'pack.compression=0', 'bundle', 'create', '-q', repacked, 'work', '^main']);
+  const slow = sha(readFileSync(work.file));
+  assert.notEqual(sha(readFileSync(repacked)), slow);
+  const real = globalThis.fetch;
+  t.after(() => { globalThis.fetch = real; });
+  let starts = 0;
+  globalThis.fetch = (url, init) => {
+    const { pathname, searchParams } = new URL(String(url));
+    if (!/bundle$/.test(pathname) || init?.method !== 'POST' || searchParams.get('sha256') !== slow) return real(url, init);
+    starts++;
+    const slowly = new TransformStream<Uint8Array, Uint8Array>({ async transform(part, c) { await delay(40); c.enqueue(part); } });
+    return real(url, { ...init, body: (init.body as unknown as ReadableStream<Uint8Array>).pipeThrough(slowly) } as RequestInit);
+  };
+  const direct = { url: w.hub.url, token: box.token }, said: [string[], string[]] = [[], []];
+  const send = (file: string, lines: string[]) => sendBundle(direct, work.path(), file, AbortSignal.timeout(40_000), { say: (line) => lines.push(line) });
+  const first = send(work.file, said[0]);
+  await until(() => keptFiles().length, (n) => n === 1, 5_000, 'the first to arrive');
+  assert.deepEqual(await Promise.all([first, send(repacked, said[1])]), [work.head, work.head]);
+  assert.deepEqual([starts, said], [1, [[], ['Your hub is busy with other uploads. This upload waits for its turn.']]]);
+  await nothingKept();
+});
+
+test('work for one claim has one place, which goes to another commit once nothing more arrives', { timeout: 60_000 }, async (t) => {
+  const w = await joinedWorld(t, { transfers: { restMs: 3_000 } });
+  const box = await computer(w, 'm-box'), work = await handedIn(w, box, 'm-box', 1000);
+  const ends: (() => void)[] = [];
+  t.after(() => { for (const end of ends) end(); });
+  /** An upload of a megabyte that sends a few bytes at a time and never all. */
+  const begin = (head: string, n: number) => {
+    const gone = new AbortController();
+    let drip: NodeJS.Timeout | undefined;
+    const rest = () => clearInterval(drip);
+    ends.push(() => { rest(); gone.abort(); });
+    const body = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array(10)); drip = setInterval(() => c.enqueue(new Uint8Array(10)), 100); }, cancel: rest });
+    const answer = fetch(`${w.hub.url}${work.path({ head, sha256: String(n).repeat(64), size: String(MB), from: '0' })}`,
+      { method: 'POST', headers: { authorization: `Bearer ${box.token}`, 'content-length': String(MB) }, body, duplex: 'half', signal: gone.signal } as RequestInit).then((res) => [res.status, res.headers.get('retry-after')], () => 'ended');
+    return { answer, rest };
+  };
+  const first = begin(work.head, 1);
+  const [place] = await until(keptFiles, (names) => names.length === 1, 5_000, 'the first to arrive');
+  for (const n of [2, 3]) assert.deepEqual(await begin(String(n).repeat(40), n).answer, [429, '5']);
+  assert.deepEqual(keptFiles(), [place]);
+  first.rest();
+  await delay(4_000);
+  const next = begin('4'.repeat(40), 4);
+  const after = await until(keptFiles, (names) => names[0] !== place, 5_000, 'the next to take its place');
+  assert.equal(after.length, 1);
+  assert.notDeepEqual(await first.answer, [429, '5']);
+  next.rest();
+});
+
+test('the hub takes work of one computer one after the other, others do not wait behind it, and access that ended is not waited for', { timeout: 60_000 }, async (t) => {
+  const w = await joinedWorld(t);
+  const box = await computer(w, 'm-box'), { credentials: [ending] } = await w.hub.client['fleet.devices']({});
+  const again = await computer(w, 'm-box'), other = await computer(w, 'm-other');
+  const ended = await handedIn(w, box, 'm-box', 1000, 'ended'), waiting = await handedIn(w, again, 'm-box', 1000, 'waiting'), theirs = await handedIn(w, other, 'm-other', 1000, 'theirs');
+  const send = (who: typeof box, work: typeof ended) => sendBundle(who, work.path(), work.file, AbortSignal.timeout(40_000));
+  const uploaded = () => sh(w.repo, 'git', ['for-each-ref', '--format=%(objectname)', 'refs/yardmaster/uploaded']).split('\n').filter(Boolean).sort();
+  const held = Promise.withResolvers<void>();
+  const long = w.hub.integrator.withTransfer(w.project.id, 'm-box', () => held.promise);
+  try {
+    const refused = assert.rejects(send(box, ended)), taken = send(again, waiting);
+    await until(() => keptFiles().length, (n) => n === 2, 5_000, 'both to arrive');
+    assert.equal(await send(other, theirs), theirs.head);
+    assert.deepEqual(uploaded(), [theirs.head], 'the other two wait for their computer');
+    w.hub.coord.db.prepare('UPDATE fleet_credentials SET expires_at = ? WHERE id = ?').run(Date.now() - 1, ending!.id);
+    held.resolve();
+    await refused;
+    assert.equal(await taken, waiting.head);
+  } finally { held.resolve(); await long; }
+  assert.deepEqual(uploaded(), [theirs.head, waiting.head].sort());
+  assert.equal(sh(w.repo, 'sh', ['-c', `git cat-file -t ${ended.head} 2>/dev/null || echo unknown`]), 'unknown', 'Git never read it');
+  await nothingKept();
+});
 
 test('the owner token gets no transfer through the relay, and the claim on a task is renewed while its download moves', { timeout: 40_000 }, async (t) => {
   const w = await joinedWorld(t);

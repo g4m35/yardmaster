@@ -150,6 +150,20 @@ test('a newer request replaces the one that hangs on a broken connection', async
   assert.equal(order.length, 3);
 });
 
+test('an upload is still arriving for a while after its last byte, and as long as all of it is being taken', async () => {
+  const { kept, keep } = store({ restMs: 100 });
+  const part = kept.keep(who('a'), 'half of it', 20, SUM, 1_000)!, whole = keep('a', 10, 1_000)!;
+  writeFileSync(part.file, 'x'.repeat(10));
+  assert.deepEqual([kept.arriving(part, 1_099), kept.arriving(part, 1_100)], [true, false]);
+  part.movedAt = 1_050;
+  assert.equal(kept.arriving(part, 1_100), true);
+  assert.equal(kept.arriving(whole, 5_000), false, 'nobody came back for it');
+  const ends = [busy(kept, part), busy(kept, whole)];
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual([kept.arriving(part, 5_000), kept.arriving(whole, 5_000)], [false, true]);
+  for (const end of ends) await end();
+});
+
 test('a joined computer may ask how much of an upload arrived, and nothing more than that was opened', () => {
   assert.equal(machineRoute('GET', '/api/tasks/t-1/bundle?branch=yardmaster%2Ft-1&sha256=ab&size=3'), 'arrived');
   assert.equal(machineRoute('GET', '/api/sessions/abc-1/tasks/t-1/bundle?head=ab'), 'arrived');

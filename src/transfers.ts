@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 
@@ -19,8 +19,10 @@ export interface TransferLimits {
   idleMs: number;
   /** A computer whose connection broke is back within this time, or has given up (src/transport.ts). */
   returnMs: number;
+  /** An upload of which nothing arrived for this long makes way for another one for the same claim. */
+  restMs: number;
 }
-const LIMITS: TransferLimits = { files: 32, filesPerComputer: 8, bytes: 12e9, bytesPerComputer: 4e9, idleMs: 5 * 60_000, returnMs: 2 * 60_000 };
+const LIMITS: TransferLimits = { files: 32, filesPerComputer: 8, bytes: 12e9, bytesPerComputer: 4e9, idleMs: 5 * 60_000, returnMs: 2 * 60_000, restMs: 10_000 };
 
 export interface TransferOwner {
   /** The credential that asked. Newer access of the same computer starts again. */
@@ -37,6 +39,8 @@ export interface Transfer extends TransferOwner {
   readonly size: number;
   readonly sha256: string;
   usedAt: number;
+  /** When more of it arrived last. */
+  movedAt: number;
   /** Set while a request reads or writes it. */
   active: { stop: () => void; over: Promise<void> } | null;
   gone: boolean;
@@ -108,7 +112,7 @@ export class TransferStore {
     for (const transfer of [...mine, ...others]) this.drop(transfer);
     const id = randomBytes(16).toString('hex');
     const { credential, computer, projectId } = owner;
-    const transfer: Transfer = { id, credential, computer, projectId, purpose, size, sha256, file: join(this.dir(), id), usedAt: now, active: null, gone: false };
+    const transfer: Transfer = { id, credential, computer, projectId, purpose, size, sha256, file: join(this.dir(), id), usedAt: now, movedAt: now, active: null, gone: false };
     mkdirSync(this.dir(), { recursive: true, mode: 0o700 });
     this.kept.set(id, transfer);
     return transfer;
@@ -141,6 +145,11 @@ export class TransferStore {
     }
   }
 
+  /** More of it arrived a moment ago, or all of it did and is being taken. */
+  arriving(transfer: Transfer, now = Date.now()): boolean {
+    return now - transfer.movedAt < this.limits.restMs || (transfer.active !== null && arrivedOf(transfer) === transfer.size);
+  }
+
   /** Ends the request that uses it now, if any. */
   async quiet(transfer: Transfer): Promise<void> {
     while (transfer.active) {
@@ -168,6 +177,8 @@ export class TransferStore {
 
   get size(): number { return this.kept.size; }
 }
+
+export const arrivedOf = (file: Transfer | null): number => (file && !file.gone && existsSync(file.file) ? statSync(file.file).size : 0);
 
 /** The files to give up, longest unused first, so that one more of this size fits. Null when it would not fit even then. */
 function toMakeRoom(among: Transfer[], size: number, files: number, bytes: number, may: (transfer: Transfer) => boolean): Transfer[] | null {
