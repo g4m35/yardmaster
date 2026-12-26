@@ -41,7 +41,7 @@ export async function handInFromHere(joined: SavedWorkerCredential, client: Clie
   // Submitting the same work again only answers how it is now, which is what a lost answer needs.
   for (const giveUp = Date.now() + ANSWER_WITHIN_MS; ;) {
     try { return await submit(); }
-    catch (err) { if (!(err instanceof HubUnreachable) || Date.now() >= giveUp) throw err; }
+    catch (err) { if (!(err instanceof HubUnreachable) || err.away || Date.now() >= giveUp) throw err; }
     await delay(1_000);
   }
 }

@@ -1,4 +1,5 @@
 import { hostname } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { MAX_STREAMS, Mux, type MuxStream } from './channel-mux.ts';
 import { machinePrologue, relayHubId } from './join-link.ts';
 import { NoiseInitiator } from './noise.ts';
@@ -10,9 +11,11 @@ import { Traffic } from './socket-traffic.ts';
 export class HubUnreachable extends Error {
   /** Whether the hub may have received the request, and only the answer was lost. */
   readonly sent: boolean;
-  constructor(message: string, sent = true) { super(message); this.sent = sent; }
+  /** The relay has not seen the hub for a while, so a command that waits a little longer gains nothing. */
+  readonly away: boolean;
+  constructor(message: string, sent = true, away = false) { super(message); this.sent = sent; this.away = away; }
 }
-const unsent = (err: unknown): unknown => (err instanceof HubUnreachable ? new HubUnreachable(err.message, false) : err);
+const unsent = (err: unknown): unknown => (err instanceof HubUnreachable ? new HubUnreachable(err.message, false, err.away) : err);
 /** The hub or the relay refused in a way that trying again does not change. */
 export class HubRefused extends Error {}
 
@@ -59,6 +62,8 @@ const RETRY_WORKING_MS = 10_000;
 /** A hub that lost its connection is usually back in seconds, so for this long after a break the waits stay short. */
 const SOON_MS = 15_000;
 const RETRY_SOON_MS = 2_300;
+/** A command asks again and again while it waits, and the relay counts the connections of a whole network together. */
+const RETRY_COMMAND_MS = 10_000;
 /** A command that is done closes the connection, so it can exit. */
 const IDLE_MS = 300;
 
@@ -97,6 +102,8 @@ export class MachineChannel {
   private listener: ChannelListener | null = null;
   private retryMs = RETRY_MIN_MS;
   private retry: NodeJS.Timeout | null = null;
+  /** Without a listener nothing connects by itself, but whoever asks waits until then. */
+  private notBefore = 0;
   private lastProblem: Error | null = null;
   /** When a connection to the hub last worked, and since when none does. */
   private upAt = 0;
@@ -184,7 +191,8 @@ export class MachineChannel {
 
   private connect(): Promise<Line> {
     if (this.retry) { clearTimeout(this.retry); this.retry = null; }
-    this.connecting ??= this.openLine().then((line) => {
+    const wait = this.listener ? 0 : this.notBefore - Date.now();
+    this.connecting ??= (wait > 0 ? this.openLater(wait) : this.openLine()).then((line) => {
       this.connecting = null;
       this.listener?.onConnected({ version: this.hubVersion });
       return line;
@@ -197,13 +205,20 @@ export class MachineChannel {
     return this.connecting;
   }
 
+  private async openLater(wait: number): Promise<Line> {
+    await delay(wait);
+    if (!this.busy && !this.listener) throw new HubUnreachable('Nobody waits for this connection any more.');
+    return await this.openLine();
+  }
+
   private tryLater(err: Error): void {
     this.lastProblem = err;
-    if (!this.listener || this.retry) return;
+    if (this.retry) return;
+    const most = Date.now() - this.brokeAt < SOON_MS ? RETRY_SOON_MS : !this.listener ? RETRY_COMMAND_MS : this.listener.working?.() ? RETRY_WORKING_MS : RETRY_MAX_MS;
     // Spread out, so computers that lost the same hub do not all return in the same second.
-    const most = Date.now() - this.brokeAt < SOON_MS ? RETRY_SOON_MS : this.listener.working?.() ? RETRY_WORKING_MS : RETRY_MAX_MS;
-    const wait = Math.min(this.retryMs, most);
-    this.retry = setTimeout(() => { this.retry = null; void this.connect().catch(() => undefined); }, wait * (1 + Math.random() * 0.3));
+    const wait = Math.min(this.retryMs, most) * (1 + Math.random() * 0.3);
+    if (this.listener) this.retry = setTimeout(() => { this.retry = null; void this.connect().catch(() => undefined); }, wait);
+    else if (err instanceof HubUnreachable) this.notBefore = Date.now() + wait;
     this.retryMs = Math.min(RETRY_MAX_MS, Math.round(this.retryMs * 1.8));
   }
 
@@ -289,7 +304,8 @@ export class MachineChannel {
     if (known && code !== CLOSE_HUB_AWAY) return new known[0](known[1]);
     const broke = this.listener ? BROKE : BROKE_ONCE;
     if (code !== CLOSE_HUB_AWAY || (this.upAt && Date.now() - this.upAt < OFFLINE_AFTER_MS)) return new HubUnreachable(broke);
-    return new HubUnreachable(hubJustLeft && !this.upAt ? JUST_LEFT : HUB_AWAY);
+    // Whoever holds the connection waits for the hub anyway, however long that takes.
+    return new HubUnreachable(hubJustLeft && !this.upAt ? JUST_LEFT : HUB_AWAY, true, !hubJustLeft && !this.listener);
   }
 
   private broke(line: Line, how: string): void {

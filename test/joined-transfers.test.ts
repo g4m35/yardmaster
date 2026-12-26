@@ -66,7 +66,8 @@ test('when the hub restarts in the middle, a download and an upload start again,
     assert.ok(down.said.includes('Your hub no longer has the file it prepared. The download starts again.'), down.said.join('\n'));
     const up = await during('to the hub', (say) => sendBundle(box, work.path(), work.file, new AbortController().signal, { say }));
     assert.equal(up.result, work.head);
-    assert.ok(up.said.some((line) => /goes on at 0\.0 of 8\.\d MB/.test(line)), up.said.join('\n'));
+    // Which one depends on whether it asked between the break and the restart.
+    assert.ok(up.said.some((line) => /goes on at 0\.0 of 8\.\d MB|no longer has what arrived before\. The upload starts again/.test(line)), up.said.join('\n'));
     assert.equal(blob(w.repo, `refs/yardmaster/uploaded/${work.task.id}:big/file.bin`), blob(work.copy, 'work:big/file.bin'));
   } finally { await hub.stop(); }
 });

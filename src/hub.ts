@@ -66,6 +66,7 @@ export interface HubOptions {
   quiet?: boolean;
   /** Limits for transfers with other computers (tests shorten them). */
   bundleIdleMs?: number;
+  renewClaimMs?: number;
   transfers?: Partial<TransferLimits>;
 }
 
@@ -74,6 +75,9 @@ export const BUNDLE_IDLE_MS = 60_000;
 /** A transfer that moves renews the claim it is for this often, well within the claim. */
 const RENEW_CLAIM_MS = 20_000;
 const REQUEST_IDLE_MS = 60_000;
+const REQUEST_WITHIN_MS = 10 * 60_000;
+/** Answers that are ready get this long to leave when the hub stops. */
+const LAST_ANSWERS_MS = 1_000;
 
 /** Work that another computer sends, and what has to be true for it to be taken. */
 interface Upload {
@@ -133,6 +137,9 @@ export class Hub {
   /** Computers that are sending work for a session now. */
   private readonly sessionBundles = new Map<string, Promise<unknown>>();
   private readonly transfers: TransferStore;
+  /** Requests that are not answered yet, and those whose content is still arriving. */
+  private readonly requests = new Set<Promise<void>>();
+  private readonly arriving = new Set<IncomingMessage>();
   private readonly nativeCaptures = new Map<string, Promise<unknown>>();
   private readonly captureAbort = new AbortController();
   private readonly background = new Set<Promise<unknown>>();
@@ -295,14 +302,19 @@ export class Hub {
     await this.reportConfig();
     this.server = createServer((req, res) => {
       // A rejected async handler must never become an unhandled rejection that kills the hub.
-      void this.handle(req, res).catch(() => {
+      const handled: Promise<void> = this.handle(req, res).catch(() => {
         if (res.destroyed || res.writableEnded) return;
         if (res.headersSent) res.destroy();
         else json(res, 500, { ok: false, error: 'Request failed.' });
+      }).finally(() => {
+        this.requests.delete(handled);
+        // Nobody reads the rest of a request that was refused before all of it came.
+        if (!req.complete) setTimeout(() => { if (!req.complete) req.destroy(); }, REQUEST_IDLE_MS).unref();
       });
+      this.requests.add(handled);
     });
-    // No fixed time for a whole request: it would cut a large branch on a slow connection. Each body has its own limit
-    // on how long it may go without moving.
+    // No fixed time for a whole request: it would cut a large branch on a slow connection. A transfer ends when nothing
+    // moves, when its access ends and when the hub stops, and every other body has a time limit of its own.
     this.server.requestTimeout = 0;
     await new Promise<void>((resolve, reject) => {
       this.server!.once('error', reject);
@@ -532,10 +544,23 @@ export class Hub {
     if (this.reviewTimer) clearTimeout(this.reviewTimer);
     this.worker.stopAll('shutdown', 'Yardmaster is shutting down');
     await Promise.all([this.worker.drain(), this.integrator.stop(), Promise.allSettled([...this.nativeCaptures.values()]), Promise.allSettled([...this.background])]);
-    // Also ends the ones under way, which the server would wait for.
-    this.transfers.close();
-    await new Promise<void>((r) => (this.server ? this.server.close(() => r()) : r()));
+    await this.transfers.close();
+    await this.closeServer();
     this.releaseLock();
+  }
+
+  /** Answers what was asked, but lets no computer keep the hub from stopping with a request that it never finishes. */
+  private async closeServer(): Promise<void> {
+    const { server } = this;
+    if (!server) return;
+    const closed = new Promise<void>((resolve) => { server.close(() => resolve()); });
+    for (const req of this.arriving) req.destroy();
+    await Promise.allSettled([...this.requests]);
+    const rest = setTimeout(() => server.closeAllConnections(), LAST_ANSWERS_MS);
+    await closed;
+    clearTimeout(rest);
+    // Ones that came on an open connection meanwhile. They must not outlive the hub either.
+    await Promise.allSettled([...this.requests]);
   }
 
   // ---------------- HTTP ----------------
@@ -603,7 +628,7 @@ export class Hub {
       }
       if (req.method === 'POST' && url.pathname === '/api/pair') {
         try {
-          const input = JSON.parse((await readBody(req, 2048)).toString('utf8')) as { code: string; machineId: string; preview?: unknown; proof?: unknown; about?: unknown };
+          const input = JSON.parse((await this.readBody(req, 2048)).toString('utf8')) as { code: string; machineId: string; preview?: unknown; proof?: unknown; about?: unknown };
           if (!onThisComputer(req)) this.pairing.checkMachine(input.code, input.machineId, { hubMachineId: this.machineId, proof: input.proof });
           const result = input.preview === true ? this.pairing.previewInvitation(input.code) : this.pairing.redeemInvitation(input.code, input.machineId);
           if ('identity' in result && !result.identity.may.includes('work')) {
@@ -638,7 +663,7 @@ export class Hub {
           res.setHeader('cache-control', 'no-store');
           if (!isOwner && !device) return json(res, 403, { ok: false, error: 'Projects need owner access.' });
         }
-        const body = await readBody(req, method === 'owner.t3Overview' ? 1024 : 5 * 1024 * 1024);
+        const body = await this.readBody(req, method === 'owner.t3Overview' ? 1024 : 5 * 1024 * 1024);
         if (device && !this.dashboardSessions.active(device.deviceId)) return this.dashboardSessionRequired(res);
         try {
           const params = body.length ? JSON.parse(body.toString('utf8')) : {};
@@ -680,14 +705,16 @@ export class Hub {
         guard();
         const owner: TransferOwner = { credential: worker?.credentialId ?? 'owner', computer: worker?.machineId ?? 'owner', projectId: base[1]! };
         const claimed = worker?.may.includes('work') ? this.coord.getTask(`t-${url.searchParams.get('task')}`) : null;
-        const moved = atMostEvery(RENEW_CLAIM_MS, () => {
-          if (claimed?.project_id === base[1]) this.coord.renewLease(claimed.id, worker!.machineId, Number(url.searchParams.get('generation')));
+        const moved = this.stillAllowed(guard, () => {
+          if (claimed && claimed.project_id === base[1]) this.coord.renewLease(claimed.id, worker!.machineId, Number(url.searchParams.get('generation')));
         });
         const transfer = url.searchParams.get('transfer');
-        if (transfer) return await this.continueBaseBundle(res, owner, transfer, Number(url.searchParams.get('from') ?? 0), guard, worker?.machineId, moved);
         const known = [url.searchParams.get('have') ?? '', ...(url.searchParams.get('known') ?? '').split(',')];
-        return await this.sendBaseBundle(res, base[1]!, known.filter((sha) => /^[0-9a-f]{7,40}$/.test(sha)).slice(0, 9), guard, worker?.machineId,
-          { tellSame: url.searchParams.get('same') === '1', keepFor: url.searchParams.get('resume') === '1' ? owner : undefined, moved });
+        const answer = () => (transfer ? this.continueBaseBundle(res, owner, transfer, Number(url.searchParams.get('from') ?? 0), guard, worker?.machineId, moved)
+          : this.sendBaseBundle(res, base[1]!, known.filter((sha) => /^[0-9a-f]{7,40}$/.test(sha)).slice(0, 9), guard, worker?.machineId,
+            { tellSame: url.searchParams.get('same') === '1', keepFor: url.searchParams.get('resume') === '1' ? owner : undefined, moved }));
+        if (!await this.transfers.during(owner.credential, () => res.destroy(), answer)) res.destroy();
+        return;
       }
 
       const up = url.pathname.match(/^\/api\/tasks\/([\w-]+)\/bundle$/), handIn = url.pathname.match(/^\/api\/sessions\/([\w-]+)\/tasks\/([\w-]+)\/bundle$/);
@@ -697,13 +724,32 @@ export class Hub {
         const upload = up ? this.taskUpload(up[1]!, query.get('machine') ?? '', claim, worker) : await this.sessionUpload(worker!, { sessionId: `session:${handIn![1]}`, taskId: handIn![2]!, ...claim });
         if (req.method === 'GET') return await this.tellUpload(res, upload, partOf(query));
         if ('error' in upload) return json(res, upload.status, { ok: false, error: upload.error });
-        return up ? await this.takeBundle(req, res, upload, partOf(query)) : await this.takeSessionBundle(req, res, upload, partOf(query));
+        const take = () => (up ? this.takeBundle(req, res, upload, partOf(query)) : this.takeSessionBundle(req, res, upload, partOf(query)));
+        if (!await this.transfers.during(upload.owner.credential, () => req.destroy(), take)) req.destroy();
+        return;
       }
 
       return json(res, 404, { ok: false, error: 'not found' });
     } catch (err) {
       return json(res, 500, { ok: false, error: (err as Error).message });
     }
+  }
+
+  private async readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const tooSlow = () => req.destroy(new Error('The request stalled.'));
+    const idle = setTimeout(tooSlow, REQUEST_IDLE_MS), whole = setTimeout(tooSlow, REQUEST_WITHIN_MS);
+    this.arriving.add(req);
+    try {
+      for await (const chunk of req) {
+        size += (chunk as Buffer).length;
+        if (size > limit) throw new Error('request too large');
+        chunks.push(chunk as Buffer);
+        idle.refresh();
+      }
+    } finally { clearTimeout(idle); clearTimeout(whole); this.arriving.delete(req); }
+    return Buffer.concat(chunks);
   }
 
   private dashboardSessionRequired(res: ServerResponse): void {
@@ -740,7 +786,7 @@ export class Hub {
         return json(res, 415, { ok: false, error: 'Send the pairing code and device name as JSON.' });
       }
       let input: unknown;
-      try { input = JSON.parse((await readBody(req, 2048)).toString('utf8')); }
+      try { input = JSON.parse((await this.readBody(req, 2048)).toString('utf8')); }
       catch { return json(res, 400, { ok: false, error: 'Invalid pairing request.' }); }
       const parsed = DashboardPairInput.safeParse(input);
       if (!parsed.success) return json(res, 400, { ok: false, error: 'Enter the pairing code and a device name of up to 80 characters.' });
@@ -814,6 +860,11 @@ export class Hub {
       'referrer-policy': 'no-referrer',
     });
     res.end(serviceWorkerSource(VERSION));
+  }
+
+  /** For a transfer that moves. Renews the claim it is for only while the access still counts, and throws once it does not. */
+  private stillAllowed(guard: () => unknown, renew: () => unknown): () => void {
+    return atMostEvery(this.opts.renewClaimMs ?? RENEW_CLAIM_MS, () => { guard(); renew(); });
   }
 
   /** One download at a time for each computer, and four in all. Null when there is no place. */
@@ -909,7 +960,8 @@ export class Hub {
     // A client that stops reading without closing would hold an admission slot forever: end stalled transfers here.
     res.setTimeout(this.opts.bundleIdleMs ?? BUNDLE_IDLE_MS, () => res.destroy(new Error('Base-bundle download stalled.')));
     const source = createReadStream(p.file, { start: p.from });
-    if (p.moved) source.on('data', p.moved);
+    const { moved } = p;
+    if (moved) source.on('data', () => { try { moved(); } catch (err) { source.destroy(err as Error); } });
     await pipeline(source, res);
   }
 
@@ -991,7 +1043,7 @@ export class Hub {
     if (file) await this.transfers.quiet(file);
     // Each one takes disk space here, and an agent hands in one at a time. The one before may still be tidying up.
     await this.sessionBundles.get(computer);
-    if (this.sessionBundles.has(computer)) return json(res, 429, { ok: false, error: 'This computer is already sending work. Try again when that is done.' });
+    if (this.sessionBundles.has(computer)) return tooManyUploads(res);
     const taken = this.takeBundle(req, res, upload, part).finally(() => this.sessionBundles.delete(computer));
     this.sessionBundles.set(computer, taken);
     return await taken;
@@ -1003,53 +1055,53 @@ export class Hub {
     catch (err) { return json(res, 409, { ok: false, error: (err as Error).message }); }
     const length = Number(req.headers['content-length'] ?? 0);
     if (part ? length !== part.size - part.from : !length || length > MAX_BUNDLE_BYTES) return json(res, 413, { ok: false, error: `bundle must be between 1 byte and ${MAX_BUNDLE_BYTES / 1e9} GB, and as long as announced` });
-    const kept = part && await this.placeFor(upload, part);
-    const elsewhere = () => json(res, 409, { ok: false, error: 'The hub has another part of this file.', code: 'ask' });
-    if (kept === 'elsewhere') return elsewhere();
-    const file = kept?.file ?? join(paths.tmp(), `${shortId('u')}.bundle`);
+    const from = part?.from ?? 0, elsewhere = () => json(res, 409, { ok: false, error: 'The hub has another part of this file.', code: 'ask' });
+    const place = await this.placeFor(upload, part ?? { sha256: '', size: length, from });
+    if (place === 'elsewhere') return elsewhere();
+    if (!place) return tooManyUploads(res);
+    const { file } = place;
     let receiving = true;
     const receive = async () => {
-      if (kept && part && arrivedOf(kept) !== part.from) return elsewhere();
+      if (arrivedOf(place) !== from) return elsewhere();
       try {
-        await this.receiveInto(req, file, length, upload.renew);
+        await this.receiveInto(req, file, length, this.stillAllowed(upload.guard, upload.renew));
         receiving = false;
         if (part && (statSync(file).size !== part.size || await sha256Of(file) !== part.sha256)) return json(res, 422, { ok: false, error: 'The work did not arrive as it was sent.', code: 'damaged' });
         return await this.importBundle(res, upload, file);
       } catch (err) {
         return json(res, 409, { ok: false, error: (err as Error).message });
       } finally {
-        if (kept && !receiving) this.transfers.drop(kept);
-        if (!kept) rmSync(file, { force: true });
+        // Without a checksum nothing can go on with it.
+        if (!receiving || !part) this.transfers.drop(place);
       }
     };
-    if (!kept) return await receive();
     // Work that all arrived is taken to the end, whoever asks meanwhile.
-    if (!await this.transfers.use(kept, () => { if (receiving) req.destroy(); }, receive)) elsewhere();
+    if (!await this.transfers.use(place, () => { if (receiving) req.destroy(); }, receive)) elsewhere();
   }
 
-  /** The kept file this part belongs at the end of. Null when there is no room to keep it, so it only counts if all arrives now. */
+  /**
+   * The file this part belongs at the end of. One for each claim, so sending the same work again never takes more space.
+   * Null when the hub has no room for it now.
+   */
   private async placeFor(upload: Upload, part: Part): Promise<Transfer | 'elsewhere' | null> {
-    const earlier = this.partFile(upload, part);
-    if (earlier) await this.transfers.quiet(earlier);
-    if (part.from !== arrivedOf(earlier)) {
-      if (part.from) return 'elsewhere';
-      this.transfers.drop(earlier!);
-    } else if (earlier && !earlier.gone) return earlier;
-    // The same work packed again is another file, and replaces this one.
-    const outdated = this.transfers.find(upload.owner, (t) => t.purpose === upload.purpose && !t.active);
-    if (outdated) this.transfers.drop(outdated);
+    const forClaim = () => this.transfers.find(upload.owner, (t) => t.purpose === upload.purpose);
+    let earlier = forClaim();
+    for (; earlier?.active; earlier = forClaim()) await this.transfers.quiet(earlier);
+    if (earlier && part.sha256 && earlier.sha256 === part.sha256 && earlier.size === part.size && arrivedOf(earlier) === part.from) return earlier;
+    if (part.from) return 'elsewhere';
+    // Packed again, or sent from the start again.
+    if (earlier) this.transfers.drop(earlier);
     return this.transfers.keep(upload.owner, upload.purpose, part.size, part.sha256);
   }
 
-  private async receiveInto(req: IncomingMessage, file: string, length: number, renew: () => unknown): Promise<void> {
-    const moved = atMostEvery(RENEW_CLAIM_MS, renew);
+  private async receiveInto(req: IncomingMessage, file: string, length: number, moved: () => void): Promise<void> {
     const idle = setTimeout(() => req.destroy(new Error('The transfer stalled.')), this.opts.bundleIdleMs ?? BUNDLE_IDLE_MS);
     let seen = 0, over = false;
     req.on('data', (c: Buffer) => {
       seen += c.length;
       if (seen > length) return void req.destroy(new Error('bundle too large'));
       if (!over) idle.refresh();
-      moved();
+      try { moved(); } catch (err) { req.destroy(err as Error); }
     });
     const out = createWriteStream(file, { flags: 'a', mode: 0o600 });
     // A write may still be under way when the connection breaks, and what is here is counted right after.
@@ -1083,6 +1135,11 @@ function tooManyDownloads(res: ServerResponse) {
   return json(res, 429, { ok: false, error: 'Too many outstanding base-bundle downloads. Retry after the current download finishes.' });
 }
 
+function tooManyUploads(res: ServerResponse) {
+  res.setHeader('retry-after', '5');
+  return json(res, 429, { ok: false, error: 'The hub has no room for this work now, because other work is still arriving. Try again when that is done.' });
+}
+
 /** Whoever is on this computer can read the hub's own files anyway. Nothing that came through a relay or a proxy counts. */
 function onThisComputer(req: IncomingMessage): boolean {
   const { remoteAddress, localAddress } = req.socket;
@@ -1093,21 +1150,6 @@ function onThisComputer(req: IncomingMessage): boolean {
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json' });
   res.end(JSON.stringify(body));
-}
-
-async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  const idle = setTimeout(() => req.destroy(new Error('The request stalled.')), REQUEST_IDLE_MS);
-  try {
-    for await (const chunk of req) {
-      size += (chunk as Buffer).length;
-      if (size > limit) throw new Error('request too large');
-      chunks.push(chunk as Buffer);
-      idle.refresh();
-    }
-  } finally { clearTimeout(idle); }
-  return Buffer.concat(chunks);
 }
 
 export function writeHubInfo(url: string): void {

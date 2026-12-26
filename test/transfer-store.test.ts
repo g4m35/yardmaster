@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { machineRoute } from '../src/machine-gateway.ts';
 import { TransferStore, type Transfer } from '../src/transfers.ts';
 import { tempDir } from './helpers.ts';
@@ -27,7 +28,7 @@ function busy(kept: TransferStore, transfer: Transfer) {
 }
 
 test('one computer has a few files, all together a few more, and the longest unused makes room', async () => {
-  const { kept, keep, files } = store({ files: 4, filesPerComputer: 2 });
+  const { kept, keep, files } = store({ files: 4, filesPerComputer: 2, returnMs: 0 });
   const [a1, a2] = [keep('a', 10, 1), keep('a', 10, 2)];
   assert.ok(keep('a', 10, 3));
   assert.deepEqual([a1!.gone, a2!.gone, existsSync(a1!.file), files()], [true, false, false, 2]);
@@ -42,12 +43,68 @@ test('one computer has a few files, all together a few more, and the longest unu
 });
 
 test('all files together stay under a total size, and one that is larger is not kept', () => {
-  const { keep, files } = store({ bytes: 100 });
+  const { keep, files } = store({ bytes: 100, returnMs: 0 });
   assert.equal(keep('a', 101), null);
   keep('a', 60, 1); keep('b', 40, 2);
   assert.equal(files(), 2);
   const c = keep('c', 50, 3);
   assert.deepEqual([c?.size, files()], [50, 2]);
+});
+
+test('a computer has a share of its own, and takes nothing from one that is about to come back', async () => {
+  const { kept, keep, files } = store({ bytes: 100, bytesPerComputer: 60, returnMs: 1_000, idleMs: 60_000 });
+  const waiting = keep('b', 40, 1)!;
+  assert.equal(keep('a', 61, 2), null, 'more than its share');
+  const first = keep('a', 30, 2)!, second = keep('a', 30, 3)!;
+  assert.equal(files(), 3);
+  const third = keep('a', 50, 4)!;
+  assert.deepEqual([first.gone, second.gone, waiting.gone], [true, true, false], 'room for its next file comes from its own');
+  const over = busy(kept, third);
+  assert.equal(keep('a', 20, 5), null, 'nor by starting many at once');
+  assert.equal(keep('c', 20, 500), null, 'b was here a moment ago');
+  assert.equal(waiting.gone, false);
+  assert.ok(keep('c', 20, 1_001), 'b did not come back');
+  assert.equal(waiting.gone, true);
+  await over();
+});
+
+test('of several requests that wait for the same file, one at a time gets it', async () => {
+  const { kept, keep } = store();
+  const file = keep('a')!, order: string[] = [];
+  let now = 0, most = 0;
+  const work = (name: string) => async () => {
+    most = Math.max(most, ++now);
+    order.push(name);
+    await delay(20);
+    now--;
+  };
+  await Promise.all(['one', 'two', 'three', 'four'].map((name) => kept.use(file, () => undefined, work(name))));
+  assert.deepEqual([most, order], [1, ['one', 'two', 'three', 'four']]);
+  let stopped = false, end = () => {};
+  const uses = [kept.use(file, () => end(), () => new Promise<void>((resolve) => { end = resolve; })), kept.use(file, () => { stopped = true; }, () => delay(50))];
+  await delay(10);
+  kept.drop(file);
+  await Promise.all(uses);
+  assert.ok(stopped, 'the one that uses it now hears that it is gone');
+});
+
+test('a transfer whose file is not kept ends with its access and with the hub too', async () => {
+  const { kept, keep } = store();
+  const ended: string[] = [];
+  const begin = (credential: string) => {
+    let end = () => {};
+    return kept.during(credential, () => { ended.push(credential); end(); }, () => new Promise<void>((resolve) => { end = resolve; }));
+  };
+  const [a, b] = [begin('c-a'), begin('c-b')];
+  kept.revoked('c-a');
+  assert.equal(await a, true);
+  assert.deepEqual(ended, ['c-a']);
+  let tidied = false;
+  const slow = kept.during('c-c', () => undefined, () => delay(50).then(() => { tidied = true; }));
+  await kept.close();
+  assert.deepEqual([await b, await slow, tidied, ended], [true, true, true, ['c-a', 'c-b']], 'and closing waits until all are over');
+  assert.equal(await begin('c-a'), false);
+  assert.equal(keep('a'), null, 'nothing begins after that');
 });
 
 test('files go when nobody used them for a while, when access ends, and when the hub stops or starts', async () => {
@@ -70,7 +127,7 @@ test('files go when nobody used them for a while, when access ends, and when the
   assert.deepEqual([d.gone, existsSync(d.file)], [true, false], 'also while it is used');
   await stopped();
   keep('e');
-  kept.close();
+  await kept.close();
   assert.equal(files(), 0);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'left by a crash'), 'x');

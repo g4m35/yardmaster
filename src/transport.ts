@@ -76,8 +76,12 @@ class Attempts {
   private readonly signal: AbortSignal;
   private readonly say: (line: string) => void;
   private stuckSince: number | null = null;
+  /** The end of a part of which only the hub can say whether any of it arrived. */
+  private unsure: { since: number; why: unknown } | null = null;
   private tries = 0;
   private starts = 1;
+  private busySince = 0;
+  private refusals = 0;
 
   constructor(what: 'download' | 'upload', signal: AbortSignal, opts: TransferOptions) {
     this.what = what;
@@ -86,27 +90,52 @@ class Attempts {
     this.patience = { ...PATIENCE, ...opts.patience };
   }
 
-  /** More of the file is there than ever before. */
-  moved(): void { this.stuckSince = null; this.tries = 0; }
+  /** More of the file is there than before. */
+  moved(): void { this.stuckSince = this.unsure = null; this.tries = 0; }
+
+  /** The connection broke while a part was sent. It counts as progress until the hub says how much it has. */
+  sentSome(why: unknown): void { this.unsure = { since: Date.now(), why }; }
+
+  /** The hub has no more than before. */
+  stayed(): void {
+    if (!this.unsure) return;
+    const { since, why } = this.unsure;
+    this.unsure = null;
+    this.checkStuck(this.stuckSince ??= since, why);
+  }
 
   /** Waits before the next try, or throws when there should be none. */
   async broke(err: unknown): Promise<void> {
     this.signal.throwIfAborted();
-    if (err instanceof HubRefused) throw err;
-    this.stuckSince ??= Date.now();
-    const why = err instanceof HubUnreachable ? err.message : 'The connection to your hub broke.';
-    if (Date.now() - this.stuckSince >= this.patience.noProgressMs) {
-      const line = `The ${this.what} stopped, because nothing came through for ${Math.round(this.patience.noProgressMs / 1000)} seconds. ${why}`;
-      this.say(line);
-      throw new HubUnreachable(line);
-    }
+    if (err instanceof HubRefused || (err instanceof HubUnreachable && err.away)) throw err;
+    this.checkStuck(this.unsure?.since ?? (this.stuckSince ??= Date.now()), err);
     await delay(Math.min(2_000, 250 * 2 ** this.tries++), undefined, { signal: this.signal });
   }
+
+  private checkStuck(since: number, err: unknown): void {
+    if (Date.now() - since < this.patience.noProgressMs) return;
+    const why = err instanceof HubUnreachable ? err.message : 'The connection to your hub broke.';
+    const line = `The ${this.what} stopped, because nothing came through for ${Math.round(this.patience.noProgressMs / 1000)} seconds. ${why}`;
+    this.say(line);
+    throw new HubUnreachable(line);
+  }
+
+  /** The hub has no place for it now. Waits as long as the hub asks, but not forever. */
+  async busy(retryAfter: string | null): Promise<void> {
+    const from = Date.now();
+    this.busySince ||= from;
+    if (from - this.busySince >= this.patience.answerMs) throw new Error(`Your hub was busy with other ${this.what}s for too long. Try again later.`);
+    await delay(bundleRetryDelay(retryAfter, this.refusals++), undefined, { signal: this.signal });
+    // Waiting for a place says nothing about the connection.
+    if (this.stuckSince !== null) this.stuckSince += Date.now() - from;
+  }
+  admitted(): void { this.busySince = this.refusals = 0; }
 
   goesOn(at: number, size: number): void { this.say(`The connection to your hub broke. The ${this.what} goes on at ${mb(at)} of ${mb(size)} MB.`); }
 
   startsAgain(why: string): void {
     if (++this.starts > MAX_STARTS) throw new Error(`${why} This was try ${MAX_STARTS}, so the ${this.what} stopped. Try again later.`);
+    this.moved();
     this.say(`${why} The ${this.what} starts again.`);
   }
 }
@@ -167,7 +196,7 @@ async function download(hub: HubAddress, projectId: string, query: string[], fil
   // Without its `t-`, because earlier hubs refuse an address with a hyphen there.
   const claim = opts.claim ? [`task=${opts.claim.taskId.replace(/^t-/, '')}`, `generation=${opts.claim.generation}`] : [];
   const attempts = new Attempts('download', signal, opts), { answerMs, stallMs } = attempts.patience;
-  let prepared: Prepared | null = null, branch = '', at = 0, best = 0, waited = 0, waitingSince = 0;
+  let prepared: Prepared | null = null, branch = '', at = 0, best = 0;
   const out = await open(file, 'w', 0o600);
   const again = async () => { prepared = null; at = 0; await out.truncate(0); };
   const get = (params: string[], within: AbortSignal) => ask(hub, `${base}?${[...params, ...claim].join('&')}`, () => ({ signal: within }));
@@ -180,9 +209,7 @@ async function download(hub: HubAddress, projectId: string, query: string[], fil
         catch (err) { await attempts.broke(err); continue; }
         if (res.status === 429) {
           await res.body?.cancel();
-          waitingSince ||= Date.now();
-          if (Date.now() - waitingSince >= answerMs) throw new Error('Your hub was busy with other downloads for too long. Try again later.');
-          await delay(bundleRetryDelay(res.headers.get('retry-after'), waited++), undefined, { signal });
+          await attempts.busy(res.headers.get('retry-after'));
           continue;
         }
         if (res.status === 410 && goingOn) {
@@ -196,7 +223,7 @@ async function download(hub: HubAddress, projectId: string, query: string[], fil
           await res.body?.cancel();
           throw new Error(`Hub refused the base bundle (${res.status}).`);
         }
-        waitingSince = waited = 0;
+        attempts.admitted();
         if (goingOn) attempts.goesOn(at, goingOn.size);
         else {
           branch = res.headers.get('x-yardmaster-branch') ?? 'yardmaster/integration';
@@ -217,7 +244,8 @@ async function download(hub: HubAddress, projectId: string, query: string[], fil
         stall.end();
         // A hub from before this neither goes on nor says what the file should be. Git checks what it reads.
         if (!sha256) { if (got.broke) throw got.broke; return { branch, same: null }; }
-        if (got.broke || at < size) {
+        // The connection can also break after the last byte. Then the file is whole, and there is no more to ask for.
+        if (at < size) {
           if (!id) await again();
           await attempts.broke(got.broke);
           continue;
@@ -263,8 +291,11 @@ export async function fetchFromHub(hub: HubAddress, projectId: string, repoPath:
 
 interface UploadAnswer { ok: boolean; error?: string; code?: string; result?: { head?: string; have?: number } }
 
+interface Answered { status: number; body: UploadAnswer; retryAfter: string | null }
+const answered = async (res: Response): Promise<Answered> => ({ status: res.status, retryAfter: res.headers.get('retry-after'), body: (await res.json()) as UploadAnswer });
+
 /** Sends a file from this byte on, and hears what the hub made of the whole. */
-async function sendFrom(hub: HubAddress, path: string, file: string, from: number, signal: AbortSignal, { answerMs, stallMs }: TransferPatience, allSent: () => void): Promise<{ status: number; body: UploadAnswer }> {
+async function sendFrom(hub: HubAddress, path: string, file: string, from: number, signal: AbortSignal, { answerMs, stallMs }: TransferPatience, allSent: () => void): Promise<Answered> {
   const stall = new Stall(signal, stallMs), left = statSync(file).size - from, sources: ReadStream[] = [];
   try {
     const res = await ask(hub, path, () => {
@@ -276,7 +307,7 @@ async function sendFrom(hub: HubAddress, path: string, file: string, from: numbe
       source.once('end', over);
       return { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'content-length': String(left) }, body: Readable.toWeb(source) as unknown as BodyInit, duplex: 'half', signal: stall.signal } as RequestInit;
     });
-    return { status: res.status, body: (await res.json()) as UploadAnswer };
+    return await answered(res);
   } finally {
     stall.end();
     // A request that never got a connection leaves its file open.
@@ -290,40 +321,53 @@ async function sendFrom(hub: HubAddress, path: string, file: string, from: numbe
  */
 export async function sendBundle(hub: HubAddress, path: string, file: string, signal: AbortSignal, opts: TransferOptions = {}): Promise<string | undefined> {
   const attempts = new Attempts('upload', signal, opts), { patience } = attempts;
-  const { size } = statSync(file), part = `${path}&sha256=${await sha256Of(file, signal)}&size=${size}`;
-  let best = 0, broke = false;
+  const { size } = statSync(file), whole = `${path}&sha256=${await sha256Of(file, signal)}&size=${size}`;
+  // What the hub had when it last said so. Only that shows whether the part sent after it moved anything.
+  let had = 0, broke = false;
   // From then on the hub may be taking the work, which can last.
   let allSent = false;
-  const sent = () => { allSent = true; };
+  const howMuch = async () => {
+    const stall = new Stall(signal, allSent ? patience.answerMs : patience.stallMs);
+    try { return await answered(await ask(hub, whole, () => ({ signal: stall.signal }))); } finally { stall.end(); }
+  };
+  const send = (to: string, from: number) => sendFrom(hub, to, file, from, signal, patience, () => { allSent = true; });
+  const sendRest = async (from: number) => {
+    try { return await send(`${whole}&from=${from}`, from); }
+    catch (err) { attempts.sentSome(err); throw err; }
+  };
+  /** Null after a break, once it is time to try again. */
+  const tried = async (request: Promise<Answered>): Promise<Answered | null> => {
+    try { return await request; }
+    catch (err) { await attempts.broke(err); broke = true; return null; }
+  };
   for (;;) {
-    let answer: { status: number; body: UploadAnswer };
-    try {
-      const stall = new Stall(signal, allSent ? patience.answerMs : patience.stallMs);
-      try {
-        const res = await ask(hub, part, () => ({ signal: stall.signal }));
-        answer = { status: res.status, body: (await res.json()) as UploadAnswer };
-      } finally { stall.end(); }
-      const { have, head } = answer.body.result ?? {};
-      if (answer.body.ok && head) return head;
-      if (answer.body.ok) {
-        const from = have ?? 0;
-        if (from > best) { best = from; attempts.moved(); }
-        if (broke) attempts.goesOn(from, size);
-        answer = await sendFrom(hub, `${part}&from=${from}`, file, from, signal, patience, sent);
+    let answer = await tried(howMuch());
+    if (!answer) continue;
+    // A hub from before this does not know the question, and takes the file whole.
+    if (answer.status === 404) answer = await tried(send(path, 0));
+    else if (answer.body.ok) {
+      const { have = 0, head } = answer.body.result ?? {};
+      if (head) return head;
+      if (have < had) attempts.startsAgain('Your hub no longer has what arrived before.');
+      else {
+        if (have > had) attempts.moved(); else attempts.stayed();
+        if (broke) attempts.goesOn(have, size);
       }
-      // A hub from before this does not know the question, and takes the file whole.
-      else if (answer.status === 404) answer = await sendFrom(hub, path, file, 0, signal, patience, sent);
-    } catch (err) {
-      await attempts.broke(err);
-      broke = true;
-      continue;
+      had = have;
+      answer = await tried(sendRest(have));
     }
+    if (!answer) continue;
     const { ok, code, error, result } = answer.body;
     if (ok) return result?.head;
+    if (answer.status === 429) {
+      await attempts.busy(answer.retryAfter);
+      continue;
+    }
+    attempts.admitted();
     if (code === 'ask') { await attempts.broke(new Error(error)); continue; }
     if (code !== 'damaged') throw new Error(error ?? `upload failed (${answer.status})`);
     attempts.startsAgain('The file did not arrive as it was sent.');
-    best = 0;
+    had = 0;
     broke = false;
   }
 }

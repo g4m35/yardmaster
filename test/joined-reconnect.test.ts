@@ -1,7 +1,9 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import type { Client } from '../src/api.ts';
 import { fleetClient, joinFleet } from '../src/fleet-client.ts';
 import { MachineChannel } from '../src/machine-channel.ts';
+import { patientClient } from '../src/patience.ts';
 import type { CloudRelayClient } from '../src/relay-client.ts';
 import { joinedWorld, type World } from './joined-harness.ts';
 import { until } from './helpers.ts';
@@ -86,4 +88,38 @@ test('a command that starts while the hub reconnects waits for it instead of fai
   w.cut();
   await new Promise((r) => setTimeout(r, 50));
   assert.ok(Array.isArray(await client['task.list']({ projectId: w.project.id })));
+});
+
+test('a command that waits for its hub leaves the few connections of its network to others', { timeout: 60_000 }, async (t) => {
+  const w = await joinedWorld(t);
+  const { hub, code, hubKey } = await w.invite();
+  const { token } = (await joinFleet({ hub, code, hubKey, machineId: 'm-far' })).projects[0]!;
+  let opened = 0;
+  w.net.onMachine = () => { opened++; };
+  const command = (channel: MachineChannel) => {
+    const list = async () => (await channel.fetch('/api/rpc/task.list', { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ projectId: w.project.id }) })).json();
+    return (forMs: number) => { const giveUp = Date.now() + forMs; return patientClient({ 'worker.project': list } as unknown as Client, () => giveUp)['worker.project']({ projectId: w.project.id }); };
+  };
+  const inTouch = command(new MachineChannel(hub, hubKey)), fresh = command(new MachineChannel(hub, hubKey));
+  await inTouch(5_000);
+  await until(() => w.wires().length, (n) => n === 0, 3_000, 'the connections to close');
+  relayOf(w).stop();
+  await until(() => w.relay.hub.sockets.length, (n) => n === 0, 3_000, 'the hub to leave');
+  // From now on the relay turns computers away at once, as it does when the hub is gone for some minutes.
+  const { storage } = w.relay.hub;
+  storage.set('meta', { ...storage.get('meta') as object, lastSeenAt: Date.now() - 10 * 60_000 });
+
+  opened = 0;
+  const started = Date.now();
+  await assert.rejects(fresh(30_000), /Your hub computer is offline/);
+  assert.equal(opened, 1, 'waiting longer gains nothing');
+  assert.ok(Date.now() - started < 3_000);
+
+  opened = 0;
+  await assert.rejects(inTouch(9_000), /broke before it answered/);
+  t.diagnostic(`${opened} connections in ${Date.now() - started} ms`);
+  assert.ok(opened >= 2 && opened <= 6, `${opened} connections`);
+  relayOf(w).start();
+  await until(async () => (await w.hub.client['cloud.status']({})).machines, Boolean, 5_000, 'the hub to return');
+  assert.equal((await inTouch(15_000) as unknown as { ok: boolean }).ok, true);
 });

@@ -31,6 +31,7 @@ export function patientClient(client: Client, waitUntil: () => number): Client {
       try { return await (client[name] as (p: unknown) => Promise<unknown>)(params); }
       catch (err) {
         const lost = lostCall(err);
+        if (err instanceof HubUnreachable && err.away) throw err;
         if (!lost) {
           const applied = maybeDone && name === 'task.update' ? await appliedUpdate(client, params) : null;
           if (applied) return applied;
