@@ -251,13 +251,17 @@ test('pairing and bearer RPC reject redirects instead of forwarding secrets', as
 test('CLI help, dry setup, first-run setup and doctor use isolated homes and preserve native choices', { timeout: 30_000 }, async () => {
   const f = await fakeHub();
   try {
-    const help = await cli(f.box, ['help']); assert.equal(help.code, 0); assert.match(help.stdout, /ym setup/); assert.match(help.stdout, /ym pair invite/); assert.match(help.stdout, /ym worker/);
+    const help = await cli(f.box, ['help']); assert.equal(help.code, 0);
+    assert.match(help.stdout, /Start/); assert.match(help.stdout, /Work/); assert.match(help.stdout, /Other machines/); assert.match(help.stdout, /Dashboard on any device/);
+    assert.match(help.stdout, /ym start/); assert.match(help.stdout, /ym pair invite/); assert.match(help.stdout, /ym help all/);
+    const helpAll = await cli(f.box, ['help', 'all']); assert.equal(helpAll.code, 0);
+    assert.match(helpAll.stdout, /ym setup/); assert.match(helpAll.stdout, /ym pair invite/); assert.match(helpAll.stdout, /ym worker/);
     const before = readFileSync(join(f.box.repo, 'yardmaster.json'), 'utf8');
     const dry = await cli(f.box, ['setup', '--agent', 'codex', '--dry-run']);
     assert.equal(dry.code, 0, dry.stderr); assert.match(dry.stdout, /Setup plan/);
     assert.equal(readFileSync(join(f.box.repo, 'yardmaster.json'), 'utf8'), before);
     assert.ok(!existsSync(join(f.box.home, '.codex'))); assert.ok(!existsSync(join(f.box.home, '.claude')));
-    const noChoice = await cli(f.box, ['setup']); assert.equal(noChoice.code, 0, noChoice.stderr); assert.match(noChoice.stdout, /No native client settings changed/); assert.match(noChoice.stdout, /ym connect codex --dry-run/);
+    const noChoice = await cli(f.box, ['setup']); assert.equal(noChoice.code, 0, noChoice.stderr); assert.match(noChoice.stdout, /No coding agent settings were changed/); assert.match(noChoice.stdout, /ym connect codex --dry-run/);
     assert.ok(!existsSync(join(f.box.home, '.codex'))); assert.ok(!existsSync(join(f.box.home, '.claude')));
     const bad = await cli(f.box, ['setup', '--agent', 'invalid']); assert.equal(bad.code, 1);
     const setup = await cli(f.box, ['setup', '--agent', 'cursor', '--no-skill', '--no-hooks']);
@@ -269,7 +273,7 @@ test('CLI help, dry setup, first-run setup and doctor use isolated homes and pre
     const policy = await cli(f.box, ['doctor', '--hub', f.hub], { YARDMASTER_TOKEN: ownerToken });
     assert.equal(policy.code, 0); assert.match(policy.stdout, /below minimumEffort/);
     const unsafe = await cli(f.box, ['worker', '--hub', 'http://untrusted.example', '--token', 'secret']); assert.equal(unsafe.code, 1); assert.match(unsafe.stderr, /private-network/);
-    const token = await cli(f.box, ['token']); assert.equal(token.code, 0); assert.match(token.stdout, /Privileged owner token/); assert.match(token.stdout, /ym pair invite/); assert.ok(!token.stdout.includes('--token '));
+    const token = await cli(f.box, ['token']); assert.equal(token.code, 0); assert.match(token.stdout, /Hub owner token/); assert.match(token.stdout, /ym pair invite/); assert.ok(!token.stdout.includes('--token '));
     assert.equal(readFileSync(join(f.box.repo, 'yardmaster.json'), 'utf8'), before);
   } finally { await f.close(); }
 });

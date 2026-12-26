@@ -321,8 +321,30 @@ test('supervisor warnings carry a kind and a shared reason so the page can group
   const board = boardSummary(s.coord, null, supervisor);
   assert.deepEqual(board.warnings.map((w) => w.kind), ['queue_stall', 'queue_stall']);
   assert.equal(board.warnings[0]!.detail, stalls[0]!.detail);
-  // The sentence other clients print is unchanged.
-  assert.match(board.warnings[0]!.message, /is ready but hasn't started: no machine is online/);
+  // The sentence other clients print uses plain waiting wording.
+  assert.match(board.warnings[0]!.message, /is waiting to start: no machine is online/);
+});
+
+test('attention matchers handle both current and older hub sentences', async () => {
+  const s = await startHub({}, { autostart: false });
+  const [qNew, qOld, tNew, tOld, sNew, sOld, scNew, scOld] = s.add(
+    ['Q new', 'Q old', 'T new', 'T old', 'S new', 'S old', 'Sc new', 'Sc old'].map((title) => ({ title, prompt: title, agent: 'mock' })),
+  );
+  s.coord.updateTask(qNew!.id, { status: 'needs_human', attention: 'The agent stopped to ask a question: "Keep going?". Answer it by adding details and trying again, in the dashboard or with ym retry <id> --note "your answer".' });
+  s.coord.updateTask(qOld!.id, { status: 'needs_human', attention: 'The agent stopped to ask a question: "Keep going?". Answer it by adding details to the task and retrying.' });
+  s.coord.updateTask(tNew!.id, { status: 'needs_human', attention: 'The coding agent reached the 1.5-minute time limit and stopped. Its copy of your code was not deleted. Check its activity, then try again or split the task.' });
+  s.coord.updateTask(tOld!.id, { status: 'needs_human', attention: 'The agent ran longer than the 15-minute limit.' });
+  s.coord.updateTask(sNew!.id, { status: 'needs_human', attention: 'The coding agent stopped responding for 10 minutes, so this attempt was stopped.' });
+  s.coord.updateTask(sOld!.id, { status: 'needs_human', attention: 'The agent has been silent for 10 minutes.' });
+  s.coord.updateTask(scNew!.id, { status: 'needs_human', last_error: 'Changed files outside its allowed list: docs/a.md. Only change src/**.', attention: 'Changed files outside its allowed list: docs/a.md. Only change src/**.' });
+  s.coord.updateTask(scOld!.id, { status: 'needs_human', last_error: 'Changed files outside its declared scope: docs/a.md. Only change src/**.', attention: 'Changed files outside its declared scope: docs/a.md. Only change src/**.' });
+  const items = new Map(boardSummary(s.coord, null).attention.map((a) => [a.id, a]));
+  for (const id of [qNew!.id, qOld!.id]) {
+    assert.equal(items.get(id)!.kind, 'question');
+    assert.equal(items.get(id)!.question, 'Keep going?');
+  }
+  for (const id of [tNew!.id, tOld!.id, sNew!.id, sOld!.id]) assert.equal(items.get(id)!.kind, 'stuck');
+  for (const id of [scNew!.id, scOld!.id]) assert.equal(items.get(id)!.kind, 'scope');
 });
 
 test('an agent that exits with an error reports the error it gave, not an empty reason', async () => {

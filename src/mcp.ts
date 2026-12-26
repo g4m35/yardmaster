@@ -171,7 +171,7 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
 
   tool(
     'yard_add_tasks',
-    'Queue work for background agents. Use it when a request has two or more parts in different files. Each task runs in its own copy; tasks with overlapping "files" never run at once; "after" orders them; "key" names a task for "after"; "on" picks a computer from yard_status. ' +
+    'Add work for background agents. Use it when a request has two or more parts in different files. Each task runs in its own copy; tasks with overlapping "files" never run at once; "after" orders them; "key" names a task for "after"; "on" picks a computer from yard_status. ' +
       'The other agent cannot see this chat, so "prompt" must hold everything it needs. Give every task a "feature" (what a person will be able to do, for example "Renters can pay a deposit"; the same name for tasks that build the same thing) and an "outcome" (one sentence on what the owner will see), in plain words, never PR, CI, merge or refactor.',
     z.object({ tasks: z.array(NewTaskSchema).min(1).max(30), ...repoArg }),
     async (a) => {
@@ -222,7 +222,7 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
     ].filter(Boolean).join('\n');
   });
 
-  tool('yard_devices', 'Device verification for a task or this repo: simulator/build/physical-device leases on the hub machine and evidence (commit, artifact sha256, device, runtime). A simulator pass never counts as a physical-device pass.', z.object({ taskId: z.string().regex(/^t-[a-z0-9]+$/).optional(), ...repoArg }), async (a) => {
+  tool('yard_devices', 'Device checks for a task or project: simulator/build/physical-device leases on the hub machine and evidence (commit, artifact sha256, device, runtime). A simulator pass never counts as a physical-device pass.', z.object({ taskId: z.string().regex(/^t-[a-z0-9]+$/).optional(), ...repoArg }), async (a) => {
     const here: TaskHome = a.taskId ? await taskHome(ctx, a.taskId, a.repo) : await projectId(ctx, a.repo);
     if (here.joined) throw new Error('Devices are on the hub computer, so only agents there can see them. The checks of a task that uses them run there too.');
     const d = await here.client['devices.status']({ projectId: here.id, taskId: a.taskId, limit: 5 });
@@ -258,7 +258,7 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
     return r.length ? r.map((h) => `${h.path}: ${h.holder} (${h.detail})`).join('\n') : 'Nobody. Free to edit.';
   });
 
-  tool('yard_take_task', 'Do a queued task yourself in this chat (the next one if no id), or take back one of yours that needs changes.', z.object({ id: z.string().optional(), ...repoArg }), async (a) => {
+  tool('yard_take_task', 'Do a waiting task yourself in this chat (the next one if no id), or take back one of yours that needs changes.', z.object({ id: z.string().optional(), ...repoArg }), async (a) => {
     const p = await projectId(ctx, a.repo);
     const t = await p.client['session.claim']({ sessionId: p.identity, projectId: p.id, taskId: a.id });
     if (!t) return 'Nothing is ready to take right now.';
@@ -292,7 +292,7 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
     claims.delete(a.id);
     claimOwners.delete(a.id);
     claimSources.delete(a.id);
-    const artifact = ['ready', 'merging'].includes(t.status) ? 'Native artifact passed checks; integration is pending.' : t.status === 'done' ? 'Native artifact completed integration.' : 'Native artifact captured; checks/review and integration are pending.';
+    const artifact = ['ready', 'merging'].includes(t.status) ? 'Submitted branch passed checks; merging is pending.' : t.status === 'done' ? 'Submitted branch finished merging.' : 'Submitted branch captured; checks, review, and merging are pending.';
     return `${t.id} is now ${t.status}.${a.branch ? ` ${artifact} Source branch/worktree are preserved.` : ' Reported outcome only; no automated verification claimed.'}`;
   });
 
@@ -314,7 +314,7 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
     return `${t.id} is now ${t.status}.${asksPlace(t) ? ` ${waitsForPlace(t.id)}` : ''}`;
   });
 
-  tool('yard_learn', 'Record something future agents on this repo should know (a required build step, a convention, a trap). It is added to the briefing of related tasks.', z.object({ text: z.string().min(12).max(1000), files: z.array(z.string()).default([]), ...repoArg }), async (a) => {
+  tool('yard_learn', 'Record something future agents on this project should know (a required build step, a convention, a trap). It is added to the briefing of related tasks.', z.object({ text: z.string().min(12).max(1000), files: z.array(z.string()).default([]), ...repoArg }), async (a) => {
     const p = await projectId(ctx, a.repo);
     const l = await p.client['lesson.add']({ projectId: p.id, text: a.text, files: a.files, source: 'agent', taskId: process.env.YARDMASTER_TASK_ID ?? null });
     return l ? 'Saved. Related tasks will be briefed with it.' : 'Too short to be useful; add a bit more detail.';

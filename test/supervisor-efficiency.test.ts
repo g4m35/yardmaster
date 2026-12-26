@@ -53,7 +53,7 @@ test('process and service holds remain fresh inside the supervisor pass, includi
       db.exec('SAVEPOINT fresh_hold');
       db.prepare(`INSERT INTO runs (id,task_id,machine_id,attempt,agent,status,started_at,role)
         VALUES ('r-hold',?,'m',1,'mock','cleanup_failed',?,'implement')`).run(task!.id, Date.now());
-      assert.match(blocker(current, now)!, /process.*not been confirmed stopped/);
+      assert.match(blocker(current, now)!, /earlier process.*on hold until it is confirmed stopped/);
       db.exec('ROLLBACK TO fresh_hold'); db.exec('RELEASE fresh_hold');
       assert.equal(blocker(current, now), null);
       beginService(db, `task:${task!.id}`, hold, { projectId: project.id, taskIds: [task!.id] });

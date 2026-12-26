@@ -439,7 +439,7 @@ function WorkspaceBody({
                   Enable AI tasks
                 </Button>
               </div>
-              <p className={styles.note}>Register this local repository with the hub so Yardmaster can run isolated worktree tasks here. Nothing in your repository files is modified.</p>
+              <p className={styles.note}>Add this project to your hub so coding agents can run tasks in their own copy of your code. Your own files are not changed.</p>
               {enableState.status === 'error' && <p className={styles.problem} role="alert">{enableState.error}</p>}
             </div>
           ) : null}

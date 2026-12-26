@@ -163,10 +163,10 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
   return (
     <Dialog open={open} onOpenChange={change}>
       <DialogContent className={styles.dialog} title="New AI task"
-        {...(result.kind === 'queued' ? { 'aria-describedby': undefined } : { description: 'Runs in an isolated git worktree, verifies with repo checks, and stages changes for your review.' })}>
+        {...(result.kind === 'queued' ? { 'aria-describedby': undefined } : { description: 'A coding agent works in its own copy of your code. After your project’s checks, and your approval if the project requires it, the change joins your finished work. Your own branch changes only when you bring that work in.' })}>
         {result.kind === 'queued' ? (
           <div className={styles.done}>
-            <Alert className={styles.notice} tone="success" title="Task queued">
+            <Alert className={styles.notice} tone="success" title="Task added">
               {result.title}
               {paused && <span className={styles.receiptNote}>It will wait until the project resumes.</span>}
             </Alert>
@@ -178,8 +178,8 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
         ) : (
           <form className={styles.form} onSubmit={submit} noValidate>
             {noRunners && (
-              <Alert tone="warning" title="No coding agent CLI detected yet">
-                Install Claude Code, Codex, Gemini CLI, or a local model so tasks can execute.{' '}
+              <Alert tone="warning" title="No coding agent found yet">
+                Install Claude Code, Codex, Gemini CLI, or a local model so tasks can run.{' '}
                 <button
                   type="button"
                   className={styles.setupLink}
@@ -277,12 +277,12 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
               {result.title}
               {result.id && <button type="button" className={styles.existingTask} onClick={() => viewTask(result.id!)}>View existing task</button>}
             </Alert>}
-            {result.kind === 'error' && <Alert className={styles.notice} tone="danger" title="The task could not be queued">{result.message}</Alert>}
-            {offline ? <p className={styles.note}>Reconnect to the hub to queue this task.</p>
+            {result.kind === 'error' && <Alert className={styles.notice} tone="danger" title="The task could not be added">{result.message}</Alert>}
+            {offline ? <p className={styles.note}>Reconnect to the hub to add this task.</p>
               : paused && <p className={styles.note}>This project is paused. The task will wait until you resume it.</p>}
             <div className={styles.actions}>
               <DialogClose asChild><Button type="button" variant="secondary">Cancel</Button></DialogClose>
-              <Button type="submit" loading={result.kind === 'pending'} disabled={offline || !projects.length}>Queue task</Button>
+              <Button type="submit" loading={result.kind === 'pending'} disabled={offline || !projects.length}>Add task</Button>
             </div>
           </form>
         )}

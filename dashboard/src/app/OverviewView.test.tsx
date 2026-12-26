@@ -68,7 +68,7 @@ describe('Overview command center', () => {
     page();
 
     // Honest H1 reflecting real blockers
-    expect(await screen.findByRole('heading', { level: 1, name: '2 projects need attention' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 1, name: '2 projects need you' })).toBeTruthy();
 
     // Never shows bogus Yardmaster-only scorecard tiles
     expect(screen.queryByText('How work is going')).toBeNull();
@@ -81,7 +81,7 @@ describe('Overview command center', () => {
     expect(within(summary).getByText('5')).toBeTruthy(); // 4 + 1 open PRs
 
     // Attention queue lists deploy failure before build failure, with direct external links
-    const attention = screen.getByRole('region', { name: /Needs attention/ });
+    const attention = screen.getByRole('region', { name: /Needs you/ });
     const links = within(attention).getAllByRole('link');
     expect(links.map((l) => l.textContent)).toEqual(['View deploy', 'View build']);
 
@@ -89,13 +89,13 @@ describe('Overview command center', () => {
     const running = screen.getByRole('region', { name: /Running now/ });
     expect(within(running).getByText('Check AcmeApp database')).toBeTruthy();
 
-    // Unconnected folder is collapsed by default and can be revealed
+    // Unconnected project is collapsed by default and can be revealed
     expect(screen.queryByText('School')).toBeNull();
-    await userEvent.click(screen.getByRole('button', { name: 'Show 1 unconnected folder' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Show 1 project not connected' }));
     expect(screen.getByText('School')).toBeTruthy();
 
-    // Clicking Inspect opens the full-screen Project Workspace with Stack map & tabs
-    await userEvent.click(within(attention).getAllByRole('button', { name: 'Inspect' })[1]!);
+    // Clicking Open opens the full-screen Project Workspace with Stack map & tabs
+    await userEvent.click(within(attention).getAllByRole('button', { name: 'Open' })[1]!);
     expect(await screen.findByRole('heading', { level: 1, name: 'AcmeApp' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: /Stack map/ })).toBeTruthy();
     expect(screen.getByRole('tab', { name: /Issues & PRs/ })).toBeTruthy();
@@ -242,7 +242,7 @@ describe('Overview command center', () => {
     });
 
     page();
-    const attention = await screen.findByRole('region', { name: /Needs attention/ });
+    const attention = await screen.findByRole('region', { name: /Needs you/ });
     expect(await within(attention).findByText('Site down')).toBeTruthy();
 
     await userEvent.click(within(attention).getByRole('button', { name: 'Rerun' }));

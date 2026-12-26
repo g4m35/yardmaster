@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use plain, consistent wording across the dashboard, `ym help` (four groups, with `ym help all` for every command), stopped-work reasons, README, and [docs/WRITING.md](docs/WRITING.md).
+
 ### Run tasks on any computer
 - Add a laptop, a desktop, a VPS or a container with one pasted command. `ym pair invite` on your hub computer prints it, and a prompt for a coding agent. The computer connects out through your relay: no open port, VPN or certificate.
 - It keeps taking tasks after the terminal closes, as a system service where possible, else in the background. The command says which.

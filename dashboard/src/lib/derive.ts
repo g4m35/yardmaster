@@ -14,14 +14,15 @@ export interface NeedItem {
   question: string | null;
 }
 
-const ASKED = /^The agent stopped to ask a question: "([\s\S]*)"\. Answer it by adding details/;
+const ASKED = /^The (?:coding )?agent stopped to ask a question: "([\s\S]*)"\. Answer it by adding details/;
+const SCOPE_OUTSIDE = /Changed files outside its (?:declared scope|allowed list)/;
 
 /** Older hubs send no kind; the status and the hub's own sentences still tell them apart. */
 function kindOf(item: Board['attention'][number]): AttentionKind {
   if (item.kind) return item.kind;
   if (item.status === 'ready') return 'approval';
   if (ASKED.test(item.why)) return 'question';
-  if (/Changed files outside its declared scope/.test(item.why)) return 'scope';
+  if (SCOPE_OUTSIDE.test(item.why)) return 'scope';
   return item.status === 'failed' || item.status === 'needs_human' ? 'failure' : 'other';
 }
 
@@ -54,7 +55,7 @@ export function hasNeedAction(item: NeedItem): boolean {
   return !(item.kind === 'question' && item.native && item.status !== 'needs_human' && takesGuidance({ status: item.status }));
 }
 
-export const NATIVE_GUIDANCE = 'Your editor’s agent holds this work. Make the change in your native client, then take the task again by its ID and resubmit.';
+export const NATIVE_GUIDANCE = 'Your coding agent session holds this task. Make the change there, take the task again by its id, and submit it again.';
 
 export interface WorkLists {
   needs: NeedItem[];
@@ -97,7 +98,7 @@ export function statusSentence(board: Board, lists: WorkLists, paused: PauseView
   const waiting = board.queuedTotal ?? lists.queued.length;
   if (needs) parts.push(`${plural(needs, 'task needs', 'tasks need')} you.`);
   if (moving) parts.push(`${plural(moving, 'task', 'tasks')} working.`);
-  if (waiting) parts.push(`${plural(waiting, 'task', 'tasks')} queued${paused ? ' while paused' : ''}.`);
+  if (waiting) parts.push(`${plural(waiting, 'task', 'tasks')} waiting${paused ? ' while paused' : ''}.`);
   if (!parts.length) return paused ? 'Paused. Nothing is running' : 'All quiet. Nothing is running';
   if (!needs) parts.push('Nothing needs you.');
   return parts.join(' ').replace(/\.$/, '');
@@ -209,11 +210,13 @@ export interface WarningGroup { kind: WarningKind | 'other'; title: string; item
 
 const SLOW = /^"[^"]*" has run/;
 
-/** Warnings of one kind fold into one line with a count; queue stalls are told by the Queued section instead. */
+const QUEUE_STALL = /is (?:ready but hasn't started|waiting to start)/;
+
+/** Warnings of one kind fold into one line with a count; queue stalls are told by the Waiting section instead. */
 export function warningGroups(warnings: Warning[]): WarningGroup[] {
   const groups = new Map<WarningGroup['kind'], Warning[]>();
   for (const w of warnings) {
-    const kind = w.kind ?? (SLOW.test(w.message) ? 'slow_progress' : /is ready but hasn't started/.test(w.message) ? 'queue_stall' : 'other');
+    const kind = w.kind ?? (SLOW.test(w.message) ? 'slow_progress' : QUEUE_STALL.test(w.message) ? 'queue_stall' : 'other');
     if (kind === 'queue_stall') continue;
     groups.set(kind, [...(groups.get(kind) ?? []), w]);
   }
@@ -230,10 +233,10 @@ function groupTitle(kind: WarningGroup['kind'], items: Warning[]): string {
   }
 }
 
-/** Why queued work has not started, said once for the whole queue. */
+/** Why waiting work has not started, said once for the whole list. */
 export function queueReason(warnings: Warning[], queued: ActiveTask[]): string | null {
-  const stalls = warnings.filter((w) => w.kind === 'queue_stall' || /is ready but hasn't started/.test(w.message));
-  const shared = stalls.map((w) => w.detail ?? w.message.replace(/^.*?is ready but hasn't started: /, '')).filter(Boolean);
+  const stalls = warnings.filter((w) => w.kind === 'queue_stall' || QUEUE_STALL.test(w.message));
+  const shared = stalls.map((w) => w.detail ?? w.message.replace(/^.*?is (?:ready but hasn't started|waiting to start): /, '')).filter(Boolean);
   const common = shared.find((reason, _, all) => all.filter((r) => r === reason).length * 2 >= all.length);
   if (common) return common.charAt(0).toUpperCase() + common.slice(1);
   return queued[0]?.waiting ?? null;

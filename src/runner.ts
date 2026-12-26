@@ -451,7 +451,7 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
       attemptReaped = false;
       const r = await runShell(command, { cwd: wt, env: cleanEnv({ CI: '1' }, { pass: config.env.checks.pass }), timeoutMs: config.verifyTimeoutMinutes * 60_000, signal: ctx.signal, onSpawn: async ({ pid, startedAt }) => { await api['run.update']({ runId, patch: { phase: 'setup', pid, proc_started: startedAt } }); } });
       attemptReaped = r.reaped;
-      if (!r.reaped) { attemptReaped = false; await api['run.update']({ runId, patch: { status: 'cleanup_failed' } }); return finishNeedsHuman(ctx, 'A setup process survived cleanup; work is held for recovery.'); }
+      if (!r.reaped) { attemptReaped = false; await api['run.update']({ runId, patch: { status: 'cleanup_failed' } }); return finishNeedsHuman(ctx, 'A setup command may still be running, so this task is on hold. Its copy of your code was not deleted. You can try again now; the new attempt starts once that command is confirmed stopped.'); }
       await api['run.update']({ runId, patch: { phase: 'prepare', pid: null, proc_started: null } });
       if (r.code !== 0) return finishNeedsHuman(ctx, `Worktree setup \`${command}\` failed:\n${tail(r.stdout, 20, 1500)}`);
     }
@@ -754,7 +754,7 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
     attemptReaped = false;
     await log.close();
     await api['run.update']({ runId, patch: { status: 'cleanup_failed', stop_reason: result.reap.reason ?? 'Process cleanup could not be verified', ended_at: Date.now() } }).catch(() => undefined);
-    return finishNeedsHuman(ctx, 'An owned process may still be alive. This worktree is held until process recovery proves it stopped.');
+    return finishNeedsHuman(ctx, 'A process from this task may still be running, so it is on hold. Its copy of your code was not deleted. You can try again now; the new attempt starts once that process is confirmed stopped.');
   }
   if (result.end === 'hook_failed' || result.end === 'spawn_failed') {
     stderrTail = `${result.error}\n${stderrTail}`;
@@ -897,7 +897,7 @@ async function runNativeArtifact(ctx: RunContext, runId: string, log: LogBuffer,
     if (error instanceof UtilityProcessError || /Task control pending:/.test((error as Error).message) || ctx.signal?.aborted) throw error;
     return finishNeedsHuman(ctx, `Native artifact could not be prepared: ${(error as Error).message}`, runId);
   }
-  if (!(await isAncestor(wt, ctx.startPoint, data.sha!))) return finishNeedsHuman(ctx, 'Native commit must contain the current integration base. Take this task again by id, rebase/merge in the native client and resubmit.', runId);
+  if (!(await isAncestor(wt, ctx.startPoint, data.sha!))) return finishNeedsHuman(ctx, 'Your branch is behind the latest finished work. In your coding agent, take this task again by its id, update your branch with the latest finished work, and submit it again.', runId);
   await warmStart(ctx.repoPath, wt, config, { candidates: siblingWorktrees(wt) });
   for (const command of config.worktree.setup) {
     await api['run.update']({ runId, patch: { phase: 'setup:spawning' } });
@@ -905,15 +905,15 @@ async function runNativeArtifact(ctx: RunContext, runId: string, log: LogBuffer,
     const result = await runShell(command, { cwd: wt, env: cleanEnv({ CI: '1' }, { pass: config.env.checks.pass }), timeoutMs: config.verifyTimeoutMinutes * 60_000, signal: ctx.signal,
       onSpawn: async ({ pid, startedAt }) => { await api['run.update']({ runId, patch: { phase: 'setup', pid, proc_started: startedAt } }); } });
     setAttemptReaped(result.reaped);
-    if (!result.reaped) { await api['run.update']({ runId, patch: { status: 'cleanup_failed' } }); return finishNeedsHuman(ctx, 'Native setup process requires recovery.'); }
+    if (!result.reaped) { await api['run.update']({ runId, patch: { status: 'cleanup_failed' } }); return finishNeedsHuman(ctx, 'A setup command may still be running, so this task is on hold. Your original branch was not touched. Once that command is confirmed stopped, take this task again by its id in your coding agent and submit it again.'); }
     await api['run.update']({ runId, patch: { phase: 'prepare', pid: null, proc_started: null } });
-    if (result.code !== 0) return finishNeedsHuman(ctx, `Native artifact setup failed: ${tail(result.stdout, 20, 1500)}`, runId);
+    if (result.code !== 0) return finishNeedsHuman(ctx, `Setup failed before running checks: ${tail(result.stdout, 20, 1500)}`, runId);
   }
-  if (await revParse(wt, 'HEAD') !== data.sha || !(await isClean(wt))) return finishNeedsHuman(ctx, 'Setup mutated the captured native artifact; preserve and inspect the verification checkout.', runId);
+  if (await revParse(wt, 'HEAD') !== data.sha || !(await isClean(wt))) return finishNeedsHuman(ctx, 'A setup command changed files before the checks ran, so this task stopped. Your original branch was not touched. See what changed in this task\'s worktree (its path is in the task details), fix worktree.setup in yardmaster.json, then take this task again by its id and submit it again.', runId);
   const files = await changedFiles(wt, ctx.startPoint);
-  if (!files.length && !task.allow_no_changes) return finishNeedsHuman(ctx, 'Native artifact contains no changes against integration.', runId);
+  if (!files.length && !task.allow_no_changes) return finishNeedsHuman(ctx, 'The branch you submitted has no new changes compared to the latest finished work. Commit your changes in your coding agent, take the task again by its id, and submit it again.', runId);
   const overlap = await api['task.touched']({ taskId: task.id, runId, files });
-  if (overlap) return finishNeedsHuman(ctx, `Native artifact overlaps active work in ${overlap.file}; source preserved.`, runId);
+  if (overlap) return finishNeedsHuman(ctx, `Your submitted branch edits ${overlap.file}, which another active task is changing. Your branch was not touched. Wait for that task to finish, then take this task again by its id in your coding agent and submit it again.`, runId);
   const finishRun = async (status: string, reason?: string) => {
     await log.close();
     await api['run.update']({ runId, patch: { status, phase: 'collect', ended_at: Date.now(), stop_reason: reason ?? null } });

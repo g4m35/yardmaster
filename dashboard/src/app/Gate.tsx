@@ -17,7 +17,7 @@ export function Gate({ auth }: { auth: HubState['auth'] }) {
     <main className={styles.gate}>
       <h1 className={styles.title}>Open this page from Yardmaster</h1>
       <p>{auth === 'expired'
-        ? 'Access expired, or this key is not valid for the owner dashboard. Run this on your hub and open the new link it prints:'
+        ? 'This link expired or is not valid. Run ym dashboard on your hub computer and open the new link it prints:'
         : 'This dashboard needs the access key for your hub. Run this in a terminal and open the link it prints:'}</p>
       <span className={styles.command}><code>ym dashboard</code><CopyButton value="ym dashboard" label="Copy command" iconOnly /></span>
       <p className={styles.note}>The key stays in this browser and is sent only to your own hub.</p>
@@ -82,15 +82,15 @@ function PairingForm({ ended }: { ended: boolean }) {
 
   return (
     <>
-      {ended && <p role="status">This device’s access has ended. Enter a code to pair it again.</p>}
-      <p>{linked ? 'Your code is filled in. Check the name, then pair this device.' : 'Pair this device once to see and manage your work from here.'}</p>
+      {ended && <p role="status">You are signed out. Enter your access code or a new one-time code to open your dashboard again.</p>}
+      <p>{linked ? 'Your code is filled in. Check the name, then open your dashboard.' : 'Enter the access code you chose or a one-time code from your hub computer.'}</p>
       <form className={styles.form} autoComplete="off" onSubmit={submit}>
-        <Input ref={codeInput} label="Your code" description="A one-time code, or the access code you chose" type="password" autoComplete="off" autoCapitalize="none"
+        <Input ref={codeInput} label="Your code" placeholder="Access code or one-time code" description="A one-time code, or the access code you chose" type="password" autoComplete="off" autoCapitalize="none"
           spellCheck={false} maxLength={64} required value={code} onChange={(event) => edit(event.target.value)} />
         <Input label="Device name" description="How this device appears in your list" maxLength={80} placeholder="My phone" required
           value={name} onChange={(event) => setName(event.target.value)} />
         {state.status === 'error' && <p role="alert" className={styles.error}>{state.error}</p>}
-        <Button type="submit" loading={pending}>Pair this device</Button>
+        <Button type="submit" loading={pending}>Open dashboard</Button>
       </form>
       <div className={styles.help}>
         <Accordion defaultOpen={-1} items={[{ title: 'Where do I get a code?', content: <CodeHelp /> }]} />

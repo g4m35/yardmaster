@@ -24,14 +24,14 @@ import { AgreePlace, Answer, Approve, CancelTask, KIND, Retry } from './NeedRow'
 import styles from './TaskDetail.module.css';
 
 const TONE: Partial<Record<TaskRecord['status'], BadgeTone>> = { done: 'success', failed: 'danger', needs_human: 'warning', ready: 'info' };
-const NATIVE_RETRY = 'Your editor’s agent holds this work. Make the change in your native client. Choose Try again, then take the task again by its ID and resubmit.';
+const NATIVE_RETRY = 'Your coding agent session holds this task. Make the change there. Choose Try again, then take the task again by its id and submit it again.';
 
 /** Where a task opens: where the owner left it, otherwise where its state makes the answer. */
 export function defaultPanel(t: TaskRecord): Panel {
   if (t.status === 'running' || t.status === 'verifying') return 'happened';
   if (t.status === 'queued') return 'details';
   // Work stopped for changing other files is repaired in the change; anything else stopped is explained by what happened.
-  if (t.status === 'needs_human' || t.status === 'failed') return /Changed files outside its declared scope/.test(t.last_error ?? '') ? 'change' : 'happened';
+  if (t.status === 'needs_human' || t.status === 'failed') return /Changed files outside its (?:declared scope|allowed list)/.test(t.last_error ?? '') ? 'change' : 'happened';
   return 'change';
 }
 
@@ -64,7 +64,7 @@ function Loaded({ data, error, need }: { data: TaskDetail; error: string | null;
   return (
     <div className={styles.detail}>
       <div className={styles.status}>
-        <Badge tone={TONE[t.status] ?? 'neutral'} dot={live}>{data.label || LABEL[t.status]}</Badge>
+        <Badge tone={TONE[t.status] ?? 'neutral'} dot={live}>{t.status === 'ready' ? phase : LABEL[t.status]}</Badge>
         {phase && t.status !== 'ready' && <span>{phase}</span>}
         {live && t.started_at && <span className={styles.num}>{elapsed(t.started_at, now)} so far</span>}
         {t.status === 'ready' && t.ready_at && <span className={styles.num}>ready {roughAgo(t.ready_at, now)}</span>}
@@ -133,7 +133,7 @@ function Steer({ task: t }: { task: TaskRecord }) {
         <CancelTask id={t.id} disabled={offline} />
       </Guidance>
       {stop.status === 'error' && <p className={styles.error} role="alert">{stop.error}</p>}
-      {stop.status === 'done' && <p className={styles.note} role="status">Stop requested. Exit is not confirmed until the task reports its next state.</p>}
+      {stop.status === 'done' && <p className={styles.note} role="status">Stop requested. Waiting for the coding agent to confirm it has stopped.</p>}
     </section>
   );
 }
@@ -287,7 +287,7 @@ function Details({ data }: { data: TaskDetail }) {
     run?.lessons?.length ? ['Briefed with', `${run.lessons.length} lesson(s) from earlier work`] : null,
     ['Task', t.id],
     t.branch ? ['Branch', t.branch] : null,
-    t.head_sha ? ['Artifact SHA', t.head_sha] : null,
+    t.head_sha ? ['Commit', t.head_sha] : null,
     t.base_sha ? ['Started from', t.base_sha] : null,
     t.worktree ? ['Working copy', t.worktree] : null,
   ] as ([string, string] | null)[]).filter((f): f is [string, string] => !!f);
@@ -297,7 +297,7 @@ function Details({ data }: { data: TaskDetail }) {
       <dl className={styles.facts}><PartOf taskId={t.id} />{facts.map(([k, v]) => <div key={k} className={styles.fact}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
       {prompt && <FullRequest key={t.id} prompt={prompt} />}
       {t.branch && t.base_sha
-        ? <section className={styles.block} aria-labelledby="cmd-h"><h3 id="cmd-h" className={styles.blockTitle}>Read the exact change in your repository</h3><CodeBlock code={`git diff ${t.base_sha.slice(0, 12)}...${t.branch}`} language="bash" /></section>
+        ? <section className={styles.block} aria-labelledby="cmd-h"><h3 id="cmd-h" className={styles.blockTitle}>Read the exact change in your project</h3><CodeBlock code={`git diff ${t.base_sha.slice(0, 12)}...${t.branch}`} language="bash" /></section>
         : !t.branch ? <p className={styles.note}>No branch yet. It gets one when an agent starts.</p> : null}
       <DeviceEvidenceView items={data.devices} />
     </div>

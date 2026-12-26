@@ -309,15 +309,15 @@ function Connections() {
         </Alert>
       )}
       <div className={styles.connect}>
-        <p>Connect Claude Code, Codex and other clients from your repository:</p>
+        <p>Connect Claude Code, Codex, and other coding agents from your project folder:</p>
         <span className={styles.command}><code>ym connect all</code><CopyButton value="ym connect all" label="Copy command" iconOnly /></span>
         <Button size="sm" variant="secondary" onClick={() => go({ view: 'connections', project: null, task: null, entry: null, feature: null })}>
-          Open agent onboarding
+          Open setup guide
         </Button>
       </div>
       <Switch label="Include recent runs" checked={all} onCheckedChange={setAll} />
       {!registry && !registryError ? <Skeleton lines={3} label="Loading connections" />
-        : entries.length === 0 ? <p className={styles.description}>No connected agents reported. Run ym connect all in an initialized repository; an installed client alone does not report work.</p>
+        : entries.length === 0 ? <p className={styles.description}>No coding agents are connected yet. Run ym connect all in your project folder. Installing an agent does not connect it by itself.</p>
           : (
             <ul className={styles.group}>
               {entries.map((e) => <EntryRow key={e.id} entry={e} task={e.taskId ? names.get(e.taskId) ?? e.taskId : null} now={now} />)}
@@ -327,7 +327,7 @@ function Connections() {
         title: 'What this view can see',
         content: (
           <div className={styles.coverage}>
-            <p>Managed: Yardmaster run records. Observed: connected sessions. Stale: connection or ownership evidence is out of date. Unconnected: a machine reports an installed client without a connected session. A heartbeat does not prove a process is alive.</p>
+            <p>Managed: tasks started by Yardmaster. Observed: connected coding agent sessions. Stale: the last update is old. Unconnected: installed on a machine, but not connected to the hub. A recent check-in does not prove a process is still running.</p>
             <p>Unavailable signals: {(c.unknownSignals ?? []).join(', ') || 'none reported'}.{c.sessionsTruncated || c.machinesTruncated ? ' The inventory is truncated; this is not a complete list.' : ''} Recent run history is limited to {unknown(c.historyLimit)} records.</p>
           </div>
         ),
@@ -354,7 +354,7 @@ function EntryRow({ entry: e, task, now }: { entry: RegistryEntry; task: string 
       {e.lastActivity && <p className={styles.meta}>{clip(tidyActivity(e.lastActivity), 150)}</p>}
       {stop.status === 'error' && <p className={styles.error} role="alert">{stop.error}</p>}
       <div className={styles.actions}>
-        <Button size="sm" variant="secondary" aria-label={`Inspect ${unknown(e.agent)} on ${unknown(e.machineName || e.machineId)}`} onClick={() => go({ view: 'system', task: null, entry: e.id })}>Inspect</Button>
+        <Button size="sm" variant="secondary" aria-label={`Open ${unknown(e.agent)} on ${unknown(e.machineName || e.machineId)}`} onClick={() => go({ view: 'system', task: null, entry: e.id })}>Open</Button>
         {stoppable && <Button size="sm" variant="secondary" loading={stop.status === 'pending'} onClick={() => runStop(() => store.requestStop(e.taskId!))}>{stop.status === 'done' ? 'Stop requested' : 'Request stop'}</Button>}
       </div>
     </li>
@@ -480,7 +480,7 @@ function Cleanup() {
   const removeLabels = plan ? cleanItemLabels(plan.remove) : [];
   const keepLabels = plan ? cleanItemLabels(plan.keep) : [];
   return (
-    <Section id="clean-h" title="Cleanup" description="Finished worktrees, merged branches and expired reservations can be removed. Changed or unmerged work is kept when the hub cannot confirm it is safe to remove.">
+    <Section id="clean-h" title="Cleanup" description="Old copies of your code, merged branches, and expired reserved files can be removed. Copies with uncommitted changes and work that was never merged are always kept.">
       <div className={styles.cleanup}>
         {check.status === 'error' && <p className={styles.error} role="alert">{check.error}</p>}
         {runError && <p className={styles.error} role="alert">{runError}</p>}

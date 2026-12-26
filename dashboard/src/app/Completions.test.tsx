@@ -78,11 +78,11 @@ describe('finishing a send keeps what was typed since', () => {
     const dialog = await screen.findByRole('dialog', { name: 'New AI task' });
     const box = within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }) as HTMLTextAreaElement;
     await userEvent.type(box, 'Add a dark mode toggle');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Queue task' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add task' }));
     await userEvent.clear(box);
     await userEvent.type(box, 'Then remember the choice');
     await act(async () => { queued.resolve({ created: [{ id: 't-new', title: 'Add a dark mode toggle' }], duplicates: [] }); await settle(); });
-    expect(await within(dialog).findByText('Task queued')).toBeTruthy();
+    expect(await within(dialog).findByText('Task added')).toBeTruthy();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Add another task' }));
     expect((within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }) as HTMLTextAreaElement).value).toBe('Then remember the choice');
   });

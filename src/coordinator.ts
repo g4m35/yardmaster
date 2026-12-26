@@ -732,7 +732,7 @@ export class Coordinator {
           this.event(current.project_id, id, 'warn', 'process.owner_confirmed_stopped', `${by} attested that run processes have stopped: ${clip(note, 1000)}`,
             { runs: holds.map(r => ({ id: r.id, generation: r.generation, machineId: r.machine_id, phase: r.phase })),
               ...(unreadableUtilities.length ? { unreadableUtilities } : {}) });
-          return this.updateTask(id, { attention: 'Process exit was explicitly attested by the owner. Work is preserved; retry when ready.' });
+          return this.updateTask(id, { attention: 'You confirmed the earlier process stopped. Yardmaster did not delete its copy of your code. Try the task again when you are ready.' });
         });
       }
       case 'redirect': {
@@ -960,8 +960,8 @@ export class Coordinator {
     const service = serviceHold(this.db, `task:${task.id}`);
     if (service) return `Provider request ${service.requestId} needs inspection. Use ym providers pending/resolve before retrying.`;
     const hold = this.processHold(task.id);
-    if (hold === 'process') return 'An earlier owned process has not been confirmed stopped. Worktree is held for recovery.';
-    if (hold === 'utility') return 'An earlier Git or copy utility has not confirmed exit. Work is held for recovery.';
+    if (hold === 'process') return 'An earlier process may still be running, so this task is on hold until it is confirmed stopped.';
+    if (hold === 'utility') return 'An earlier git or file copy command may still be running, so this task is on hold until it is confirmed stopped.';
     if (task.native_handoff && !parseHandoff(task.native_handoff)?.sha && !reservationHolder) return 'Waiting for the native client to take this task again by id and resubmit.';
     const pause = this.pausedState(task.project_id);
     if (pause.paused) return `Paused by ${pause.by ?? 'you'}. Resume to start new work.`;
@@ -1202,7 +1202,7 @@ export class Coordinator {
       if (remoteRecovery) {
         const task = this.getTask(taskId);
         const otherLive = this.runsFor(taskId).some(r => r.id !== runId && r.generation === run.generation && ['running', 'lost', 'cleanup_failed'].includes(r.status));
-        if (task?.generation === run.generation && task.assignee === owner.assignee && task.status === 'needs_human' && task.attention?.startsWith('Remote recovery') && !task.control && !otherLive) {
+        if (task?.generation === run.generation && task.assignee === owner.assignee && task.status === 'needs_human' && (task.attention?.startsWith('Remote recovery') || task.attention?.startsWith('Waiting for the machine that ran this task to reconnect')) && !task.control && !otherLive) {
           this.updateTask(task.id, { status: 'queued', assignee: null, machine_id: null, lease_until: null, attention: null, attempts: Math.max(0, task.attempts - 1) });
           this.event(task.project_id, task.id, 'info', 'task.remote_recovered', 'Worker confirmed its recorded process-group exit; this generation can safely retry.');
         }
