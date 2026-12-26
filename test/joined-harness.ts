@@ -56,7 +56,9 @@ export async function joinedWorld(t: TestContext, options: HubOptions = {}, conf
   const tunnel = () => relay.hub.sockets.find((ws) => ws.tags.includes('hub') && ws.readyState === 1)!;
   /** The hub's connection to the relay goes away, as with a restart or a Wi-Fi change. It comes back by itself. */
   const cut = () => { const { peer } = tunnel(); peer.close(1006); peer.onClose!(1006); };
-  return { ...box, cut, relay, hub, project, invite, clone, wires, tunnel, net, machines };
+  /** The same, but the relay's side hears nothing of it and goes on listing the connection. */
+  const cutUnnoticed = () => { const end = tunnel(), { peer } = end; end.dead = true; peer.readyState = 3; peer.onClose!(1006); };
+  return { ...box, cut, cutUnnoticed, relay, hub, project, invite, clone, wires, tunnel, net, machines };
 }
 
 export type World = Awaited<ReturnType<typeof joinedWorld>>;

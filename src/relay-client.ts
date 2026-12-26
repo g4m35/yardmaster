@@ -5,6 +5,7 @@ import type { RelayFeed } from './event-stream.ts';
 import { readCloudConfig, type CloudConfig, type CloudStatus } from './cloud-config.ts';
 import { dispatch, type Methods } from './api.ts';
 import type { MachineGateway } from './machine-gateway.ts';
+import { Traffic } from './socket-traffic.ts';
 import { VERSION } from './version.ts';
 
 type InboundMessage =
@@ -57,6 +58,7 @@ export class CloudRelayClient {
   private readonly deps: RelayClientDeps;
   private cfg: CloudConfig | null = null;
   private ws: WebSocket | null = null;
+  private traffic = new Traffic();
   private stopped = false;
   private connected = false;
   private lastConnectedAt: number | null = null;
@@ -140,7 +142,9 @@ export class CloudRelayClient {
   private send(payload: object): void {
     try {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.ws.send(JSON.stringify(payload));
+        const text = JSON.stringify(payload);
+        this.ws.send(text);
+        this.traffic.sent(text.length, this.ws.bufferedAmount);
       }
     } catch { /* socket close handler schedules reconnect */ }
   }
@@ -174,10 +178,18 @@ export class CloudRelayClient {
   }
 
   /** Leaves a connection that no longer answers. The operating system can take many minutes to notice one. */
-  private abandon(reason: string): void {
+  private abandon(reason: string, how = reason): void {
+    const lost = this.connected;
     this.disconnectSocket();
     this.lastError = reason;
     this.scheduleReconnect();
+    if (lost) this.logBreak(how);
+  }
+
+  /** The technical side of each break, once, so that a bad network can be recognised later. */
+  private logBreak(how: string): void {
+    const line = `Remote access lost its connection to the relay: ${this.traffic.describe(how)}.`;
+    try { this.deps.onLog?.('info', line); } catch { console.error(line); }
   }
 
   private tick(): void {
@@ -186,6 +198,7 @@ export class CloudRelayClient {
     this.tickedAt = now;
     if (slept) {
       this.retryMs = RETRY_MIN_MS;
+      if (this.connected) this.logBreak('this computer slept, or its clock changed');
       this.connect();
       return;
     }
@@ -193,8 +206,13 @@ export class CloudRelayClient {
       if (now - this.openedAt > CONNECT_WITHIN_MS) this.abandon(this.refused && this.lastError ? this.lastError : 'The relay did not answer. Trying again.');
       return;
     }
+    if (this.ws && this.ws.readyState > WebSocket.OPEN) {
+      // Node says so only once the network connection under it has ended, which can take long after a closing frame.
+      this.abandon('The relay closed the connection. Trying again.', 'closed by the relay');
+      return;
+    }
     if (!this.answered && now - this.pingedAt > PONG_WITHIN_MS) {
-      this.abandon('The connection to the relay was lost. Trying again.');
+      this.abandon('The connection to the relay was lost. Trying again.', 'no answer to a ping');
       return;
     }
     if (now - this.pingedAt >= PING_EVERY_MS) {
@@ -238,6 +256,7 @@ export class CloudRelayClient {
     }
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
+    this.traffic = new Traffic();
     this.ticker = setInterval(() => this.tick(), TICK_MS);
 
     ws.addEventListener('open', () => {
@@ -256,6 +275,7 @@ export class CloudRelayClient {
     ws.addEventListener('message', (ev) => {
       if (this.ws !== ws) return;
       this.answered = true;
+      this.traffic.got(ev.data as string | ArrayBuffer);
       if (typeof ev.data !== 'string') {
         const message = Buffer.from(ev.data as ArrayBuffer);
         if (message.length > CHANNEL_BYTES) this.deps.machines?.receive(message.toString('hex', 0, CHANNEL_BYTES), message.subarray(CHANNEL_BYTES));
@@ -272,20 +292,25 @@ export class CloudRelayClient {
 
     ws.addEventListener('close', (ev) => {
       if (this.ws !== ws) return;
-      this.abandon(this.lastError ?? `The relay closed the connection (code ${ev.code}). Trying again.`);
+      this.abandon(this.lastError ?? `The relay closed the connection (code ${ev.code}). Trying again.`, `close code ${ev.code}`);
     });
 
-    ws.addEventListener('error', () => {
+    ws.addEventListener('error', (ev) => {
       if (this.ws !== ws) return;
+      this.traffic.failed(ev);
       this.lastError = 'The relay could not be reached. Trying again.';
     });
   }
 
   private carryMachines(hubId: string): void {
-    const ws = this.ws;
+    const { ws, traffic } = this;
     this.deps.machines?.attach({
       hubId,
-      send: (channel, sealed) => { if (ws?.readyState === WebSocket.OPEN) ws.send(Buffer.concat([Buffer.from(channel, 'hex'), sealed])); },
+      send: (channel, sealed) => {
+        if (ws?.readyState !== WebSocket.OPEN) return;
+        ws.send(Buffer.concat([Buffer.from(channel, 'hex'), sealed]));
+        traffic.sent(CHANNEL_BYTES + sealed.length, ws.bufferedAmount);
+      },
       close: (channel, code) => this.send({ type: 'machine_close', channel, code }),
       ready: (channel) => this.send({ type: 'machine_ready', channel }),
     });

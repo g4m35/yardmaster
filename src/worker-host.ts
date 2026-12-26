@@ -17,6 +17,8 @@ export interface WorkerHostOptions {
   /** Set when the hub is reached through a relay. */
   channel?: MachineChannel;
   say: (line: string) => void;
+  /** Technical details for the log only, not for the status a person reads. */
+  note?: (line: string) => void;
   /** Whether the hub answers. Only changes are reported. */
   onReach?: (reached: boolean) => void;
   /** The hub ended this computer's access to a project. False keeps serving it, because it has new access by now. */
@@ -83,6 +85,7 @@ export class WorkerHost {
       onConnected: () => { this.opts.onReach?.(true); this.sayOnce(CONNECTED); this.tellAll(); this.beatNow(); },
       onLost: (err) => { this.opts.onReach?.(false); this.sayOnce(err.message); },
       onNudge: (nudge: Nudge) => { if (nudge.work) this.tellAll(); this.beatNow(); },
+      onBroken: (how) => this.opts.note?.(`Connection lost: ${how}.`),
       working: () => this.projects.some(({ loop }) => loop.active.size > 0),
     });
   }

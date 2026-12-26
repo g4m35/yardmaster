@@ -1114,6 +1114,7 @@ async function runJoinedWorker(): Promise<void> {
     }
     if (!projects.length) { left.delete(hubUrl); reach(hubUrl, true); continue; }
     hosts.push(new WorkerHost({ projects, slots, channel: machineChannel(hubUrl, joined.find((j) => j.hub === hubUrl)!.hubKey!), say: (line) => say(hubUrl, line),
+      note: (line) => console.log(`${new Date().toISOString()} ${new URL(hubUrl).host}: ${line}`),
       onReach: (reached) => reach(hubUrl, reached),
       onEnded: ({ access }) => {
         if (!endWorkerCredential(access!)) return false;
