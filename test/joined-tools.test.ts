@@ -36,6 +36,9 @@ test('on a joined computer the agent tools and the session hook say so, and noth
   assert.match((JSON.parse(started.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext, /joined to a Yardmaster hub/);
   assert.equal(hook('session-start', user).stdout, '', 'silent outside the joined projects');
   assert.equal(hook('pre-edit', box.repo).stdout, '');
+  const doctor = spawnSync(process.execPath, [cli, 'doctor'], { cwd: box.repo, env, encoding: 'utf8', timeout: 20_000 }).stdout;
+  assert.match(doctor, /joined a hub.*relay\.example/);
+  assert.doesNotMatch(doctor, /ym hub start/);
   assert.equal(existsSync(join(box.home, 'hub.json')), false);
   assert.equal(existsSync(join(box.home, 'yardmaster.db')), false);
 });

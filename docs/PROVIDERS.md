@@ -129,7 +129,7 @@ of running full suites locally.
 4. Inspect `ym providers plan verify --input request.json --json`, then explicitly execute with
    `ym providers run verify --input request.json --json`. `--dry-run` prints the
    route without reading input or running a provider; use plan with --input to
-   check input-aware fallback eligibility. `ym doctor` summarizes
+   check input-aware fallback eligibility. `ym doctor --details` summarizes
    configured/installed providers and eligible routes.
 
 Options are provider-owned JSON. Examples include workspace, region, project,

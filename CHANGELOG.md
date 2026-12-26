@@ -32,6 +32,7 @@
 - A joined computer no longer downloads the whole history when the hub has nothing new.
 
 ### Checks and capacity
+- `ym doctor` starts with what is ready and what to fix. Policies, cost coverage and routes moved to `ym doctor --details`. `--json` is unchanged.
 - On the System page, a remote CI host that is the hub's own computer is no longer listed a second time as offline.
 
 ### Upgrade notes

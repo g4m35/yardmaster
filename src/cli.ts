@@ -90,7 +90,7 @@ function parseArgs(argv: string[]): Args {
 }
 
 const SHORT: Record<string, string> = { f: 'follow', n: 'lines', y: 'yes', j: 'json', h: 'help' };
-const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'no-service', 'no-project', 'experimental', 'no-skill', 'now', 'version', 'strict', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network', 'invitation', 'only-work', 'only-agents', 'enable', 'disable', 'route', 'allow-remote-endpoint']);
+const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'no-service', 'no-project', 'experimental', 'no-skill', 'now', 'version', 'strict', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'details', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network', 'invitation', 'only-work', 'only-agents', 'enable', 'disable', 'route', 'allow-remote-endpoint']);
 
 // Only these flags take prose, which may begin with a dash. Every other flag keeps the rule that a dash-leading
 // argument is never its value, so a switch missing from BOOLEAN_FLAGS cannot swallow the option after it.
@@ -182,7 +182,8 @@ ${bold('Get started')}
   ym prompt                    the text to paste into any coding agent, so it sets Yardmaster up for you
   ym setup [--agent codex]     guided repo setup; --dry-run previews without changing configs
   ym init                      set up this repo (detects your agents and test command)
-  ym doctor [--strict] [--json]  diagnose setup, exit 1 for missing local prerequisites with --strict
+  ym doctor [--details]        what is ready and what to fix; --details adds policies, coverage and routes
+                               (--strict exits 1 when this project cannot run tasks yet; --json)
   ym verify [--dry-run]         run committed-artifact checks and configured service verification (JSON output)
   ym connect [agent|all]       add Yardmaster tools + skill to Claude Code, Codex, Cursor, OpenCode, Gemini
                                (also installs zero-token hooks for Claude Code and Codex; --no-hooks to skip)
@@ -1553,34 +1554,41 @@ async function cmdLocal(a: Args) {
 }
 
 // Only named prerequisites gate local setup. The hub and unused local servers are optional.
-type DoctorCheck = [name: string, ok: boolean, detail: string, prerequisite?: string, worthFixing?: boolean];
+// A technical check that blocks nothing is shown with --details only.
+type DoctorCheck = [name: string, ok: boolean, detail: string, prerequisite?: string, kind?: 'worth-fixing' | 'technical'];
 
-function printDoctor(a: Args, checks: DoctorCheck[]) {
+function printDoctor(a: Args, checks: DoctorCheck[], notes: string[] = []) {
   const blockers = [...new Set(checks.flatMap(([, ok, , id]) => !ok && id ? [id] : []))];
   const ready = blockers.length === 0;
   if (a.flags.strict && !ready) process.exitCode = 1;
   if (a.flags.json) return console.log(JSON.stringify({ scope: 'local-setup', ready, blockers }));
-  for (const [name, ok, detail, id] of checks) {
-    const mark = ok ? green('✔') : id ? red('✖') : yellow('!');
-    console.log(`${mark} ${name.padEnd(28)} ${dim(detail)}`);
+  const isFix = ([, ok, , id, kind]: DoctorCheck) => !ok && Boolean(id || kind === 'worth-fixing');
+  const fixes = checks.filter(isFix).sort((x, y) => Number(Boolean(y[3])) - Number(Boolean(x[3])));
+  const again = `ym doctor${a.flags.strict ? ' --strict' : ''}`;
+  console.log(ready ? green(fixes.length ? 'Ready. Worth fixing:' : 'Ready.') : yellow(`Not ready. Fix these, then run ${again} again:`));
+  for (const [name, , detail, id] of fixes) console.log(`  ${id ? red('✖') : yellow('!')} ${name}: ${detail}`);
+  console.log(bold(`\n${a.flags.details ? 'All checks' : 'Checked'}`));
+  for (const check of checks) {
+    const [name, ok, detail, id, kind] = check;
+    if (!a.flags.details && (isFix(check) || kind === 'technical')) continue;
+    console.log(`  ${ok ? green('✔') : id ? red('✖') : yellow('!')} ${name.padEnd(28)} ${dim(detail)}`);
   }
-  const fixes = checks.filter(([, ok, , id, worthFixing]) => !ok && (id || worthFixing)).map(([name, , detail]) => `  ${name}: ${detail}`);
-  console.log(ready ? green(fixes.length ? '\nReady. Worth fixing:' : '\nReady.') : yellow(`\nNot ready. Fix these, then run ym doctor${a.flags.strict ? ' --strict' : ''} again:`));
-  if (fixes.length) console.log(fixes.join('\n'));
-  console.log('Sign-in was not tested: open each agent once to make sure it is signed in.');
+  if (a.flags.details) console.log([bold('\nDetails'), ...notes.map((note) => `  ${note}`)].join('\n'));
+  console.log(`\nSign-in was not tested: open each agent once to make sure it is signed in.${a.flags.details ? '' : dim(`\nPolicies, cost coverage and routes: ${again} --details`)}`);
 }
 
 async function cmdDoctor(a: Args) {
   const checks: DoctorCheck[] = [];
+  const notes: string[] = [];
   const [major, minor] = process.versions.node.split('.').map(Number) as [number, number];
   checks.push(['Node.js 22.16+', major > 22 || (major === 22 && minor >= 16), process.versions.node, 'node']);
   const g = await run('git', ['--version']).catch(() => null);
   checks.push(['git installed', !!g && g.code === 0, g?.stdout.trim() ?? 'missing', 'git']);
   const root = await mainRepoRoot(process.cwd()).catch(() => null);
-  checks.push(['inside a git repository', !!root, root ?? 'run from your project folder', 'repository']);
+  checks.push(['inside a git repository', !!root, root ?? 'run from your project folder', 'repository', 'technical']);
   if (root) {
     const head = await revParse(root, 'HEAD');
-    checks.push(['repository has a commit', !!head, head?.slice(0, 12) ?? 'make a first commit, then run ym init', 'commit']);
+    checks.push(['repository has a commit', !!head, head?.slice(0, 12) ?? 'make a first commit, then run ym init', 'commit', 'technical']);
     const configured = existsSync(join(root, PROJECT_CONFIG_FILE));
     checks.push(['project configuration', configured, configured ? PROJECT_CONFIG_FILE : `run ym init to create ${PROJECT_CONFIG_FILE}`, 'project_config']);
   }
@@ -1598,7 +1606,7 @@ async function cmdDoctor(a: Args) {
   const local = await discoverLocalModels(config);
   const localReady = local.enabled && local.reachable && Boolean(localModelFor(agentSettings(config, 'local')) || local.models.length);
   const localStatus = localReady ? 'ready' : !local.enabled ? 'disabled' : local.reachable ? 'no model selected or reported' : local.configured ? 'server unavailable' : 'unconfigured';
-  checks.push(['local model readiness', localReady, localStatus]);
+  checks.push(['local model readiness', localReady, localStatus, undefined, local.enabled && !localReady ? 'worth-fixing' : 'technical']);
   const available = agents.filter(agent => {
     if (agent === 'local') return localReady;
     const command = agentExecutable(agent, config);
@@ -1607,7 +1615,7 @@ async function cmdDoctor(a: Args) {
   checks.push(['at least one coding agent', available.length > 0, available.join(', ') || 'install and enable a coding CLI on PATH or configure a reachable model with ym local configure --route. For built-in agents, put only the executable in command and flags in extraArgs', 'agent']);
   if (available.length) {
     const tiers = TIERS.filter(tier => routingFor(config, tier).some(agent => available.includes(agent)));
-    checks.push(['agent routing', tiers.length > 0, tiers.join(', ') || `add an available agent to routing in ${PROJECT_CONFIG_FILE}`, 'routing']);
+    checks.push(['agent routing', tiers.length > 0, tiers.join(', ') || `add an available agent to routing in ${PROJECT_CONFIG_FILE}`, 'routing', 'technical']);
   }
   if (root) {
     const commands = config.verify.filter(command => command.trim());
@@ -1620,39 +1628,42 @@ async function cmdDoctor(a: Args) {
       checks.push([`service ${check.capability}`, !!plan.selected, plan.selected ?? 'no eligible provider, run ym verify --dry-run', 'service_route']);
     }
   }
-  checks.push(['required review policy', !config.review.required || config.review.mode !== 'never', `required=${config.review.required}, mode=${config.review.mode}; configured policy, not proof a review passed`, 'review_policy']);
+  checks.push(['required review policy', !config.review.required || config.review.mode !== 'never', `required=${config.review.required}, mode=${config.review.mode}; configured policy, not proof a review passed`, 'review_policy', 'technical']);
   for (const agent of [...new Set([...agents, ...Object.keys(config.agents)])]) {
     const settings = agentSettings(config, agent);
     if (!settings.enabled) continue;
     try {
       const resolutions = TIERS.map(tier => resolveEffort(agent, { settings, tier }));
-      checks.push([`${agent} effort policy`, true, resolutions.map((r, i) => `${TIERS[i]}: ${describeEffort(r)}`).join('; ') + '; launch configuration, model behavior unmeasured']);
+      checks.push([`${agent} effort policy`, true, resolutions.map((r, i) => `${TIERS[i]}: ${describeEffort(r)}`).join('; ') + '; launch configuration, model behavior unmeasured', undefined, 'technical']);
     } catch (err) { checks.push([`${agent} effort policy`, false, (err as Error).message, 'effort_policy']); }
   }
   if (a.flags.json) return printDoctor(a, checks);
 
   for (const agent of inspectAgents().agents.filter((x) => x.installed)) {
     const { ok, text } = describeConnection(agent);
-    checks.push([agent.name, ok, text, undefined, true]);
+    checks.push([agent.name, ok, text, undefined, 'worth-fixing']);
   }
   const unsandboxed = sandboxWarning(config);
-  if (unsandboxed) checks.push(['Claude Code sandbox', false, unsandboxed, undefined, true]);
+  if (unsandboxed) checks.push(['Claude Code sandbox', false, unsandboxed, undefined, 'worth-fixing']);
 
   const services = providerInventory(config.services, servicePlugins.providers, root ?? process.cwd());
-  console.log(`Service providers: ${services.providers.filter(p => p.enabled && p.installed).length} enabled/installed, ${services.routes.filter(r => r.selected).length} eligible routes; sign-in, entitlement and quota unverified. Run "ym providers list" for details.`);
-  for (const line of localServerLines(local)) console.log(`Local model server: ${line}`);
+  notes.push(`Service providers: ${services.providers.filter(p => p.enabled && p.installed).length} enabled/installed, ${services.routes.filter(r => r.selected).length} eligible routes; sign-in, entitlement and quota unverified. Run "ym providers list" for details.`);
+  for (const line of localServerLines(local)) notes.push(`Local model server: ${line}`);
   const remote = flag(a, 'hub') ?? process.env.YARDMASTER_HUB;
   const privateNetwork = a.flags['private-network'] === true || flag(a, 'private-network') === 'true';
   const url = remote ? normalizeHubUrl(remote, { privateNetwork }) : await runningHubUrl();
-  checks.push([remote ? 'hub endpoint configured' : 'hub running', !!url, url ?? 'ym hub start (starts automatically when needed)']);
+  // A joined computer uses the hub of another one, and must not be told to start its own.
+  const joined = remote || url ? undefined : joinedByLink()[0];
+  checks.push(joined ? ['joined a hub', true, `through ${new URL(joined.hub).host}`]
+    : [remote ? 'hub endpoint configured' : 'hub running', !!url, url ?? 'not now. It starts when needed, or run: ym hub start']);
   try {
     const fs = statfsSync(yardHome());
     const freeGb = (fs.bavail * fs.bsize) / 1e9;
-    checks.push(['disk space for worktrees', freeGb > 5, `${freeGb.toFixed(1)} GB free`]);
+    checks.push(['disk space for worktrees', freeGb > 5, `${freeGb.toFixed(1)} GB free${freeGb > 5 ? '' : '. New work waits when a disk is this full. To see what can go, run: ym disk'}`, undefined, 'worth-fixing']);
   } catch {
     // statfs unsupported
   }
-  console.log(`Cost coverage: provider-reported / estimated / local (zero API cost) / unknown; missing usage is not free. JEV classifier cost is excluded from task totals. Configured task/day budgets: ${config.budget.perTaskUsd ?? 'unset'} / ${config.budget.dailyUsd ?? 'unset'} USD; native hard caps only where supported, other limits use admission/reactive checks.`);
+  notes.push(`Cost coverage: provider-reported / estimated / local (zero API cost) / unknown; missing usage is not free. JEV classifier cost is excluded from task totals. Configured task/day budgets: ${config.budget.perTaskUsd ?? 'unset'} / ${config.budget.dailyUsd ?? 'unset'} USD; native hard caps only where supported, other limits use admission/reactive checks.`);
   if (url) {
     try {
       let client: Client;
@@ -1675,12 +1686,12 @@ async function cmdDoctor(a: Args) {
         const registry = await client['registry.list']({ projectId: flag(a, 'project') });
         const counts = { managed: 0, observed: 0, stale: 0, unconnected: 0 };
         for (const entry of registry.entries) counts[entry.state]++;
-        checks.push(['connected registry', true, Object.entries(counts).map(([name, n]) => `${name}=${n}`).join(', ')]);
-        console.log(`Registry coverage: ${JSON.stringify(registry.coverage)}. Unconnected means advertised availability, not an active process. Native clients without a bridge/hook are not discovered.`);
+        checks.push(['connected registry', true, Object.entries(counts).map(([name, n]) => `${name}=${n}`).join(', '), undefined, 'technical']);
+        notes.push(`Registry coverage: ${JSON.stringify(registry.coverage)}. Unconnected means advertised availability, not an active process. Native clients without a bridge/hook are not discovered.`);
       }
-    } catch (err) { checks.push(['connection / registry', false, (err as Error).message]); }
-  } else console.log('Registry coverage: unknown until the hub is running. Install/detection alone does not prove a connected client.');
-  printDoctor(a, checks);
+    } catch (err) { checks.push(['connection / registry', false, (err as Error).message, undefined, 'worth-fixing']); }
+  } else notes.push('Registry coverage: unknown until the hub is running. Install/detection alone does not prove a connected client.');
+  printDoctor(a, checks, notes);
 }
 
 function cmdPresets() {

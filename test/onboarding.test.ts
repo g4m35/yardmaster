@@ -263,7 +263,7 @@ test('CLI help, dry setup, first-run setup and doctor use isolated homes and pre
     const setup = await cli(f.box, ['setup', '--agent', 'cursor', '--no-skill', '--no-hooks']);
     assert.equal(setup.code, 0, setup.stderr); assert.ok(existsSync(join(f.box.home, '.cursor', 'mcp.json')));
     assert.ok(!existsSync(join(f.box.home, '.codex'))); assert.ok(!existsSync(join(f.box.home, '.claude')));
-    const doctor = await cli(f.box, ['doctor', '--hub', f.hub], { YARDMASTER_TOKEN: ownerToken });
+    const doctor = await cli(f.box, ['doctor', '--details', '--hub', f.hub], { YARDMASTER_TOKEN: ownerToken });
     assert.equal(doctor.code, 0, doctor.stderr); assert.match(doctor.stdout, /Registry coverage/); assert.match(doctor.stdout, /managed=0/); assert.match(doctor.stdout, /verify/); assert.match(doctor.stdout, /unknown/); assert.match(doctor.stdout, /required review policy/);
     writeFileSync(join(f.box.home, 'config.json'), JSON.stringify({ agents: { codex: { minimumEffort: 'high', effort: { cheap: 'low' } } } }));
     const policy = await cli(f.box, ['doctor', '--hub', f.hub], { YARDMASTER_TOKEN: ownerToken });

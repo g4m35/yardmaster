@@ -79,7 +79,7 @@ try {
   command(node, ['--input-type=module', '-e', "import assert from 'node:assert/strict';import {runService} from 'yardmaster/providers';import {ServicesConfigSchema} from 'yardmaster/provider-contract';import {verifyArtifact} from 'yardmaster/verification';assert.equal(typeof runService,'function');assert.equal(typeof verifyArtifact,'function');assert.deepEqual(ServicesConfigSchema.parse({}).verify,[]);"], install, env);
   const providers = JSON.parse(command(node, [cli, 'providers', 'list', '--json'], install, env));
   assert(providers.providers.some(provider => provider.name === 'browserbase' && provider.installed && !provider.enabled));
-  const doctor = command(node, [cli, 'doctor'], install, env);
+  const doctor = command(node, [cli, 'doctor', '--details'], install, env);
   assert.match(doctor, /Node.js 22.16\+/);
   assert.match(doctor, /Cost coverage:/);
   assert.deepEqual(JSON.parse(command(node, [cli, 'recover', '--json'], install, env)), { replayed: [], pending: [], skippedLive: [] });

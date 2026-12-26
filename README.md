@@ -76,7 +76,7 @@ The dashboard opens on **Overview**: a unified command center with a persistent 
 
 To choose each step yourself, use `ym setup`. In an interactive terminal it asks which client to connect. In a noninteractive shell without `--agent`, it only initializes the repo and prints the connect commands; it does not change native client settings. The choices are `claude`, `codex`, `cursor`, `opencode`, `gemini`, `all` and `none`. Restart the client afterwards so it loads the new tools (`claude --continue` keeps a Claude Code conversation). `ym init` and `ym connect AGENT` also work on their own.
 
-`ym doctor` says for each installed agent whether it is connected and has hooks, and ends with "Ready" or a list of fixes. It exits 0 when diagnostics complete, even with missing prerequisites. For automation, `ym doctor --strict --json` returns a [local setup summary](docs/FLEET.md#diagnose-coverage-and-policy) and exits 1 if blocked. Install and enable a coding agent and add your project's test command to `verify` in `yardmaster.json` if setup missed them. Doctor does not run tests or verify sign-in.
+`ym doctor` starts with "Ready" or a list of fixes, and says for each installed agent whether it is connected and has hooks. `ym doctor --details` adds policies, cost coverage and routes. It exits 0 when diagnostics complete, even with missing prerequisites. For automation, `ym doctor --strict --json` returns a [local setup summary](docs/FLEET.md#diagnose-coverage-and-policy) and exits 1 if blocked. Install and enable a coding agent and add your project's test command to `verify` in `yardmaster.json` if setup missed them. Doctor does not run tests or verify sign-in.
 
 Or let an agent plan it: `ym plan "add dark mode across the app" --yes`.
 
@@ -339,7 +339,7 @@ Known gaps:
 
 ## Help
 
-Questions, bugs and ideas: open an issue at [github.com/g4m35/yardmaster/issues](https://github.com/g4m35/yardmaster/issues). Include the output of `ym --version` and `ym doctor`. Please report security problems privately, as described in [SECURITY.md](SECURITY.md). To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
+Questions, bugs and ideas: open an issue at [github.com/g4m35/yardmaster/issues](https://github.com/g4m35/yardmaster/issues). Include the output of `ym --version` and `ym doctor --details`. Please report security problems privately, as described in [SECURITY.md](SECURITY.md). To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
