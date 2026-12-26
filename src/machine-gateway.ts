@@ -52,8 +52,6 @@ const MAX_RPC_BYTES = 5 * 1024 * 1024;
 const MAX_PAIR_BYTES = 2048;
 /** Longer than the longest wait a request may ask for. */
 const RPC_WITHIN_MS = 6 * 60_000;
-/** A little longer than the hub's own limit for a transfer, which gives the better message. */
-const BUNDLE_WITHIN_MS = 11 * 60_000;
 /** The same work is announced again after this long, in case the computer could not take it then. */
 const REMIND_MS = 5 * 60_000;
 
@@ -67,7 +65,7 @@ const Head = z.strictObject({
 });
 type Head = z.infer<typeof Head>;
 
-type Kind = 'pair' | 'rpc' | 'download' | 'upload';
+type Kind = 'pair' | 'rpc' | 'download' | 'upload' | 'arrived';
 /** Everything a joined computer may ask for. No path here can hold a dot segment or an encoded slash before its query. */
 const ROUTES: [Kind, Head['method'], RegExp][] = [
   ['pair', 'POST', /^\/api\/pair$/],
@@ -75,10 +73,14 @@ const ROUTES: [Kind, Head['method'], RegExp][] = [
   ['download', 'GET', /^\/api\/projects\/[\w-]+\/base-bundle(?:\?[\w=&,]*)?$/],
   ['upload', 'POST', /^\/api\/tasks\/[\w-]+\/bundle\?[\w=&%.-]+$/],
   ['upload', 'POST', /^\/api\/sessions\/[\w-]+\/tasks\/[\w-]+\/bundle\?[\w=&%.-]+$/],
+  // How much of an upload is here, to go on with it.
+  ['arrived', 'GET', /^\/api\/tasks\/[\w-]+\/bundle\?[\w=&%.-]+$/],
+  ['arrived', 'GET', /^\/api\/sessions\/[\w-]+\/tasks\/[\w-]+\/bundle\?[\w=&%.-]+$/],
 ];
 export const machineRoute = (method: string, path: string): Kind | null => ROUTES.find(([, m, pattern]) => m === method && pattern.test(path))?.[0] ?? null;
 
-const PASSED_BACK = ['content-type', 'content-length', 'retry-after', 'cache-control', 'x-yardmaster-branch', 'x-yardmaster-head'];
+const PASSED_BACK = ['content-type', 'content-length', 'retry-after', 'cache-control', 'x-yardmaster-branch', 'x-yardmaster-head',
+  'x-yardmaster-transfer', 'x-yardmaster-sha256', 'x-yardmaster-size'];
 
 interface Channel {
   id: string;
@@ -239,10 +241,11 @@ export class MachineGateway {
       if (who && !this.admit(channel, { who, token: token! })) return;
 
       const small = kind === 'pair' ? MAX_PAIR_BYTES : MAX_RPC_BYTES;
-      const body = kind === 'download' ? undefined : kind === 'upload' ? streamed(stream) : await collected(stream, small);
+      const body = head.method === 'GET' ? undefined : kind === 'upload' ? streamed(stream) : await collected(stream, small);
       const res = await this.deps.local(head.path, {
         method: head.method, headers: { ...head.headers, [CHANNEL_HEADER]: channel.id }, redirect: 'error', body, duplex: 'half',
-        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(kind === 'rpc' || kind === 'pair' ? RPC_WITHIN_MS : BUNDLE_WITHIN_MS)]),
+        // The hub ends a transfer in which nothing moves. One that moves may take as long as it needs.
+        signal: kind === 'download' || kind === 'upload' ? abort.signal : AbortSignal.any([abort.signal, AbortSignal.timeout(RPC_WITHIN_MS)]),
       } as RequestInit);
       if (kind === 'pair') { if (res.ok) this.expectSignIn(channel); else channel.refusals++; }
       stream.answer({ status: res.status, headers: Object.fromEntries(PASSED_BACK.flatMap((name) => { const value = res.headers.get(name); return value === null ? [] : [[name, value]]; })) });

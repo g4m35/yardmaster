@@ -38,6 +38,8 @@ export const paths = {
   db: () => join(yardHome(), 'yardmaster.db'),
   logs: () => ensureDir(join(yardHome(), 'logs')),
   tmp: () => ensureDir(join(yardHome(), 'tmp')),
+  /** The hub's transfers with other computers. Emptied each time it starts and stops. */
+  transfers: () => join(yardHome(), 'transfers'),
   plugins: () => ensureDir(join(yardHome(), 'plugins')),
   globalConfig: () => join(yardHome(), 'config.json'),
   hubInfo: () => join(yardHome(), 'hub.json'),
