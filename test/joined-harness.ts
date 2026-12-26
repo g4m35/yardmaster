@@ -85,6 +85,13 @@ export async function joinedWorld(t: TestContext, options: HubOptions = {}, conf
   return { ...box, cut, cutUnnoticed, breakEvery, relay, hub, project, invite, clone, wires, tunnel, net, machines };
 }
 
+/** Another hub process on the same data, once the one before has stopped. */
+export async function nextHub(w: World, options: HubOptions = {}): Promise<Hub> {
+  const next = new Hub({ db: w.hub.coord.db, token: 'fixture-owner-only-token-000000000', machineId: 'm-hub', host: '127.0.0.1', port: 0, includeMock: false, tickMs: 150, quiet: true, ...options });
+  await next.start();
+  return next;
+}
+
 export type World = Awaited<ReturnType<typeof joinedWorld>>;
 
 /** Another computer that joined and works, as `ym worker` does it. */

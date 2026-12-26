@@ -69,6 +69,14 @@ test('an upload whose hub lost what it had starts again, says so, and may then b
   assert.equal(up.said.filter((line) => /goes on at/.test(line)).length, 5, up.said.join('\n'));
 });
 
+test('an upload whose first part got lost before the hub said it had it starts again, which is no extra start', { timeout: 30_000 }, async (t) => {
+  const part = { takes: MB / 2 }, lost = () => { up.lose(); }, there = () => undefined;
+  const up = uploads(t, 2 * MB, Array.from({ length: 9 }, () => part), [there, lost, there, lost, there, lost, there, lost, there, lost]);
+  assert.equal(await up.send({}), HEAD);
+  assert.equal(up.said[0], 'The connection to your hub broke. The upload starts again.');
+  assert.equal(up.said.filter((line) => line === 'Your hub no longer has what arrived before. The upload starts again.').length, 4, up.said.join('\n'));
+});
+
 test('an upload of which nothing arrives ends with the reason, however often the hub answers', { timeout: 30_000 }, async (t) => {
   const lost = { takes: MB, keeps: false };
   const up = uploads(t, 2 * MB, Array.from({ length: 50 }, () => lost));
@@ -80,7 +88,7 @@ test('an upload waits for a place on the hub as long as that takes, but not fore
   const up = uploads(t, MB, [full(), full(), full()], [() => { throw gone(); }]);
   assert.equal(await up.send({ noProgressMs: 100 }), HEAD);
   assert.equal(up.seen.posts, 4);
-  assert.deepEqual(up.said, ['The connection to your hub broke. The upload goes on at 0.0 of 1.0 MB.', WAITS], 'one break and one wait, each said once');
+  assert.deepEqual(up.said, ['The connection to your hub broke. The upload starts again.', WAITS], 'one break and one wait, each said once');
   const never = uploads(t, MB, Array.from({ length: 50 }, full));
   await assert.rejects(never.send({ answerMs: 1_000 }), /Your hub was busy with other uploads for too long/);
 });

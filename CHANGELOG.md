@@ -17,6 +17,9 @@
 - A link is refused on a computer that has the id of your hub or of another computer, such as a copied virtual machine. The message says what to do, and the link still works.
 - New work and stop requests reach a joined computer within a second or so. Idle, it sends the relay about 90 messages an hour.
 - Large downloads and uploads go on where they stopped when the connection breaks, for tasks, `ym land`, `--clone` and work handed in by agents. The finished file is checked against its SHA-256 before it is used. No fixed time limit ends a transfer that moves, and one that brings nothing new for two minutes ends with the reason.
+- Finished work that takes long to arrive is no longer called missing after 11 minutes. That time now counts from its last part, and starts again when the hub does.
+- When a computer's access ends before its finished work arrived, the task says so at once: where the work is, and what you can do.
+- An upload that waits its turn while the hub stops is sent again once the hub is back.
 - After a break a joined computer is back within seconds of its hub. It says that the connection broke, and calls the hub computer offline only after a minute.
 - The hub's activity log and the worker's log note why each connection broke: the close code, and how much was sent.
 - Several agents on one computer can hand in work at the same time. When the hub has no room for more, the upload says that it waits. An agent that calls `yard_finish_task` again while its work is still being sent gets the answer of the first call.

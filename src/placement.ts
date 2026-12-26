@@ -36,6 +36,16 @@ export function runsWork(coord: Coordinator, machineId: string, projectId: strin
   return !access.length || access.some((c) => c.project_id === projectId && c.revoked_at === null && c.expires_at > Date.now() && savedUses(c.may).includes('work'));
 }
 
+/**
+ * Whether finished work on this computer cannot come here any more: its access for that has ended, and it did not report
+ * since, as one that goes on with the owner's own token does.
+ */
+export function cannotDeliver(coord: Coordinator, machineId: string, projectId: string): boolean {
+  if (runsWork(coord, machineId, projectId)) return false;
+  const { ended } = coord.db.prepare('SELECT MAX(COALESCE(revoked_at, expires_at)) AS ended FROM fleet_credentials WHERE machine_id = ?').get(machineId) as { ended: number };
+  return (coord.getMachine(machineId)?.last_seen ?? 0) <= ended;
+}
+
 export function fits(coord: Coordinator, runOn: string | null, machineId: string | null): boolean {
   if (runOn === null) return true;
   if (machineId === null) return false;

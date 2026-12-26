@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Coordinator } from './coordinator.ts';
 import type { TaskPatch } from './coordinator.ts';
-import { isJoined } from './placement.ts';
+import { cannotDeliver, isJoined, nameOf } from './placement.ts';
 import { tx } from './db.ts';
 import { addWorktree, branchExists, conflictedFiles, git, isAncestor, isClean, isLinkedWorktreeOf, removeWorktree, revParse } from './git.ts';
 import { rememberChecked } from './ci/verified.ts';
@@ -46,6 +46,7 @@ interface IntegrationProcess { phase: string; pid: number | null; startedAt: num
 export class Integrator {
   private readonly coord: Coordinator;
   private readonly verifySlots: Semaphore;
+  private readonly awaited: (task: Task) => boolean;
   private readonly transferSlots = new Semaphore(2);
   private readonly imports = new KeyedMutex();
   private readonly lock = new KeyedMutex();
@@ -82,7 +83,9 @@ export class Integrator {
     });
   }
 
-  constructor(coord: Coordinator, verifySlots: Semaphore) {
+  /** `awaited`: whether finished work that is not here yet may still arrive. Without a hub around this, nothing does. */
+  constructor(coord: Coordinator, verifySlots: Semaphore, awaited: (task: Task) => boolean = () => false) {
+    this.awaited = awaited;
     this.coord = coord;
     this.verifySlots = verifySlots;
   }
@@ -322,6 +325,16 @@ export class Integrator {
     return operation;
   }
 
+  /** Finished work whose computer lost its access before sending it. Told at once, also when it waits for approval. */
+  private async reportStranded(project: Project): Promise<void> {
+    for (const t of this.coord.listTasks(project.id, ['ready'])) {
+      if (!t.machine_id || !t.head_sha || !cannotDeliver(this.coord, t.machine_id, project.id) || await commitExists(project.root, t.head_sha)) continue;
+      const next = t.run_on === `machine:${t.machine_id}` ? 'This task runs only there, so let that computer join again before you try again.'
+        : 'Try again to have the task done anew, or copy the branch from there yourself.';
+      this.transition(t, ['ready'], { status: 'needs_human', attention: `The finished work is only on ${nameOf(this.coord, t.machine_id)}, in the branch ${t.branch}. That computer's access for tasks has ended, so it cannot send the work here. ${next}` });
+    }
+  }
+
   private async stepOnce(projectId: string): Promise<boolean> {
     if (this.busy.has(projectId)) return false;
     const project = this.coord.getProject(projectId);
@@ -331,6 +344,7 @@ export class Integrator {
     }
     if (!project) return false;
     const config = this.coord.configFor(projectId);
+    await this.reportStranded(project);
     const ready = this.coord
       .listTasks(projectId, ['ready'])
       .filter((t) => {
@@ -348,8 +362,8 @@ export class Integrator {
         break;
       }
       // Work from another machine may still be uploading; only complain if it never arrives.
-      if (Date.now() - (t.ready_at ?? 0) > 11 * 60_000) {
-        this.transition(t, ['ready'], { status: 'needs_human', attention: `Its verified commit never arrived on the hub machine. Check that the worker on ${t.machine_id ?? 'the other machine'} is online, then retry.` });
+      if (!this.awaited(t)) {
+        this.transition(t, ['ready'], { status: 'needs_human', attention: `Its verified commit never arrived on the hub machine. Check that the worker on ${t.machine_id ? nameOf(this.coord, t.machine_id) : 'the other machine'} is online, then retry.` });
       }
     }
     if (!task) return false;

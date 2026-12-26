@@ -164,6 +164,24 @@ test('an upload is still arriving for a while after its last byte, and as long a
   for (const end of ends) await end();
 });
 
+test('work is awaited for a while after it came nearer or the hub started, and as long as it is being taken', async () => {
+  const { kept } = store({ missingMs: 60_000 });
+  const start = Date.now(), long = start - 3_600_000;
+  assert.equal(kept.awaited('for a', long, start + 59_000), true, 'its computer has not had the time to come back');
+  assert.equal(kept.awaited('for a', long, start + 61_000), false);
+  assert.equal(kept.awaited('for a', start + 10_000, start + 61_000), true);
+  kept.cameNearer('for a', start + 100_000);
+  assert.deepEqual([159_000, 160_000].map((ms) => kept.awaited('for a', long, start + ms)), [true, false]);
+  assert.equal(kept.awaited('for', long, start + 159_000), false, 'another claim');
+  const whole = kept.keep(who('a'), 'for a head', 10, SUM)!;
+  writeFileSync(whole.file, 'x'.repeat(10));
+  assert.equal(kept.awaited('for a', long, start + 200_000), false, 'nobody works on it');
+  const end = busy(kept, whole);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(kept.awaited('for a', long, start + 200_000), true);
+  await end();
+});
+
 test('a joined computer may ask how much of an upload arrived, and nothing more than that was opened', () => {
   assert.equal(machineRoute('GET', '/api/tasks/t-1/bundle?branch=yardmaster%2Ft-1&sha256=ab&size=3'), 'arrived');
   assert.equal(machineRoute('GET', '/api/sessions/abc-1/tasks/t-1/bundle?head=ab'), 'arrived');

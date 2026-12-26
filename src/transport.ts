@@ -134,7 +134,8 @@ class Attempts {
   }
   admitted(): void { this.busySince = this.refusals = 0; }
 
-  goesOn(at: number, size: number): void { this.say(`The connection to your hub broke. The ${this.what} goes on at ${mb(at)} of ${mb(size)} MB.`); }
+  /** After a break. When the hub holds nothing it starts again, but the hub never said it had any, so no start is counted. */
+  goesOn(at: number, size: number): void { this.say(`The connection to your hub broke. The ${this.what} ${at ? `goes on at ${mb(at)} of ${mb(size)} MB` : 'starts again'}.`); }
 
   startsAgain(why: string): void {
     if (++this.starts > MAX_STARTS) throw new Error(`${why} This was try ${MAX_STARTS}, so the ${this.what} stopped. Try again later.`);

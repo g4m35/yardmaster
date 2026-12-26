@@ -6,11 +6,11 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fleetClient, joinFleet } from '../src/fleet-client.ts';
 import { hubFetch } from '../src/hub-fetch.ts';
-import { Hub } from '../src/hub.ts';
+import type { Hub } from '../src/hub.ts';
 import { paths } from '../src/paths.ts';
 import type { TransferLimits } from '../src/transfers.ts';
 import { fetchFromHub, sendBundle } from '../src/transport.ts';
-import { blob, FINISHED, finishedFile, joinedWorld, keptFiles, MB, mock, nothingKept, type World } from './joined-harness.ts';
+import { blob, FINISHED, finishedFile, joinedWorld, keptFiles, MB, mock, nextHub, nothingKept, type World } from './joined-harness.ts';
 import { sh, until } from './helpers.ts';
 
 /** Large files between a joined computer and its hub over a connection that keeps breaking. */
@@ -43,13 +43,11 @@ test('when the hub restarts in the middle, a download and an upload start again,
   const box = await computer(w, 'm-box');
   const work = await handedIn(w, box, 'm-box', 8 * MB);
   const want = await finishedFile(w, 'base.bin', 8 * MB);
-  const { db } = w.hub.coord;
   const restart = async (hub: Hub) => {
     await hub.stop();
     assert.deepEqual(keptFiles(), [], 'nothing stays behind');
     writeFileSync(join(paths.transfers(), 'left-by-a-crash'), 'x');
-    const next = new Hub({ db, token: 'fixture-owner-only-token-000000000', machineId: 'm-hub', host: '127.0.0.1', port: 0, includeMock: false, tickMs: 150, quiet: true });
-    await next.start();
+    const next = await nextHub(w);
     assert.deepEqual(keptFiles(), []);
     return next;
   };
@@ -69,7 +67,7 @@ test('when the hub restarts in the middle, a download and an upload start again,
     const up = await during('to the hub', (say) => sendBundle(box, work.path(), work.file, new AbortController().signal, { say }));
     assert.equal(up.result, work.head);
     // Which one depends on whether it asked between the break and the restart.
-    assert.ok(up.said.some((line) => /goes on at 0\.0 of 8\.\d MB|no longer has what arrived before\. The upload starts again/.test(line)), up.said.join('\n'));
+    assert.ok(up.said.some((line) => /The connection to your hub broke\. The upload starts again|no longer has what arrived before\. The upload starts again/.test(line)), up.said.join('\n'));
     assert.equal(blob(w.repo, `refs/yardmaster/uploaded/${work.task.id}:big/file.bin`), blob(work.copy, 'work:big/file.bin'));
   } finally { await hub.stop(); }
 });

@@ -89,6 +89,8 @@ NK does not identify the computer. The credential does, inside the encrypted con
 - The hub hashes the finished file from disk, and only then imports it. The guards on the claim run before the transfer, after it, before Git reads the file, before the commit is kept and as it is kept, as for an upload in one piece. Two imports run at once, and only one of each computer, so nobody waits behind everything another computer sent.
 - Every request that moves a file is known by its credential, whether its file is kept or not. Revoking the credential and stopping the hub end it. A stopping hub also ends calls that wait for tasks. Each renewal of the claim runs the guards first.
 - For an upload only the hub's answer to `GET` counts as progress. When it has less than before, the upload starts again.
+- A task is ready before its work arrived. The integrator asks the transfer store whether that work may still come (`awaited`), and reports it as missing only when it may not.
+- A stopping hub ends an upload it has not taken yet without an answer, because any answer would be a refusal.
 - An older hub ignores the new parameters on a download and answers 404 to the `GET`, and the file is sent whole. An older computer never sends them.
 
 **Little traffic.** The hub nudges a computer when it has work it could start, or when one of its tasks was stopped or changed. An idle computer reports every two minutes and a working one every 25 seconds, within the 90-second claim. Reports from a running task go out together every five seconds. `test/joined-traffic.test.ts` measures about 90 messages an hour idle, for any number of projects, and about 5,500 while a task is constantly reporting.

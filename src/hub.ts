@@ -99,6 +99,8 @@ interface Refused { status: number; error: string }
 /** The part of a file that one request carries. Missing from computers that send it whole each time. */
 interface Part { sha256: string; size: number; from: number }
 
+const taskClaim = (taskId: string, generation: number, machine: string): string => `task ${taskId} ${generation} ${machine}`;
+
 function partOf(query: URLSearchParams): Part | null {
   const [sha256, size, from] = [query.get('sha256') ?? '', Number(query.get('size')), Number(query.get('from') ?? 0)];
   if (!/^[0-9a-f]{64}$/.test(sha256) || !Number.isSafeInteger(size) || size < 1 || size > MAX_BUNDLE_BYTES || !Number.isSafeInteger(from) || from < 0 || from > size) return null;
@@ -170,7 +172,7 @@ export class Hub {
     this.privateDashboardOrigin = dashboardOrigin(opts.dashboardOrigin ?? cfg.hub.dashboardOrigin);
     const verifySlots = new Semaphore(verifySlotsFor(cfg));
     // Merge checks get a slot of their own: a long combined test run must not hold up every finished task's checks.
-    this.integrator = new Integrator(this.coord, new Semaphore(1));
+    this.integrator = new Integrator(this.coord, new Semaphore(1), (t) => this.transfers.awaited(taskClaim(t.id, t.generation, t.machine_id ?? ''), t.ready_at ?? 0));
     this.supervisor = new Supervisor(this.coord);
     const cleanup = createCleanupSession(this.coord);
     this.portfolio = new Portfolio(this.coord);
@@ -980,7 +982,7 @@ export class Hub {
     if (!task) return { status: 404, error: 'unknown task' };
     if (!BRANCH_RE.test(branch) || branch !== task.branch) return { status: 400, error: 'branch does not belong to this task' };
     if (!/^[0-9a-f]{40}$/.test(head)) return { status: 409, error: 'commit does not match the verified one' };
-    const receipt = `bundle:${taskId}:${generation}`, claim = `task ${taskId} ${generation} ${machine}`;
+    const receipt = `bundle:${taskId}:${generation}`, claim = taskClaim(taskId, generation, machine);
     // Only the machine that owns the current attempt may deliver it, and only the commit it verified.
     const guard = () => {
       this.coord.assertBundleOwner(taskId, machine, generation, head, branch);
@@ -1057,20 +1059,26 @@ export class Hub {
     const from = part?.from ?? 0, elsewhere = () => json(res, 409, { ok: false, error: 'The hub has another part of this file.', code: 'ask' });
     const place = await this.placeFor(upload, part ?? { sha256: '', size: length, from });
     if (place === 'elsewhere') return elsewhere();
-    if (!place) return tooManyUploads(res);
+    if (!place) {
+      this.transfers.cameNearer(upload.claim);
+      return tooManyUploads(res);
+    }
     const { file } = place;
     let receiving = true;
     const stillAllowed = this.stillAllowed(upload.guard, upload.renew);
     const receive = async () => {
       if (arrivedOf(place) !== from) return elsewhere();
       try {
-        await this.receiveInto(req, file, length, () => { place.movedAt = Date.now(); stillAllowed(); });
+        await this.receiveInto(req, file, length, () => { place.movedAt = Date.now(); this.transfers.cameNearer(upload.claim); stillAllowed(); });
         receiving = false;
         if (part && (statSync(file).size !== part.size || await sha256Of(file) !== part.sha256)) return json(res, 422, { ok: false, error: 'The work did not arrive as it was sent.', code: 'damaged' });
         return await this.importBundle(res, upload, file);
       } catch (err) {
+        // A hub that stops did not refuse the work. Without an answer its sender tries again, as after any break.
+        if (this.captureAbort.signal.aborted) return void req.destroy();
         return json(res, 409, { ok: false, error: (err as Error).message });
       } finally {
+        if (!receiving) this.transfers.cameNearer(upload.claim);
         // Without a checksum nothing can go on with it.
         if (!receiving || !part) this.transfers.drop(place);
       }
@@ -1119,14 +1127,19 @@ export class Hub {
     // Into a private namespace: never clobbers a branch that is checked out on the hub.
     // Isolate generations and concurrent requests; a stale stream cannot overwrite another delivery.
     const ref = `${upload.receiving}/${shortId('u')}`;
+    const refuse = (status: number, error: string) => {
+      // Stopping ends Git as well, and that says nothing about the work.
+      this.captureAbort.signal.throwIfAborted();
+      return json(res, status, { ok: false, error });
+    };
     return await this.integrator.withTransfer(upload.projectId, upload.owner.computer, async () => {
       // The access or the claim can end while this waits for its turn.
       upload.guard();
       try {
         const r = await git(root, ['fetch', '--no-tags', file, `+refs/heads/${upload.branch}:${ref}`], { allowFail: true });
         upload.guard();
-        if (r.code !== 0) return json(res, 200, { ok: false, error: `Could not import the branch: ${r.stderr.trim().slice(-300)}` });
-        if ((await revParse(root, ref)) !== upload.head) return json(res, 409, { ok: false, error: 'bundle does not contain the verified commit' });
+        if (r.code !== 0) return refuse(200, `Could not import the branch: ${r.stderr.trim().slice(-300)}`);
+        if ((await revParse(root, ref)) !== upload.head) return refuse(409, 'bundle does not contain the verified commit');
         upload.guard();
         return json(res, 200, { ok: true, result: await upload.keep(root) });
       } finally { await git(root, ['update-ref', '-d', ref], { allowFail: true }); }
