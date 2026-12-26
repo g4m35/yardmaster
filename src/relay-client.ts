@@ -287,6 +287,7 @@ export class CloudRelayClient {
       hubId,
       send: (channel, sealed) => { if (ws?.readyState === WebSocket.OPEN) ws.send(Buffer.concat([Buffer.from(channel, 'hex'), sealed])); },
       close: (channel, code) => this.send({ type: 'machine_close', channel, code }),
+      ready: (channel) => this.send({ type: 'machine_ready', channel }),
     });
   }
 

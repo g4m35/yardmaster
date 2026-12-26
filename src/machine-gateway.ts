@@ -1,6 +1,6 @@
 import type { KeyObject } from 'node:crypto';
 import * as z from 'zod/v4';
-import { Mux, type MuxStream } from './channel-mux.ts';
+import { MAX_STREAMS, Mux, type MuxStream } from './channel-mux.ts';
 import { machinePrologue } from './join-link.ts';
 import { answerHello } from './noise.ts';
 import type { WorkerIdentity } from './pairing.ts';
@@ -28,6 +28,8 @@ export interface Tunnel {
   hubId: string;
   send: (channel: string, sealed: Buffer) => void;
   close: (channel: string, code: number) => void;
+  /** This channel signed in, so the relay no longer counts it with the ones that have not. */
+  ready: (channel: string) => void;
 }
 
 /** Why a channel was closed. src/machine-channel.ts has the words for each. */
@@ -38,7 +40,11 @@ const CLOSE_NOT_SIGNED_IN = 4408;
 const CLOSE_TOO_MANY = 4429;
 
 const SIGN_IN_WITHIN_MS = 10_000;
-const MAX_CHANNELS = 64;
+/** Joined computers, and connections that have not signed in yet. Counted apart, so strangers cannot keep computers out. */
+const MAX_SIGNED_IN = 64;
+const MAX_WAITING = 16;
+/** Requests this hub is still working on for one channel. A canceled one needs a moment to end, so more than may be open. */
+const MAX_SERVING = 2 * MAX_STREAMS;
 const MAX_REFUSALS = 5;
 const MAX_RPC_BYTES = 5 * 1024 * 1024;
 const MAX_PAIR_BYTES = 2048;
@@ -73,10 +79,12 @@ interface Channel {
   id: string;
   mux: Mux | null;
   signIn: NodeJS.Timeout | null;
-  /** The credentials used on it, by id. Losing any of them ends the channel. */
-  signedIn: Map<string, WorkerIdentity>;
+  /** The credentials used on it, by id. The hub ending any of them ends the channel. */
+  signedIn: Map<string, { who: WorkerIdentity; token: string }>;
+  /** What this hub is doing for it. All of it stops with the channel, also what the computer no longer waits for. */
+  serving: Set<AbortController>;
   refusals: number;
-  told: Pending & { workAt: number };
+  told: Pending & { workAt: number; problem?: string };
 }
 
 export class MachineGateway {
@@ -97,10 +105,18 @@ export class MachineGateway {
   }
 
   opened(id: string): void {
-    if (this.channels.has(id) || this.channels.size >= MAX_CHANNELS) return this.tunnel?.close(id, CLOSE_TOO_MANY);
-    const channel: Channel = { id, mux: null, signIn: null, signedIn: new Map(), refusals: 0, told: { work: '', control: '', workAt: 0 } };
-    channel.signIn = setTimeout(() => this.close(channel, CLOSE_NOT_SIGNED_IN), SIGN_IN_WITHIN_MS);
+    const waiting = [...this.channels.values()].filter((channel) => channel.signIn).length;
+    if (this.channels.has(id) || waiting >= MAX_WAITING) return this.tunnel?.close(id, CLOSE_TOO_MANY);
+    const channel: Channel = { id, mux: null, signIn: null, signedIn: new Map(), serving: new Set(), refusals: 0, told: { work: '', control: '', workAt: 0 } };
     this.channels.set(id, channel);
+    this.expectSignIn(channel);
+  }
+
+  /** A code that works opens nothing by itself, so it only gives a computer time to use what it got for it. */
+  private expectSignIn(channel: Channel): void {
+    if (channel.signedIn.size || !this.channels.has(channel.id)) return;
+    if (channel.signIn) clearTimeout(channel.signIn);
+    channel.signIn = setTimeout(() => this.close(channel, CLOSE_NOT_SIGNED_IN), SIGN_IN_WITHIN_MS);
   }
 
   closed(id: string): void {
@@ -132,17 +148,27 @@ export class MachineGateway {
   /** Tells computers that there is something for them, so they need not keep asking. */
   review(now = Date.now()): void {
     if (!this.deps.pending) return;
-    for (const { mux, signedIn, told } of this.channels.values()) {
-      const [first] = signedIn.values();
-      if (!mux || !first) continue;
-      const pending = this.deps.pending(first.machineId, [...signedIn.values()].map((who) => who.projectId));
-      const work = pending.work !== '' && (pending.work !== told.work || now - told.workAt >= REMIND_MS);
-      const control = pending.control !== '' && pending.control !== told.control;
-      if (work) told.workAt = now;
-      told.work = pending.work;
-      told.control = pending.control;
-      if (work || control) mux.nudge({ ...(work ? { work } : {}), ...(control ? { control } : {}) });
+    for (const channel of [...this.channels.values()]) {
+      if ([...channel.signedIn.values()].some(({ who }) => who.expiresAt <= now)) this.dropEnded(channel);
+      // This runs on a timer, where one computer's data must never end the hub for all of them.
+      try { this.nudge(channel, now); } catch (err) {
+        const problem = (err as Error).message;
+        if (channel.told.problem !== problem) console.error(`Could not look for work for a joined computer: ${problem}`);
+        channel.told.problem = problem;
+      }
     }
+  }
+
+  private nudge({ mux, signedIn, told }: Channel, now: number): void {
+    const members = [...signedIn.values()].map(({ who }) => who);
+    if (!mux || !members[0] || !this.deps.pending) return;
+    const pending = this.deps.pending(members[0].machineId, members.map((who) => who.projectId));
+    const work = pending.work !== '' && (pending.work !== told.work || now - told.workAt >= REMIND_MS);
+    const control = pending.control !== '' && pending.control !== told.control;
+    if (work) told.workAt = now;
+    told.work = pending.work;
+    told.control = pending.control;
+    if (work || control) mux.nudge({ ...(work ? { work } : {}), ...(control ? { control } : {}) });
   }
 
   get size(): number { return this.channels.size; }
@@ -157,17 +183,43 @@ export class MachineGateway {
     this.channels.delete(channel.id);
     if (channel.signIn) clearTimeout(channel.signIn);
     channel.mux?.close(new Error(why));
+    for (const abort of channel.serving) abort.abort();
     const [first] = channel.signedIn.values();
-    if (first && ![...this.channels.values()].some((other) => [...other.signedIn.values()].some((who) => who.machineId === first.machineId))) this.deps.onLeft?.(first.machineId);
+    if (first) this.left(first.who.machineId);
   }
 
-  private admit(channel: Channel, who?: WorkerIdentity): void {
-    if (channel.signIn) { clearTimeout(channel.signIn); channel.signIn = null; }
-    if (who) channel.signedIn.set(who.credentialId, who);
+  private left(machineId: string): void {
+    const elsewhere = [...this.channels.values()].some(({ signedIn }) => [...signedIn.values()].some(({ who }) => who.machineId === machineId));
+    if (!elsewhere) this.deps.onLeft?.(machineId);
+  }
+
+  /** Whether there was room for one more. */
+  private admit(channel: Channel, member: { who: WorkerIdentity; token: string }): boolean {
+    if (channel.signIn) {
+      if ([...this.channels.values()].filter((other) => !other.signIn).length >= MAX_SIGNED_IN) { this.close(channel, CLOSE_TOO_MANY); return false; }
+      clearTimeout(channel.signIn);
+      channel.signIn = null;
+      this.tunnel?.ready(channel.id);
+    }
+    channel.signedIn.set(member.who.credentialId, member);
+    return true;
+  }
+
+  /** Forgets credentials that no longer work. Without any left, the channel is a stranger's again and ends. */
+  private dropEnded(channel: Channel): void {
+    const [first] = channel.signedIn.values();
+    if (!first) return;
+    for (const [id, { token }] of channel.signedIn) if (!this.deps.authenticate(token)) channel.signedIn.delete(id);
+    if (channel.signedIn.size) return;
+    channel.mux?.flush();
+    this.close(channel, CLOSE_REVOKED);
+    this.left(first.who.machineId);
   }
 
   private async serve(channel: Channel, stream: MuxStream, head: Head): Promise<void> {
+    if (channel.serving.size >= MAX_SERVING) return stream.reset('Too many requests at once.');
     const abort = new AbortController();
+    channel.serving.add(abort);
     stream.onReset = () => abort.abort();
     try {
       const kind = machineRoute(head.method, head.path);
@@ -176,8 +228,8 @@ export class MachineGateway {
       // The owner's token opens everything on this hub, so it never works from the internet, not even by mistake.
       if (kind === 'pair' ? head.headers.authorization !== undefined : !token) return await this.refuse(channel, stream, 403, 'Only a joined computer\'s own credential works here.');
       const who = token ? this.deps.authenticate(token) : null;
-      if (kind !== 'pair' && !who) return await this.refuse(channel, stream, 401, 'This computer\'s access has ended. Make a new join link on your hub computer with ym pair invite.');
-      if (who) this.admit(channel, who);
+      if (kind !== 'pair' && !who) return await this.refuse(channel, stream, 401, 'This computer\'s access has ended. Make a new join link on your hub computer with ym pair invite.', token);
+      if (who && !this.admit(channel, { who, token: token! })) return;
 
       const small = kind === 'pair' ? MAX_PAIR_BYTES : MAX_RPC_BYTES;
       const body = kind === 'download' ? undefined : kind === 'upload' ? streamed(stream) : await collected(stream, small);
@@ -185,26 +237,30 @@ export class MachineGateway {
         method: head.method, headers: head.headers, redirect: 'error', body, duplex: 'half',
         signal: AbortSignal.any([abort.signal, AbortSignal.timeout(kind === 'rpc' || kind === 'pair' ? RPC_WITHIN_MS : BUNDLE_WITHIN_MS)]),
       } as RequestInit);
-      if (kind === 'pair') { if (res.ok) this.admit(channel); else channel.refusals++; }
+      if (kind === 'pair') { if (res.ok) this.expectSignIn(channel); else channel.refusals++; }
       stream.answer({ status: res.status, headers: Object.fromEntries(PASSED_BACK.flatMap((name) => { const value = res.headers.get(name); return value === null ? [] : [[name, value]]; })) });
       if (res.body) for await (const part of res.body) await stream.write(part);
-      this.finish(channel, stream);
+      this.finish(channel, stream, token);
     } catch (err) {
       stream.reset(abort.signal.aborted ? 'The request was canceled.' : `Your hub could not do this: ${(err as Error).message}`);
+    } finally {
+      channel.serving.delete(abort);
     }
   }
 
-  private async refuse(channel: Channel, stream: MuxStream, status: number, error: string): Promise<void> {
+  private async refuse(channel: Channel, stream: MuxStream, status: number, error: string, token?: string): Promise<void> {
     channel.refusals++;
     stream.answer({ status, headers: { 'content-type': 'application/json' } });
     await stream.write(Buffer.from(JSON.stringify({ ok: false, error })));
-    this.finish(channel, stream);
+    this.finish(channel, stream, token);
   }
 
-  private finish(channel: Channel, stream: MuxStream): void {
+  private finish(channel: Channel, stream: MuxStream, token?: string): void {
     stream.end();
     // An answer that came before the whole request did: the rest is not needed.
     stream.reset('The hub already answered.');
+    // A request can end the access it came with, and a refused one says that access ended some other way.
+    if (token && !this.deps.authenticate(token)) this.dropEnded(channel);
     if (channel.signedIn.size || channel.refusals < MAX_REFUSALS) return;
     channel.mux?.flush();
     this.close(channel, CLOSE_NOT_SIGNED_IN);

@@ -223,3 +223,71 @@ test('a clone that is ahead of the hub downloads only what is new, each time', a
   assert.equal(sh(copy, 'git', ['log', '-1', '--format=%s', 'refs/yardmaster/hub/yardmaster/integration']), 'new 2');
   assert.ok(sizes.length === 2 && sizes.every((size) => size < 5_000), `downloaded ${sizes.join(', ')} bytes`);
 });
+
+test('a request that is given up, or whose access ends, stops on the hub too, however much of it was sent', { timeout: 60_000 }, async (t) => {
+  const w = await joinedWorld(t);
+  const m = await joined(w);
+  const { created } = w.hub.coord.addTasks(w.project.id, [{ title: 'Wait for me', agent: 'mock' }], 'test');
+  const real = globalThis.fetch;
+  let waiting = 0, most = 0;
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).endsWith('/task.wait')) return real(url, init);
+    most = Math.max(most, ++waiting);
+    try { return await real(url, init); } finally { waiting--; }
+  };
+  t.after(() => { globalThis.fetch = real; });
+  const wait = (signal?: AbortSignal) => m.ask('/api/rpc/task.wait', { method: 'POST', headers: bearer(m.token), body: JSON.stringify({ ids: [created[0]!.id], timeoutSec: 600 }), signal }).catch(() => null);
+  for (let round = 0; round < 10; round++) {
+    const abort = new AbortController();
+    const asked = Array.from({ length: 10 }, () => wait(abort.signal));
+    await until(() => waiting, (n) => n >= 10, 3000, 'the requests to reach the hub');
+    abort.abort();
+    await Promise.all(asked);
+  }
+  await until(() => waiting, (n) => n === 0, 3000, 'the canceled requests to stop on the hub');
+  assert.ok(most <= 32, `${most} at once`);
+  const last = wait();
+  await until(() => waiting, (n) => n === 1, 3000, 'one more to wait');
+  const { credentials } = await w.hub.client['fleet.devices']({});
+  await w.hub.client['fleet.revoke']({ id: credentials[0]!.id });
+  await until(() => waiting, (n) => n === 0, 3000, 'it to stop with the access');
+  await last;
+});
+
+test('one computer that sends nonsense about itself is refused, and cannot stop the hub', async (t) => {
+  const w = await joinedWorld(t);
+  const m = await joined(w);
+  w.hub.coord.addTasks(w.project.id, [{ title: 'Unassigned work', agent: 'mock' }], 'test');
+  const beat = (info: Record<string, unknown>, name = 'far') => m.client['machine.heartbeat']({ id: 'm-far', name, info, running: [] } as never);
+  const good = { agents: ['mock'], repos: { [w.project.id]: '/somewhere' }, maxParallel: 1, running: 0, loadPerCpu: 0.1, freeMemMb: 1000, platform: 'linux', version: '1.0.0' };
+  await beat({ ...good, seen: { 'p-made-up': 1 }, something: 'newer' });
+  const { info } = w.hub.coord.getMachine('m-far')!;
+  assert.deepEqual([info.seen, 'something' in info], [undefined, false]);
+  for (const bad of [{ ...good, agents: null }, { ...good, agents: 'mock' }, { ...good, agents: Array(1000).fill('a') }, { ...good, holding: '\u001b[2J' }, { ...good, maxParallel: 1e99 }, { ...good, version: 'x'.repeat(5000) }]) {
+    await assert.rejects(beat(bad), /Invalid input for machine.heartbeat/, JSON.stringify(bad).slice(0, 80));
+  }
+  await assert.rejects(beat(good, 'far\nReady'), /Invalid input/);
+  // Without agents it counts as having none. The hub looks for work for it a moment later.
+  await beat({ repos: {} });
+  assert.deepEqual(w.hub.coord.getMachine('m-far')!.info.agents, []);
+  // What an earlier version may have saved.
+  for (const saved of ['{"repos":{}}', '[]', 'null', '{"agents":[1],"beatSec":"often","seen":7}']) {
+    w.hub.coord.db.prepare('UPDATE machines SET info = ? WHERE id = ?').run(saved, 'm-far');
+    w.hub.coord.updateTask(w.hub.coord.listTasks()[0]!.id, { priority: 1 });
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal((await w.hub.client['board.status']({})).machines.find((x) => x.id === 'm-far')!.agents.length, 0, saved);
+  }
+});
+
+test('leaving ends the connection, so access that is gone holds no place on the hub', async (t) => {
+  const w = await joinedWorld(t);
+  const m = await joined(w);
+  await m.client['task.list']({ projectId: w.project.id });
+  const channel = machineChannel(m.hub, m.key);
+  const lost: string[] = [];
+  const letGo = channel.hold({ onConnected: () => undefined, onLost: (err) => lost.push(err.message), onNudge: () => undefined });
+  assert.equal(await m.client['fleet.leave']({}), null, 'it hears that it left first');
+  await until(() => lost, (l) => l.length > 0, 3000, 'the connection to end');
+  assert.match(lost[0]!, /access to a project was removed/);
+  letGo();
+});

@@ -589,7 +589,9 @@ export class Hub {
             return json(res, 200, { ok: true, result: null });
           }
           if (worker) authorizeWorkerRpc(this.coord, worker, method, params);
-          const result = await dispatch(worker ? this.workerMethods : this.httpMethods, method, params);
+          const gone = new AbortController();
+          res.once('close', () => gone.abort());
+          const result = await dispatch(worker ? this.workerMethods : this.httpMethods, method, params, gone.signal);
           if (device && !this.dashboardSessions.active(device.deviceId)) return this.dashboardSessionRequired(res);
           return json(res, 200, { ok: true, result: result ?? null });
         } catch (err) {

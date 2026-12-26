@@ -9,8 +9,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileTail } from './file-tail.ts';
 import { checkLiveOverlap, type Coordinator, type TaskPatch } from './coordinator.ts';
-import { ACTIVE_STATUSES, isSettled, NewTaskSchema, STATUS_LABEL, TASK_STATUSES, TERMINAL_STATUSES, type Machine, type MachineInfo, type Task, type TaskStatus } from './types.ts';
-import { isOlder, isOnline, mergeInfo } from './machines.ts';
+import { ACTIVE_STATUSES, isSettled, NewTaskSchema, STATUS_LABEL, TASK_STATUSES, TERMINAL_STATUSES, type Machine, type Task, type TaskStatus } from './types.ts';
+import { isOlder, isOnline, MachineName, MachineReport, mergeInfo } from './machines.ts';
 import { paths } from './paths.ts';
 import { clip, formatUsd } from './text.ts';
 import { ArtifactDiffCache, changeSince, mainRepoRoot, revParse } from './git.ts';
@@ -91,7 +91,8 @@ const Generation = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const Owner = z.object({ generation: Generation.optional(), attempt: z.number().int().optional(), assignee: z.string(), statuses: z.array(z.enum(['running', 'verifying', 'ready'])).optional() });
 const StatusList = z.array(z.enum(TASK_STATUSES)).optional();
 
-function method<S extends z.ZodType, R>(schema: S, fn: (p: z.infer<S>) => R | Promise<R>) {
+/** `gone` tells a method that waits that nobody waits for its answer any more. */
+function method<S extends z.ZodType, R>(schema: S, fn: (p: z.infer<S>, gone?: AbortSignal) => R | Promise<R>) {
   return { schema, fn };
 }
 
@@ -598,7 +599,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
     ),
     'task.wait': method(z.object({ ids: z.array(Id).min(1).max(50), timeoutSec: z.number().min(0).max(600).default(60),
       // 'any' returns at the first finished task, so one slow task never hides the others.
-      until: z.enum(['all', 'any']).default('all') }), async (p) => {
+      until: z.enum(['all', 'any']).default('all') }), async (p, gone) => {
       const settled = (t: Task | null) => !t || isSettled(t);
       const deadline = Date.now() + p.timeoutSec * 1000;
       for (;;) {
@@ -607,6 +608,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
           return tasks.map((t, i) => (t ? { id: t.id, title: t.title, status: t.status, label: STATUS_LABEL[t.status], summary: clip(t.summary, 400), attention: t.attention, waiting: t.status === 'queued' ? coord.blocker(t) : null } : { id: p.ids[i]!, status: 'missing' as const }));
         }
         await new Promise((r) => setTimeout(r, 1000));
+        if (gone?.aborted) throw new Error('Nobody waits for this any more.');
       }
     }),
 
@@ -674,10 +676,10 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
     'msg.inbox': method(z.object({ projectId: Id, reader: Id, aliases: z.array(z.string()).default([]) }), (p) => coord.inbox(p.projectId, p.reader, p.aliases)),
 
     'machine.heartbeat': method(
-      z.object({ id: Id, name: z.string(), info: z.record(z.string(), z.unknown()), running: z.array(z.object({ taskId: Id, generation: Generation.optional(), runId: z.string().nullish() })).default([]) }),
+      z.object({ id: Id, name: MachineName, info: MachineReport, running: z.array(z.object({ taskId: Id, generation: Generation.optional(), runId: z.string().nullish() })).default([]) }),
       (p) => {
         if (p.running.some((r) => !r.generation)) throw new Error('Heartbeat requires a valid claim generation. Upgrade the worker and reclaim the task.');
-        coord.heartbeatMachine(p.id, p.name, mergeInfo(coord.getMachine(p.id)?.info, p.info as unknown as MachineInfo), false);
+        coord.heartbeatMachine(p.id, p.name, mergeInfo(coord.getMachine(p.id)?.info, p.info), false);
         return {
           controls: p.running.map((r) => {
             const renewed = coord.renewLease(r.taskId, p.id, r.generation);
@@ -937,13 +939,13 @@ export type Client = {
   [K in MethodName]: (params: z.input<Methods[K]['schema']>) => Promise<Awaited<ReturnType<Methods[K]['fn']>>>;
 };
 
-export async function dispatch(methods: Methods, name: string, params: unknown): Promise<unknown> {
+export async function dispatch(methods: Methods, name: string, params: unknown, gone?: AbortSignal): Promise<unknown> {
   // Own properties only: names such as "constructor" exist on every object.
-  const m = Object.hasOwn(methods, name) ? (methods as Record<string, { schema: z.ZodType; fn: (p: unknown) => unknown }>)[name] : undefined;
+  const m = Object.hasOwn(methods, name) ? (methods as Record<string, { schema: z.ZodType; fn: (p: unknown, gone?: AbortSignal) => unknown }>)[name] : undefined;
   if (!m) throw new Error(`Unknown method ${name}`);
   const parsed = m.schema.safeParse(params ?? {});
   if (!parsed.success) throw new Error(`Invalid input for ${name}: ${z.prettifyError(parsed.error)}`);
-  return await m.fn(parsed.data);
+  return await m.fn(parsed.data, gone);
 }
 
 export function localClient(methods: Methods): Client {

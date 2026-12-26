@@ -1,9 +1,52 @@
+import * as z from 'zod/v4';
 import type { Coordinator } from './coordinator.ts';
 import { routingFor } from './config.ts';
 import type { Pending } from './machine-gateway.ts';
 import type { Machine, MachineInfo } from './types.ts';
 
 /** What the hub knows about the computers that run its work. */
+
+/** Names and reasons are shown in terminals, where control characters would do things. */
+const Shown = (max: number) => z.string().max(max).regex(/^\P{Cc}*$/u);
+export const MachineName = Shown(200).min(1);
+const Count = z.number().int().min(0).max(10_000);
+/** Not a number at all when a computer cannot measure it, which JSON writes as null. */
+const Measure = z.number().min(0).max(1e12).nullish();
+const SEEN = z.record(z.string(), z.number());
+
+const REPORT = {
+  agents: z.array(Shown(100)).max(100),
+  repos: z.record(z.string().max(200), z.string().max(4096)),
+  maxParallel: Count, running: Count,
+  loadPerCpu: Measure.transform((n) => n ?? 0), freeMemMb: Measure.transform((n) => n ?? 0),
+  diskFreeGb: Measure.transform((n) => n ?? undefined), worktreesGb: Measure.transform((n) => n ?? undefined),
+  platform: Shown(50), version: Shown(50),
+  holding: Shown(500).nullish(), beatSec: z.number().min(0).max(3600).optional(),
+  partial: z.boolean().optional(), reviewFeedback: z.boolean().optional(),
+};
+const NOTHING = { agents: [], repos: {}, maxParallel: 0, running: 0, platform: '', version: '' };
+
+/** What a computer says about itself. Anything else in it is left out, such as a field from a newer version. */
+export const MachineReport = z.object({ ...REPORT, agents: REPORT.agents.default(NOTHING.agents), repos: REPORT.repos.default(NOTHING.repos),
+  maxParallel: Count.default(0), running: Count.default(0), platform: REPORT.platform.default(''), version: REPORT.version.default('') });
+
+const lenient = <T extends z.ZodType>(schema: T, fallback: z.output<T>) => schema.catch(fallback as never);
+const Saved = z.object({
+  agents: lenient(REPORT.agents, NOTHING.agents), repos: lenient(REPORT.repos, NOTHING.repos),
+  maxParallel: lenient(Count, 0), running: lenient(Count, 0), loadPerCpu: lenient(REPORT.loadPerCpu, 0), freeMemMb: lenient(REPORT.freeMemMb, 0),
+  diskFreeGb: lenient(REPORT.diskFreeGb, undefined), worktreesGb: lenient(REPORT.worktreesGb, undefined),
+  platform: lenient(REPORT.platform, ''), version: lenient(REPORT.version, ''),
+  holding: lenient(REPORT.holding, null), beatSec: lenient(REPORT.beatSec, undefined),
+  partial: lenient(REPORT.partial, undefined), reviewFeedback: lenient(REPORT.reviewFeedback, undefined),
+  seen: lenient(SEEN.optional(), undefined),
+}).catch({ ...NOTHING, loadPerCpu: 0, freeMemMb: 0 } as never);
+
+/** A saved report, which an earlier version may have kept without checking it. What makes no sense counts as not said. */
+export function savedInfo(text: string): MachineInfo {
+  let value: unknown = null;
+  try { value = JSON.parse(text); } catch { /* Read as a computer that said nothing. */ }
+  return Saved.parse(value) as MachineInfo;
+}
 
 const ONLINE_MS = 60_000;
 /** However rarely a computer says it reports, it counts as offline after this long. */

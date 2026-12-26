@@ -170,7 +170,7 @@ export class WorkerLoop {
     const result = await this.client['machine.heartbeat']({
       id: this.machineId,
       name: this.name,
-      info: (await this.info()) as unknown as Record<string, unknown>,
+      info: await this.info(),
       running: [...running.values()],
     });
     for (const control of result.controls) this.applyControl(control.taskId, control);

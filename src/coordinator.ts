@@ -1,4 +1,4 @@
-import { isOnline } from './machines.ts';
+import { isOnline, savedInfo } from './machines.ts';
 import { RunPatchSchema, TouchedSchema, LessonsSchema, PhasesSchema, VerdictSchema } from './run-schema.ts';
 import type * as z from 'zod/v4';
 import { parseHandoff, type NativeHandoff } from './handoff.ts';
@@ -1471,12 +1471,12 @@ export class Coordinator {
 
   private getMachineUncached(id: string): Machine | null {
     const r = this.db.prepare('SELECT * FROM machines WHERE id = ?').get(id) as Row | undefined;
-    return r ? { ...(r as unknown as Machine), info: JSON.parse(String(r.info)) as MachineInfo, is_hub: Boolean(r.is_hub) } : null;
+    return r ? { ...(r as unknown as Machine), info: savedInfo(String(r.info)), is_hub: Boolean(r.is_hub) } : null;
   }
 
   listMachines(): Machine[] {
     return (this.db.prepare('SELECT * FROM machines ORDER BY is_hub DESC, name').all() as Row[]).map((r) => ({
-      ...(r as unknown as Machine), info: JSON.parse(String(r.info)) as MachineInfo, is_hub: Boolean(r.is_hub),
+      ...(r as unknown as Machine), info: savedInfo(String(r.info)), is_hub: Boolean(r.is_hub),
     }));
   }
 
