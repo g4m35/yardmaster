@@ -2,7 +2,7 @@
 
 Yardmaster (`ym`) lets your coding agents (Claude Code, Codex, Cursor, OpenCode, and Gemini) share work on the same project without overwriting each other. You run one private hub on your own computer; each task runs in its own copy of your code, passes your checks, and waits until you bring the finished work into your branch.
 
-- **Paste one prompt.** Copy four lines into your coding agent to install `ym`, start your hub, add your project, and connect your agents.
+- **Paste one prompt.** Copy the prompt below into your coding agent to install `ym`, start your hub, add your project, and connect your agents.
 - **Open it on any device.** Turn on remote access through a relay you run on Cloudflare to check progress, approve finished work, and add tasks from a phone or another computer while your hub computer is awake.
 - **Use every machine you own.** Connect a laptop, desktop, or server to your hub so they share one task list without needing GitHub or SSH between them.
 
@@ -23,11 +23,11 @@ It installs `ym`, starts the hub, adds your project, and connects the coding age
 ## What you get
 
 - **Work from inside your coding agent.** Connect Claude Code, Codex, Cursor, OpenCode, or Gemini so you can split a job into parallel tasks and keep working while they run.
-- **Safe file sharing.** Each task edits its own copy of your code, conflicting tasks wait, and file guards warn or pause edits on reserved files while your own branch stays untouched.
+- **Safe file sharing.** Each task edits its own copy of your code, and your own branch stays untouched. Tasks that list the same files wait for each other, and a running task that edits another task's files is paused. In your own Claude Code and Codex sessions, file guards stop or warn about edits to reserved files.
 - **Checks and review before merging.** Code tasks require configured checks (`verify` in `yardmaster.json`), optional cross-model review catches issues before merging, and your rules can require approval on sensitive paths.
 - **Automatic supervision with no extra token spend.** Plain code stops loops, silence, unanswered questions, and budget overruns with a clear reason, and cleans up finished copies, merged branches, and stale reserved files.
-- **Lower model and CI costs.** Small jobs use small models, retries continue existing sessions, per-task and per-day budgets hold new work ([docs/BUDGETS.md](docs/BUDGETS.md)), and `ym ci` skips redundant GitHub Actions runs ([docs/CI.md](docs/CI.md)).
-- **Disk-aware and multi-machine.** New work pauses when disk space or machine load is high, and extra laptops, desktops, or servers share the same task list ([docs/FLEET.md](docs/FLEET.md)).
+- **Lower model and CI costs.** Small jobs use small models, and a retry continues the earlier session when it can. Per-task and per-day budgets hold new work and stop runs that report going over; they are not hard spending caps, and missing usage is shown as unknown ([docs/BUDGETS.md](docs/BUDGETS.md)). After `ym ci init` and its workflow guard, GitHub Actions skips code that already passed your checks ([docs/CI.md](docs/CI.md)).
+- **Disk-aware and multi-machine.** New work pauses when disk space or memory is low or machine load is high, and extra laptops, desktops, or servers share the same task list ([docs/FLEET.md](docs/FLEET.md)).
 
 ## Install
 
@@ -99,7 +99,7 @@ When work is done, it waits on the `yardmaster/integration` branch. Bring it int
 | `ym verify` | Run committed-artifact checks and optional provider checks; save service receipts |
 | `ym presets` | List the presets: `frugal`, `balanced`, `fast`, `careful` |
 | `ym licenses` | Licenses and notices for the third-party code and fonts in the dashboard |
-| `ym help` | Command reference |
+| `ym help`, `ym help all` | The main commands, or every command |
 
 `ym add` options: `--feature "Renters can pay a deposit"` and `--outcome "one sentence on what you will see"` (group the work under a feature on the dashboard), `--files a,b` (what it will change), `--after t-123`, `--agent codex`, `--tier cheap|standard|strong`, `--verify "npm run e2e"` (extra checks, on top of the project's), `--budget 1.5`, `--best-of 2`, `--review always|never`, `--no-changes-ok` (for reviews and research). The first sentence of the request becomes the task's name; the whole request goes to the agent.
 

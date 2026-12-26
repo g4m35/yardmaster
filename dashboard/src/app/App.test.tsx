@@ -56,7 +56,7 @@ describe('the owner\'s real situation', () => {
     withBoard(board({ projects: [] }));
     page();
     expect(await screen.findByRole('heading', { level: 1, name: 'No project yet' })).toBeTruthy();
-    expect(screen.getByText('Run ym init in your repository.')).toBeTruthy();
+    expect(screen.getByText('Run ym start in your project folder on the hub computer.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'New AI task' })).toBeNull();
     press('n');
@@ -74,7 +74,7 @@ describe('the owner\'s real situation', () => {
   test('an expired key replaces the page with a fresh-link path', async () => {
     fakeHub(() => ({ httpStatus: 401 }));
     page();
-    expect(await screen.findByText(/Access expired/)).toBeTruthy();
+    expect(await screen.findByText(/This link expired or is not valid/)).toBeTruthy();
     expect(localStorage.getItem('ym-token')).toBeNull();
   });
 });
@@ -334,7 +334,7 @@ describe('one list of what needs the owner', () => {
     await within(panel).findByRole('tab', { name: 'Details' });
     expect(within(panel).queryByRole('textbox')).toBeNull();
     expect(within(panel).getByText(question.question)).toBeTruthy();
-    expect(within(panel).getByText(/take the task again by its ID and resubmit/i)).toBeTruthy();
+    expect(within(panel).getByText(/take the task again by its id, and submit it again/i)).toBeTruthy();
     expect(within(panel).queryByText(/answer it by adding details/i)).toBeNull();
   });
 
@@ -511,7 +511,7 @@ describe('live, stale and offline', () => {
     hub.setStream(503);
     await act(async () => { hub.streams[0]!.fail(); await settle(); });
     expect(await screen.findByText('Your hub has stopped answering')).toBeTruthy();
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Your hub has stopped');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Cannot reach your hub');
     expect(screen.getByText(/Last update at .*1 task needs you/)).toBeTruthy();
     expect(screen.getByText('Offline')).toBeTruthy();
     expect(shown('Live')).toEqual([]);

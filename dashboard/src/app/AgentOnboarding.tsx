@@ -267,7 +267,7 @@ export function AgentOnboarding({ offline, onAddProject }: { offline: boolean; o
 
           <TabsContent value="connect" className={styles.tabBody}>
             <p className={styles.note}>
-              Background tasks use any coding agent installed on this computer. Connecting an agent also lets it start parallel tasks and respect reserved files while you work.
+              Background tasks use the coding agents installed on your hub computer and joined machines. Connecting an agent also lets it start parallel tasks and reserve files. Claude Code and Codex also get a file guard that checks reserved files before each edit.
             </p>
             <ul className={styles.agentList}>
               {data.agents.map((agent) => {
@@ -282,7 +282,7 @@ export function AgentOnboarding({ offline, onAddProject }: { offline: boolean; o
                       <div className={styles.agentHead}>
                         <span className={styles.agentName}>{agent.name}</span>
                         <Badge size="sm" dot tone={statusBadge.tone}>{statusBadge.label}</Badge>
-                        {agent.canRunTasks && <Badge size="sm" tone="neutral">Coding agent</Badge>}
+                        {agent.canRunTasks && <Badge size="sm" tone="neutral">Can run tasks</Badge>}
                       </div>
                       <span className={styles.agentMeta}>
                         {agent.installed ? agent.configPath : `Install: ${agent.setupHint}`}
@@ -335,7 +335,7 @@ export function AgentOnboarding({ offline, onAddProject }: { offline: boolean; o
 
           <TabsContent value="code" className={styles.tabBody}>
             <p className={styles.note}>
-              Put your setup in files you can commit, so every machine and teammate shares it.
+              Add the MCP config on each machine. Commit yardmaster.json and AGENTS.md so every machine and teammate shares them.
             </p>
             <div className={styles.pills} role="group" aria-label="Code onboarding snippets">
               <button type="button" className={styles.pill} aria-pressed={codeFormat === 'mcp'} onClick={() => setCodeFormat('mcp')}>

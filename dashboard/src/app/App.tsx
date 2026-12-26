@@ -389,7 +389,7 @@ function Shell() {
                       {!pageHeading
                         ? <h1 className={styles.sentence}><span className="sr-only">Loading</span><Skeleton lines={1} label="Loading" className={styles.sentenceSkeleton} /></h1>
                         : offline
-                          ? <><h1 className={styles.sentence}>{store.mode === 'device' ? 'Your hub computer is offline' : 'Your hub has stopped'}</h1><p className={styles.summaryNote}>Last update at {boardAt ? when(boardAt, Date.now()) : 'an unknown time'}. {pageHeading}.</p></>
+                          ? <><h1 className={styles.sentence}>Cannot reach your hub</h1><p className={styles.summaryNote}>Last update at {boardAt ? when(boardAt, Date.now()) : 'an unknown time'}. {pageHeading}.</p></>
                           : <h1 className={styles.sentence}>{pageHeading}</h1>}
                     </div>
                     <div className={styles.summaryActions}>

@@ -113,7 +113,7 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
       )}
       {board.recentDone.length > 0 && (
         <div className={styles.shipStrip}>
-          <span>Finished work is ready, but not in your branch yet. Run one of these in your project folder on the hub computer:</span>
+          <span>Finished work stays on <code>yardmaster/integration</code> until you bring it into your branch. To do that, run one of these in your project folder on the hub computer:</span>
           <div className={styles.shipCommands}>
             <span className={styles.cmdPill}>Add it to my branch: <code>ym land</code><CopyButton value="ym land" label="Copy ym land" iconOnly /></span>
             <span className={styles.cmdPill}>Open a pull request: <code>ym ci ship</code><CopyButton value="ym ci ship" label="Copy ym ci ship" iconOnly /></span>

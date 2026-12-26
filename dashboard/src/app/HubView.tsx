@@ -327,7 +327,7 @@ function Connections() {
         title: 'What this view can see',
         content: (
           <div className={styles.coverage}>
-            <p>Managed: tasks started by Yardmaster. Observed: connected coding agent sessions. Stale: the last update is old. Not connected: installed on a machine, but not connected to the hub. A recent check-in does not prove a process is still running.</p>
+            <p>Managed: tasks started by Yardmaster. Observed: connected coding agent sessions. Stale: the last update is old. Unconnected: installed on a machine, but not connected to the hub. A recent check-in does not prove a process is still running.</p>
             <p>Unavailable signals: {(c.unknownSignals ?? []).join(', ') || 'none reported'}.{c.sessionsTruncated || c.machinesTruncated ? ' The inventory is truncated; this is not a complete list.' : ''} Recent run history is limited to {unknown(c.historyLimit)} records.</p>
           </div>
         ),
@@ -480,7 +480,7 @@ function Cleanup() {
   const removeLabels = plan ? cleanItemLabels(plan.remove) : [];
   const keepLabels = plan ? cleanItemLabels(plan.keep) : [];
   return (
-    <Section id="clean-h" title="Cleanup" description="Old copies of your code, merged branches, and expired reserved files can be removed. Unmerged work is kept unless the hub confirms it is safe to remove.">
+    <Section id="clean-h" title="Cleanup" description="Old copies of your code, merged branches, and expired reserved files can be removed. Copies with uncommitted changes and work that was never merged are always kept.">
       <div className={styles.cleanup}>
         {check.status === 'error' && <p className={styles.error} role="alert">{check.error}</p>}
         {runError && <p className={styles.error} role="alert">{runError}</p>}

@@ -49,7 +49,7 @@ On your hub computer:
 ym cloud invite
 ```
 
-Scan the QR code with the phone's camera, or open the link on the other device. Your code and a name for the device are filled in; press **Pair this device**. The link works once, for 10 minutes. A coding agent that runs the command gets the link without the picture.
+Scan the QR code with the phone's camera, or open the link on the other device. Your code and a name for the device are filled in; select **Open dashboard**. The link works once, for 10 minutes. A coding agent that runs the command gets the link without the picture.
 
 The code sits after `#` in the link. Browsers do not send that part when they load a page, and the dashboard removes it from the address bar before it does anything else.
 

@@ -163,7 +163,7 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
   return (
     <Dialog open={open} onOpenChange={change}>
       <DialogContent className={styles.dialog} title="New AI task"
-        {...(result.kind === 'queued' ? { 'aria-describedby': undefined } : { description: 'A coding agent works in its own copy of your code, runs your project’s checks, and shows the change before adding it.' })}>
+        {...(result.kind === 'queued' ? { 'aria-describedby': undefined } : { description: 'A coding agent works in its own copy of your code. After your project’s checks, and your approval if the project requires it, the change joins your finished work. Your own branch changes only when you bring that work in.' })}>
         {result.kind === 'queued' ? (
           <div className={styles.done}>
             <Alert className={styles.notice} tone="success" title="Task added">
