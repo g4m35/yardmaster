@@ -57,6 +57,9 @@ test('doctor distinguishes pre-init, registration and readiness without changing
   assert.deepEqual(JSON.parse(f.cli(0, 'doctor', '--json')).blockers, ['agent', 'verification']);
   assert.equal(JSON.parse(f.cli(0, 'report', '--json')).tasks.done, 0);
   assert.match(f.cli(0, 'report'), /No runs recorded/);
+  f.configure({ verify: ['no-such-program test'] });
+  assert.match(f.cli(0, 'doctor'), /no-such-program was not found on PATH, needed by "no-such-program test"/);
+  f.strict('agent', 'verification');
 });
 
 test('strict doctor requires an enabled executable, routing and meaningful checks without running them', () => {

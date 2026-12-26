@@ -113,11 +113,13 @@ function RemoteAccess() {
     return () => { live = false; };
   }, [store, offline]);
 
+  // A hub that has a relay keeps it; a new one must be told which to use.
+  const setup = `ym cloud setup ${cloud?.url ? '' : '--url https://YOUR-RELAY '}--code "your-secret-code"`;
   return (
     <Section
       id="remote-h"
       title="Always-on remote access"
-      description="Connect this hub to the always-on Yardmaster Cloud dashboard so you can view projects, approve merges, and queue AI tasks from any phone or laptop with your own access code."
+      description="Connect this hub to your own relay to view projects, approve merges and queue AI tasks from any phone or laptop with your access code."
     >
       <div className={styles.card}>
         <div className={styles.itemHead}>
@@ -139,8 +141,8 @@ function RemoteAccess() {
           </p>
         )}
         <div className={styles.connect}>
-          <p>1. Connect your hub to the always-on dashboard with your own access code (at least 12 characters):</p>
-          <span className={styles.command}><code>ym cloud setup --code "your-secret-code"</code><CopyButton value='ym cloud setup --code "your-secret-code"' label="Copy cloud setup command" iconOnly /></span>
+          <p>1. {cloud?.url ? 'Turn on cloud access or change your access code' : 'Connect your hub to your relay'} (the code needs at least 12 characters):</p>
+          <span className={styles.command}><code>{setup}</code><CopyButton value={setup} label="Copy cloud setup command" iconOnly /></span>
         </div>
         <div className={styles.connect}>
           <p>2. Rotate your personal code or mint a 10-minute one-time pairing code:</p>

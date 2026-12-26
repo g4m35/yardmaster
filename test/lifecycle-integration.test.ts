@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { sandbox, until } from './helpers.ts';
+import { sandbox, sh, tempDir, until } from './helpers.ts';
 import { Hub } from '../src/hub.ts';
 import { openDb } from '../src/db.ts';
 import { loadConfig } from '../src/config.ts';
@@ -83,6 +83,81 @@ test('a task held because a Git process could not be accounted for says why, on 
     assert.equal(recovered.status, 'stopped');
     assert.match(recovered.stop_reason!, cause, 'recovery keeps the cause');
   } finally { s.db.close(); }
+});
+
+test('a check whose program is missing stops the task before any agent starts, and says what to do', async () => {
+  const s = await fixture();
+  try {
+    const outcome = await runAttempt({ ...s.ctx, task: { ...s.ctx.task, verify: ['no-such-check-program --all'] }, api: s.hub.client });
+    assert.equal(outcome.status, 'needs_human');
+    const task = s.hub.coord.getTask(s.task.id)!;
+    assert.match(task.attention!, /`no-such-check-program` was not found on this machine\. It stopped before the agent ran/);
+    assert.match(task.attention!, new RegExp(`ym retry ${task.id}`));
+    assert.equal(existsSync(join(task.worktree!, 'result.txt')), false, 'the agent did not run');
+    assert.equal(s.hub.coord.eventsSince(0, s.project.id, 100, task.id).some(e => e.kind === 'task.retry'), false);
+  } finally { s.db.close(); }
+});
+
+test('a setup command added after the stop is run by the next try, in the same worktree', async () => {
+  const bin = tempDir('ym-later-bin-'), tool = join(bin, 'ym-later-check'), path = process.env.PATH;
+  const s = await fixture();
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    const task = { ...s.ctx.task, verify: ['ym-later-check {files}'] };
+    assert.equal((await runAttempt({ ...s.ctx, task, api: s.hub.client })).status, 'needs_human');
+    const stopped = s.hub.coord.getTask(s.task.id)!;
+    s.hub.coord.control(s.task.id, 'retry', 'test');
+    const claim = s.hub.coord.claimNext({ machineId: 'm-fixture', agents: ['mock'], repos: { [s.project.id]: s.repo }, runningByAgent: {} })!;
+    const config = { ...s.ctx.config, worktree: { ...s.ctx.config.worktree, setup: [`printf '#!/bin/sh\\nexit 0\\n' > '${tool}' && chmod +x '${tool}'`] } };
+    const outcome = await runAttempt({ ...s.ctx, config, task: { ...claim.task, verify: ['ym-later-check'] }, api: s.hub.client });
+    assert.equal(outcome.status, 'ready', s.hub.coord.getTask(s.task.id)!.attention ?? '');
+    assert.equal(s.hub.coord.getTask(s.task.id)!.worktree, stopped.worktree);
+  } finally { process.env.PATH = path; s.db.close(); }
+});
+
+test('setup never runs again over uncommitted work, and a conflict found before a stop reaches the next agent', async () => {
+  const bin = tempDir('ym-held-bin-'), tool = join(bin, 'ym-held-check'), path = process.env.PATH;
+  const s = await fixture();
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    const verify = ['ym-held-check'];
+    const setup = [`git clean -fdq && printf '#!/bin/sh\\nexit 0\\n' > '${tool}' && chmod +x '${tool}'`];
+    const config = { ...s.ctx.config, worktree: { ...s.ctx.config.worktree, setup } };
+    const again = () => {
+      s.hub.coord.control(s.task.id, 'retry', 'test');
+      return s.hub.coord.claimNext({ machineId: 'm-fixture', agents: ['mock'], repos: { [s.project.id]: s.repo }, runningByAgent: {} })!.task;
+    };
+    await runAttempt({ ...s.ctx, task: { ...s.ctx.task, verify }, api: s.hub.client });
+    const wt = s.hub.coord.getTask(s.task.id)!.worktree!, draft = join(wt, 'draft.txt');
+    writeFileSync(draft, 'unfinished');
+    assert.equal((await runAttempt({ ...s.ctx, config, task: { ...again(), verify }, api: s.hub.client })).status, 'needs_human');
+    assert.equal(readFileSync(draft, 'utf8'), 'unfinished');
+    assert.match(s.hub.coord.getTask(s.task.id)!.attention!, /setup commands were not run again, because .* has uncommitted work/);
+    rmSync(draft);
+
+    // The merge of newer work conflicts, and the attempt stops before its agent.
+    writeFileSync(join(wt, 'README.md'), 'task side\n'); sh(wt, 'git', ['commit', '-qam', 'task side']);
+    writeFileSync(join(s.repo, 'README.md'), 'newer side\n'); sh(s.repo, 'git', ['commit', '-qam', 'newer side']);
+    const startPoint = sh(s.repo, 'git', ['rev-parse', 'HEAD']);
+    await runAttempt({ ...s.ctx, startPoint, task: { ...again(), verify, pending_rebase: true as never }, api: s.hub.client });
+    assert.match(readFileSync(join(wt, 'README.md'), 'utf8'), /<<<<<<</);
+    let brief = '';
+    registerAdapter({ name: 'brief-fixture', label: 'Mock', binary: process.execPath, build: ctx => { brief = ctx.prompt; return { command: process.execPath, args: ['-e', ''], stdin: '' }; }, parse: () => [] });
+    writeFileSync(tool, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    await runAttempt({ ...s.ctx, startPoint, agent: 'brief-fixture', task: { ...again(), verify }, api: s.hub.client });
+    assert.match(brief, /README\.md/);
+    assert.match(brief, /conflict/i);
+  } finally { process.env.PATH = path; s.db.close(); }
+});
+
+test('a check whose program the project setup installs is not refused', async () => {
+  const bin = tempDir('ym-setup-bin-'), tool = join(bin, 'ym-installed-check'), path = process.env.PATH;
+  const s = await fixture({ worktree: { warmStart: 'off', setup: [`printf '#!/bin/sh\\nexit 0\\n' > '${tool}' && chmod +x '${tool}'`] } });
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    const outcome = await runAttempt({ ...s.ctx, task: { ...s.ctx.task, verify: ['ym-installed-check'] }, api: s.hub.client });
+    assert.equal(outcome.status, 'ready', s.hub.coord.getTask(s.task.id)!.attention ?? '');
+  } finally { process.env.PATH = path; s.db.close(); }
 });
 
 test('PID registration rejection reaps the coding process and closes the attempt naturally', async () => {

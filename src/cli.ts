@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, statSync, statfsSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { createInterface as createLineReader } from 'node:readline';
 import { homedir as homedirPath, hostname, networkInterfaces, tmpdir } from 'node:os';
@@ -13,10 +13,10 @@ import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, writeProjectC
 import { agentExecutable, detectAgents, getAdapter } from './adapters/index.ts';
 import { clearHubInfo, Hub, readHubInfo, readNotices, writeHubInfo } from './hub.ts';
 import { ACCESS_CODE_MIN_LEN, accessCodeProblem, DashboardSessions } from './dashboard-session.ts';
-import { DEFAULT_CLOUD_URL, disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
+import { disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
 import { createCleanupSession, type CleanPlan } from './janitor.ts';
 import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, revParse } from './git.ts';
-import { isAlive, run, which } from './proc.ts';
+import { isAlive, missingProgram, run, which } from './proc.ts';
 import { ago, clip, formatUsd, taskTitle } from './text.ts';
 import { STATUS_LABEL, type Task } from './types.ts';
 import { FLAG_LABEL, STAGE_LABEL } from './features-types.ts';
@@ -194,7 +194,7 @@ ${bold('Get started')}
   ym status                    what's happening (--watch, --all, --json)
   ym features [--project ID]   each feature, how far along it is, and what needs you (--json)
   ym dashboard                 open the live dashboard
-  ym cloud setup [--code "..."]  connect this hub to the always-on cloud dashboard (24/7 any-device access)
+  ym cloud setup --url https://YOUR-RELAY [--code "..."]  open the dashboard from any device through your own relay
   ym cloud code "<your-code>"    set or rotate your access code (12 characters or more) for pairing any device
   ym cloud invite                create a 10-minute one-time pairing code
   ym cloud status | off          check or disconnect the always-on cloud relay
@@ -812,8 +812,8 @@ async function cmdSetup(a: Args) {
   if (!root) die('Run setup inside a git repository with a first commit.');
   if (a.flags['dry-run']) console.log(`Setup plan for ${root}: ym init (register repo; create ${PROJECT_CONFIG_FILE} only when absent).`);
   else await cmdInit(a);
-  console.log('Keep using your editor/native agent. Choose which client receives Yardmaster MCP tools, skill and optional hooks.');
   if (!selected && process.stdin.isTTY && process.stdout.isTTY && !a.flags['dry-run']) {
+    console.log('\nYour coding agent can use Yardmaster from inside its own app. You keep using it as before.');
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     try { selected = (await rl.question(`Connect which agent? ${choices.join(' / ')} [none]: `)).trim() || 'none'; }
     finally { rl.close(); }
@@ -822,11 +822,9 @@ async function cmdSetup(a: Args) {
   if (selected && selected !== 'none') {
     await cmdConnect({ ...a, _: ['connect', selected] });
   } else {
-    console.log('No native client settings changed. Preview: ym connect codex --dry-run (or claude, cursor, opencode, gemini).');
-    console.log('Connect your chosen client explicitly: ym connect codex. Use --no-hooks to skip native hooks.');
+    console.log('No native client settings changed. To see what connecting changes first: ym connect codex --dry-run');
   }
-  console.log('Open the local owner dashboard: ym dashboard. Diagnose checks and connected-client coverage: ym doctor.');
-  console.log('For another machine: configure HTTPS or an encrypted private overlay, then ym pair invite --project ID. See docs/FLEET.md.');
+  console.log('Open the dashboard: ym dashboard');
 }
 
 async function cmdWorker(a: Args) {
@@ -1295,7 +1293,8 @@ async function cmdDoctor(a: Args) {
     const commands = config.verify.filter(command => command.trim());
     const services = config.services.verify;
     const configured = [...commands, ...services.map(check => check.capability)];
-    checks.push(['checks configured (verify)', configured.length > 0, configured.join(' && ') || `add a test command to "verify" in ${PROJECT_CONFIG_FILE} or configure services.verify`, 'verification']);
+    const unavailable = commands.flatMap(command => { const program = missingProgram(command); return program ? [`${program} was not found on PATH, needed by "${command}"`] : []; });
+    checks.push(['checks configured (verify)', configured.length > 0 && !unavailable.length, unavailable.join('; ') || configured.join(' && ') || `add a test command to "verify" in ${PROJECT_CONFIG_FILE} or configure services.verify`, 'verification']);
     for (const check of services) {
       const plan = planService(check.capability, config.services, servicePlugins.providers, root, process.env, check.input);
       checks.push([`service ${check.capability}`, !!plan.selected, plan.selected ?? 'no eligible provider, run ym verify --dry-run', 'service_route']);
@@ -1415,6 +1414,8 @@ async function cmdDashboard(a: Args) {
 /** An isolated sandbox with a fake agent, so anyone can see how Yardmaster behaves without spending tokens. */
 async function cmdDemo(a: Args) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'yardmaster-demo-')));
+  // Everything the demo makes is in this folder, so nothing is left behind, a demo that could not start included.
+  process.on('exit', () => { try { rmSync(base, { recursive: true, force: true, maxRetries: 3 }); } catch { /* Only temporary files. */ } });
   process.env.YARDMASTER_HOME = join(base, 'home');
   process.env.YARDMASTER_ENABLE_MOCK = '1';
   mkdirSync(process.env.YARDMASTER_HOME, { recursive: true });
@@ -1450,10 +1451,14 @@ async function cmdDemo(a: Args) {
   process.on('SIGTERM', stop);
 }
 
+const cloudOffText = (url: string | null) => url ? `Cloud access is off. Run \`ym cloud setup\` to connect to ${url} again.`
+  : 'Cloud access is off. Run `ym cloud setup --url https://YOUR-RELAY` to open the dashboard from any device.';
+
 async function cmdCloud(a: Args) {
   const sub = a._[1] ?? 'status';
   if (sub === 'setup' || sub === 'on') {
-    const url = flag(a, 'url') ?? DEFAULT_CLOUD_URL;
+    const url = flag(a, 'url');
+    if ('url' in a.flags && !url) die('Give the address after --url: ym cloud setup --url https://YOUR-RELAY');
     const code = flag(a, 'code');
     // A refused, empty or missing code must not leave remote access switched on without one.
     const problem = 'code' in a.flags ? accessCodeProblem(code ?? '') : null;
@@ -1547,7 +1552,7 @@ async function cmdCloud(a: Args) {
       const st = await client['cloud.status']({});
       if (a.flags.json) return console.log(JSON.stringify(st, null, 2));
       if (!st.enabled) {
-        console.log(dim('Always-on cloud relay is off. Run `ym cloud setup` to enable 24/7 any-device access.'));
+        console.log(dim(cloudOffText(st.url)));
         return;
       }
       console.log(`${st.connected ? green('● Connected') : yellow('○ Connecting/offline')}  ${cyan(st.url ?? '')}  ${dim(`(${st.hubId})`)}`);
@@ -1557,7 +1562,7 @@ async function cmdCloud(a: Args) {
     }
     const cfg = readCloudConfig();
     if (a.flags.json) return console.log(JSON.stringify({ enabled: Boolean(cfg?.enabled), connected: false, url: cfg?.url ?? null, hubId: cfg?.hubId ?? null }, null, 2));
-    console.log(cfg?.enabled ? yellow(`○ Configured (${cfg.url}), hub is not running. Start with ym hub start.`) : dim('Always-on cloud relay is off.'));
+    console.log(cfg?.enabled ? yellow(`○ Configured (${cfg.url}), hub is not running. Start with ym hub start.`) : dim(cloudOffText(cfg?.url ?? null)));
     return;
   }
   die(`Unknown cloud command "${sub}". Try: ym cloud setup | code | invite | status | off`);
