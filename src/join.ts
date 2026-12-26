@@ -4,9 +4,10 @@ import { basename, join } from 'node:path';
 import { detectAgents } from './adapters/index.ts';
 import { ymCommand } from './connect.ts';
 import { loadConfig } from './config.ts';
-import { fleetClient, forgetWorkerCredential, joinedByLink, joinFleet, normalizeHubUrl, previewJoin, saveWorkerCredential, type InvitedProject, type SavedWorkerCredential } from './fleet-client.ts';
+import { endedJoins, fleetClient, forgetWorkerCredential, joinedByLink, joinFleet, normalizeHubUrl, previewJoin, saveWorkerCredential, type InvitedProject, type SavedWorkerCredential } from './fleet-client.ts';
 import { git, mainRepoRoot, projectIdFor, requireFullHistory } from './git.ts';
 import { runningHubUrl } from './hub-process.ts';
+import { joinedNotice } from './joined.ts';
 import { parseJoinLink } from './join-link.ts';
 import { expandHome, machineId, paths } from './paths.ts';
 import { serviceStatus } from './service.ts';
@@ -75,6 +76,7 @@ function wrongProject(here: Here, invited: InvitedProject[]): string {
 export async function startJoined(opts: JoinOptions): Promise<JoinResult> {
   const here = await projectHere();
   const joined = joinedByLink();
+  if (!joined.length) throw new Error(joinedNotice() ?? 'This computer has not joined a hub.');
   const mine = here && joined.find((j) => j.projectId === here.id);
   if (mine && mine.repo !== here.root) saveWorkerCredential({ ...mine, repo: here.root });
   const result = await finish(opts);
@@ -149,7 +151,8 @@ async function cloneFromHub(joined: SavedWorkerCredential, into: string): Promis
 /** `ym leave`: stops the worker, ends this computer's access and forgets it. Folders and finished work stay. */
 export async function runLeave(opts: { force: boolean }): Promise<string[]> {
   const joined = joinedByLink();
-  if (!joined.length) return ['This computer has not joined a hub.'];
+  const ended = endedJoins();
+  if (!joined.length && !ended.length) return ['This computer has not joined a hub.'];
   const stuck = joined.filter((j) => Object.values(new WorkerJournal(j.machineId, { hub: j.hub, projectIds: [j.projectId] }).artifacts).some((a) => !a.uploaded && !a.retired));
   if (stuck.length && !opts.force) {
     throw new Error(`Finished work for ${quoted(stuck.map(nameOf))} has not reached your hub yet. Wait until it has, or leave anyway: ${ymCommand()} leave --force. The work stays in its folder on this computer.`);
@@ -160,6 +163,7 @@ export async function runLeave(opts: { force: boolean }): Promise<string[]> {
     new Promise((_, reject) => { setTimeout(() => reject(new Error('No answer.')), 10_000).unref(); }),
   ])));
   for (const j of joined) forgetWorkerCredential(j);
+  for (const file of ended) rmSync(file, { force: true });
   if (!existsSync(paths.db())) rmSync(paths.managedRoots(), { force: true });
   return [
     'This computer left your hub and takes no more tasks. Your project folders are unchanged.',

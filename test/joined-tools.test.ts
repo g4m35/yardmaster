@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { saveWorkerCredential } from '../src/fleet-client.ts';
+import { endWorkerCredential, saveWorkerCredential } from '../src/fleet-client.ts';
+import { joinedNotice } from '../src/joined.ts';
 import { hookCommand } from '../src/connect.ts';
 import { machineId } from '../src/paths.ts';
 import { sandbox, until } from './helpers.ts';
@@ -37,4 +38,32 @@ test('on a joined computer the agent tools and the session hook say so, and noth
   assert.equal(hook('pre-edit', box.repo).stdout, '');
   assert.equal(existsSync(join(box.home, 'hub.json')), false);
   assert.equal(existsSync(join(box.home, 'yardmaster.db')), false);
+});
+
+test('a computer whose access ended says so, still starts no hub, and is free again after ym leave', { timeout: 40_000 }, () => {
+  const box = sandbox();
+  chmodSync(box.home, 0o700);
+  const user = join(box.root, 'user');
+  mkdirSync(user);
+  const ym = (...args: string[]) => {
+    const r = spawnSync(process.execPath, [cli, ...args], { cwd: box.repo, encoding: 'utf8', timeout: 20_000, env: { PATH: process.env.PATH, HOME: user, YARDMASTER_HOME: box.home, YM_GITHUB_API: 'http://127.0.0.1:9', NO_COLOR: '1' } });
+    return { code: r.status, text: r.stdout + r.stderr };
+  };
+  const credential = { version: 1 as const, kind: 'worker' as const, hub: 'https://relay.example/h/hub-0123456789abcdef', machineId: machineId(), projectId: 'p-1', expiresAt: Date.now() + 1e8, token: `ymw_${'a'.repeat(43)}`, repo: box.repo };
+  saveWorkerCredential({ ...credential, hubKey: 'k'.repeat(43) });
+  endWorkerCredential({ ...credential, hubKey: 'k'.repeat(43) });
+  for (const args of [['call', 'yard_status'], ['add', 'Something'], ['start']]) {
+    const r = ym(...args);
+    assert.equal(r.code, 1, args.join(' '));
+    assert.match(r.text, /access has ended.*ym leave/, args.join(' '));
+  }
+  const worker = ym('worker');
+  assert.deepEqual([worker.code, /access has ended/.test(worker.text)], [0, true], 'a service is not restarted over and over');
+  assert.equal(existsSync(join(box.home, 'yardmaster.db')), false);
+  assert.equal(ym('leave').code, 0);
+  assert.match(ym('leave').text, /has not joined/);
+  // An old credential for a hub reached directly never keeps a computer from having its own hub.
+  const file = saveWorkerCredential({ ...credential, hub: 'https://hub.example' });
+  writeFileSync(file, readFileSync(file, 'utf8').replace(/"expiresAt":\d+/, '"expiresAt":1'));
+  assert.equal(joinedNotice(), null);
 });

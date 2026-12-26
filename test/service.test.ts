@@ -164,3 +164,18 @@ test('sign-in variables are found by name for the installed agents only', () => 
   assert.deepEqual(signInVariables(['claude', 'codex', 'gemini'], env), ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']);
   assert.deepEqual(signInVariables(['claude'], { ...env, CLAUDE_CODE_USE_BEDROCK: '1' }), ['ANTHROPIC_API_KEY', 'AWS_ACCESS_KEY_ID', 'CLAUDE_CODE_USE_BEDROCK']);
 });
+
+test('a joined computer\'s worker gets its own service, beside the hub\'s and never mixed up with it', async () => {
+  for (const platform of ['linux', 'darwin'] as const) {
+    const f = fake(platform, (line) => line.includes(' show yardmaster-worker.service') ? { stdout: 'LoadState=loaded\nActiveState=active\nMainPID=7\n' } : line.includes('dev.yardmaster.worker') && line.startsWith('launchctl print') ? { stdout: '\tpid = 7\n' } : { stdout: '' });
+    const worker: ServiceDeps = { ...f.deps, role: 'worker' };
+    const files = serviceFiles({}, worker);
+    assert.notEqual(files.path, serviceFiles({}, f.deps).path);
+    assert.match(files.content, platform === 'linux' ? /^ExecStart=.* worker$/m : /<string>worker<\/string>\n  <\/array>/);
+    assert.doesNotMatch(files.content, /hub run|<string>hub<|hub\.log/);
+    await installService(files, worker);
+    assert.deepEqual([(await serviceStatus(worker)).running, (await serviceStatus(f.deps)).installed], [true, false]);
+    await uninstallService(worker);
+    assert.ok(!existsSync(files.path));
+  }
+});

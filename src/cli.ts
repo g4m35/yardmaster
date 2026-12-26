@@ -22,7 +22,7 @@ import { STATUS_LABEL, type Task } from './types.ts';
 import { FLAG_LABEL, STAGE_LABEL } from './features-types.ts';
 import { noteLanded } from './features.ts';
 import { MachineSlots, WorkerLoop } from './worker.ts';
-import { connectWorker, fleetClient, forgetWorkerCredential, joinedByLink, joinFleet, isLoopbackHub, normalizeHubUrl, workerCredentialDirectory } from './fleet-client.ts';
+import { connectWorker, fleetClient, endWorkerCredential, joinedByLink, joinFleet, isLoopbackHub, normalizeHubUrl, workerCredentialDirectory } from './fleet-client.ts';
 import { joinedNotice } from './joined.ts';
 import { previewJoinSteps, renderJoin, runJoin, runLeave, startJoined, type JoinResult } from './join.ts';
 import { WorkerHost, type ServedProject } from './worker-host.ts';
@@ -926,6 +926,9 @@ async function runJoinedWorker(): Promise<void> {
   const other = await runningWorker();
   if (other) die(`This computer already takes tasks (pid ${other.pid}). To restart it: ym worker restart`);
   const joined = joinedByLink();
+  const ended = joined.length ? null : joinedNotice();
+  // Not a failure, or the system service would start it again every few seconds.
+  if (ended) return console.log(ended);
   if (!joined.length) die("This computer has not joined a hub. On your hub computer run ym pair invite, then use its link here: ym start --join 'LINK'. For a hub you reach directly: ym worker --hub URL");
   const id = machineId();
   const slots = new MachineSlots();
@@ -965,7 +968,7 @@ async function runJoinedWorker(): Promise<void> {
     }
     if (!projects.length) { left.delete(hubUrl); continue; }
     hosts.push(new WorkerHost({ projects, slots, channel: machineChannel(hubUrl, joined.find((j) => j.hub === hubUrl)!.hubKey!), say: (line) => say(hubUrl, line),
-      onEnded: ({ name }) => { for (const j of joinedByLink()) if (j.hub === hubUrl && (j.name ?? j.projectId) === name) forgetWorkerCredential(j); },
+      onEnded: ({ name }) => { for (const j of joinedByLink()) if (j.hub === hubUrl && (j.name ?? j.projectId) === name) endWorkerCredential(j); },
       onAllEnded: () => { left.delete(hubUrl); if (!left.size) void shutdown(); } }));
   }
   if (!hosts.length) die('This computer has no copy of a project it joined. Go to a copy and run ym start, or get copies from your hub: ym start --clone ~/code');

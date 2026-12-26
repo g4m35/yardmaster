@@ -130,6 +130,7 @@ export function saveWorkerCredential(value: SavedWorkerCredential, opts: Private
     closeSync(fd); fd = undefined;
     renameSync(temporary, file);
     chmodSync(file, 0o600);
+    rmSync(endedFile(file), { force: true });
     return file;
   } finally { if (fd !== undefined) closeSync(fd); rmSync(temporary, { force: true }); }
 }
@@ -184,6 +185,26 @@ export function savedWorkers(machineId: string): { joined: SavedWorkerCredential
     } catch (err) { unusable.push({ file, why: (err as Error).message }); }
   }
   return { joined, unusable };
+}
+
+const endedFile = (file: string) => file.replace(/\.json$/, '.ended');
+
+/** Remembers that the hub ended this access, so this computer is not taken for one that never joined. */
+export function endWorkerCredential(value: SavedWorkerCredential): void {
+  const file = workerCredentialPath(value.hub, value.projectId, { privateNetwork: true });
+  renameSync(file, endedFile(file));
+}
+
+/** Files of joins that the hub ended, or that expired. */
+export function endedJoins(): string[] {
+  if (!hasJoins()) return [];
+  const dir = workerCredentialDirectory();
+  return readdirSync(dir).filter((name) => /\.(json|ended)$/.test(name)).map((name) => join(dir, name)).filter((file) => {
+    try {
+      const { hubKey, expiresAt } = JSON.parse(readFileSync(file, 'utf8')) as Partial<SavedWorkerCredential>;
+      return hubKey !== undefined && (file.endsWith('.ended') || !(Number(expiresAt) > Date.now()));
+    } catch { return false; }
+  });
 }
 
 /** Only computers that joined with a link know their hub's key; other saved credentials are used by naming the hub. */
