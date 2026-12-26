@@ -176,94 +176,119 @@ async function joinedProject(a: Args, cwd = process.cwd()) {
 
 // ---------- commands ----------
 
-const HELP = `${bold('Yardmaster')} ${VERSION}: run many coding agents at once without the mess.
+const HELP = `${bold('Yardmaster')} ${VERSION}: share work across your coding agents and machines.
 
-${bold('Get started')}
-  ym start                     set up this computer and this project: hub, tools for your agents, checks
+${bold('Start')}
+  ym start                                 Start the hub, add this project, and connect coding agents
+  ym prompt                                Print the setup prompt to paste into any coding agent
+  ym connect [agent|all]                   Connect your coding agents to Yardmaster
+  ym doctor                                Check that this machine is ready to run work
+
+${bold('Work')}
+  ym add "what you want"                   Add a task for a coding agent
+  ym status                                Show what is running, waiting, or needs you
+  ym show <id>                             Show one task (use ym logs <id> -f for live activity)
+  ym approve <id>                          Approve finished work (also: retry, tell, stop, cancel)
+  ym land                                  Bring finished work into your current branch
+  ym ci ship                               Open one pull request for finished work
+
+${bold('Other machines')}
+  ym pair invite                           Create a one-time join link to add another machine
+  ym start --join 'LINK'                   Join another machine to your hub and start taking tasks
+  ym machines                              Show your machines, what they can do, and why work waits
+
+${bold('Dashboard on any device')}
+  ym dashboard                             Open the dashboard on this computer
+  ym cloud setup --url <url> [--code "..."]  Turn on remote access through your relay
+  ym cloud invite                          Create a 10-minute one-time code and QR link for a device
+
+Run ym help all for every command (demo, call, plan, features, hub, service, worker, pause, clean, local models, CI, recovery, devices, providers, plugins).
+`;
+
+const HELP_ALL = `${bold('Yardmaster')} ${VERSION}: every command.
+
+${bold('Start')}
+  ym start                     Start the hub, add this project, and connect coding agents
                                (--agent claude,codex --no-hooks --no-service --no-project --dry-run --json)
-  ym prompt                    the text to paste into any coding agent, so it sets Yardmaster up for you
-  ym setup [--agent codex]     guided repo setup; --dry-run previews without changing configs
-  ym init                      set up this repo (detects your agents and test command)
-  ym doctor [--details]        what is ready and what to fix; --details adds policies, coverage and routes
-                               (--strict exits 1 when this project cannot run tasks yet; --json)
-  ym verify [--dry-run]         run committed-artifact checks and configured service verification (JSON output)
-  ym connect [agent|all]       add Yardmaster tools + skill to Claude Code, Codex, Cursor, OpenCode, Gemini
-                               (also installs zero-token hooks for Claude Code and Codex; --no-hooks to skip)
-  ym add "what you want"       queue work (--files, --after, --agent, --tier cheap|standard|strong)
-                               --on NAME runs it on that computer (or on macos, linux, windows)
-                               --feature "Renters can pay a deposit" groups it with the rest of that feature;
-                               --outcome "..." says in one sentence what you will see when it is finished
-  ym plan "a bigger goal"      let an agent split a goal into parallel tasks (--yes to queue them)
-  ym status                    what's happening (--watch, --all, --json)
-  ym features [--project ID]   each feature, how far along it is, and what needs you (--json)
-  ym dashboard                 open the live dashboard
-  ym cloud setup --url https://YOUR-RELAY [--code "..."]  remote access: open the dashboard from any device through your relay
-  ym cloud invite                pair a phone or computer: a QR code and a link that work once, for 10 minutes
-  ym cloud code "<your-code>"    set or change an access code you can use again (12 characters or more)
-  ym cloud status | off          check remote access, or turn it off
-  ym dashboard invite          create a one-use code for a second browser (on the hub)
-  ym dashboard devices         list browser devices and outstanding invitations
-  ym dashboard revoke ID       revoke a browser device (add --invitation for a code)
+  ym prompt                    Print the setup prompt to paste into any coding agent
+  ym setup [--agent codex]     Run guided project setup (--dry-run previews without changing files)
+  ym init                      Add this project and detect coding agents and checks
+  ym doctor [--details]        Check what is ready and what to fix (--strict, --details, --json)
+  ym verify [--dry-run]        Run project checks and configured external checks (JSON output)
+  ym connect [agent|all]       Connect Claude Code, Codex, Cursor, OpenCode, or Gemini (--no-hooks to skip file guards)
+  ym demo                      Try Yardmaster with a fake agent without spending tokens
 
-${bold('For agents')}
-  ym call                      list the tools a connected agent has, to use them from any shell
-  ym call yard_status          run one; pass its input as JSON, or - to read it from stdin
+${bold('Work')}
+  ym add "what you want"       Add a task (--files, --after, --agent, --tier cheap|standard|strong, --on NAME|macos|linux|windows)
+                               (--feature "name" groups related tasks; --outcome "..." describes the result)
+  ym plan "a bigger goal"      Split a goal into parallel tasks (--yes to add them)
+  ym status                    Show what is running, waiting, or needs you (--watch, --all, --json)
+  ym features [--project ID]   Show each feature, its progress, and what needs you (--json)
+  ym show <id>                 Show one task (also: ym logs <id> [-f], ym cancel|stop|approve <id>)
+  ym retry <id> [--note "..."] Run stopped work again, with an optional note for the next attempt
+  ym tell <id> "do X instead"  Guide a running coding agent (keeps its work so far)
+  ym pause [--now] [--all]     Stop new work from starting (--now asks running agents to stop; checks and reviews finish)
+  ym resume                    Start waiting work again
+  ym land                      Bring finished work into your current branch
+  ym clean [--yes]             Remove old worktrees, merged branches, and expired reserved files; never unmerged work
+  ym disk                      Show disk usage and what can be freed (--scan finds duplicate dependencies)
+  ym report [--days 7] [--all] Show recorded costs, token coverage, completions, and retries
+  ym learn "..." [--files g]   Save a lesson for future coding agents in this project
+  ym lessons [--all]           Show saved lessons (ym lessons forget <id> retires one)
 
-${bold('Manage work')}
-  ym show <id>   ym logs <id> [-f]   ym cancel|stop|approve <id>
-  ym retry <id> [--note "..."] queue stopped work again; the note goes to its next attempt
-  ym tell <id> "do X instead"  redirect a running agent (it keeps its work so far)
-  ym recover                   replay saved planning usage before releasing budget
-  ym recover --confirm-stopped <id> --note "exit verified"  attest a PID-less spawn hold stopped
-  ym recover --confirm-stopped <task> --remote --note "exit verified"  attest a lost worker stopped
-  ym integration adopt <project> --head <SHA> --note "inspected"  check and keep interrupted merge work
-  ym pause [--now] [--all]     stop new work from starting (--now parks coding; checks/review finish)
-  ym resume                    start queued work again
-  ym disk                      what uses disk space and what can be freed (--scan: duplicate dependencies anywhere)
-  ym report [--days 7] [--all] recorded costs, token coverage, completions, and retries
-  ym learn "..." [--files g]   teach every future agent something about this repo
-  ym lessons [--all]           what agents have learned here (forget <id> to retire one)
-  ym land                      bring finished work into your branch (fast-forward only)
-  ym clean [--yes]             remove finished worktrees/branches/locks; never unmerged work
+${bold('For coding agents')}
+  ym call                      List Yardmaster tools to use from any shell
+  ym call yard_status          Run a tool (pass JSON as one argument, or - to read stdin)
 
-${bold('CI costs')} (GitHub Actions)
-  ym ci audit [owner/repo]     where your Actions minutes went and what to fix (--owner, --days)
-  ym ci init                   push gate: checks before push, once per file tree; prints the workflow guard
-  ym ci budget | status | ship spend, gate status, one PR for finished work (ym ci help for all)
+${bold('Dashboard on any device')}
+  ym dashboard                 Open the dashboard on this computer
+  ym cloud setup --url https://your-relay [--code "..."]  Turn on remote access through your relay
+  ym cloud invite              Create a 10-minute one-time code and QR link for a device
+  ym cloud code "<your-code>"  Set or change your reusable access code (12 characters or more)
+  ym cloud status | off        Check remote access, or turn it off
+  ym dashboard invite          Create a one-time code for another browser on your network
+  ym dashboard devices         List signed-in devices and unused one-time codes
+  ym dashboard revoke ID       Sign out a device (add --invitation to cancel a one-time code)
 
-${bold('Machines')}
-  ym hub start|stop|restart|status|run [--host 0.0.0.0] [--port 7777]
-  ym service [install|uninstall]  keep the hub running across crashes and reboots; alone, say whether it runs
-  ym machines [--json]         every computer that runs your tasks, and why one is not starting work
-  ym machines allow|ask NAME   whether agents on a joined computer may use the others without asking you
-  ym pair invite [--project ID]  add another computer: prints a prompt and a command with a link that works once
-                               (--only-work: it only runs tasks; --only-agents: only its agents use Yardmaster)
-  ym start --join 'LINK' [--clone DIR]  on the other computer: join, and take tasks from now on
-  ym worker status|stop|restart  on a joined computer: whether it takes tasks
-  ym leave                     on a joined computer: stop taking tasks and give up its access
-  ym pair list                 list joined computers and open invitations (owner only)
-  ym pair revoke ID [--invitation]  end a computer's access to a project, or cancel an unused invitation
-  ym pair join CODE --hub URL  without a relay: save access to a hub this computer reaches directly
-  ym worker --hub URL [--repo path]  without a relay: take tasks for this repo while this terminal is open
-  ym token                     explicitly display the privileged owner secret; never share it
-                               Non-loopback HTTP needs --private-network (encrypted overlay).
-                               HTTPS or loopback is the default; no network setup is performed.
+${bold('Other machines')}
+  ym hub start|stop|restart|status|run [--host 0.0.0.0] [--port 7777]  Manage the hub process
+  ym service [install|uninstall]  Keep the hub running across crashes and restarts
+  ym machines [--json]         List machines that run your tasks and why any machine is pausing work
+  ym machines allow|ask NAME   Choose whether coding agents on a joined machine may run tasks on other machines without asking
+  ym pair invite [--project ID]  Create a one-time join link and agent prompt to add another machine
+                               (--only-work: run tasks only; --only-agents: use Yardmaster tools only)
+  ym start --join 'LINK' [--clone DIR]  Join another machine to your hub and start taking tasks
+  ym worker status|stop|restart  Check, stop, or restart a joined machine
+  ym leave                     Stop taking tasks on a joined machine and remove its access
+  ym pair list                 List joined machines and unused invitations (hub computer only)
+  ym pair revoke ID [--invitation]  Remove a machine's access or cancel an unused invitation
+  ym pair join CODE --hub URL  Connect directly without a relay (use --private-network for HTTP on an encrypted private network)
+  ym worker --hub URL [--repo path]  Run tasks directly for a hub while this terminal stays open
+  ym token                     Show the hub owner token (full hub access; never share it)
 
-${bold('Extend')}
-  ym plugin new <name> [--kind adapter|notifier|provider] [--describe "..."] [--with claude]
-  ym plugin test <name>   ym plugin list   ym presets   ym demo
-  ym local status|models [--json]         probe configured and well-known model servers
-  ym local configure --provider ollama --model NAME [--route] [--review]
-  ym version --json            package version and build revision, when known
-  ym licenses                  licenses and notices for the third-party code and fonts in the dashboard
-  ym providers list [--json]              configured service providers and routing
-  ym providers plan <capability> [--input file.json] [--json]  explain selection without dispatch
-  ym providers run <capability> [--input file.json] [--json]  explicitly execute once
-  ym providers pending | resolve <id> --note "..."  inspect or settle interrupted provider requests
-  ym devices status|evidence [--task id] [--json]  machine-wide device/build leases and device evidence
-  ym devices reap | release <lease-id> --note "..."  free leases of crashed holders; resolve a failed cleanup
-  ym devices recover <lease-id> --note "..."  free a stale claim whose holder cannot be identified
-  ym devices lease <build|simulator|physical> -- <command...>  run any tool while holding a machine-wide slot
+${bold('CI costs (GitHub Actions)')}
+  ym ci audit [owner/repo]     Show where Actions minutes went and what to fix (--owner, --days)
+  ym ci init                   Add a pre-push check gate and print the workflow guard
+  ym ci budget | status | ship Show CI spend, gate status, or open one pull request for finished work (ym ci help for all)
+
+${bold('Recovery, devices, providers, and plugins')}
+  ym recover                   Replay saved planning usage before releasing budget
+  ym recover --confirm-stopped <id> --note "how you checked"  Confirm an unrecorded local process stopped (add --remote for a lost machine)
+  ym integration adopt <project> --head <SHA> --note "what you checked"  Check and keep interrupted merge work
+  ym local status|models [--json]  Check configured and local model servers
+  ym local configure --provider ollama --model NAME [--route] [--review]  Set up a local model
+  ym providers list [--json]   List configured external check providers and routes
+  ym providers plan|run <capability> [--input file.json] [--json]  Explain or run an external check once
+  ym providers pending | resolve <id> --note "..."  Inspect or settle an unfinished external check
+  ym devices status|evidence [--task id] [--json]  Show device and build slots and recorded evidence
+  ym devices reap | release <lease-id> --note "..."  Free slots from crashed holders or resolve failed cleanup
+  ym devices recover <lease-id> --note "..."  Free a stale slot whose holder cannot be identified
+  ym devices lease <build|simulator|physical> -- <command...>  Run a command while holding a machine-wide slot
+  ym plugin new <name> [--kind adapter|notifier|provider] [--describe "..."] [--with claude]  Create a plugin
+  ym plugin test <name> | list  Test or list plugins
+  ym presets                   List project presets
+  ym version [--json]          Show version and build information
+  ym licenses                  Show third-party licenses and notices
 `;
 
 async function cmdInit(a: Args) {
@@ -280,7 +305,7 @@ async function cmdInit(a: Args) {
   const agents = detectAgents(loadConfig(root));
   console.log(green(`✔ Registered ${project.name}`) + dim(` (base branch ${project.base_branch}, id ${project.id})`));
   console.log(agents.length ? `Agents found: ${agents.map((x) => bold(x)).join(', ')}` : yellow('No coding agents found on PATH. Install Claude Code, Codex, OpenCode, Cursor CLI or Gemini CLI.'));
-  console.log(`\nNext:\n  ${cyan('ym doctor --strict')}  check local setup before queueing work\n  ${cyan('ym connect codex')}    (or claude, cursor, opencode, gemini) so your agent can use Yardmaster where you already work\n  ${cyan('ym add "..."')}        or ask your agent to "split this into parallel tasks with yardmaster"`);
+  console.log(`\nNext:\n  ${cyan('ym doctor')}               check local setup\n  ${cyan('ym connect all')}          connect your coding agents\n  ${cyan('ym add "what you want"')}  add your first task`);
 }
 
 async function cmdAdd(a: Args) {
@@ -506,10 +531,10 @@ async function cmdPause(a: Args, pause: boolean) {
   const projectId = a.flags.all ? null : (await currentProject(client).catch(() => null))?.id ?? null;
   if (pause) {
     await client['fleet.pause']({ projectId, stopRunning: Boolean(a.flags.now), by: 'you' });
-    console.log(green(`✔ Paused ${projectId ? 'this project' : 'everything'}.`) + (a.flags.now ? ' Coding stop requested; reported state confirms exit. Checks and reviews already running can finish.' : ' Running agents finish their current task; nothing new starts.'));
+    console.log(green(`✔ Paused ${projectId ? 'this project' : 'everything'}.`) + (a.flags.now ? ' Asked running coding agents to stop. Checks and reviews already running will finish.' : ' Running coding agents finish their current task; nothing new starts.'));
   } else {
     await client['fleet.resume']({ projectId, by: 'you' });
-    console.log(green('✔ Resumed. Queued work will start again.'));
+    console.log(green('✔ Resumed. Waiting work will start again.'));
   }
 }
 
@@ -839,9 +864,9 @@ function lanAddresses(): string[] {
 }
 
 async function cmdToken() {
-  console.log(`${bold('Privileged owner token')} (full hub administration; keep private): ${hubToken()}`);
-  console.log('To add another computer, run ym pair invite and use the link it prints there.');
-  console.log('Use HTTPS or an existing encrypted private overlay. Never put this owner token in a URL or share it as a worker invitation.');
+  console.log(`${bold('Hub owner token')} (full hub access; keep private): ${hubToken()}`);
+  console.log('To add another machine, run ym pair invite and use the join link it prints there.');
+  console.log('Use HTTPS or an encrypted private network. Never put this token in a link or share it to add a machine.');
 }
 
 async function cmdPair(a: Args) {
@@ -1023,7 +1048,7 @@ async function cmdSetup(a: Args) {
   if (selected && selected !== 'none') {
     await cmdConnect({ ...a, _: ['connect', selected] });
   } else {
-    console.log('No native client settings changed. To see what connecting changes first: ym connect codex --dry-run');
+    console.log('No coding agent settings were changed. To preview what connecting changes, run: ym connect codex --dry-run');
   }
   console.log('Open the dashboard: ym dashboard');
 }
@@ -1190,7 +1215,7 @@ async function cmdConnect(a: Args) {
   if (target !== 'all' && target.some((x) => !isKnownAgent(x))) console.log(`\n${manualConnect()}`);
   if (results.some((r) => !r.ok)) process.exitCode = 1;
   if (!results.some((r) => r.ok)) return;
-  if (!opts.hooks) console.log(dim('Hooks skipped (--no-hooks). Without them agents reserve files and see the board only through tool calls.'));
+  if (!opts.hooks) console.log(dim('Skipped automatic file guards (--no-hooks). Without them, coding agents only reserve files when they call Yardmaster tools.'));
   else if (results.some((r) => r.agent === 'codex-hooks' && r.ok)) console.log('In Codex, type /hooks and approve Yardmaster if you have not yet.');
   console.log(dim('Restart open agent sessions to load the tools. In Claude Code, "claude --continue" keeps the conversation. T3 Code uses its Claude Code and Codex agents.'));
 }
@@ -1522,7 +1547,7 @@ async function cmdVerify(a: Args) {
 
 function localServerLines(status: Awaited<ReturnType<typeof discoverLocalModels>>): string[] {
   const lines = status.detectedServers.filter(server => server.reachable).map(server =>
-    `${server.provider} ${server.endpoint} — ${server.models.join(', ') || 'no models reported'}`);
+    `${server.provider} ${server.endpoint}: ${server.models.join(', ') || 'no models reported'}`);
   if (status.configured && !status.reachable) lines.unshift(`Configured model server unavailable${status.endpoint ? ` at ${status.endpoint}` : ''}. ${status.error ?? ''}`.trim());
   return lines;
 }
@@ -1958,6 +1983,7 @@ async function main() {
   if ((a.flags.version && !cmd) || cmd === 'version' || cmd === '--version') {
     return console.log(a.flags.json ? JSON.stringify(BUILD) : VERSION);
   }
+  if (cmd === 'help' && (a._[1] === 'all' || a.flags.all)) return console.log(HELP_ALL);
   if (!cmd || a.flags.help || cmd === 'help') return console.log(HELP);
   if (a.flags.repo && typeof a.flags.repo === 'string' && cmd !== 'worker') process.chdir(expandHome(a.flags.repo));
   switch (cmd) {

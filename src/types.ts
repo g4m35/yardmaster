@@ -23,7 +23,7 @@ export const STATUS_LABEL: Record<TaskStatus, string> = {
   queued: 'Waiting',
   running: 'Working',
   verifying: 'Checking',
-  ready: 'Ready to merge',
+  ready: 'Ready to approve',
   merging: 'Merging',
   done: 'Done',
   needs_human: 'Needs you',
