@@ -193,7 +193,7 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
     const idsWhere = (pred: (t: (typeof rs)[number]) => boolean) => rs.filter(pred).map((t) => t.id).join(', ');
     // Worked out here and not by the hub, which can still run the version before this one.
     const working = idsWhere((t) => !isSettled(t));
-    const forPlace = (t: (typeof rs)[number]) => 'asksPlace' in t && t.asksPlace;
+    const forPlace = (t: (typeof rs)[number]) => 'asksPlace' in t && t.asksPlace === true;
     const place = idsWhere(forPlace);
     const trouble = idsWhere((t) => ['needs_human', 'failed'].includes(t.status) && !forPlace(t));
     const approval = idsWhere((t) => t.status === 'ready' && isSettled(t));

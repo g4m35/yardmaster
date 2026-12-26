@@ -14,14 +14,18 @@ const TELL_EVERY_MS = 60_000;
 const TELL_AT_ONCE = 50;
 
 interface Edit { session: string; at: number; told: boolean }
+interface Raw { edits?: Record<string, Partial<Edit> | null>; toldAt?: Record<string, unknown> }
 interface Stored { edits: Record<string, Edit>; toldAt: Record<string, number> }
 
 const fileFor = (projectId: string) => join(paths.tmp(), `edits-${projectId.replace(/[^\w-]/g, '')}.json`);
 
+function readRaw(projectId: string): Raw | null {
+  try { return JSON.parse(readFileSync(fileFor(projectId), 'utf8')) as Raw | null; } catch { return null; }
+}
+
 /** Read on every edit, so without the validation library, whose loading would hold the agent up. What makes no sense is left out. */
 function read(projectId: string, now: number): Stored {
-  let stored: { edits?: Record<string, Partial<Edit> | null>; toldAt?: Record<string, unknown> } | null = null;
-  try { stored = JSON.parse(readFileSync(fileFor(projectId), 'utf8')) as typeof stored; } catch { /* None yet. */ }
+  const stored = readRaw(projectId);
   const fresh = (at: unknown) => typeof at === 'number' && at <= now && now - at < KEEP_MS;
   return {
     edits: Object.fromEntries(Object.entries(stored?.edits ?? {}).flatMap(([path, e]) => (typeof e?.session === 'string' && fresh(e.at) ? [[path, { session: e.session, at: e.at!, told: e.told === true }]] : []))),

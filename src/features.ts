@@ -453,6 +453,7 @@ function flagsOf(unit: Unit, counted: Piece[], finished: boolean, ctx: Context) 
         const p = oldest(needsYou);
         if (p.needsApproval) return `${quoted(p.task)} is finished and waits for your OK.`;
         if (p.wait === 'question') return `The agent working on ${quoted(p.task)} has a question for you.`;
+        if (p.wait === 'place') return `${quoted(p.task)} came from an agent on another computer. Decide whether it may run where it asks to.`;
         return `${quoted(p.task)} changed files it was not meant to and needs your decision.`;
       }
       case 'stuck': {

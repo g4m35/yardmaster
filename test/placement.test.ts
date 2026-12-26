@@ -57,6 +57,10 @@ test('work added by an agent on a joined computer runs only there, and elsewhere
       assert.deepEqual([agreed.status, agreed.place_pending, agreed.approved], ['queued', false, false], 'agreeing to where it runs is not agreeing to merge');
       if (on === 'mac') { assert.equal(f.claim('m-vps'), null); assert.equal(f.claim('m-hub'), asked.id); } else f.coord.control(asked.id, 'cancel', 'you');
     }
+    // The feature it belongs to says what is asked, not that something went wrong.
+    f.from('m-far', 'mac', { title: 'Speed up search', feature: 'Search is fast' });
+    const feature = (await f.client['features.list']({})).features.find((x) => x.name === 'Search is fast')!;
+    assert.match(feature.why!, /came from an agent on another computer.*where it asks to/);
     // A kind of computer that this one is counts as this one.
     assert.equal(f.from('m-far', 'linux').run_on, 'machine:m-far');
   } finally { f.coord.db.close(); }

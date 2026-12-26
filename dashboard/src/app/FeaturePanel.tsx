@@ -125,6 +125,7 @@ const WAIT_LABEL: Record<NonNullable<FeaturePiece['wait']>, { label: string; ton
   approval: { label: 'Needs your OK', tone: 'warning' },
   question: { label: 'Has a question', tone: 'warning' },
   scope: { label: 'Needs you', tone: 'warning' },
+  place: { label: 'Asks where to run', tone: 'warning' },
   other: { label: 'Stopped and needs a look', tone: 'danger' },
   stuck: { label: 'Stopped making progress', tone: 'danger' },
   failure: { label: 'Stopped after a problem', tone: 'danger' },
