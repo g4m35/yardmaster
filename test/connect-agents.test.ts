@@ -12,9 +12,13 @@ async function inHome(clients: ('claude' | 'codex')[], run: (home: string, bin: 
   const home = tempDir('ym-connect-'), bin = join(home, 'bin');
   mkdirSync(bin);
   fakeClients(bin, clients);
-  const before = { HOME: process.env.HOME, PATH: process.env.PATH };
+  const before = { HOME: process.env.HOME, PATH: process.env.PATH }, configDir = process.env.CLAUDE_CONFIG_DIR;
   Object.assign(process.env, { HOME: home, PATH: [bin, '/usr/bin', '/bin'].join(delimiter) });
-  try { await run(home, bin); } finally { Object.assign(process.env, before); }
+  delete process.env.CLAUDE_CONFIG_DIR; // Someone who runs the tests may have their real one here.
+  try { await run(home, bin); } finally {
+    Object.assign(process.env, before);
+    if (configDir === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = configDir;
+  }
 }
 
 test('connecting all agents touches only the installed ones and lists the files it changed', async () => {
@@ -92,6 +96,30 @@ test('when Claude Code cannot add the new command, the earlier registration is p
       assert.deepEqual(readdirSync(home).filter((f) => f.startsWith('.claude')), ['.claude.json'], 'no half-written file is left');
     });
   }
+});
+
+test('Claude Code settings kept in CLAUDE_CONFIG_DIR are the ones read, changed and put back', async () => {
+  for (const fails of ['', 'add-json', 'add add-json']) await inHome(['claude'], async (home) => {
+    const dir = join(home, 'cfg'), file = join(dir, '.claude.json');
+    mkdirSync(dir);
+    process.env.CLAUDE_CONFIG_DIR = dir;
+    writeFileSync(file, JSON.stringify({ mcpServers: { yardmaster: EARLIER } }));
+    writeFileSync(join(home, 'claude-fails'), fails);
+    const claude = () => inspectAgents({ home }).agents.find((a) => a.id === 'claude')!;
+    assert.deepEqual([claude().mcpConfigured, claude().mcpCommandMissing], [true, true]);
+    const [r] = await connectAgents(['claude'], only);
+    const [command, ...args] = wanted();
+    if (fails === 'add add-json') {
+      assert.match(r!.detail, /The earlier registration is back/);
+      assert.deepEqual(claudeEntry(dir), EARLIER);
+    } else {
+      assert.deepEqual(r, { agent: 'claude', ok: true, detail: 'Connected', changed: [file] });
+      assert.deepEqual(claudeEntry(dir), { ...EARLIER, command, args });
+      assert.equal(claude().mcpCommandMissing, false);
+      assert.equal((await connectAgents(['claude'], only))[0]!.detail, 'Already connected');
+    }
+    assert.ok(!existsSync(join(home, '.claude.json')), 'the file Claude Code does not read is left alone');
+  });
 });
 
 test('reconnecting Codex changes only the command, in any layout of its table', async () => {

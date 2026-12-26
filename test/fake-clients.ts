@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 /**
  * Stand-ins that record how they were called and save the registration where and how the real clients do: Claude Code
- * refuses to replace an entry, and Codex replaces it without its other settings. A command named in ~/<client>-fails
+ * refuses to replace an entry and keeps its file in CLAUDE_CONFIG_DIR when that is set, and Codex replaces it without its other settings. A command named in ~/<client>-fails
  * fails and repeats its input, as a client may.
  */
 export function fakeClients(bin: string, clients: ('claude' | 'codex')[]): void {
@@ -16,7 +16,7 @@ if (fails.includes(a[1])) { console.error('cannot ' + a[1] + ' ' + input); proce
 const command = a.slice(a.indexOf('--') + 1);
 `;
   if (clients.includes('claude')) writeFileSync(join(bin, 'claude'), `${start('claude')}
-const p = home + '/.claude.json', cfg = fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : {}, servers = cfg.mcpServers ??= {};
+const p = (process.env.CLAUDE_CONFIG_DIR || home) + '/.claude.json', cfg = fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : {}, servers = cfg.mcpServers ??= {};
 if (a[1] === 'remove') { if (!servers.yardmaster) process.exit(1); delete servers.yardmaster; }
 if (a[1].startsWith('add')) {
   if (servers.yardmaster) { console.error('MCP server yardmaster already exists in user config'); process.exit(1); }

@@ -109,8 +109,8 @@ function registeredCommand(agent: OnboardingAgentId, home = homedir()): string[]
     const file = codexConfig(home);
     return existsSync(file) ? codexCommand(readFileSync(file, 'utf8')) : null;
   }
-  const file = { claude: '.claude.json', cursor: '.cursor/mcp.json', gemini: '.gemini/settings.json', opencode: '.config/opencode/opencode.json' }[agent];
-  const entry = ServerEntry.safeParse(jsonEntry(join(home, file), agent === 'opencode' ? 'mcp' : 'mcpServers'));
+  const file = agent === 'claude' ? claudeConfig(home) : join(home, { cursor: '.cursor/mcp.json', gemini: '.gemini/settings.json', opencode: '.config/opencode/opencode.json' }[agent]);
+  const entry = ServerEntry.safeParse(jsonEntry(file, agent === 'opencode' ? 'mcp' : 'mcpServers'));
   return entry.success ? [entry.data.command, entry.data.args ?? []].flat() : null;
 }
 
@@ -188,7 +188,8 @@ function clientError(r: { stdout: string; stderr: string }, name: string, entry:
   return values.reduce((text, value) => text.replaceAll(value, '...'), line);
 }
 
-const claudeConfig = () => join(homedir(), '.claude.json');
+/** Claude Code keeps its registrations in CLAUDE_CONFIG_DIR when that is set. */
+const claudeConfig = (home = homedir()) => join(process.env.CLAUDE_CONFIG_DIR || home, '.claude.json');
 
 /** Writes the entry through Claude Code, on standard input so that no value shows in a process list. */
 const claudeAddJson = (entry: Entry) => client('claude', ['mcp', 'add-json', 'yardmaster', '-', '-s', 'user'], JSON.stringify(entry));
@@ -376,8 +377,7 @@ function hasCodexMcp(home: string): boolean {
 }
 
 function hasClaudeMcp(home: string): boolean {
-  const claudeJson = join(home, '.claude.json');
-  if (hasJsonMcp(claudeJson, 'mcpServers')) return true;
+  if (hasJsonMcp(claudeConfig(home), 'mcpServers')) return true;
   return hasJsonMcp(join(home, '.claude', 'settings.json'), 'mcpServers');
 }
 
@@ -434,7 +434,7 @@ export function inspectAgents(opts: { home?: string; availableRunners?: string[]
       hooksSupported: true,
       hooksConfigured: hasOurHooks(join(home, '.claude', 'settings.json')),
       canRunTasks: runnerSet.has('claude') || claudeInstalled,
-      configPath: '~/.claude.json & ~/.claude/settings.json',
+      configPath: `${process.env.CLAUDE_CONFIG_DIR ? claudeConfig(home) : '~/.claude.json'} & ~/.claude/settings.json`,
       cliCommand: 'ym connect claude',
       setupHint: 'npm i -g @anthropic-ai/claude-code && claude',
       mcpSnippet: `claude mcp add yardmaster -s user -- ${cmd.join(' ')}`,
