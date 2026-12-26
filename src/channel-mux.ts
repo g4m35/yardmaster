@@ -11,6 +11,11 @@ export const MAX_STREAMS = 16;
 const HEADER = 7;
 const MAX_FRAME = MAX_PLAIN - HEADER;
 const CREDIT_STEP = WINDOW / 4;
+/** Body parts shorter than this are copied together. A longer one keeps at most twice its size in memory. */
+const BLOCK = 32 * 1024;
+/** What may still arrive for a request that ended here first, counting every frame as at least this many bytes. */
+const LATE_ALLOWED = 2 * WINDOW;
+const LATE_FRAME = 256;
 /** Small frames wait this long for company: one message wakes a sleeping relay, and so do ten. */
 const GATHER_MS = 3;
 /** Answers to requests that came together are ready within this long of each other. */
@@ -29,6 +34,30 @@ export interface MuxDeps {
   onNudge?: (nudge: unknown) => void;
 }
 
+/**
+ * Body parts waiting for their reader. The window counts bytes, so small parts are copied together: kept as they came,
+ * one byte would hold on to the whole message it arrived in, and a million of them would be a very long list.
+ */
+class Parts {
+  private readonly blocks: { bytes: Buffer; used: number }[] = [];
+
+  get empty(): boolean { return !this.blocks.length; }
+
+  push(part: Buffer): void {
+    if (part.length >= BLOCK) { this.blocks.push({ bytes: part, used: part.length }); return; }
+    let last = this.blocks.at(-1);
+    if (!last || last.bytes.length - last.used < part.length) {
+      last = { bytes: Buffer.allocUnsafeSlow(Math.min(BLOCK, Math.max(1024, part.length, (last?.bytes.length ?? 0) * 2))), used: 0 };
+      this.blocks.push(last);
+    }
+    last.bytes.set(part, last.used);
+    last.used += part.length;
+  }
+
+  take(): Buffer { const { bytes, used } = this.blocks.shift()!; return bytes.subarray(0, used); }
+  clear(): void { this.blocks.length = 0; }
+}
+
 /** One request and its answer, seen from either side. */
 export class MuxStream {
   readonly id: number;
@@ -40,7 +69,7 @@ export class MuxStream {
   private sendable = WINDOW;
   private expected = WINDOW;
   private used = 0;
-  private readonly arrived: Buffer[] = [];
+  private readonly arrived = new Parts();
   private wakeReader: (() => void) | null = null;
   private wakeWriter: (() => void) | null = null;
   private failure: Error | null = null;
@@ -49,6 +78,8 @@ export class MuxStream {
   /** The other side has all it wants and answered; what is still to send no longer matters. */
   private unwanted = false;
   onReset: ((reason: string) => void) | null = null;
+  /** Nothing more will be sent or received on it, whether or not its body was read. */
+  onOver: (() => void) | null = null;
 
   constructor(mux: Mux, id: number) {
     this.mux = mux;
@@ -83,12 +114,12 @@ export class MuxStream {
 
   /** The next part of the body, or null at its proper end. A connection that closes early is an error, never an end. */
   async read(): Promise<Buffer | null> {
-    while (!this.arrived.length) {
+    while (this.arrived.empty) {
       if (this.failure) throw this.failure;
       if (this.gotEnd) return null;
       await new Promise<void>((resolve) => { this.wakeReader = resolve; });
     }
-    const part = this.arrived.shift()!;
+    const part = this.arrived.take();
     this.used += part.length;
     if (this.used >= CREDIT_STEP && !this.gotEnd && !this.failure) {
       const amount = Buffer.alloc(4);
@@ -113,6 +144,8 @@ export class MuxStream {
     switch (type) {
       case HEAD: return this.giveHead(JSON.parse(content.toString('utf8')));
       case DATA:
+        // An empty part costs no credit, so it could be repeated without end.
+        if (!content.length) throw new Error('An empty body part.');
         if (this.gotEnd || content.length > this.expected) throw new Error('More data than allowed.');
         this.expected -= content.length;
         this.arrived.push(content);
@@ -126,10 +159,11 @@ export class MuxStream {
         if (this.sendable > WINDOW) throw new Error('More credit than data.');
         return this.wake('writer');
       case RESET:
-        if (this.gotEnd) {
+        // The hub answered before it had the whole request. A machine that resets has given up, however much it sent.
+        if (this.gotEnd && !this.mux.serves) {
           this.unwanted = true;
           this.wake('writer');
-          return this.mux.forget(this.id);
+          return this.over(LATE_FRAME);
         }
         return this.fail(new Error(content.toString('utf8') || 'The other side gave up on this request.'), true);
       default: throw new Error('Unknown frame.');
@@ -139,18 +173,24 @@ export class MuxStream {
   fail(err: Error, told = false): void {
     if (this.failure || (this.sentEnd && this.gotEnd)) return;
     this.failure = err;
-    this.arrived.length = 0;
+    this.arrived.clear();
     this.refuseHead(err);
     this.wake('reader');
     this.wake('writer');
-    this.mux.forget(this.id);
+    this.over(LATE_ALLOWED);
     if (told) this.onReset?.(err.message);
   }
 
   private finish(): void {
     if (!this.sentEnd || !this.gotEnd) return;
     this.refuseHead(new Error('The hub ended the request without an answer.'));
-    this.mux.forget(this.id);
+    this.over(LATE_FRAME);
+  }
+
+  private over(late: number): void {
+    this.mux.forget(this.id, late);
+    this.onOver?.();
+    this.onOver = null;
   }
 
   private wake(who: 'reader' | 'writer'): void {
@@ -168,10 +208,14 @@ export class Mux {
   private outboxBytes = 0;
   private timer: NodeJS.Timeout | null = null;
   private closed: Error | null = null;
+  /** Bytes that may still arrive for requests that are over. */
+  private late = LATE_ALLOWED;
 
   constructor(deps: MuxDeps) { this.deps = deps; }
 
   get open(): number { return this.streams.size; }
+  /** Whether this is the side that answers. */
+  get serves(): boolean { return this.deps.onRequest !== undefined; }
 
   /** Starts a request. Only the machine does this. */
   request(head: object): MuxStream {
@@ -184,7 +228,7 @@ export class Mux {
 
   nudge(nudge: object): void { this.queue(NUDGE, 0, Buffer.from(JSON.stringify(nudge))); }
 
-  forget(id: number): void { this.streams.delete(id); }
+  forget(id: number, late: number): void { if (this.streams.delete(id)) this.late += late; }
 
   queue(type: number, stream: number, content: Uint8Array = Buffer.alloc(0)): void {
     if (this.closed) return;
@@ -197,7 +241,7 @@ export class Mux {
     if (this.outboxBytes + frame.length > MAX_PLAIN) this.flush();
     this.outbox.push(frame);
     this.outboxBytes += frame.length;
-    this.timer ??= setTimeout(() => this.flush(), this.deps.onRequest && this.streams.size > 1 ? GATHER_ANSWERS_MS : GATHER_MS);
+    this.timer ??= setTimeout(() => this.flush(), this.serves && this.streams.size > 1 ? GATHER_ANSWERS_MS : GATHER_MS);
   }
 
   /** Sends what is waiting for company now. */
@@ -238,6 +282,8 @@ export class Mux {
     if (stream) return stream.receive(type, content);
     // Both sides can end a request at the same moment, so late frames for an old one are normal.
     if (id > this.lastId || id === 0) throw new Error('A frame for a request that never started.');
+    this.late -= Math.max(LATE_FRAME, content.length);
+    if (this.late < 0) throw new Error('Too much for requests that are over.');
   }
 
   private accept(id: number, content: Buffer): void {

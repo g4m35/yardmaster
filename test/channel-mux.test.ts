@@ -128,3 +128,52 @@ test('a connection that closes in the middle of a body is an error, not the end 
   await assert.rejects(stream.read(), /was lost/);
   assert.throws(() => machine.request({}), /was lost/);
 });
+
+test('an empty body part closes the connection, because it costs nothing and could be repeated without end', async () => {
+  const { machine, wire } = pair();
+  const stream = machine.request({});
+  machine.queue(3, stream.id);
+  await sleep(20);
+  assert.match(wire.failed.join(), /empty body part/);
+});
+
+test('tiny body parts take little memory and time while they wait, and arrive in order', async () => {
+  const served: MuxStream[] = [];
+  const { machine, hub, wire } = pair((stream) => served.push(stream));
+  const stream = machine.request({}), dropped = machine.request({});
+  machine.flush();
+  await sleep(10);
+  const serving = served[0]!;
+  dropped.reset('not needed');
+  // One byte that counts, and a message otherwise full of what is not wanted: the message must not be kept.
+  const count = 30;
+  for (let i = 0; i < count; i++) { machine.queue(3, stream.id, Buffer.from([i])); machine.queue(3, dropped.id, Buffer.alloc(60_000)); machine.flush(); }
+  await sleep(50);
+  assert.deepEqual(wire.failed, []);
+  assert.deepEqual([...(await serving.read())!], Array.from({ length: count }, (_, i) => i), 'they were copied into one block');
+  const started = performance.now();
+  for (let i = 0; i < 200_000; i++) machine.queue(3, stream.id, Buffer.from([i % 251]));
+  machine.queue(4, stream.id);
+  machine.flush();
+  const got = await all(serving);
+  assert.equal(got.length, 200_000);
+  assert.ok(got.every((byte, i) => byte === i % 251));
+  assert.ok(performance.now() - started < 5_000, `${performance.now() - started} ms`);
+  for (let i = 0; i < 80; i++) { machine.queue(3, dropped.id, Buffer.alloc(60_000)); machine.flush(); }
+  await sleep(50);
+  assert.match(wire.failed.join(), /requests that are over/);
+  assert.equal(hub.open, 0);
+});
+
+test('a machine that gives up after sending its whole request still stops the work on the hub', async () => {
+  const stopped: string[] = [];
+  const { machine, hub } = pair((stream) => { stream.onReset = (reason) => stopped.push(reason); });
+  const stream = machine.request({});
+  let over = 0;
+  stream.onOver = () => { over++; };
+  stream.end();
+  await sleep(15);
+  stream.reset('canceled');
+  await sleep(15);
+  assert.deepEqual([stopped, hub.open, over], [['canceled'], 0, 1]);
+});
