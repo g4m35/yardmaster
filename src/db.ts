@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { paths } from './paths.ts';
-import { invitationProjectsDDL, migrationDDL as fleetMigrationDDL } from './pairing.ts';
+import { invitationProjectsDDL, machineUsesDDL, migrationDDL as fleetMigrationDDL } from './pairing.ts';
 import { registryMigrationDDL } from './registry.ts';
 import { tx } from './transaction.ts';
 import { budgetMigrationDDL } from './budgets.ts';
@@ -168,6 +168,14 @@ const MIGRATIONS: (string | ((db: Db) => void))[] = [
   ensureRenewalUrlColumn,
   dashboardSessionRenewalDDL,
   invitationProjectsDDL,
+  // Agents on joined computers: what a computer may do, where a task may run, and which computer something came from.
+  `${machineUsesDDL}
+  ALTER TABLE tasks ADD COLUMN run_on TEXT;
+  ALTER TABLE tasks ADD COLUMN place_pending INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE tasks ADD COLUMN origin_machine TEXT;
+  ALTER TABLE messages ADD COLUMN origin_machine TEXT;
+  ALTER TABLE lessons ADD COLUMN origin_machine TEXT;
+  `,
 ];
 
 export type Db = DatabaseSync;

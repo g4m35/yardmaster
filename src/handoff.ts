@@ -27,6 +27,25 @@ export function parseHandoff(raw: string | null | undefined): NativeHandoff | nu
 
 export const nativeArtifactRef = (taskId: string, generation: number) => `refs/yardmaster/native/${taskId}/${generation}`;
 
+/** Where a commit from a joined computer waits until its session hands it in. The next upload for the task replaces it. */
+export const uploadedRef = (taskId: string) => `refs/yardmaster/uploaded/${taskId}`;
+
+/** Hands in work that a session on a joined computer uploaded. The checks, the review and the merge are the usual ones. */
+export async function submitUploadedHandoff(coord: Coordinator, hubMachineId: string, p: { sessionId: string; taskId: string; generation?: number; branch: string; head?: string; summary: string; outcome: 'done' | 'failed' }): Promise<Task> {
+  if (p.outcome !== 'done') throw new Error('A branch can only be submitted with outcome done. Use plain completion to report failure.');
+  const { head } = p, task = coord.getTask(p.taskId);
+  if (!task || !head) throw new Error('Update Yardmaster on this computer, then hand the task in again.');
+  const already = coord.submittedBefore(p.sessionId, p.taskId, p.generation, p.branch);
+  if (already) return already;
+  const { generation } = coord.assertTaskOwner(p.taskId, { generation: p.generation, assignee: p.sessionId, statuses: ['running'] });
+  const repo = coord.getProject(task.project_id)!.root;
+  if (await revParse(repo, uploadedRef(task.id)) !== head) throw new Error('The hub does not have this commit. Call yard_finish_task again to send it.');
+  await git(repo, ['update-ref', nativeArtifactRef(task.id, generation), head]);
+  const queued = coord.acceptUploadedHandoff({ ...p, head }, hubMachineId);
+  await git(repo, ['update-ref', '-d', uploadedRef(task.id), head], { allowFail: true });
+  return queued;
+}
+
 /** Validate the native source without checking out, committing, resetting or removing the user's work. */
 export async function assertNativeSource(repo: string, data: NativeHandoff): Promise<string> {
   if (!(existsSync(data.cwd) && (realpathSync(data.cwd) === realpathSync(repo) || isLinkedWorktreeOf(data.cwd, repo)))) throw new Error('Unsupported remote native handoff: source must be an existing checkout of the hub repository. Native binary export is not implemented.');

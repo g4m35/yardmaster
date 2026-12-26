@@ -72,6 +72,7 @@ const ROUTES: [Kind, Head['method'], RegExp][] = [
   ['rpc', 'POST', /^\/api\/rpc\/[a-zA-Z][a-zA-Z0-9]*(?:\.[a-zA-Z0-9]+)+$/],
   ['download', 'GET', /^\/api\/projects\/[\w-]+\/base-bundle(?:\?[\w=&,]*)?$/],
   ['upload', 'POST', /^\/api\/tasks\/[\w-]+\/bundle\?[\w=&%.-]+$/],
+  ['upload', 'POST', /^\/api\/sessions\/[\w-]+\/tasks\/[\w-]+\/bundle\?[\w=&%.-]+$/],
 ];
 export const machineRoute = (method: string, path: string): Kind | null => ROUTES.find(([, m, pattern]) => m === method && pattern.test(path))?.[0] ?? null;
 
@@ -164,7 +165,7 @@ export class MachineGateway {
   }
 
   private nudge({ mux, signedIn, told }: Channel, now: number): void {
-    const members = [...signedIn.values()].map(({ who }) => who);
+    const members = [...signedIn.values()].map(({ who }) => who).filter((who) => who.may.includes('work'));
     if (!mux || !members[0] || !this.deps.pending) return;
     const pending = this.deps.pending(members[0].machineId, members.map((who) => who.projectId));
     const work = pending.work !== '' && (pending.work !== told.work || now - told.workAt >= REMIND_MS);

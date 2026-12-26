@@ -1,4 +1,5 @@
 import { isOnline } from './machines.ts';
+import { fits, placeWait } from './placement.ts';
 import type { Coordinator } from './coordinator.ts';
 import { routingFor } from './config.ts';
 import { clip, formatUsd } from './text.ts';
@@ -50,7 +51,8 @@ export class Supervisor {
   private checkInPass(now: number): Warning[] {
     const seen = new Set<string>();
     const keep = (key: string) => seen.add(key);
-    const machines = this.coord.listMachines().filter((m) => isOnline(m, now));
+    const known = this.coord.listMachines();
+    const machines = known.filter((m) => isOnline(m, now));
 
     const queuedIds = new Set<string>();
     for (const project of this.coord.listProjects()) {
@@ -87,8 +89,8 @@ export class Supervisor {
         if (now - since < cfg.queueStallMinutes * 60_000) continue;
         const key = `stall:${t.id}`;
         keep(key);
-        const capable = machines.filter((m) => m.info.repos?.[project.id] && (t.agent ? m.info.agents.includes(t.agent) : routingFor(this.coord.configFor(project.id), t.tier).some((a) => m.info.agents.includes(a))));
-        const why = !machines.length
+        const capable = machines.filter((m) => fits(this.coord, t.run_on, m.id) && m.info.repos?.[project.id] && (t.agent ? m.info.agents.includes(t.agent) : routingFor(this.coord.configFor(project.id), t.tier).some((a) => m.info.agents.includes(a))));
+        const why = placeWait(this.coord, t, known, now) ?? (!machines.length
           ? 'no machine is online. Start the hub with "ym hub start".'
           : !capable.length
             ? t.agent
@@ -96,7 +98,7 @@ export class Supervisor {
               : `no online machine has an agent from the ${t.tier} list (${routingFor(this.coord.configFor(project.id), t.tier).join(', ')}) for this repo.`
             : capable.every((m) => m.info.running >= m.info.maxParallel)
               ? 'every agent slot is busy. It will start when one frees up, or raise maxParallel.'
-              : 'machines are holding new work (low disk, high load, or low memory). See Machines.';
+              : 'machines are holding new work (low disk, high load, or low memory). See Machines.');
         this.raise({ key, kind: 'queue_stall', detail: why, taskId: t.id, projectId: project.id, message: `"${clip(t.title, 60)}" is ready but hasn't started: ${why}` }, now, 'info');
       }
 

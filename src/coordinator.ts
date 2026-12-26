@@ -14,6 +14,7 @@ import { fromLiteralPattern, inferScope, literalPattern, normalizePattern, scope
 import { clip, keepCause, sha1, shortId, taskFingerprint } from './text.ts';
 import { featureNameKey } from './features-types.ts';
 import { WAITS_ON_OWNER_SQL } from './attention.ts';
+import { askPlace, fits, nameOf, placeName, placeTask } from './placement.ts';
 import {
   ACTIVE_STATUSES,
   TASK_STATUSES,
@@ -54,6 +55,7 @@ function toTask(r: Row): Task {
     pending_rebase: Boolean(r.pending_rebase),
     approved: Boolean(r.approved),
     feedback_started: Boolean(r.feedback_started),
+    place_pending: Boolean(r.place_pending),
     needs_approval: Boolean(r.needs_approval),
     policies: JSON.parse(String(r.policies ?? '[]')) as string[],
   };
@@ -227,7 +229,8 @@ export class Coordinator {
 
   // ---------- tasks ----------
 
-  addTasks(projectId: string, inputs: NewTask[], createdBy: string, opts: { force?: boolean } = {}): AddResult {
+  /** `origin`: the joined computer whose agent adds them, which decides where they may run (src/placement.ts). */
+  addTasks(projectId: string, inputs: NewTask[], createdBy: string, opts: { force?: boolean; origin?: string } = {}): AddResult {
     const project = this.getProject(projectId);
     if (!project) throw new Error(`Unknown project ${projectId}`);
     const cfg = this.configFor(projectId);
@@ -245,8 +248,9 @@ export class Coordinator {
         const prompt = input.prompt?.trim() || input.title;
         // The feature is how the owner groups work, not what the work is: renaming or regrouping must never make a
         // repeated request look new, so it stays out of the identity like the key, title and prompt.
-        const { key: _key, title: _title, prompt: _prompt, feature: _feature, outcome: _outcome, ...options } = input;
-        const fingerprint = taskFingerprint(input.title, prompt, { ...options,
+        const { key: _key, title: _title, prompt: _prompt, feature: _feature, outcome: _outcome, on, ...options } = input;
+        const place = placeTask(this, projectId, on, opts.origin ?? null);
+        const fingerprint = taskFingerprint(input.title, prompt, { ...options, ...(place.runOn || place.pending ? { on: place } : {}),
           files: [...new Set((input.files ?? []).map(normalizePattern))].sort(),
           // A batch-local key can name different prerequisite work in the next request.
           after: [...new Set((input.after ?? []).map(ref => batchKeys.has(ref) ? `${batchIdentity}:${ref}` : ref))].sort() });
@@ -259,13 +263,13 @@ export class Coordinator {
         const id = shortId('t');
         if (input.key) keyToId.set(input.key, id);
         batchSeen.push({ fingerprint, id, title: input.title, prompt });
-        return { input, prompt, id, fingerprint };
+        return { input, prompt, id, fingerprint, place };
       });
 
       const raceVariants: { id: string; of: string }[] = [];
       for (const plan of plans) {
         if (!plan) continue;
-        const { input, prompt, id, fingerprint } = plan;
+        const { input, prompt, id, fingerprint, place } = plan;
         const featureId = input.feature ? this.featureFor(projectId, input.feature, input.outcome, createdBy, now) : null;
         const explicit = input.files?.map(normalizePattern) ?? [];
         const scope = explicit.length ? explicit : inferScope(`${input.title}\n${prompt}`);
@@ -280,22 +284,23 @@ export class Coordinator {
           this.db
             .prepare(
               `INSERT INTO tasks (id, project_id, title, prompt, fingerprint, status, priority, tier, agent, scope, scope_inferred, verify,
-                allow_no_changes, max_attempts, budget_usd, created_by, created_at, updated_at, review, race_group, guidance, needs_approval, policies, created_tier, feature_id)
-               VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                allow_no_changes, max_attempts, budget_usd, created_by, created_at, updated_at, review, race_group, guidance, needs_approval, policies, created_tier, feature_id,
+                run_on, place_pending, origin_machine)
+               VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             )
             .run(
               taskId, projectId, title, prompt, fingerprint, input.priority ?? effects.priority ?? 0, tier, agent,
               JSON.stringify(scope), explicit.length ? 0 : 1, (input.verify ?? effects.verify) ? JSON.stringify(input.verify ?? effects.verify) : null,
               input.allowNoChanges ? 1 : 0, effects.maxAttempts ?? cfg.retry.maxAttempts, input.budgetUsd ?? effects.budgetUsd ?? cfg.budget.perTaskUsd,
               createdBy, now, now, input.review ?? effects.review ?? null, raceGroup, effects.guidance ?? null, effects.requireApproval ? 1 : 0, JSON.stringify(matched), tier,
-              featureId,
+              featureId, place.runOn, place.pending ? 1 : 0, opts.origin ?? null,
             );
         if (bestOf < 2) {
           insert(id, input.title.trim(), input.agent ?? effects.agent ?? null, null);
           continue;
         }
         // Best-of-N: the same work raced by different agents; the first verified (and reviewed) result wins.
-        const agents = this.raceAgents(cfg, tier, bestOf, input.agent ?? effects.agent ?? null);
+        const agents = this.raceAgents(cfg, tier, bestOf, input.agent ?? effects.agent ?? null, place.runOn);
         insert(id, input.title.trim(), agents[0] ?? null, id);
         for (let i = 1; i < bestOf; i++) {
           const vid = shortId('t');
@@ -320,18 +325,25 @@ export class Coordinator {
 
       for (const plan of plans) {
         if (!plan) continue;
-        const t = this.getTask(plan.id)!;
+        const t = plan.place.pending ? this.waitForPlace(plan.id) : this.getTask(plan.id)!;
         created.push(t);
         const scopeNote = t.scope.length ? ` (files: ${t.scope.join(', ')})` : '';
         const ruleNote = t.policies.length ? ` [rules: ${t.policies.join(', ')}]` : '';
         const race = raceVariants.filter((v) => v.of === t.id).length;
         this.event(projectId, t.id, 'info', 'task.created', `New task "${t.title}"${scopeNote}${ruleNote}${race ? ` raced by ${race + 1} agents` : ''}`, { tier: t.tier, by: createdBy });
       }
-      for (const v of raceVariants) created.push(this.getTask(v.id)!);
+      for (const v of raceVariants) { const t = this.getTask(v.id)!; created.push(t.place_pending ? this.waitForPlace(t.id) : t); }
       for (const d of duplicates) this.event(projectId, d.existing, 'warn', 'task.duplicate', `Skipped "${d.title}": it duplicates ${d.existing} "${d.existingTitle}"`);
       if (created.length) this.changed();
       return { created, duplicates };
     });
+  }
+
+  /** Stops a task until the owner agrees to where it runs. */
+  private waitForPlace(id: string): Task {
+    const t = this.getTask(id)!, attention = askPlace(this, t);
+    if (!t.race_group || t.race_group === id) this.event(t.project_id, id, 'warn', 'task.needs_human', `"${t.title}" needs you: ${attention}`);
+    return this.updateTask(id, { status: 'needs_human', attention, assignee: null, machine_id: null, lease_until: null });
   }
 
   /**
@@ -353,8 +365,8 @@ export class Coordinator {
   }
 
   /** Distinct agents for a race, from the tier's preference list, preferring ones some online machine has. */
-  private raceAgents(cfg: Config, tier: Tier, n: number, forced: string | null): (string | null)[] {
-    const online = new Set(this.listMachines().filter((m) => Date.now() - m.last_seen < 120_000 || isOnline(m)).flatMap((m) => m.info.agents));
+  private raceAgents(cfg: Config, tier: Tier, n: number, forced: string | null, runOn: string | null): (string | null)[] {
+    const online = new Set(this.listMachines().filter((m) => fits(this, runOn, m.id) && (Date.now() - m.last_seen < 120_000 || isOnline(m))).flatMap((m) => m.info.agents));
     const prefs = routingFor(cfg, tier).filter((a) => online.has(a));
     const pool = forced ? [forced, ...prefs.filter((a) => a !== forced)] : prefs;
     return Array.from({ length: n }, (_, i) => pool[i] ?? null);
@@ -618,11 +630,15 @@ export class Coordinator {
    * Queues a stopped task again. With a note, the restart and the note are one transaction: both happen, or the call
    * fails and nothing changes. Without one, the last attempt's notes are kept for the next attempt, as before.
    */
-  private retry(id: string, by: string, note?: string, review?: { commit: string; path: string; line: number }): Task {
+  private retry(id: string, by: string, note?: string, review?: { commit: string; path: string; line: number }, learn = true): Task {
     return tx(this.db, () => {
       const t = this.getTask(id);
       if (!t) throw new Error(`No task ${id}`);
       if (note !== undefined && t.native_handoff) throw new Error(NATIVE_GUIDANCE_REFUSED);
+      if (t.place_pending) {
+        if (t.status === 'needs_human') throw new Error('Approve this task to let it run there, or cancel it.');
+        return this.waitForPlace(id);
+      }
       if (serviceHold(this.db, `task:${id}`)) throw new Error('Inspect and resolve the pending provider request with ym providers pending/resolve before retrying.');
       if (review) {
         if (t.status !== 'ready' || !t.attention || t.approved || t.head_sha !== review.commit) {
@@ -633,7 +649,7 @@ export class Coordinator {
       }
       const native = parseHandoff(t.native_handoff);
       if (native) this.db.prepare('UPDATE tasks SET native_handoff = ? WHERE id = ?').run(JSON.stringify({ ...native, sha: null }), id);
-      if (note !== undefined) this.applyGuidance(t, by, review ? `On ${review.path}:${review.line} at ${review.commit}: ${note}` : note, !review);
+      if (note !== undefined) this.applyGuidance(t, by, review ? `On ${review.path}:${review.line} at ${review.commit}: ${note}` : note, learn && !review);
       const fresh = this.updateTask(id, {
         status: 'queued', attention: null, not_before: null, same_error_count: 0, error_fp: null, control: null,
         assignee: null, machine_id: null, lease_until: null,
@@ -652,7 +668,7 @@ export class Coordinator {
   }
 
   /** User and agent controls. All are safe to repeat. */
-  control(id: string, action: 'retry' | 'cancel' | 'stop' | 'approve' | 'prioritize' | 'redirect' | 'confirm-stopped', by: string, note?: string, options: { remote?: boolean; expectedCommit?: string } = {}): Task {
+  control(id: string, action: 'retry' | 'cancel' | 'stop' | 'approve' | 'prioritize' | 'redirect' | 'confirm-stopped', by: string, note?: string, options: { remote?: boolean; expectedCommit?: string; learn?: boolean } = {}): Task {
     const t = this.getTask(id);
     if (!t) throw new Error(`No task ${id}`);
     switch (action) {
@@ -697,10 +713,10 @@ export class Coordinator {
         if (!text) throw new Error('Say what the agent should do differently.');
         if (TERMINAL_STATUSES.includes(t.status)) throw new Error(`${id} is ${t.status}; retry it instead.`);
         // A stopped task acts on guidance only by starting again, which is exactly a retry with a note.
-        if (t.status === 'needs_human') return this.retry(id, by, text);
+        if (t.status === 'needs_human') return this.retry(id, by, text, undefined, options.learn);
         return tx(this.db, () => {
           const running = ['running', 'verifying'].includes(t.status);
-          this.applyGuidance(t, by, text);
+          this.applyGuidance(t, by, text, options.learn);
           const next = this.updateTask(id, { control: running ? 'redirect' : t.control });
           this.event(t.project_id, id, 'info', 'task.redirect', `${by} redirected "${t.title}": ${clip(text, 160)}${running ? ' (the agent restarts with this guidance, keeping its work so far)' : ''}`);
           return next;
@@ -710,7 +726,7 @@ export class Coordinator {
         if (note === undefined) return this.retry(id, by);
         const text = note.trim();
         if (!text) throw new Error('Write the note, or leave it out to try the task again without one.');
-        return this.retry(id, by, text);
+        return this.retry(id, by, text, undefined, options.learn);
       }
       case 'cancel': {
         if (TERMINAL_STATUSES.includes(t.status)) return t;
@@ -728,6 +744,7 @@ export class Coordinator {
       }
       case 'approve': return tx(this.db, () => {
         const current = this.getTask(id)!;
+        if (current.place_pending) return this.agreeToPlace(current, by);
         if (options.expectedCommit && (current.status !== 'ready' || current.head_sha !== options.expectedCommit)) {
           throw new Error('The change moved since you opened it. Review the latest version before approving.');
         }
@@ -740,6 +757,18 @@ export class Coordinator {
       case 'prioritize':
         return this.updateTask(id, { priority: t.priority + 5 });
     }
+  }
+
+  /** Where it runs is all the owner agrees to here. The finished change is still checked, and approved where that is asked. */
+  private agreeToPlace(t: Task, by: string): Task {
+    if (TERMINAL_STATUSES.includes(t.status)) throw new Error(`${t.id} is ${t.status}. Try it again first.`);
+    const members = t.race_group ? this.raceMembers(t.race_group).filter((m) => m.place_pending && m.status === 'needs_human') : [t];
+    for (const m of members) {
+      this.db.prepare('UPDATE tasks SET place_pending = 0 WHERE id = ?').run(m.id);
+      this.updateTask(m.id, { status: 'queued', attention: null });
+    }
+    this.event(t.project_id, t.id, 'info', 'task.place_approved', `${by} let "${t.title}" run on ${placeName(this, t.run_on)}`);
+    return this.getTask(t.id)!;
   }
 
   // ---------- fleet pause ----------
@@ -893,6 +922,7 @@ export class Coordinator {
       this.warnLegacyScope(task);
       return 'Stored scope exceeds safe matching limits. Edit this task to at most 200 patterns of 1024 characters and 64 wildcards each.';
     }
+    if (task.place_pending) return `Waiting for the owner to let it run on ${placeName(this, task.run_on)}.`;
     const service = serviceHold(this.db, `task:${task.id}`);
     if (service) return `Provider request ${service.requestId} needs inspection. Use ym providers pending/resolve before retrying.`;
     const hold = this.processHold(task.id);
@@ -969,6 +999,8 @@ export class Coordinator {
         const native = parseHandoff(task.native_handoff);
         if (native && !native.sha) continue;
         if (native && native.machineId !== req.machineId) continue;
+        // Submitted work is only checked, which the hub does wherever it was written.
+        if (!native && !fits(this, task.run_on, req.machineId)) continue;
         if (req.activeTaskIds?.includes(task.id) || this.blocker(task, now, undefined, false)) continue;
         // Retries go back to the machine that has the task's worktree (and its partial work), while it is online.
         const prev = this.latestRun(task.id);
@@ -1399,20 +1431,38 @@ export class Coordinator {
 
   // ---------- locks ----------
 
+  /** The computer a session or a running task works on, or null when that is not known. */
+  machineOf(holder: string): string | null {
+    const row = (holder.startsWith('session:') ? this.db.prepare('SELECT machine_id FROM sessions WHERE id = ?') : this.db.prepare('SELECT machine_id FROM tasks WHERE id = ?')).get(holder) as { machine_id: string | null } | undefined;
+    return row?.machine_id ?? null;
+  }
+
+  /** Whether two holders work on different computers, whose files are separate copies. Then they are told, not stopped. */
+  onOtherComputer(holder: string, mine: string | null): string | null {
+    const machine = this.machineOf(holder);
+    return machine !== null && mine !== null && machine !== mine ? machine : null;
+  }
+
+  /** `elsewhere` lists others changing the same files in their own copy on another computer. It never refuses. */
   claimLocks(projectId: string, holder: string, patterns: string[], reason: string | null, ttlMinutes: number) {
     return tx(this.db, () => {
-      const norm = patterns.map(normalizePattern);
+      const norm = patterns.map(normalizePattern), machine = this.machineOf(holder);
       const conflicts: { pattern: string; holder: string; reason: string | null }[] = [];
+      const elsewhere: { pattern: string; holder: string; reason: string | null; machine: string }[] = [];
+      const add = (by: string, found: (typeof conflicts)[number]) => {
+        const other = this.onOtherComputer(by, machine);
+        if (other) elsewhere.push({ ...found, machine: nameOf(this, other) }); else conflicts.push(found);
+      };
       for (const lock of this.activeLocks(projectId)) {
         if (lock.holder === holder) continue;
-        if (scopesOverlap(norm, [lock.pattern]).length) conflicts.push({ pattern: fromLiteralPattern(lock.pattern), holder: lock.holder, reason: lock.reason });
+        if (scopesOverlap(norm, [lock.pattern]).length) add(lock.holder, { pattern: fromLiteralPattern(lock.pattern), holder: lock.holder, reason: lock.reason });
       }
       for (const { task, scope } of this.activeScopes(projectId)) {
         if (task.id === holder || task.assignee === holder) continue;
         const hits = scopesOverlap(norm, scope);
-        if (hits.length) conflicts.push({ pattern: fromLiteralPattern(hits[0]!), holder: task.id, reason: `task "${clip(task.title, 50)}" (${task.status})` });
+        if (hits.length) add(task.assignee?.startsWith('session:') ? task.assignee : task.id, { pattern: fromLiteralPattern(hits[0]!), holder: task.id, reason: `task "${clip(task.title, 50)}" (${task.status})` });
       }
-      if (conflicts.length) return { ok: false, conflicts };
+      if (conflicts.length) return { ok: false, conflicts, elsewhere };
       const until = Date.now() + ttlMinutes * 60_000;
       for (const p of norm) {
         this.db.prepare('DELETE FROM locks WHERE project_id = ? AND holder = ? AND pattern = ?').run(projectId, holder, p);
@@ -1420,7 +1470,7 @@ export class Coordinator {
           .run(shortId('l'), projectId, p, holder, reason, until, Date.now());
       }
       this.event(projectId, null, 'info', 'lock.claimed', `${holder} reserved ${norm.map(fromLiteralPattern).join(', ')}${reason ? ` for ${clip(reason, 60)}` : ''}`);
-      return { ok: true, conflicts };
+      return { ok: true, conflicts, elsewhere };
     });
   }
 
@@ -1456,6 +1506,20 @@ export class Coordinator {
       `INSERT INTO machines (id, name, info, last_seen, is_hub) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET name = excluded.name, info = excluded.info, last_seen = excluded.last_seen, is_hub = MAX(machines.is_hub, excluded.is_hub)`,
     ).run(id, name, JSON.stringify(info), Date.now(), isHub ? 1 : 0);
+  }
+
+  /** A computer whose agents use this hub without running its tasks never reports, so what is known comes from joining. */
+  noteMachine(id: string, about: { name: string; platform: string; version: string }): void {
+    const info = { agents: [], repos: {}, maxParallel: 0, running: 0, loadPerCpu: 0, freeMemMb: 0, platform: about.platform, version: about.version };
+    this.db.prepare(`INSERT INTO machines (id, name, info, last_seen, is_hub) VALUES (?, ?, ?, ?, 0)
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, info = excluded.info, last_seen = excluded.last_seen WHERE is_hub = 0`).run(id, about.name, JSON.stringify(info), Date.now());
+    this.invalidate();
+  }
+
+  /** Its agents were here just now. Says nothing about a computer that runs tasks, which reports for itself. */
+  touchMachine(id: string): void {
+    this.db.prepare(`UPDATE machines SET last_seen = ? WHERE id = ? AND is_hub = 0 AND NOT EXISTS (SELECT 1 FROM fleet_credentials
+      WHERE machine_id = machines.id AND revoked_at IS NULL AND expires_at > ? AND (may IS NULL OR may LIKE '%work%'))`).run(Date.now(), id, Date.now());
   }
 
   /** Its connection closed, so the hub need not wait for a report that may be minutes away. */
@@ -1505,6 +1569,7 @@ export class Coordinator {
   /** An interactive agent (Claude Code, Codex, T3...) takes a task to do in its own checkout. */
   claimForSession(sessionId: string, projectId: string, taskId?: string): Task | null {
     return tx(this.db, () => {
+      const machine = (this.db.prepare('SELECT machine_id FROM sessions WHERE id = ?').get(sessionId) as { machine_id: string | null } | undefined)?.machine_id ?? null;
       const candidates = taskId ? [this.getTask(taskId)].filter((t): t is Task => !!t) : this.listTasks(projectId, ['queued']).sort((a, b) => b.priority - a.priority);
       for (const t of candidates) {
         if (t.project_id !== projectId) throw new Error(`${t.id} belongs to a different project.`);
@@ -1516,6 +1581,10 @@ export class Coordinator {
         const nativeReclaim = !!taskId && !!t.native_handoff && t.status === 'needs_human';
         if (t.status !== 'queued' && !nativeReclaim) {
           if (taskId) throw new Error(`${t.id} is ${t.status}, not available.`);
+          continue;
+        }
+        if (!fits(this, t.run_on, machine)) {
+          if (taskId) throw new Error(`${t.id} runs only on ${placeName(this, t.run_on)}.`);
           continue;
         }
         const why = this.blocker(t, Date.now(), sessionId);
@@ -1536,16 +1605,40 @@ export class Coordinator {
     });
   }
 
+  /** A lost answer makes a client submit again. It then gets the task as it is now, and nothing is submitted twice. */
+  submittedBefore(sessionId: string, taskId: string, generation: number | undefined, branch: string): Task | null {
+    const previous = this.getTask(taskId);
+    const replay = parseHandoff(previous?.native_handoff);
+    if (!previous || replay?.sessionId !== sessionId || replay.sessionGeneration !== generation || replay.branch !== branch) return null;
+    if (!replay.sha) throw new Error(previous.status === 'running' ? 'Native capture is still in progress; inspect this task before retrying.' : 'Native capture did not complete. Take this task again by id in your native client and resubmit.');
+    if (['needs_human', 'failed', 'canceled'].includes(previous.status)) throw new Error(`Native handoff is ${previous.status}. Take this task again by id after resolving it; no new artifact was submitted.`);
+    return previous;
+  }
+
+  /**
+   * Work that a session on a joined computer sent as a commit, which the hub already holds. Who owns the task is decided
+   * here, after the transfer, in the same step that takes it from the session.
+   */
+  acceptUploadedHandoff(p: { sessionId: string; taskId: string; generation?: number; branch: string; head: string; summary: string }, hubMachineId: string): Task {
+    return tx(this.db, () => {
+      const already = this.submittedBefore(p.sessionId, p.taskId, p.generation, p.branch);
+      if (already) return already;
+      const task = this.assertTaskOwner(p.taskId, { generation: p.generation, assignee: p.sessionId, statuses: ['running'] });
+      if (task.control) throw new Error(`Task control pending: ${task.control}`);
+      const session = this.db.prepare('SELECT cwd, machine_id, agent, project_id FROM sessions WHERE id = ?').get(p.sessionId) as { cwd: string | null; machine_id: string | null; agent: string | null; project_id: string | null } | undefined;
+      if (!session?.machine_id || session.project_id !== task.project_id) throw new Error('This session does not belong to the project of this task.');
+      this.advanceGeneration(task.id);
+      const owned = this.updateTask(task.id, { summary: clip(p.summary, 1200), ready_at: null });
+      return this.queueSessionHandoff(owned, { sessionId: p.sessionId, sessionGeneration: task.generation, machineId: hubMachineId, agent: session.agent ?? 'native',
+        cwd: session.cwd ?? session.machine_id, branch: p.branch, sha: p.head });
+    });
+  }
+
   /** Atomic retirement of the captured native generation into ordinary hub run ownership. */
   beginSessionHandoff(sessionId: string, taskId: string, generation: number | undefined, branch: string, machineId: string, summary: string, sourceCwd?: string): { task: Task; run: Run | null } {
     return tx(this.db, () => {
-      const previous = this.getTask(taskId);
-      const replay = parseHandoff(previous?.native_handoff);
-      if (previous && replay?.sessionId === sessionId && replay.sessionGeneration === generation && replay.branch === branch) {
-        if (!replay.sha) throw new Error(previous.status === 'running' ? 'Native capture is still in progress; inspect this task before retrying.' : 'Native capture did not complete. Take this task again by id in your native client and resubmit.');
-        if (['needs_human', 'failed', 'canceled'].includes(previous.status)) throw new Error(`Native handoff is ${previous.status}. Take this task again by id after resolving it; no new artifact was submitted.`);
-        return { task: previous, run: null };
-      }
+      const already = this.submittedBefore(sessionId, taskId, generation, branch);
+      if (already) return { task: already, run: null };
       const task = this.assertTaskOwner(taskId, { generation, assignee: sessionId, statuses: ['running'] });
       if (task.control) throw new Error(`Task control pending: ${task.control}`);
       const session = this.db.prepare('SELECT cwd, machine_id, agent, project_id FROM sessions WHERE id = ?').get(sessionId) as { cwd: string | null; machine_id: string | null; agent: string | null; project_id: string | null } | undefined;
@@ -1601,22 +1694,26 @@ export class Coordinator {
 
   // ---------- messages ----------
 
-  sendMessage(projectId: string, from: string, to: string, body: string, taskId?: string | null): number {
-    const r = this.db.prepare('INSERT INTO messages (project_id, sender, recipient, task_id, body, ts) VALUES (?, ?, ?, ?, ?, ?)').run(projectId, from, to, taskId ?? null, clip(body, 2000), Date.now());
+  sendMessage(projectId: string, from: string, to: string, body: string, taskId?: string | null, origin?: string): number {
+    const r = this.db.prepare('INSERT INTO messages (project_id, sender, recipient, task_id, body, ts, origin_machine) VALUES (?, ?, ?, ?, ?, ?, ?)').run(projectId, from, to, taskId ?? null, clip(body, 2000), Date.now(), origin ?? null);
     return Number(r.lastInsertRowid);
   }
 
-  inbox(projectId: string, reader: string, aliases: string[] = []): { id: number; from: string; body: string; task_id: string | null; ts: number }[] {
+  /** `machine` names the joined computer a note came from. `passes` leaves out notes from computers it says no to. */
+  inbox(projectId: string, reader: string, aliases: string[] = [], passes: (origin: string) => boolean = () => true): { id: number; from: string; body: string; task_id: string | null; ts: number; machine: string | null }[] {
     const names = [reader, ...aliases, '*'];
+    const origins = (this.db.prepare('SELECT DISTINCT origin_machine AS id FROM messages WHERE project_id = ? AND origin_machine IS NOT NULL').all(projectId) as { id: string }[]).map((r) => r.id);
+    const kept = origins.filter(passes);
     const rows = this.db
       .prepare(
-        `SELECT m.id, m.sender AS "from", m.body, m.task_id, m.ts FROM messages m
+        `SELECT m.id, m.sender AS "from", m.body, m.task_id, m.ts, m.origin_machine AS origin FROM messages m
          WHERE m.project_id = ? AND m.recipient IN (${names.map(() => '?').join(',')}) AND m.sender != ?
+         AND (m.origin_machine IS NULL OR m.origin_machine IN (${kept.map(() => '?').join(',')}))
          AND NOT EXISTS (SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.reader = ?) ORDER BY m.id LIMIT 50`,
       )
-      .all(projectId, ...names, reader, reader) as { id: number; from: string; body: string; task_id: string | null; ts: number }[];
+      .all(projectId, ...names, reader, ...kept, reader) as { id: number; from: string; body: string; task_id: string | null; ts: number; origin: string | null }[];
     for (const r of rows) this.db.prepare('INSERT OR IGNORE INTO message_reads (message_id, reader) VALUES (?, ?)').run(r.id, reader);
-    return rows;
+    return rows.map(({ origin, ...row }) => ({ ...row, machine: origin && nameOf(this, origin) }));
   }
 
   // ---------- events ----------

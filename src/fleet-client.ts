@@ -1,20 +1,24 @@
-import { networkInterfaces } from 'node:os';
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, hostname, networkInterfaces, platform } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Client } from './api.ts';
 import { hubFetch } from './hub-fetch.ts';
 import { HUB_KEY } from './join-link.ts';
+import { MACHINE_USES, savedUses, type MachineUse } from './machine-uses.ts';
 import { machineId } from './paths.ts';
 import { rpcDeadline } from './rpc.ts';
+import { VERSION } from './version.ts';
 
 export interface PrivateTransport {
   privateNetwork?: boolean;
   /** The hub's public key, needed for an address that goes through a relay. */
   hubKey?: string;
 }
-export interface FleetWorkerIdentity { kind: 'worker'; machineId: string; projectId: string; expiresAt: number }
+export interface FleetWorkerIdentity { kind: 'worker'; machineId: string; projectId: string; expiresAt: number;
+  /** What this access is for. A hub from before this only knows running tasks. */
+  may?: MachineUse[];
+}
 export type FleetIdentity = { kind: 'owner' } | FleetWorkerIdentity;
 export interface SavedWorkerCredential extends FleetWorkerIdentity {
   version: 1; hub: string; token: string;
@@ -123,8 +127,12 @@ function workerIdentity(value: unknown): FleetWorkerIdentity {
       typeof v.projectId !== 'string' || !ID.test(v.projectId) || !Number.isSafeInteger(v.expiresAt) || v.expiresAt! <= Date.now()) {
     throw new Error('Hub did not return a valid, unexpired worker identity. Pair again.');
   }
-  return { kind: 'worker', machineId: v.machineId, projectId: v.projectId, expiresAt: v.expiresAt! };
+  return { kind: 'worker', machineId: v.machineId, projectId: v.projectId, expiresAt: v.expiresAt!,
+    ...(Array.isArray(v.may) ? { may: MACHINE_USES.filter((use) => v.may!.includes(use)) } : {}) };
 }
+
+/** Whether saved access is for this. What was saved before it said so only runs tasks. */
+export const allows = (saved: Pick<FleetWorkerIdentity, 'may'>, use: MachineUse): boolean => (saved.may ?? savedUses(null)).includes(use);
 
 function checkPrivate(path: string, directory: boolean): void {
   const st = lstatSync(path);
@@ -272,6 +280,9 @@ function proofFor(hub: string, id: string): string[] {
   return savedWorkers(id).joined.filter((j) => j.hub === hub).sort((a, b) => b.expiresAt - a.expiresAt).slice(0, 20).map((j) => j.token);
 }
 
+/** Shown on the hub for a computer that only has agents, which never reports otherwise. */
+const about = () => ({ name: hostname(), platform: platform(), version: VERSION });
+
 /** Which projects a code opens, without using it. Only hubs that serve joined computers through a relay know this. */
 export async function previewJoin(input: JoinInput): Promise<InvitedProject[]> {
   const hub = joinRequest(input);
@@ -283,7 +294,7 @@ export async function joinFleet(input: JoinInput & { projectId?: string; repos?:
   const hub = joinRequest(input);
   // Verify storage before consuming the one-use invitation.
   workerCredentialDirectory();
-  const result = await request<Grant & { grants?: Grant[] }>(hub, '/api/pair', { code: input.code, machineId: input.machineId, proof: proofFor(hub, input.machineId) }, undefined, PAIR_WITHIN_MS, input.hubKey);
+  const result = await request<Grant & { grants?: Grant[] }>(hub, '/api/pair', { code: input.code, machineId: input.machineId, about: about(), proof: proofFor(hub, input.machineId) }, undefined, PAIR_WITHIN_MS, input.hubKey);
   const grants = result?.grants?.length ? result.grants : [result];
   const checked = grants.map((grant) => {
     const identity = workerIdentity(grant?.identity);

@@ -1,0 +1,105 @@
+import { routingFor } from './config.ts';
+import type { Coordinator } from './coordinator.ts';
+import { isOnline } from './machines.ts';
+import { elsewhereKey, savedUses } from './machine-uses.ts';
+import { ago } from './text.ts';
+import type { Machine, Task } from './types.ts';
+
+/**
+ * Where a task may run. The owner may name a computer or a kind of computer. An agent on a joined computer, which can
+ * be a sandbox, gets its own computer, and the owner is asked before its words are carried out anywhere else.
+ */
+
+export const PLATFORMS: Record<string, string> = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' };
+const KINDS: Record<string, string> = { macos: 'darwin', mac: 'darwin', darwin: 'darwin', linux: 'linux', windows: 'win32', win32: 'win32' };
+
+const here = (machineId: string) => `machine:${machineId}`;
+const machineIn = (runOn: string) => (runOn.startsWith('machine:') ? runOn.slice(8) : null);
+const platformIn = (runOn: string) => (runOn.startsWith('platform:') ? runOn.slice(9) : null);
+/** The hub's own entry is called "name (hub)". */
+export const shortName = (m: Pick<Machine, 'name'>) => m.name.replace(/ \(hub\)$/, '');
+export const nameOf = (coord: Coordinator, machineId: string) => { const m = coord.getMachine(machineId); return m ? shortName(m) : machineId; };
+
+export function placeName(coord: Coordinator, runOn: string | null): string {
+  if (runOn === null) return 'any computer';
+  const id = machineIn(runOn), platform = platformIn(runOn);
+  return id ? nameOf(coord, id) : `a ${PLATFORMS[platform!] ?? platform} computer`;
+}
+
+/** Whether a computer may run queued work of this project: the hub, and joined computers whose access is for that. */
+export function runsWork(coord: Coordinator, machineId: string, projectId: string): boolean {
+  if (coord.getMachine(machineId)?.is_hub) return true;
+  const access = coord.db.prepare('SELECT project_id, may, revoked_at, expires_at FROM fleet_credentials WHERE machine_id = ?').all(machineId) as { project_id: string; may: string | null; revoked_at: number | null; expires_at: number }[];
+  // A computer that works here with the owner's own token has no entry of its own.
+  return !access.length || access.some((c) => c.project_id === projectId && c.revoked_at === null && c.expires_at > Date.now() && savedUses(c.may).includes('work'));
+}
+
+export function fits(coord: Coordinator, runOn: string | null, machineId: string | null): boolean {
+  if (runOn === null) return true;
+  if (machineId === null) return false;
+  return runOn === here(machineId) || (platformIn(runOn) !== null && platformIn(runOn) === coord.getMachine(machineId)?.info.platform);
+}
+
+/** Whether the owner lets agents on this computer use the others without asking. */
+export const mayGoElsewhere = (coord: Coordinator, machineId: string): boolean => coord.getMeta(elsewhereKey(machineId)) === '1';
+
+export function setElsewhere(coord: Coordinator, nameOrId: string, allow: boolean): { id: string; name: string; elsewhere: boolean } {
+  const wanted = nameOrId.toLowerCase();
+  const known = [...new Map([
+    ...(coord.db.prepare('SELECT DISTINCT machine_id AS id FROM fleet_credentials').all() as { id: string }[]).map((r): [string, string] => [r.id, nameOf(coord, r.id)]),
+    ...coord.listMachines().map((m): [string, string] => [m.id, shortName(m)])])];
+  const found = known.filter(([id]) => id === nameOrId).concat(known.filter(([id, name]) => id !== nameOrId && name.toLowerCase() === wanted));
+  const [first] = found;
+  if (!first) throw new Error(`No joined computer is called "${nameOrId}". See ym machines.`);
+  if (first[0] !== nameOrId && found.length > 1) throw new Error(`Several computers are called "${nameOrId}". Use an id instead: ${found.map(([id]) => id).join(', ')}.`);
+  if (coord.getMachine(first[0])?.is_hub) throw new Error('This is the hub computer. Its agents can already use every computer.');
+  coord.setMeta(elsewhereKey(first[0]), allow ? '1' : null);
+  coord.event(null, null, 'info', 'machine.elsewhere', allow ? `Tasks that agents on ${first[1]} add may run on your other computers without asking you` : `Tasks that agents on ${first[1]} add wait for you before they run on another computer`);
+  return { id: first[0], name: first[1], elsewhere: allow };
+}
+
+/** What someone wrote after "on" as a place, or null for any computer. Checked when the task is added, while they can still fix it. */
+function resolvePlace(coord: Coordinator, projectId: string, on: string): string | null {
+  const wanted = on.toLowerCase();
+  const machines = coord.listMachines().filter((m) => runsWork(coord, m.id, projectId));
+  const named = machines.filter((m) => m.id === on || shortName(m).toLowerCase() === wanted || (wanted === 'hub' && m.is_hub));
+  const [first] = named;
+  if (named.length > 1 && first!.id !== on) throw new Error(`Several computers are called "${on}". Use an id instead: ${named.map((m) => m.id).join(', ')}.`);
+  if (first) {
+    if (!first.is_hub && !first.info.repos[projectId]) throw new Error(`${shortName(first)} has no copy of this project. Run ym start in a copy there first.`);
+    return here(first.id);
+  }
+  if (wanted === 'any') return null;
+  if (KINDS[wanted]) return `platform:${KINDS[wanted]}`;
+  const names = machines.filter((m) => m.is_hub || m.info.repos[projectId]).map(shortName);
+  throw new Error(`There is no computer called "${on}". ${names.length ? `Your computers: ${names.join(', ')}. ` : ''}You can also use macos, linux, windows or any.`);
+}
+
+export interface Placement { runOn: string | null; pending: boolean }
+
+/** Where a new task goes. `origin` is the joined computer whose agent asks. */
+export function placeTask(coord: Coordinator, projectId: string, on: string | undefined, origin: string | null): Placement {
+  const asked = on === undefined ? null : resolvePlace(coord, projectId, on);
+  if (origin === null) return { runOn: asked, pending: false };
+  const home = here(origin), free = mayGoElsewhere(coord, origin);
+  if (asked === home || (asked !== null && fits(coord, asked, origin) && runsWork(coord, origin, projectId))) return { runOn: home, pending: false };
+  if (on === undefined && !free && runsWork(coord, origin, projectId)) return { runOn: home, pending: false };
+  return { runOn: asked, pending: !free };
+}
+
+export const askPlace = (coord: Coordinator, t: Pick<Task, 'origin_machine' | 'run_on'>): string =>
+  `An agent on ${nameOf(coord, t.origin_machine ?? '')} added this and wants it to run on ${placeName(coord, t.run_on)}. Read what it asks for. Approve it to let it run there, or cancel it.`;
+
+/** Why the computer a task was meant for does not start it, or null when one can. */
+export function placeWait(coord: Coordinator, task: Task, machines: Machine[], now: number): string | null {
+  if (task.run_on === null) return null;
+  const id = machineIn(task.run_on), project = task.project_id;
+  if (!id) return machines.some((m) => isOnline(m, now) && fits(coord, task.run_on, m.id) && m.info.repos[project] && runsWork(coord, m.id, project)) ? null
+    : `Waiting for ${placeName(coord, task.run_on)}. None is connected for this project.`;
+  const m = machines.find((x) => x.id === id), name = m ? shortName(m) : id;
+  if (!m || !runsWork(coord, id, project)) return `${name} no longer runs tasks for this hub. Join it again with ym pair invite, or cancel this task.`;
+  if (!isOnline(m, now)) return `Waiting for ${name}, which is away (last seen ${ago(m.last_seen, now)} ago). Start Yardmaster there, or cancel this task.`;
+  if (!m.info.repos[project]) return `${name} has no copy of this project. Run ym start in a copy there.`;
+  const routes = task.agent ? [task.agent] : routingFor(coord.configFor(project), task.tier);
+  return routes.some((a) => m.info.agents.includes(a)) ? null : `${name} has no coding agent that can take it (${routes.join(', ')}).`;
+}

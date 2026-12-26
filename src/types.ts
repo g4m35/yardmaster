@@ -76,6 +76,12 @@ export interface Task {
   feedback_sha: string | null;
   feedback_started: boolean;
   created_by: string;
+  /** The only computer or kind of computer that may run it (src/placement.ts), or null for any. */
+  run_on: string | null;
+  /** Its agent asked for another computer, and the owner has not agreed yet. */
+  place_pending: boolean;
+  /** The joined computer whose agent added it. Null when it was added on the hub or in the dashboard. */
+  origin_machine: string | null;
   created_at: number;
   updated_at: number;
   started_at: number | null;
@@ -219,5 +225,6 @@ export const NewTaskSchema = z.object({
     .describe('The feature this piece belongs to, named by what a person will be able to do, for example "Renters can pay a deposit". Pieces with the same feature name are grouped together.'),
   outcome: FeatureOutcome
     .describe('One sentence on what the owner will see when the feature is finished.'),
+  on: z.string().trim().min(1).max(200).optional().describe('Computer to run it on: a name from yard_status, macos, linux, windows, or any.'),
 });
 export type NewTask = z.infer<typeof NewTaskSchema>;

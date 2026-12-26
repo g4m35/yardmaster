@@ -5,6 +5,7 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
+import * as z from 'zod/v4';
 import { openDb, type Db } from './db.ts';
 import { Coordinator } from './coordinator.ts';
 import { buildMethods, dispatch, localClient, workerEventsSince, type Client, type Methods, type HubHooks } from './api.ts';
@@ -27,22 +28,27 @@ import { git, revParse } from './git.ts';
 import { loadPlugins, type LoadedPlugins } from './plugins.ts';
 import { notify } from './notify.ts';
 import { shortId } from './text.ts';
-import type { YardEvent } from './types.ts';
+import type { Task, YardEvent } from './types.ts';
 import { BUILD, VERSION } from './version.ts';
 import { EventStream, RelayFeed } from './event-stream.ts';
 import { serviceWorkerSource } from './service-worker.ts';
-import { submitSessionHandoff } from './handoff.ts';
-import { PairingRefused, PairingStore, authorizeWorkerRpc, authorizeWorkerBaseBundle, authorizeWorkerUpload, type WorkerIdentity } from './pairing.ts';
+import { submitSessionHandoff, submitUploadedHandoff, uploadedRef } from './handoff.ts';
+import { PairingRefused, PairingStore, authorizeWorkerBaseBundle, authorizeWorkerUpload, type WorkerIdentity } from './pairing.ts';
 import { Portfolio } from './portfolio/service.ts';
 import { DashboardSessions } from './dashboard-session.ts';
 import { allowsDashboardRpc, dashboardCookie, dashboardOrigin, DashboardPairInput, dashboardToken, directDashboardOrigin,
   isLoopbackAddress, isPrivateDashboardRequest, sameDashboardOrigin } from './dashboard-auth.ts';
 import { CloudRelayClient } from './relay-client.ts';
 import { CHANNEL_HEADER, MachineGateway } from './machine-gateway.ts';
-import { pendingFor } from './machines.ts';
+import { MachineName, pendingFor, Shown } from './machines.ts';
+import { authorizeMachineRpc, authorizeSessionUpload } from './agent-access.ts';
+import { agentMethods, type UploadedHandoff } from './agent-methods.ts';
 import { hubKey } from './hub-identity.ts';
 import { publicBytes } from './noise.ts';
 import { relayAddress } from './join-link.ts';
+
+/** What a joining computer says about itself. */
+const About = z.object({ name: MachineName, platform: Shown(50), version: Shown(50) });
 
 const BRANCH_RE = /^yardmaster\/t-[a-z0-9]+$/;
 const MAX_BUNDLE_BYTES = 2e9;
@@ -72,6 +78,8 @@ export class Hub {
   private readonly httpMethods: Methods;
   /** The HTTP table for paired workers: the same methods, with events that only the owner may read left out. */
   private readonly workerMethods: Methods;
+  /** For agents on joined computers, before src/agent-methods.ts binds it to the computer that asks. */
+  private readonly agentTable: Methods;
   readonly client: Client;
   readonly integrator: Integrator;
   readonly worker: WorkerLoop;
@@ -86,6 +94,8 @@ export class Hub {
   private readonly privateDashboardOrigin: string | undefined;
   private baseBundles = 0;
   private readonly workerBaseBundles = new Map<string, number>();
+  /** Computers that are sending work for a session now. */
+  private readonly sessionBundles = new Map<string, Promise<unknown>>();
   private readonly nativeCaptures = new Map<string, Promise<unknown>>();
   private readonly captureAbort = new AbortController();
   private readonly background = new Set<Promise<unknown>>();
@@ -121,14 +131,7 @@ export class Hub {
     this.portfolio = new Portfolio(this.coord);
     const hooks: HubHooks = {
       machineId: this.machineId,
-      captureNative: (params) => {
-        if (this.captureAbort.signal.aborted) return Promise.reject(new Error('The hub is shutting down; native capture was not started.'));
-        if (this.nativeCaptures.has(params.taskId)) return Promise.reject(new Error('Native capture is still in progress; inspect this task before retrying.'));
-        const operation = Promise.resolve().then(() => submitSessionHandoff(this.coord, this.machineId, params, this.captureAbort.signal));
-        this.nativeCaptures.set(params.taskId, operation);
-        void operation.finally(() => this.nativeCaptures.delete(params.taskId)).catch(() => undefined);
-        return operation;
-      },
+      captureNative: (params) => this.capture(params.taskId, () => submitSessionHandoff(this.coord, this.machineId, params, this.captureAbort.signal)),
       supervisor: this.supervisor,
       stopRunning: (projectId) => {
         for (const a of this.worker.active.values()) if ((!projectId || a.task.project_id === projectId) && this.coord.getTask(a.task.id)?.status === 'running') a.stop?.('shutdown', 'Paused by you');
@@ -167,6 +170,7 @@ export class Hub {
     };
     this.methods = buildMethods(this.coord, hooks);
     this.httpMethods = buildMethods(this.coord, { ...hooks, externalWorker: true });
+    this.agentTable = buildMethods(this.coord, { ...hooks, externalWorker: true, oneProject: true });
     this.workerMethods = { ...this.httpMethods, 'events.since': workerEventsSince(this.coord) };
     this.machines = new MachineGateway({
       key: hubKey, version: VERSION, authenticate: (token) => this.pairing.authenticate(token),
@@ -198,6 +202,21 @@ export class Hub {
         return operation;
       },
     });
+  }
+
+  /** One hand-in at a time for each task, and none that outlives the hub. */
+  private capture(taskId: string, submit: () => Promise<Task>): Promise<Task> {
+    if (this.captureAbort.signal.aborted) return Promise.reject(new Error('The hub is shutting down; native capture was not started.'));
+    if (this.nativeCaptures.has(taskId)) return Promise.reject(new Error('Native capture is still in progress; inspect this task before retrying.'));
+    const operation = Promise.resolve().then(submit);
+    this.nativeCaptures.set(taskId, operation);
+    void operation.finally(() => this.nativeCaptures.delete(taskId)).catch(() => undefined);
+    return operation;
+  }
+
+  private methodsFor(who: WorkerIdentity): Methods {
+    return agentMethods(this.agentTable, this.coord, who, { supervisor: this.supervisor,
+      submitUploaded: (p: UploadedHandoff) => this.capture(p.taskId, () => submitUploadedHandoff(this.coord, this.machineId, p)) });
   }
 
   private releaseLock: () => void = () => undefined;
@@ -541,9 +560,13 @@ export class Hub {
       }
       if (req.method === 'POST' && url.pathname === '/api/pair') {
         try {
-          const input = JSON.parse((await readBody(req, 2048)).toString('utf8')) as { code: string; machineId: string; preview?: unknown; proof?: unknown };
+          const input = JSON.parse((await readBody(req, 2048)).toString('utf8')) as { code: string; machineId: string; preview?: unknown; proof?: unknown; about?: unknown };
           if (!onThisComputer(req)) this.pairing.checkMachine(input.code, input.machineId, { hubMachineId: this.machineId, proof: input.proof });
           const result = input.preview === true ? this.pairing.previewInvitation(input.code) : this.pairing.redeemInvitation(input.code, input.machineId);
+          if ('identity' in result && !result.identity.may.includes('work')) {
+            const about = About.safeParse(input.about);
+            this.coord.noteMachine(input.machineId, about.success ? about.data : { name: input.machineId, platform: '', version: '' });
+          }
           res.setHeader('cache-control', 'no-store');
           return json(res, 200, { ok: true, result });
         } catch (err) { return json(res, 403, { ok: false, error: err instanceof PairingRefused ? err.message : 'Pairing code is invalid, expired, revoked or already used. Create a new invitation on the owner hub.' }); }
@@ -581,7 +604,7 @@ export class Hub {
           }
           if (method === 'fleet.identity') {
             if (worker) authorizeWorkerBaseBundle(this.coord, worker, worker.projectId);
-            return json(res, 200, { ok: true, result: worker ? { kind: 'worker', machineId: worker.machineId, projectId: worker.projectId, expiresAt: worker.expiresAt } : { kind: 'owner' } });
+            return json(res, 200, { ok: true, result: worker ? { kind: 'worker', machineId: worker.machineId, projectId: worker.projectId, expiresAt: worker.expiresAt, may: worker.may } : { kind: 'owner' } });
           }
           if (method === 'fleet.leave' && worker) {
             // The one thing a joined computer may end is its own access.
@@ -589,10 +612,10 @@ export class Hub {
             this.coord.event(worker.projectId, null, 'info', 'machine.left', `${this.coord.getMachine(worker.machineId)?.name ?? worker.machineId} left this hub.`);
             return json(res, 200, { ok: true, result: null });
           }
-          if (worker) authorizeWorkerRpc(this.coord, worker, method, params);
           const gone = new AbortController();
           res.once('close', () => gone.abort());
-          const result = await dispatch(worker ? this.workerMethods : this.httpMethods, method, params, gone.signal);
+          const table = !worker ? this.httpMethods : authorizeMachineRpc(this.coord, worker, method, params) === 'agents' ? this.methodsFor(worker) : this.workerMethods;
+          const result = await dispatch(table, method, params, gone.signal);
           if (device && !this.dashboardSessions.active(device.deviceId)) return this.dashboardSessionRequired(res);
           return json(res, 200, { ok: true, result: result ?? null });
         } catch (err) {
@@ -617,6 +640,13 @@ export class Hub {
 
       const up = url.pathname.match(/^\/api\/tasks\/([\w-]+)\/bundle$/);
       if (up && req.method === 'POST') return await this.receiveBundle(req, res, up[1]!, url.searchParams.get('branch') ?? '', url.searchParams.get('machine') ?? '', url.searchParams.get('head') ?? '', Number(url.searchParams.get('generation')), worker);
+
+      const handIn = url.pathname.match(/^\/api\/sessions\/([\w-]+)\/tasks\/([\w-]+)\/bundle$/);
+      if (handIn && req.method === 'POST') {
+        if (!worker) return json(res, 403, { ok: false, error: 'Only a joined computer sends its work here.' });
+        return await this.receiveSessionBundle(req, res, worker, { sessionId: `session:${handIn[1]}`, taskId: handIn[2]!, branch: url.searchParams.get('branch') ?? '',
+          head: url.searchParams.get('head') ?? '', generation: Number(url.searchParams.get('generation')) });
+      }
 
       return json(res, 404, { ok: false, error: 'not found' });
     } catch (err) {
@@ -791,9 +821,40 @@ export class Hub {
     try { guard(); }
     catch (err) { return json(res, 409, { ok: false, error: (err as Error).message }); }
     if (!/^[0-9a-f]{40}$/.test(head) || head !== task.head_sha) return json(res, 409, { ok: false, error: 'commit does not match the verified one' });
+    return await this.takeBundle(req, res, { projectId: task.project_id, branch, head, receiving: `refs/yardmaster/receiving/${taskId}/${generation}`, guard, keep: async (root) => {
+      // Retain an immutable generation-specific ref so garbage collection cannot discard acknowledged work.
+      await git(root, ['update-ref', `refs/yardmaster/accepted/${taskId}/${generation}`, head]);
+      guard();
+      this.coord.setMeta(`bundle:${taskId}:${generation}`, JSON.stringify({ head, at: Date.now() }));
+      this.coord.event(task.project_id, taskId, 'info', 'task.branch_received', `Received the verified work for "${task.title}" from ${this.coord.getMachine(machine)?.name ?? machine}`);
+      return { head, generation };
+    } });
+  }
+
+  /** Work an agent did in its own copy on a joined computer. It is only kept here until that session hands it in. */
+  private async receiveSessionBundle(req: IncomingMessage, res: ServerResponse, who: WorkerIdentity, p: { sessionId: string; taskId: string; branch: string; head: string; generation: number }) {
+    const guard = () => authorizeSessionUpload(this.coord, who, p);
+    let task: Task;
+    try { task = guard(); }
+    catch (err) { return json(res, 409, { ok: false, error: (err as Error).message }); }
+    const project = this.coord.getProject(task.project_id)!;
+    if ((await git(project.root, ['check-ref-format', '--branch', p.branch], { allowFail: true })).code !== 0) return json(res, 400, { ok: false, error: 'That is not a branch name.' });
+    // Each one takes disk space here, and an agent hands in one at a time. The one before may still be tidying up.
+    await this.sessionBundles.get(who.machineId);
+    if (this.sessionBundles.has(who.machineId)) return json(res, 429, { ok: false, error: 'This computer is already sending work. Try again when that is done.' });
+    const taken = this.takeBundle(req, res, { projectId: project.id, branch: p.branch, head: p.head, receiving: `refs/yardmaster/receiving/${p.taskId}/${p.generation}`, guard, keep: async (root) => {
+      await git(root, ['update-ref', uploadedRef(p.taskId), p.head]);
+      return { head: p.head };
+    } }).finally(() => this.sessionBundles.delete(who.machineId));
+    this.sessionBundles.set(who.machineId, taken);
+    return await taken;
+  }
+
+  /** Receives a branch into a private ref. `guard` runs before anything is kept, because access and claims can end during a transfer. */
+  private async takeBundle(req: IncomingMessage, res: ServerResponse, p: { projectId: string; branch: string; head: string; receiving: string; guard: () => unknown; keep: (root: string) => Promise<unknown> }) {
     const length = Number(req.headers['content-length'] ?? 0);
     if (!length || length > MAX_BUNDLE_BYTES) return json(res, 413, { ok: false, error: `bundle must be between 1 byte and ${MAX_BUNDLE_BYTES / 1e9} GB` });
-    const project = this.coord.getProject(task.project_id)!;
+    const { root } = this.coord.getProject(p.projectId)!;
     const file = join(paths.tmp(), `${shortId('u')}.bundle`);
     try {
       let seen = 0;
@@ -802,24 +863,19 @@ export class Hub {
         if (seen > MAX_BUNDLE_BYTES) req.destroy(new Error('bundle too large'));
       });
       await pipeline(req, createWriteStream(file));
-      guard();
+      p.guard();
       // Into a private namespace: never clobbers a branch that is checked out on the hub.
       // Isolate generations and concurrent requests; a stale stream cannot overwrite another delivery.
-      const ref = `refs/yardmaster/receiving/${taskId}/${generation}/${shortId('u')}`;
-      return await this.integrator.withTransfer(project.id, async () => {
-      try {
-      const r = await git(project.root, ['fetch', '--no-tags', file, `+refs/heads/${branch}:${ref}`], { allowFail: true });
-      guard();
-      if (r.code !== 0) return json(res, 200, { ok: false, error: `Could not import the branch: ${r.stderr.trim().slice(-300)}` });
-      if ((await revParse(project.root, ref)) !== head) return json(res, 409, { ok: false, error: 'bundle does not contain the verified commit' });
-      guard();
-      // Retain an immutable generation-specific ref so garbage collection cannot discard acknowledged work.
-      await git(project.root, ['update-ref', `refs/yardmaster/accepted/${taskId}/${generation}`, head]);
-      guard();
-      this.coord.setMeta(`bundle:${taskId}:${generation}`, JSON.stringify({ head, at: Date.now() }));
-      this.coord.event(task.project_id, taskId, 'info', 'task.branch_received', `Received the verified work for "${task.title}" from ${this.coord.getMachine(machine)?.name ?? machine}`);
-      return json(res, 200, { ok: true, result: { head, generation } });
-      } finally { await git(project.root, ['update-ref', '-d', ref], { allowFail: true }); }
+      const ref = `${p.receiving}/${shortId('u')}`;
+      return await this.integrator.withTransfer(p.projectId, async () => {
+        try {
+          const r = await git(root, ['fetch', '--no-tags', file, `+refs/heads/${p.branch}:${ref}`], { allowFail: true });
+          p.guard();
+          if (r.code !== 0) return json(res, 200, { ok: false, error: `Could not import the branch: ${r.stderr.trim().slice(-300)}` });
+          if ((await revParse(root, ref)) !== p.head) return json(res, 409, { ok: false, error: 'bundle does not contain the verified commit' });
+          p.guard();
+          return json(res, 200, { ok: true, result: await p.keep(root) });
+        } finally { await git(root, ['update-ref', '-d', ref], { allowFail: true }); }
       });
     } catch (err) {
       return json(res, 409, { ok: false, error: (err as Error).message });

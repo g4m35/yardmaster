@@ -23,6 +23,8 @@ export interface Lesson {
   wins: number;
   disabled: boolean;
   created_at: number;
+  /** The joined computer whose agent recorded it. */
+  origin_machine: string | null;
 }
 
 type Row = Record<string, unknown>;
@@ -33,21 +35,23 @@ function toLesson(r: Row): Lesson {
 
 const SOURCE_WEIGHT: Record<Lesson['source'], number> = { you: 1.6, review: 1.2, fix: 1, agent: 0.9 };
 
-export function addLesson(coord: Coordinator, projectId: string, text: string, source: Lesson['source'], scope: string[], taskId: string | null): Lesson | null {
+export function addLesson(coord: Coordinator, projectId: string, text: string, source: Lesson['source'], scope: string[], taskId: string | null, origin: string | null = null): Lesson | null {
   const body = clip(text, 600);
   if (body.length < 12) return null;
   const words = wordSet(body);
   // Near-duplicates reinforce the existing lesson instead of piling up.
   for (const l of listLessons(coord, projectId, true)) {
     if (jaccard(wordSet(l.text), words) >= 0.7) {
-      coord.db.prepare('UPDATE lessons SET disabled = 0, scope = ? WHERE id = ?').run(JSON.stringify([...new Set([...l.scope, ...scope])]), l.id);
+      // A computer that may be a sandbox cannot bring back what was retired here, or widen what others wrote.
+      if (origin !== null && l.origin_machine !== origin) return l;
+      coord.db.prepare(`UPDATE lessons SET disabled = 0, scope = ?${origin === null ? ', origin_machine = NULL' : ''} WHERE id = ?`).run(JSON.stringify([...new Set([...l.scope, ...scope])]), l.id);
       return { ...l, disabled: false };
     }
   }
   const id = shortId('l');
   coord.db
-    .prepare('INSERT INTO lessons (id, project_id, scope, text, source, task_id, words, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(id, projectId, JSON.stringify(scope.map(normalizePattern)), body, source, taskId, [...words].join(' '), Date.now());
+    .prepare('INSERT INTO lessons (id, project_id, scope, text, source, task_id, words, created_at, origin_machine) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, projectId, JSON.stringify(scope.map(normalizePattern)), body, source, taskId, [...words].join(' '), Date.now(), origin);
   coord.event(projectId, taskId, 'info', 'lesson.learned', `Learned: ${clip(body, 160)}`);
   return toLesson(coord.db.prepare('SELECT * FROM lessons WHERE id = ?').get(id) as Row);
 }
@@ -58,11 +62,11 @@ export function listLessons(coord: Coordinator, projectId: string, includeDisabl
 }
 
 /** The few lessons most relevant to a task: overlapping files count most, similar wording next, track record last. */
-export function lessonsFor(coord: Coordinator, task: Task, limit: number): Lesson[] {
+export function lessonsFor(coord: Coordinator, task: Task, limit: number, passes: (origin: string) => boolean = () => true): Lesson[] {
   if (limit <= 0) return [];
   const words = wordSet(`${task.title} ${task.prompt}`);
   const scored = listLessons(coord, task.project_id)
-    .filter((l) => l.task_id !== task.id || l.source === 'you')
+    .filter((l) => (l.task_id !== task.id || l.source === 'you') && (l.origin_machine === null || passes(l.origin_machine)))
     .map((l) => {
       const fileHit = l.scope.length && task.scope.length && scopesOverlap(l.scope, task.scope).length ? 1 : 0;
       const sim = jaccard(wordSet(l.text), words);

@@ -30,7 +30,7 @@ const DAY = 86_400_000;
 const OPEN_STATUSES: TaskStatus[] = ['queued', 'running', 'verifying', 'ready', 'merging', 'needs_human'];
 /** Statuses whose latest run phase matters to a piece's stage or step. */
 const PHASED: TaskStatus[] = ['running', 'verifying', 'needs_human', 'failed'];
-const NEEDS_YOU_KINDS = new Set<AttentionKind>(['question', 'scope', 'approval']);
+const NEEDS_YOU_KINDS = new Set<AttentionKind>(['question', 'scope', 'approval', 'place']);
 const STOP_KINDS = new Set<AttentionKind>(['stuck', 'failure', 'other']);
 const STAGE_RANK: Record<FeatureStage | 'dropped', number> = { dropped: -1, planned: 0, building: 1, checking: 2, ready: 3, finished: 4 };
 /** Mirrors the dashboard's phase wording (dashboard/src/lib/format.ts), so a step reads the same on every page. */
@@ -69,10 +69,10 @@ interface TaskRow {
   race_group: string | null; retry_note: string | null; pending_rebase: number; conflict_rounds: number;
   feedback_sha: string | null; review_rounds: number; attention: string | null; last_error: string | null; error_fp: string | null;
   attention_since: number | null; landed_at: number | null; created_at: number; updated_at: number;
-  finished_at: number | null; ready_at: number | null; cost_usd: number;
+  finished_at: number | null; ready_at: number | null; cost_usd: number; place_pending: number;
 }
 const TASK_FIELDS = `id, project_id, feature_id, title, status, attempts, race_group, retry_note, pending_rebase, conflict_rounds,
-  feedback_sha, review_rounds, attention, last_error, error_fp, attention_since, landed_at, created_at, updated_at, finished_at, ready_at, cost_usd`;
+  feedback_sha, review_rounds, attention, last_error, error_fp, attention_since, landed_at, created_at, updated_at, finished_at, ready_at, cost_usd, place_pending`;
 
 interface FeatureRecord { id: string; project_id: string; name: string; name_key: string; outcome: string | null; updated_at: number }
 

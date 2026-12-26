@@ -83,7 +83,7 @@ const dashboardRpc = new Set<string>([
   'local.status',
 ] satisfies MethodName[]);
 
-const DashboardTask = NewTaskSchema.pick({ title: true, prompt: true, files: true, tier: true, agent: true, after: true, feature: true, outcome: true }).strict();
+const DashboardTask = NewTaskSchema.pick({ title: true, prompt: true, files: true, tier: true, agent: true, after: true, feature: true, outcome: true, on: true }).strict();
 const DashboardAdd = z.strictObject({
   projectId: z.string().min(1),
   tasks: z.array(DashboardTask).length(1),

@@ -1,13 +1,14 @@
 import * as z from 'zod/v4';
 import type { Coordinator } from './coordinator.ts';
 import { routingFor } from './config.ts';
+import { fits } from './placement.ts';
 import type { Pending } from './machine-gateway.ts';
 import type { Machine, MachineInfo } from './types.ts';
 
 /** What the hub knows about the computers that run its work. */
 
 /** Names and reasons are shown in terminals, where control characters would do things. */
-const Shown = (max: number) => z.string().max(max).regex(/^\P{Cc}*$/u);
+export const Shown = (max: number) => z.string().max(max).regex(/^\P{Cc}*$/u);
 export const MachineName = Shown(200).min(1);
 const Count = z.number().int().min(0).max(10_000);
 /** Not a number at all when a computer cannot measure it, which JSON writes as null. */
@@ -89,7 +90,7 @@ export function pendingFor(coord: Coordinator, machineId: string, projectIds: st
     if (!machine) return { work: '', control: '' };
     const work = projectIds.flatMap((id) => {
       const config = coord.configFor(id);
-      return coord.queuedTasks(id, 50).filter((t) => !t.assignee && !t.native_handoff
+      return coord.queuedTasks(id, 50).filter((t) => !t.assignee && !t.native_handoff && fits(coord, t.run_on, machineId)
         && (t.agent ? [t.agent] : routingFor(config, t.tier)).some((agent) => machine.info.agents.includes(agent))
         && !coord.blocker(t, now)).map((t) => `${t.id}:${t.generation}`);
     });

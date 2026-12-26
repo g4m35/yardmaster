@@ -4,6 +4,7 @@ import { tx } from './transaction.ts';
 import type { Coordinator, ClaimOwner } from './coordinator.ts';
 import type { Task, Run } from './types.ts';
 import { WORKER_ACTIVE_STATUSES, WORKER_FINALIZE_STATUSES } from './worker-policy.ts';
+import { elsewhereKey, MACHINE_USES, savedUses, type MachineUse } from './machine-uses.ts';
 
 /** Append to db.ts MIGRATIONS. Constructors and request handlers never create tables. */
 export const migrationDDL = `
@@ -24,29 +25,37 @@ CREATE INDEX fleet_credentials_owner ON fleet_credentials(owner_id, created_at D
 /** Every project an invitation covers, as a JSON list. Empty on invitations from before, which cover `project_id`. */
 export const invitationProjectsDDL = 'ALTER TABLE fleet_invitations ADD COLUMN project_ids TEXT;';
 
+/** What a computer may do (src/machine-uses.ts). Empty on access from before, which only runs tasks. */
+export const machineUsesDDL = `
+ALTER TABLE fleet_invitations ADD COLUMN may TEXT;
+ALTER TABLE fleet_credentials ADD COLUMN may TEXT;
+`;
+
 export interface OwnerIdentity { kind: 'owner'; ownerId: string }
 /** Construct only from authenticate(), never from request JSON. This is a bearer principal, not a sandbox. */
 export interface WorkerIdentity {
   kind: 'worker'; credentialId: string; ownerId: string; projectId: string; machineId: string; expiresAt: number;
+  /** What this credential is for. Everything else is refused. */
+  may: MachineUse[];
 }
 export interface InvitationMetadata {
   id: string; ownerId: string; projectId: string; projectIds: string[]; createdAt: number; expiresAt: number;
-  redeemedAt: number | null; revokedAt: number | null;
+  redeemedAt: number | null; revokedAt: number | null; may: MachineUse[];
 }
 export interface InvitedProject { id: string; name: string; base: string }
 /** Access to one project. An invitation for several projects gives one of these for each, so revoking stays per project. */
 export interface Grant { token: string; identity: WorkerIdentity; credential: CredentialMetadata; project: InvitedProject }
 export interface CredentialMetadata {
   id: string; ownerId: string; projectId: string; machineId: string; createdAt: number;
-  expiresAt: number; revokedAt: number | null;
+  expiresAt: number; revokedAt: number | null; may: MachineUse[];
 }
 interface InvitationRow {
   id: string; owner_id: string; project_id: string; code_hash: string; created_at: number;
-  expires_at: number; credential_ttl_ms: number; redeemed_at: number | null; revoked_at: number | null; project_ids: string | null;
+  expires_at: number; credential_ttl_ms: number; redeemed_at: number | null; revoked_at: number | null; project_ids: string | null; may: string | null;
 }
 interface CredentialRow {
   id: string; owner_id: string; project_id: string; machine_id: string; token_hash: string;
-  created_at: number; expires_at: number; revoked_at: number | null;
+  created_at: number; expires_at: number; revoked_at: number | null; may: string | null;
 }
 const DAY = 86_400_000;
 /** A valid code that this computer may not use as it is. Unlike other refusals it says why, because only the code's holder sees it. */
@@ -57,8 +66,8 @@ const MAX_INVITED_PROJECTS = 100;
 /** What fits in a pairing request. */
 const MAX_PROOFS = 20;
 const IN_USE_MS = 90_000;
-function fail(): never { throw new Error('Worker access denied'); }
-function id(value: unknown): string {
+export function fail(): never { throw new Error('Worker access denied'); }
+export function id(value: unknown): string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9:_.-]{0,199}$/.test(value)) fail();
   return value;
 }
@@ -77,16 +86,16 @@ function secret(value: unknown, prefix: 'ymi_' | 'ymw_'): string | null {
 }
 function metadata(row: CredentialRow): CredentialMetadata {
   return { id: row.id, ownerId: row.owner_id, projectId: row.project_id, machineId: row.machine_id,
-    createdAt: row.created_at, expiresAt: row.expires_at, revokedAt: row.revoked_at };
+    createdAt: row.created_at, expiresAt: row.expires_at, revokedAt: row.revoked_at, may: savedUses(row.may) };
 }
 const invitedProjects = (row: InvitationRow): string[] => row.project_ids ? JSON.parse(row.project_ids) as string[] : [row.project_id];
 function invitationMetadata(row: InvitationRow): InvitationMetadata {
   return { id: row.id, ownerId: row.owner_id, projectId: row.project_id, projectIds: invitedProjects(row), createdAt: row.created_at,
-    expiresAt: row.expires_at, redeemedAt: row.redeemed_at, revokedAt: row.revoked_at };
+    expiresAt: row.expires_at, redeemedAt: row.redeemed_at, revokedAt: row.revoked_at, may: savedUses(row.may) };
 }
 function identity(row: CredentialRow): WorkerIdentity {
   return { kind: 'worker', credentialId: row.id, ownerId: row.owner_id, projectId: row.project_id,
-    machineId: row.machine_id, expiresAt: row.expires_at };
+    machineId: row.machine_id, expiresAt: row.expires_at, may: savedUses(row.may) };
 }
 
 /** One trusted personal owner. The HTTP layer must authenticate the owner before passing OwnerIdentity.
@@ -102,7 +111,7 @@ export class PairingStore {
   private owner(actor: OwnerIdentity): void {
     if (actor?.kind !== 'owner' || typeof actor.ownerId !== 'string' || !equal(id(actor.ownerId), this.ownerId)) fail();
   }
-  createInvitation(actor: OwnerIdentity, options: { projectIds: string[]; ttlMs?: number; credentialTtlMs?: number } | { projectId: string; ttlMs?: number; credentialTtlMs?: number }): { code: string; invitation: InvitationMetadata } {
+  createInvitation(actor: OwnerIdentity, options: ({ projectIds: string[] } | { projectId: string }) & { ttlMs?: number; credentialTtlMs?: number; may?: MachineUse[] }): { code: string; invitation: InvitationMetadata } {
     this.owner(actor);
     const projectIds = [...new Set(('projectIds' in options ? options.projectIds : [options.projectId]).map(id))];
     const [projectId] = projectIds;
@@ -110,13 +119,15 @@ export class PairingStore {
     const now = timestamp(this.now());
     const ttl = integer(options.ttlMs ?? 10 * 60_000, 1000, DAY);
     const credentialTtl = integer(options.credentialTtlMs ?? 90 * DAY, 1000, 365 * DAY);
+    const may = MACHINE_USES.filter((use) => (options.may ?? MACHINE_USES).includes(use));
+    if (!may.length) fail();
     const code = `ymi_${randomBytes(32).toString('base64url')}`;
     const row: InvitationRow = { id: `invite-${randomUUID()}`, owner_id: this.ownerId, project_id: projectId,
       code_hash: hash(code), created_at: now, expires_at: timestamp(now + ttl), credential_ttl_ms: credentialTtl, redeemed_at: null, revoked_at: null,
-      project_ids: JSON.stringify(projectIds) };
+      project_ids: JSON.stringify(projectIds), may: may.join(',') };
     this.db.prepare(`INSERT INTO fleet_invitations
-      (id, owner_id, project_id, code_hash, created_at, expires_at, credential_ttl_ms, project_ids) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(row.id, row.owner_id, row.project_id, row.code_hash, row.created_at, row.expires_at, credentialTtl, row.project_ids);
+      (id, owner_id, project_id, code_hash, created_at, expires_at, credential_ttl_ms, project_ids, may) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(row.id, row.owner_id, row.project_id, row.code_hash, row.created_at, row.expires_at, credentialTtl, row.project_ids, row.may);
     return { code, invitation: invitationMetadata(row) };
   }
   private project(projectId: string): InvitedProject | null {
@@ -133,8 +144,9 @@ export class PairingStore {
     return { row, projects };
   }
   /** What a code would give, without using it, so a computer in the wrong folder keeps its one-time code. */
-  previewInvitation(code: string): { projects: InvitedProject[] } {
-    return { projects: this.open(code, timestamp(this.now())).projects };
+  previewInvitation(code: string): { projects: InvitedProject[]; may: MachineUse[] } {
+    const { row, projects } = this.open(code, timestamp(this.now()));
+    return { projects, may: savedUses(row.may) };
   }
   /**
    * Work is fenced by machine id alone, so nobody may join under the id of the hub or of another computer. A computer
@@ -161,6 +173,9 @@ export class PairingStore {
       const changed = this.db.prepare('UPDATE fleet_invitations SET redeemed_at = ? WHERE id = ? AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?')
         .run(now, row.id, now);
       if (Number(changed.changes) !== 1) fail();
+      // A computer that starts afresh gets no more than the link says.
+      const live = this.db.prepare('SELECT 1 FROM fleet_credentials WHERE machine_id = ? AND revoked_at IS NULL AND expires_at > ?').get(machineId, now);
+      if (!live) this.db.prepare('DELETE FROM meta WHERE key = ?').run(elsewhereKey(machineId));
       const grants = projects.map((project) => this.grant(row, project, machineId, now));
       // The first one also stands alone, for computers whose version knows only one project per code.
       return { ...grants[0]!, grants };
@@ -170,9 +185,9 @@ export class PairingStore {
     const token = `ymw_${randomBytes(32).toString('base64url')}`;
     const credential: CredentialRow = { id: `worker-${randomUUID()}`, owner_id: row.owner_id, project_id: project.id,
       machine_id: machineId, token_hash: hash(token), created_at: now,
-      expires_at: timestamp(now + integer(row.credential_ttl_ms, 1000, 365 * DAY)), revoked_at: null };
-    this.db.prepare(`INSERT INTO fleet_credentials (id, owner_id, project_id, machine_id, token_hash, created_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(credential.id, credential.owner_id, credential.project_id, machineId, credential.token_hash, now, credential.expires_at);
+      expires_at: timestamp(now + integer(row.credential_ttl_ms, 1000, 365 * DAY)), revoked_at: null, may: row.may };
+    this.db.prepare(`INSERT INTO fleet_credentials (id, owner_id, project_id, machine_id, token_hash, created_at, expires_at, may)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(credential.id, credential.owner_id, credential.project_id, machineId, credential.token_hash, now, credential.expires_at, credential.may);
     return { token, identity: identity(credential), credential: metadata(credential), project };
   }
   authenticate(token: string): WorkerIdentity | null {
@@ -210,19 +225,19 @@ function liveCredential(db: Db, row: CredentialRow, now: number): boolean {
     !!db.prepare('SELECT 1 FROM projects WHERE id = ?').get(row.project_id);
 }
 /** Recheck durable revocation on every call, even when the principal was authenticated earlier. */
-function principal(coord: Coordinator, who: WorkerIdentity): void {
+export function principal(coord: Coordinator, who: WorkerIdentity): void {
   if (!who || who.kind !== 'worker') fail();
   id(who.credentialId); id(who.ownerId); id(who.projectId); id(who.machineId); integer(who.expiresAt);
   const row = coord.db.prepare('SELECT * FROM fleet_credentials WHERE id = ?').get(who.credentialId) as unknown as CredentialRow | undefined;
   if (!row || !liveCredential(coord.db, row, Date.now()) || !equal(row.owner_id, who.ownerId) || row.project_id !== who.projectId ||
-      row.machine_id !== who.machineId || row.expires_at !== who.expiresAt) fail();
+      row.machine_id !== who.machineId || row.expires_at !== who.expiresAt || savedUses(row.may).join() !== who.may?.join()) fail();
 }
-function record(value: unknown): Record<string, unknown> {
+export function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) fail();
   return value as Record<string, unknown>;
 }
 /** Bound work before the API schema parses it; HTTP integration must also cap request bytes. */
-function bounded(value: unknown, depth = 0, budget = { nodes: 0, chars: 0 }): void {
+export function bounded(value: unknown, depth = 0, budget = { nodes: 0, chars: 0 }): void {
   if (++budget.nodes > 10_000 || depth > 12) fail();
   if (typeof value === 'string') { budget.chars += value.length; if (value.length > 100_000 || budget.chars > 512_000) fail(); }
   else if (Array.isArray(value)) { if (value.length > 2000) fail(); for (const v of value) bounded(v, depth + 1, budget); }
@@ -232,12 +247,12 @@ function bounded(value: unknown, depth = 0, budget = { nodes: 0, chars: 0 }): vo
   } else if (value !== null && !['boolean', 'number', 'undefined'].includes(typeof value)) fail();
   else if (typeof value === 'number' && !Number.isFinite(value)) fail();
 }
-function project(who: WorkerIdentity, value: unknown): void { if (id(value) !== who.projectId) fail(); }
-function task(coord: Coordinator, who: WorkerIdentity, value: unknown): Task {
+export function project(who: WorkerIdentity, value: unknown): void { if (id(value) !== who.projectId) fail(); }
+export function task(coord: Coordinator, who: WorkerIdentity, value: unknown): Task {
   const t = coord.getTask(id(value)); if (!t || t.project_id !== who.projectId) fail(); return t;
 }
 /** Existing owner APIs permit cross-project dependencies; expanded reads must not reveal their titles/data. */
-function expandedTask(coord: Coordinator, who: WorkerIdentity, value: unknown): Task {
+export function expandedTask(coord: Coordinator, who: WorkerIdentity, value: unknown): Task {
   const t = task(coord, who, value);
   const linked = [...coord.depsOf(t.id), ...coord.dependentsOf(t.id)];
   if (t.wait_for) linked.push(task(coord, who, t.wait_for));
@@ -281,6 +296,7 @@ const RUN_PATCH = new Set(['pid', 'proc_started', 'status', 'stop_reason', 'exit
  */
 export function authorizeWorkerRpc(coord: Coordinator, who: WorkerIdentity, method: string, params: unknown): void {
   principal(coord, who); bounded(params);
+  if (!who.may.includes('work')) fail();
   const p = record(params);
   switch (method) {
     case 'worker.project': case 'task.list': case 'events.since': case 'lesson.list': case 'lock.check':
@@ -370,6 +386,7 @@ export function authorizeWorkerUpload(coord: Coordinator, who: WorkerIdentity, i
   taskId: string; machineId: string; generation: number; head: string; branch: string;
 }): void {
   principal(coord, who); bounded(input);
+  if (!who.may.includes('work')) fail();
   if (input.machineId !== who.machineId) fail();
   task(coord, who, input.taskId); integer(input.generation);
   coord.assertBundleOwner(input.taskId, who.machineId, input.generation, input.head, input.branch);
