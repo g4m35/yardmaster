@@ -16,6 +16,9 @@
 - Revoking a computer's access closes its open connection at once. Joining again with a new link brings it back, and new access replaces old access without interrupting tasks.
 - A link is refused on a computer that has the id of your hub or of another computer, such as a copied virtual machine. The message says what to do, and the link still works.
 - New work and stop requests reach a joined computer within a second or so. Idle, it sends the relay about 90 messages an hour.
+- Large downloads and uploads go on where they stopped when the connection breaks, for tasks, `ym land`, `--clone` and work handed in by agents. The finished file is checked against its SHA-256 before it is used. No fixed time limit ends a transfer that moves, and one that brings nothing new for two minutes ends with the reason.
+- After a break a joined computer is back within seconds of its hub. It says that the connection broke, and calls the hub computer offline only after a minute.
+- The hub's activity log and the worker's log note why each connection broke: the close code, and how much was sent.
 - A short break in the connection interrupts nothing. Running tasks wait for it to return, and work whose checks passed is delivered once it has, without being done twice. After a longer break the hub gives the task out again by itself.
 - A computer whose copy is ahead of the hub downloads only new commits instead of the whole history each time.
 - `ym pair invite` now covers every project unless you name one.
@@ -40,7 +43,7 @@
 - On the System page, a remote CI host that is the hub's own computer is no longer listed a second time as offline.
 
 ### Upgrade notes
-- Update your relay too: run `npm run relay:deploy` again.
+- Update your relay too: run `npm run relay:deploy` again. An older one works, but joined computers come back more slowly after a break.
 - The database gains migrations 22 (projects of an invitation), 23 (what a joined computer may do, and where tasks run) and 24 (which joined computers had a task). A database upgraded by this version cannot be opened by an older one, so update the hub and its other computers together, when no work is running.
 
 ## 0.13.0
