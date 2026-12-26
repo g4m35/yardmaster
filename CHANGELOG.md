@@ -21,9 +21,10 @@
 - No copy of the project there? `--clone ~/code` makes one from your hub. A shallow clone or a wrong folder gets a clear message, and the link still works.
 - `ym machines` and the System page show each computer's system, version, agents, whether it is older than the hub, and why it is not starting work. The System page on the hub computer can create a join link.
 - `ym worker status`, `stop` and `restart` look after a joined computer, and `ym leave` ends it. `ym worker` alone uses what this computer joined.
-- Revoking a computer's access closes its open connection at once.
+- Revoking a computer's access closes its open connection at once. Joining again with a new link brings it back, and new access replaces old access without interrupting tasks.
+- A link is refused on a computer that has the id of your hub or of another computer, such as a copied virtual machine. The message says what to do, and the link still works.
 - New work and stop requests reach a joined computer within a second or so. Idle, it sends the relay about 90 messages an hour.
-- Finished work waits for a hub that went away, however long that takes, and is not done twice. A task that ended while the hub was away no longer ends the worker.
+- A short break in the connection interrupts nothing. Running tasks wait for it to return, and work whose checks passed is delivered once it has, without being done twice. After a longer break the hub gives the task out again by itself.
 - A computer whose copy is ahead of the hub downloads only new commits instead of the whole history each time.
 - `ym pair invite` now covers every project unless you name one. The database is upgraded, so an older version cannot open it afterwards.
 - Update your relay for this: run `npm run relay:deploy` again.

@@ -151,9 +151,11 @@ export class MachineGateway {
   review(now = Date.now()): void {
     if (!this.deps.pending) return;
     for (const channel of [...this.channels.values()]) {
-      if ([...channel.signedIn.values()].some(({ who }) => who.expiresAt <= now)) this.dropEnded(channel);
       // This runs on a timer, where one computer's data must never end the hub for all of them.
-      try { this.nudge(channel, now); } catch (err) {
+      try {
+        if ([...channel.signedIn.values()].some(({ who }) => who.expiresAt <= now)) this.dropEnded(channel);
+        this.nudge(channel, now);
+      } catch (err) {
         const problem = (err as Error).message;
         if (channel.told.problem !== problem) console.error(`Could not look for work for a joined computer: ${problem}`);
         channel.told.problem = problem;

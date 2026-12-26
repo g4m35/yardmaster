@@ -44,7 +44,7 @@ Each computer needs its own coding agents, installed and signed in.
 
 Keep versions in step: a computer that is older than its hub is marked, with the command that updates it.
 
-The hub computer must be awake. When it sleeps, joined computers stop their current tasks within about 90 seconds, keep the work, and connect again by themselves. Finished work that was not delivered yet is delivered then.
+A short break in the connection, such as a hub restart or another Wi-Fi, interrupts nothing: running tasks wait for it to return. The hub computer must be awake, though. When it sleeps, joined computers stop their current tasks within about 90 seconds, keep the work, and connect again by themselves. Finished work that was not delivered yet is delivered then.
 
 On a joined computer, the Yardmaster tools for agents and commands such as `ym add` do not work yet. They say so and never start a second hub. Add and check tasks on the hub computer or in the dashboard.
 
@@ -57,7 +57,9 @@ Join only computers you trust, and trust your hub from them:
 - **It runs** what your hub sends: coding agents and check commands, as your user on that computer. Whoever controls your hub or a paired device can run code on every joined computer.
 - **It cannot** open the dashboard, add or remove computers, change settings, approve work, or see other projects. Your hub's owner key is refused on this path, even if someone has it.
 
-Credentials last 90 days. Then use a new link.
+Credentials last 90 days. Use a new link then, or earlier: running tasks go on, and the new access takes over.
+
+A computer keeps one id, and your hub refuses a link for an id that another computer uses. That happens when a computer was copied, such as from a virtual machine image: delete the file `machine-id` in `~/.yardmaster` on the copy, and use the link again. A computer that lost its saved access joins again after you revoke its old entries with `ym pair revoke`.
 
 ## What the relay can see
 
