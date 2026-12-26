@@ -100,6 +100,36 @@ test('a race that waits for the owner is agreed to once', async () => {
   } finally { f.coord.db.close(); }
 });
 
+test('agreeing twice to where a task runs never approves the change it has yet to make', async () => {
+  const f = await yard();
+  try {
+    const approve = (id: string, more: object = {}) => f.client['task.control']({ id, action: 'approve', ...more });
+    const asked = f.from('m-far', 'mac');
+    // The change it would approve is not there, so a merge approval for one is no agreement to the place either.
+    await assert.rejects(approve(asked.id, { expectedCommit: 'a'.repeat(40) }), /moved/);
+    assert.equal(f.coord.getTask(asked.id)!.place_pending, true);
+    assert.equal((await approve(asked.id, { place: true })).status, 'queued');
+    // The answer was lost, so the button is pressed again, or the command is run again.
+    assert.deepEqual([(await approve(asked.id, { place: true })).approved], [false]);
+    await assert.rejects(approve(asked.id), /has not finished, so there is no change to approve yet/);
+    assert.equal(f.claim('m-hub'), asked.id);
+    const t = f.coord.getTask(asked.id)!, owner = { generation: t.generation, assignee: t.assignee! };
+    f.coord.updateTask(t.id, { needs_approval: true });
+    const ready = f.coord.updateTaskIfOwner(t.id, owner, { status: 'ready', head_sha: 'b'.repeat(40) });
+    assert.deepEqual([ready.approved, ready.attention], [false, 'Waiting for your approval to merge']);
+    assert.equal((await approve(asked.id, { place: true })).approved, false, 'late, and still about the place');
+    assert.equal((await approve(asked.id, { expectedCommit: 'b'.repeat(40) })).approved, true);
+
+    const race = f.coord.raceMembers(f.from('m-far', 'any', { title: 'A race', bestOf: 2 }).race_group!);
+    await approve(race[0]!.id);
+    await assert.rejects(approve(race[1]!.id), /has not finished/);
+    assert.deepEqual(f.coord.raceMembers(race[0]!.race_group!).map((m) => m.approved), [false, false]);
+    // The owner may still approve their own work ahead of time.
+    const mine = f.coord.addTasks(f.project.id, [{ title: 'Mine' }], 'you').created[0]!;
+    assert.equal((await approve(mine.id)).approved, true);
+  } finally { f.coord.db.close(); }
+});
+
 test('nobody takes a task for another computer into their own chat', async () => {
   const f = await yard();
   try {

@@ -610,7 +610,7 @@ describe('adding work', () => {
     const decision = await screen.findByRole('region', { name: 'Decision' });
     expect(decision.textContent).toMatch(/Read the config\..*The end\./);
     await userEvent.click(within(decision).getByRole('button', { name: 'Let it run there' }));
-    expect(hub.calls.find((c) => c.method === 'task.control')!.params).toEqual({ id: 't-ask', action: 'approve', by: 'dashboard' });
+    expect(hub.calls.find((c) => c.method === 'task.control')!.params).toEqual({ id: 't-ask', action: 'approve', place: true, by: 'dashboard' });
   });
 
   test('the receipt opens the queued task directly from another dashboard view', async () => {

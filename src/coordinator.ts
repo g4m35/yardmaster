@@ -681,7 +681,7 @@ export class Coordinator {
   }
 
   /** User and agent controls. All are safe to repeat. */
-  control(id: string, action: 'retry' | 'cancel' | 'stop' | 'approve' | 'prioritize' | 'redirect' | 'confirm-stopped', by: string, note?: string, options: { remote?: boolean; expectedCommit?: string; learn?: boolean } = {}): Task {
+  control(id: string, action: 'retry' | 'cancel' | 'stop' | 'approve' | 'prioritize' | 'redirect' | 'confirm-stopped', by: string, note?: string, options: { remote?: boolean; expectedCommit?: string; learn?: boolean; place?: boolean } = {}): Task {
     const t = this.getTask(id);
     if (!t) throw new Error(`No task ${id}`);
     switch (action) {
@@ -757,9 +757,15 @@ export class Coordinator {
       }
       case 'approve': return tx(this.db, () => {
         const current = this.getTask(id)!;
-        if (current.place_pending) return this.agreeToPlace(current, by);
+        // Asked about the place only: once it is settled, asking again changes nothing.
+        if (options.place) return current.place_pending ? this.agreeToPlace(current, by) : current;
+        if (current.place_pending && !options.expectedCommit) return this.agreeToPlace(current, by);
         if (options.expectedCommit && (current.status !== 'ready' || current.head_sha !== options.expectedCommit)) {
           throw new Error('The change moved since you opened it. Review the latest version before approving.');
+        }
+        // Its first approval was about where it runs. A repeated one must not approve a change that nobody has seen.
+        if (current.origin_machine && current.status !== 'ready' && !current.approved) {
+          throw new Error(`"${clip(current.title, 60)}" has not finished, so there is no change to approve yet.`);
         }
         if (current.feedback_sha && current.status !== 'ready') throw new Error('Wait for the revised change before approving.');
         const next = this.updateTask(id, { approved: true, approved_sha: current.status === 'ready' ? current.head_sha : current.approved_sha,

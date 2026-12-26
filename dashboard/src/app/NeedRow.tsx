@@ -162,7 +162,7 @@ export function AgreePlace({ item, primary, disabled, prompt, onRead }: { item: 
       {state.status === 'error' && <Failed error={state.error} />}
       <div className={styles.actions}>
         <Button variant={primary && !disabled && !done ? 'primary' : 'secondary'} disabled={disabled || done} loading={state.status === 'pending'}
-          onClick={() => run(async () => { await store.act('task.control', { id: item.id, action: 'approve', by: 'dashboard' }); featuresOf(store).acted(); })}>
+          onClick={() => run(async () => { await store.act('task.control', { id: item.id, action: 'approve', place: true, by: 'dashboard' }); featuresOf(store).acted(); })}>
           {done ? 'Allowed' : 'Let it run there'}
         </Button>
         {onRead && <Button variant="secondary" onClick={onRead}>Read the request</Button>}

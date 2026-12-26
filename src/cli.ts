@@ -482,7 +482,10 @@ async function cmdControl(a: Args, action: 'retry' | 'cancel' | 'stop' | 'approv
   if ('note' in a.flags && action !== 'retry') die(`--note goes with ym retry. To steer a task, use ym tell ${id} "what to do differently".`);
   const note = 'note' in a.flags ? flag(a, 'note')?.trim() || die('Pass the note after --note, for example ym retry <id> --note "use the existing date helper".') : undefined;
   const client = await getClient(a);
-  const t = await client['task.control']({ id, action, by: 'you', ...(note ? { note } : {}) });
+  // A task that waits to run on another computer is agreed to as that, so running this twice never approves a merge.
+  const place = action === 'approve' && (await client['task.get']({ id })).task.place_pending;
+  const t = await client['task.control']({ id, action, by: 'you', ...(note ? { note } : {}), ...(place ? { place } : {}) });
+  if (place) return console.log(green(`✔ ${t.id} may run there now.`) + ' Its finished change goes through your usual checks and approval.');
   console.log(green(`✔ ${t.id} is now ${STATUS_LABEL[t.status]}${note ? ', with your note for its next attempt' : ''}`));
 }
 

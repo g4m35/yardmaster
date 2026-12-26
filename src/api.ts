@@ -530,9 +530,11 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
     }),
     // A retry's note is optional, but a blank one is a mistake: it would restart the task without what the owner meant to say.
     'task.control': method(z.object({ id: Id, action: z.enum(['retry', 'cancel', 'stop', 'approve', 'prioritize', 'redirect', 'confirm-stopped']), by: z.string().default('you'), note: z.string().max(4000).optional(),
-      remote: z.boolean().optional(), expectedCommit: z.string().regex(/^[a-f0-9]{40,64}$/).optional() })
+      remote: z.boolean().optional(), expectedCommit: z.string().regex(/^[a-f0-9]{40,64}$/).optional(),
+      /** With approve: only agree to where the task runs, and never to merging it. */
+      place: z.boolean().optional() })
       .refine((p) => p.action !== 'retry' || p.note === undefined || p.note.trim() !== '', { message: 'Write the note, or leave it out to try the task again without one.', path: ['note'] }),
-    (p) => coord.control(p.id, p.action, p.by, p.note, { remote: p.remote, expectedCommit: p.expectedCommit })),
+    (p) => coord.control(p.id, p.action, p.by, p.note, { remote: p.remote, expectedCommit: p.expectedCommit, place: p.place })),
     'task.pullRequest': method(z.object({ id: TaskId, commit: z.string().regex(/^[a-f0-9]{40,64}$/) }), async p => {
       const task = coord.getTask(p.id);
       const root = task && coord.getProject(task.project_id)?.root;
