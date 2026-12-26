@@ -60,6 +60,22 @@ test('a timed-out wait says which ids to wait on again, and other callers still 
   } finally { f.coord.db.close(); }
 });
 
+test('yard_wait still tells what one hub knows when another does not answer', async () => {
+  const f = await local();
+  try {
+    const answer = (id: string, status: string) => ({ 'task.wait': async () => [{ id, title: id, status, label: status, summary: null, attention: null, waiting: null }] });
+    const asleep = { 'task.wait': async () => { throw new Error('Your hub is offline.'); } };
+    const wait = (homes: Record<string, object>) => buildTools({ client: f.client, cwd: f.repo, identity: 'x', agentName: null,
+      homes: new Map(Object.entries(homes).map(([id, client]) => [id, { client: client as typeof f.client, joined: null, identity: 'x' }])) }).get('yard_wait')!.run({ ids: Object.keys(homes), timeoutSec: 1 });
+    const out = await wait({ 't-1': asleep, 't-2': answer('t-2', 'done') });
+    assert.match(out, /t-2 \[done\]/);
+    assert.match(out, /Not known now: t-1\. Your hub is offline\./);
+    assert.doesNotMatch(out, /Still working/);
+    await assert.rejects(wait({ 't-1': asleep }), /offline/);
+    await assert.rejects(wait({ 't-1': asleep, 't-3': { ...asleep } }), /offline/);
+  } finally { f.coord.db.close(); }
+});
+
 test('yard_wait knows a finished task on a hub that still runs the version before', async () => {
   const f = await local();
   try {

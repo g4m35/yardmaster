@@ -159,7 +159,10 @@ export async function preEdit(input: HookInput, client: ClientFactory): Promise<
   const rel = files.map((f) => relToRoot(ctx.root, ctx.cwd, f));
   if (ctx.far) {
     const here = editedByOther(ctx.projectId, ctx.sessionName, rel);
-    return here ? { code: 2, stderr: `Yardmaster: ${here.path} was just changed by another agent session on this computer (${here.session}). Work on something else for now, or ask the user.` } : { code: 0 };
+    if (!here) return { code: 0 };
+    // Only a session whose tools share its name can release what it changed.
+    const mine = here.session.startsWith('hook-') ? '' : ' If that was you (for example before /clear), call yard_release_files, then edit.';
+    return { code: 2, stderr: `Yardmaster: ${here.path} was just changed by another agent session on this computer (${here.session}).${mine} ${mine ? 'If it was not you, work' : 'Work'} on something else for now, or ask the user.` };
   }
   // Registration returns the exact project/machine identity; other sessions in this folder remain independent.
   const other = await ctx.c['hook.check']({ projectId: ctx.projectId, paths: rel, cwd: ctx.cwd, sessionId: await ctx.session() });

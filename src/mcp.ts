@@ -13,6 +13,8 @@ import { VERSION } from './version.ts';
 import { claudeSessionName, nativeSessionName } from './hookclient.ts';
 import { oneHub, type HubLink, type Hubs } from './hub-connections.ts';
 import { handInFromHere } from './handoff-client.ts';
+import { releaseEdits } from './local-edits.ts';
+import { literalPattern, scopesOverlap } from './scope.ts';
 import { evidenceLine } from './device-evidence.ts';
 import { describeOwned } from './leases.ts';
 
@@ -30,7 +32,7 @@ export const INSTRUCTIONS = `Yardmaster runs other coding agents on this project
 
 type SessionRegistration = HubLink & { identity: string; cwd: string; at: number };
 /** Who this connection is for a task, and where to ask about it. */
-type TaskHome = Pick<HubLink, 'client'> & { identity: string };
+type TaskHome = HubLink & { identity: string; id?: string };
 type Ctx = {
   /** The one hub for everything, or `hubs` to choose it for each project. */
   client?: Client; hubs?: Hubs; cwd: string; identity: string; agentName: string | null; profile?: 'full' | 'minimal';
@@ -107,19 +109,34 @@ async function taskHome(ctx: Ctx, id: string, repo?: string): Promise<TaskHome> 
   if (known && !repo) return known;
   const cwd = await checkoutFor(ctx, repo), root = cwd && await mainRepoRoot(cwd);
   const link = await hubFor(ctx, root ? await projectIdFor(root) : null);
-  return link.joined ? await projectId(ctx, repo) : { client: link.client, identity: ctx.identity };
+  return link.joined ? await projectId(ctx, repo) : { ...link, identity: ctx.identity };
 }
 
-const remember = (ctx: Ctx, ids: string[], { client, identity }: TaskHome): void => { for (const id of ids) (ctx.homes ??= new Map()).set(id, { client, identity }); };
+const remember = (ctx: Ctx, ids: string[], { client, joined, identity }: TaskHome): void => { for (const id of ids) (ctx.homes ??= new Map()).set(id, { client, joined, identity }); };
 
-/** Tasks of several hubs are waited for together. The first one that finishes anywhere ends it. */
+/**
+ * Tasks of several hubs are waited for together. The first one that finishes anywhere ends it. A hub that does not
+ * answer must not hide what the others say, so its tasks come back in `away` with the reason.
+ */
 async function waitForAny(ctx: Ctx, ids: string[], timeoutSec: number, repo?: string) {
-  const at = new Map<Client, string[]>();
-  for (const id of ids) { const { client } = await taskHome(ctx, id, repo); at.set(client, [...at.get(client) ?? [], id]); }
+  const at = new Map<Client, string[]>(), away: { ids: string[]; error: unknown }[] = [];
+  for (const id of ids) {
+    try { const { client } = await taskHome(ctx, id, repo); at.set(client, [...at.get(client) ?? [], id]); }
+    catch (error) { away.push({ ids: [id], error }); }
+  }
   const wait = (sec: number) => [...at].map(([client, some]) => client['task.wait']({ ids: some, timeoutSec: sec, until: 'any' }));
-  if (at.size > 1) await Promise.race(wait(timeoutSec));
-  return (await Promise.all(wait(at.size > 1 ? 0 : timeoutSec))).flat();
+  if (at.size > 1) await Promise.any(wait(timeoutSec)).catch(() => undefined);
+  const groups = [...at.values()], answers = await Promise.allSettled(wait(at.size > 1 ? 0 : timeoutSec));
+  const tasks = answers.flatMap((a, i) => {
+    if (a.status === 'fulfilled') return a.value;
+    away.push({ ids: groups[i]!, error: a.reason });
+    return [];
+  });
+  if (!tasks.length && away[0]) throw away[0].error;
+  return { tasks, away };
 }
+
+const inProject = (root: string, paths: string[]): string[] => paths.map((x) => (x.startsWith('/') ? relative(root, x) : x));
 
 const text = (s: string) => ({ content: [{ type: 'text' as const, text: s }] });
 const fail = (err: unknown) => ({ content: [{ type: 'text' as const, text: `Error: ${(err as Error).message}` }], isError: true });
@@ -168,7 +185,7 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
   );
 
   tool('yard_wait', 'Wait until any task finishes or needs help. Then call again with only the ids it lists as still working.', z.object({ ids: z.array(z.string()).min(1).max(30), timeoutSec: z.number().min(1).max(300).default(50), ...repoArg }), async (a) => {
-    const rs = await waitForAny(ctx, a.ids, a.timeoutSec, a.repo);
+    const { tasks: rs, away } = await waitForAny(ctx, a.ids, a.timeoutSec, a.repo);
     const lines = rs.map((t) => `${t.id} [${'label' in t ? t.label : t.status}] ${'summary' in t && t.summary ? clip(t.summary, 200) : ''}${'attention' in t && t.attention ? ` ! ${clip(t.attention, 200)}` : ''}${'waiting' in t && t.waiting ? ` (${t.waiting})` : ''}`);
     const idsWhere = (pred: (t: (typeof rs)[number]) => boolean) => rs.filter(pred).map((t) => t.id).join(', ');
     // Worked out here and not by the hub, which can still run the version before this one.
@@ -178,6 +195,7 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
     if (trouble) lines.push(`Needs a look: ${trouble}. Read yard_task, then yard_control redirect or retry with a note. If it fails again, ask the user.`);
     if (approval) lines.push(`Waiting for the user: ${approval}. Show them the change, and approve with yard_control only if they agree.`);
     if (working) lines.push(`Still working: ${working}. Call yard_wait again with only these ids.`);
+    for (const a of away) lines.push(`Not known now: ${a.ids.join(', ')}. ${(a.error as Error).message}`);
     if (rs.some((t) => t.status === 'done')) lines.push("Finished code is not in the user's branch yet. Tell them what changed, ask, then run `ym land`.");
     return lines.join('\n');
   });
@@ -199,9 +217,9 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
   });
 
   tool('yard_devices', 'Device verification for a task or this repo: simulator/build/physical-device leases on the hub machine and evidence (commit, artifact sha256, device, runtime). A simulator pass never counts as a physical-device pass.', z.object({ taskId: z.string().regex(/^t-[a-z0-9]+$/).optional(), ...repoArg }), async (a) => {
-    const here = a.taskId ? await taskHome(ctx, a.taskId, a.repo) : await projectId(ctx, a.repo);
-    if ('joined' in here && here.joined) throw new Error('Devices are on the hub computer, so only agents there can see them. The checks of a task that uses them run there too.');
-    const d = await here.client['devices.status']({ projectId: 'id' in here ? here.id : undefined, taskId: a.taskId, limit: 5 });
+    const here: TaskHome = a.taskId ? await taskHome(ctx, a.taskId, a.repo) : await projectId(ctx, a.repo);
+    if (here.joined) throw new Error('Devices are on the hub computer, so only agents there can see them. The checks of a task that uses them run there too.');
+    const d = await here.client['devices.status']({ projectId: here.id, taskId: a.taskId, limit: 5 });
     const leases = d.leases.map((l) => `- ${l.pool} ${l.state}${l.position ? ` #${l.position}` : ''} ${l.holder}${l.owned.length ? ` (owns ${l.owned.map(describeOwned).join(', ')})` : ''}`);
     const evidence = d.evidence.map(({ evidence: e, receiptPath }) => `${evidenceLine(e)}\n  ${clip(e.summary, 300)}${receiptPath ? `\n  receipt ${receiptPath}` : ''}`);
     return [leases.length ? `Leases on ${d.machineId}:\n${leases.join('\n')}` : `No device leases on ${d.machineId}.`,
@@ -210,7 +228,7 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
 
   tool('yard_claim_files', 'Reserve files before you edit them. Only needed when hooks do not reserve them for you. Says who holds them if taken.', z.object({ patterns: z.array(z.string()).min(1), reason: z.string().optional(), minutes: z.number().min(1).max(480).default(30), ...repoArg }), async (a) => {
     const p = await projectId(ctx, a.repo);
-    const patterns = a.patterns.map((x) => (x.startsWith('/') ? relative(p.root, x) : x));
+    const patterns = inProject(p.root, a.patterns);
     const r = await p.client['lock.claim']({ projectId: p.id, holder: p.identity, patterns, reason: a.reason ?? null, ttlMinutes: a.minutes });
     // A hub from before this says nothing about other computers.
     const elsewhere = (r.elsewhere ?? []).map((c) => `\nAlso being changed on ${c.machine}: ${c.pattern} by ${c.holder}. That is a separate copy, so go on, but the changes will have to be merged. Coordinate with yard_send.`).join('');
@@ -220,13 +238,17 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
 
   tool('yard_release_files', 'Release files you reserved (all of them if none listed).', z.object({ patterns: z.array(z.string()).optional(), ...repoArg }), async (a) => {
     const p = await projectId(ctx, a.repo);
-    const n = await p.client['lock.release']({ projectId: p.id, holder: p.identity, patterns: a.patterns });
-    return `Released ${n} reservation(s).`;
+    const patterns = a.patterns && inProject(p.root, a.patterns);
+    // Between a joined computer and its hub, edits are noted here first.
+    const name = p.joined ? sessionNameOf(ctx) : undefined;
+    const edited = name ? releaseEdits(p.id, name, (file) => !patterns?.length || scopesOverlap(patterns, [literalPattern(file)]).length > 0) : 0;
+    const n = await p.client['lock.release']({ projectId: p.id, holder: p.identity, patterns });
+    return `Released ${n} reservation(s).${edited ? ` Other sessions on this computer may edit ${edited} file(s) you changed.` : ''}`;
   });
 
   tool('yard_who', 'Who is working on these paths right now?', z.object({ paths: z.array(z.string()).min(1), ...repoArg }), async (a) => {
     const p = await projectId(ctx, a.repo);
-    const r = await p.client['lock.check']({ projectId: p.id, paths: a.paths.map((x) => (x.startsWith('/') ? relative(p.root, x) : x)) });
+    const r = await p.client['lock.check']({ projectId: p.id, paths: inProject(p.root, a.paths) });
     return r.length ? r.map((h) => `${h.path}: ${h.holder} (${h.detail})`).join('\n') : 'Nobody. Free to edit.';
   });
 

@@ -44,10 +44,21 @@ export function noteEdits(projectId: string, session: string, files: string[], n
   const tell = due ? Object.entries(stored.edits).filter(([, e]) => e.session === session && !e.told).map(([f]) => f).slice(0, TELL_AT_ONCE) : [];
   for (const f of tell) stored.edits[f]!.told = true;
   if (tell.length) stored.toldAt[session] = now;
-  if (files.length || tell.length) {
-    const temporary = `${fileFor(projectId)}.${randomBytes(4).toString('hex')}.tmp`;
-    writeFileSync(temporary, JSON.stringify(stored), { mode: 0o600 });
-    renameSync(temporary, fileFor(projectId));
-  }
+  if (files.length || tell.length) write(projectId, stored);
   return tell;
+}
+
+/** Forgets what a session changed, so that others here may edit it. Returns how many files that were. */
+export function releaseEdits(projectId: string, session: string, which: (file: string) => boolean, now = Date.now()): number {
+  const stored = read(projectId, now);
+  const mine = Object.entries(stored.edits).filter(([file, e]) => e.session === session && which(file)).map(([file]) => file);
+  for (const file of mine) delete stored.edits[file];
+  if (mine.length) write(projectId, stored);
+  return mine.length;
+}
+
+function write(projectId: string, stored: Stored): void {
+  const temporary = `${fileFor(projectId)}.${randomBytes(4).toString('hex')}.tmp`;
+  writeFileSync(temporary, JSON.stringify(stored), { mode: 0o600 });
+  renameSync(temporary, fileFor(projectId));
 }

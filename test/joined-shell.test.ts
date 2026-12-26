@@ -15,12 +15,13 @@ type World = Awaited<ReturnType<typeof world>>;
 const joinAll = async (w: World, ...args: string[]) => JSON.parse(await w.ok(w.far.ym(['start', '--join', (await w.invite(...args)).link, '--json'], w.clone))) as JoinResult;
 const hook = async (w: World, event: string, input: object, cwd = w.clone) => {
   const started = performance.now();
-  const child = spawn('/bin/sh', ['-c', command(w, event)], { cwd, env: w.far.env, stdio: ['pipe', 'pipe', 'inherit'] });
+  const child = spawn('/bin/sh', ['-c', command(w, event)], { cwd, env: w.far.env, stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdin.end(JSON.stringify({ cwd, session_id: 's1', ...input }));
-  let out = '';
+  let out = '', err = '';
   child.stdout.on('data', (d) => { out += d; });
+  child.stderr.on('data', (d) => { err += d; });
   const [code] = await once(child, 'close') as [number];
-  return { code, ms: Math.round(performance.now() - started), text: out ? (JSON.parse(out) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext : '' };
+  return { code, err, ms: Math.round(performance.now() - started), text: out ? (JSON.parse(out) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext : '' };
 };
 /** The command `ym connect` writes for a hook, for that computer's home. */
 function command(w: World, event: string): string {
@@ -71,6 +72,25 @@ test('on a joined computer ym add, ym land, ym call and the hooks use the hub it
   assert.equal((await hook(w, 'pre-edit', edit('s2'))).code, 2, 'another session in the same copy is stopped');
   assert.equal((await hook(w, 'pre-edit', edit('s1'))).code, 0);
   assert.equal(connections(), before, 'and nothing asks the hub around each edit');
+  // Claude Code gets a new session with /clear, while its tools keep the name of the one before.
+  const asClaude = (session: string) => { (w.far.env as Record<string, string>).CLAUDE_CODE_SESSION_ID = session; };
+  asClaude('c1');
+  assert.equal((await hook(w, 'post-edit', edit('c1', 'src/c.ts'))).code, 0);
+  asClaude('c2');
+  const mine = await hook(w, 'pre-edit', edit('c2', 'src/c.ts'));
+  assert.deepEqual([mine.code, /If that was you.*yard_release_files/.test(mine.err)], [2, true], mine.err);
+  await w.ok(w.far.ym(['call', 'yard_release_files'], w.clone));
+  assert.equal((await hook(w, 'pre-edit', edit('c2', 'src/c.ts'))).code, 2, 'only the session that changed it can release it');
+  asClaude('c1');
+  await w.ok(w.far.ym(['call', 'yard_release_files', '{"patterns":["lib/**"]}'], w.clone));
+  asClaude('c2');
+  assert.equal((await hook(w, 'pre-edit', edit('c2', 'src/c.ts'))).code, 2, 'other files were released');
+  asClaude('c1');
+  await w.ok(w.far.ym(['call', 'yard_release_files', JSON.stringify({ patterns: [join(w.clone, 'src/c.ts')] })], w.clone));
+  asClaude('c2');
+  assert.equal((await hook(w, 'pre-edit', edit('c2', 'src/c.ts'))).code, 0);
+  assert.equal((await hook(w, 'pre-edit', edit('s2'))).code, 2, 'what others changed is still theirs');
+  delete (w.far.env as Record<string, string>).CLAUDE_CODE_SESSION_ID;
   assert.equal((await hook(w, 'prompt', {})).code, 0);
   assert.equal((await hook(w, 'session-start', {}, w.far.home)).text, '', 'silent outside the joined projects');
   assert.equal(existsSync(join(w.far.ymHome, 'yardmaster.db')), false);
