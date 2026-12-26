@@ -1,9 +1,16 @@
 import type { TestContext } from 'node:test';
 import { join } from 'node:path';
 import { ensureCloudConfig } from '../src/cloud-config.ts';
+import { loadConfig, resolveConfig } from '../src/config.ts';
 import { openDb } from '../src/db.ts';
+import { fleetClient, joinFleet } from '../src/fleet-client.ts';
 import { Hub, type HubOptions } from '../src/hub.ts';
 import { parseJoinLink } from '../src/join-link.ts';
+import { machineChannel } from '../src/machine-channel.ts';
+import { RELAY_PACE, Semaphore, type Pace } from '../src/runner.ts';
+import { httpTransport } from '../src/transport.ts';
+import { MachineSlots, WorkerLoop } from '../src/worker.ts';
+import { WorkerHost } from '../src/worker-host.ts';
 import { RELAY_ORIGIN, startRelay, type FakeSocket } from './relay-harness.ts';
 import { sandbox, sh, until } from './helpers.ts';
 
@@ -47,5 +54,32 @@ export async function joinedWorld(t: TestContext, options: HubOptions = {}, conf
   /** The relay's end of each open connection, where someone running the relay could interfere. */
   const wires = () => relay.hub.sockets.filter((ws) => ws.tags.includes('machine') && ws.readyState === 1);
   const tunnel = () => relay.hub.sockets.find((ws) => ws.tags.includes('hub') && ws.readyState === 1)!;
-  return { ...box, relay, hub, project, invite, clone, wires, tunnel, net, machines };
+  /** The hub's connection to the relay goes away, as with a restart or a Wi-Fi change. It comes back by itself. */
+  const cut = () => { const { peer } = tunnel(); peer.close(1006); peer.onClose!(1006); };
+  return { ...box, cut, relay, hub, project, invite, clone, wires, tunnel, net, machines };
 }
+
+export type World = Awaited<ReturnType<typeof joinedWorld>>;
+
+/** Another computer that joined and works, as `ym worker` does it. */
+export async function joinedComputer(t: TestContext, w: World, opts: { maxParallel?: number; repos?: Record<string, string>; freeGb?: () => number; pace?: Partial<Pace> } = {}) {
+  const { hub, code, hubKey } = await w.invite();
+  const machineId = 'm-far';
+  const { projects: grants } = await joinFleet({ hub, code, hubKey, machineId });
+  const repos = opts.repos ?? { [w.project.id]: w.clone('far') };
+  const slots = new MachineSlots(), verifySlots = new Semaphore(1);
+  const local = () => resolveConfig([loadConfig(), { worktreeRoot: join(w.root, 'far-worktrees'), maxParallel: opts.maxParallel ?? 1, ...(opts.freeGb ? { disk: { minFreeGb: opts.freeGb() } } : {}) }]);
+  const said: string[] = [];
+  const projects = grants.filter((g) => repos[g.identity.projectId]).map((g) => ({ name: g.name!, loop: new WorkerLoop({
+    hub, client: fleetClient(hub, g.token, { hubKey }), machineId, name: 'far', repos: () => ({ [g.identity.projectId]: repos[g.identity.projectId]! }), agents: () => ['mock'],
+    localConfig: local, transport: httpTransport(hub, g.token, machineId, hubKey), verifySlots, slots, pace: { ...RELAY_PACE, ...opts.pace }, partial: true,
+  }) }));
+  // The same connection the clients use, as `ym worker` does.
+  const host = new WorkerHost({ projects, slots, channel: machineChannel(hub, hubKey), say: (line) => said.push(line) });
+  host.start();
+  t.after(() => host.stop());
+  await until(() => w.hub.coord.getMachine(machineId), Boolean, 5000, 'the computer to report');
+  return { host, projects, slots, said, repos, machineId, grants, hubUrl: hub, hubKey };
+}
+
+export const mock = (title: string, prompt: string, files: string[], more: object = {}) => ({ title, prompt, files, agent: 'mock', ...more });

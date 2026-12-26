@@ -498,7 +498,7 @@ export function startOwnedProcess(command: string, args: readonly string[], opts
     catch (error) { requestStop('hook_failed', `process ownership registration failed: ${errText(error)}`); }
     if (opts.onSpawn) {
       const hook = opts.onSpawn;
-      const hookTimeout = opts.hookTimeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS;
+      const hookTimeout = opts.hookTimeoutMs ?? utilityScope.getStore()?.options.hookTimeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS;
       let hookTimer: NodeJS.Timeout | undefined;
       try {
         await Promise.race([
@@ -598,6 +598,7 @@ export interface ProcessScopeOptions {
   termGraceMs?: number;
   killWaitMs?: number;
   exitGraceMs?: number;
+  /** Also for the direct children of this scope: an agent or a check registers with the same hub. */
   hookTimeoutMs?: number;
   /** Base wait before a finished utility's unverified cleanup is inspected again. */
   reinspectDelayMs?: number;

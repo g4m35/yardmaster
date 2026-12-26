@@ -6,7 +6,12 @@ import { NoiseInitiator } from './noise.ts';
 /** A joined computer's connection to its hub, through the relay. Every request to the hub shares it. */
 
 /** The hub could not be reached at all, as opposed to refusing: trying again later is enough. */
-export class HubUnreachable extends Error {}
+export class HubUnreachable extends Error {
+  /** Whether the hub may have received the request, and only the answer was lost. */
+  readonly sent: boolean;
+  constructor(message: string, sent = true) { super(message); this.sent = sent; }
+}
+const unsent = (err: unknown): unknown => (err instanceof HubUnreachable ? new HubUnreachable(err.message, false) : err);
 /** The hub or the relay refused in a way that trying again does not change. */
 export class HubRefused extends Error {}
 
@@ -32,8 +37,8 @@ const CONNECT_WITHIN_MS = 10_000;
 const SLEPT_MS = 20_000;
 const RETRY_MIN_MS = 1_000;
 const RETRY_MAX_MS = 2 * 60_000;
-/** Only a connection that lasted counts as recovery, so one that is refused each time is not tried every second. */
-const LASTED_MS = 60_000;
+/** While tasks run here, a hub that returns must find this computer well before the claims on them end. */
+const RETRY_WORKING_MS = 10_000;
 /** A command that is done closes the connection, so it can exit. */
 const IDLE_MS = 300;
 
@@ -42,9 +47,11 @@ export interface ChannelListener {
   onConnected: (hub: { version: string | null }) => void;
   onLost: (err: Error) => void;
   onNudge: (nudge: Nudge) => void;
+  /** Whether tasks run here now. */
+  working?: () => boolean;
 }
 
-interface Line { ws: WebSocket; mux: Mux; openedAt: number; pingedAt: number; answered: boolean }
+interface Line { ws: WebSocket; mux: Mux; pingedAt: number; answered: boolean }
 
 export class MachineChannel {
   readonly hub: string;
@@ -86,11 +93,7 @@ export class MachineChannel {
   }
 
   async fetch(path: string, init: RequestInit): Promise<Response> {
-    init.signal?.throwIfAborted();
-    // The next try is on its way, and asking sooner would only push the ones after it further back.
-    if (this.retry && this.lastProblem) throw this.lastProblem;
-    if (this.busy >= MAX_STREAMS) await new Promise<void>((resolve) => this.waiting.push(resolve));
-    else this.busy++;
+    await this.place(init.signal);
     let released = false;
     const release = () => {
       if (released) return;
@@ -99,23 +102,43 @@ export class MachineChannel {
       if (next) next(); else this.busy--;
       this.closeWhenIdle();
     };
+    let stream: MuxStream;
     try {
+      // The next try is on its way, and asking sooner would only push the ones after it further back.
+      if (this.retry && this.lastProblem) throw this.lastProblem;
       const { mux } = this.line ?? await this.connect();
       init.signal?.throwIfAborted();
-      const headers = Object.fromEntries(new Headers(init.headers));
-      const stream = mux.request({ method: init.method ?? 'GET', path, headers });
-      const abort = () => stream.reset('The request was canceled.');
-      init.signal?.addEventListener('abort', abort, { once: true });
-      const done = () => { init.signal?.removeEventListener('abort', abort); release(); };
-      void send(stream, init.body).catch((err: Error) => stream.reset(err.message));
-      let head: { status: number; headers: Record<string, string> };
-      try { head = await stream.head as typeof head; }
-      catch (err) { done(); throw init.signal?.aborted ? init.signal.reason : err; }
-      return new Response(bodyOf(stream, done, init.signal), { status: head.status, headers: head.headers });
+      stream = mux.request({ method: init.method ?? 'GET', path, headers: Object.fromEntries(new Headers(init.headers)) });
     } catch (err) {
       release();
-      throw err;
+      throw unsent(err);
     }
+    const abort = () => stream.reset('The request was canceled.');
+    init.signal?.addEventListener('abort', abort, { once: true });
+    // Whoever asked may never read the answer, such as one that refused it.
+    stream.onOver = () => { init.signal?.removeEventListener('abort', abort); release(); };
+    void send(stream, init.body).catch((err: Error) => stream.reset(err.message));
+    try {
+      const head = await stream.head as { status: number; headers: Record<string, string> };
+      // Only being served counts as recovery, so a connection that is refused each time is not tried every second.
+      if (head.status < 400) this.retryMs = RETRY_MIN_MS;
+      return new Response(bodyOf(stream, init.signal), { status: head.status, headers: head.headers });
+    } catch (err) {
+      stream.reset('The answer made no sense.');
+      throw init.signal?.aborted ? init.signal.reason : err;
+    }
+  }
+
+  /** Waits until fewer requests are open than the hub allows. */
+  private async place(signal: AbortSignal | null | undefined): Promise<void> {
+    signal?.throwIfAborted();
+    if (this.busy < MAX_STREAMS) { this.busy++; return; }
+    await new Promise<void>((resolve, reject) => {
+      const giveUp = () => { this.waiting.splice(this.waiting.indexOf(next), 1); reject(signal!.reason); };
+      const next = () => { signal?.removeEventListener('abort', giveUp); resolve(); };
+      this.waiting.push(next);
+      signal?.addEventListener('abort', giveUp, { once: true });
+    });
   }
 
   private closeWhenIdle(): void {
@@ -142,7 +165,8 @@ export class MachineChannel {
     this.lastProblem = err;
     if (!this.listener || this.retry) return;
     // Spread out, so computers that lost the same hub do not all return in the same second.
-    this.retry = setTimeout(() => { this.retry = null; void this.connect().catch(() => undefined); }, this.retryMs * (1 + Math.random() * 0.3));
+    const wait = Math.min(this.retryMs, this.listener.working?.() ? RETRY_WORKING_MS : RETRY_MAX_MS);
+    this.retry = setTimeout(() => { this.retry = null; void this.connect().catch(() => undefined); }, wait * (1 + Math.random() * 0.3));
     this.retryMs = Math.min(RETRY_MAX_MS, Math.round(this.retryMs * 1.8));
   }
 
@@ -181,7 +205,7 @@ export class MachineChannel {
             onNudge: (nudge) => this.listener?.onNudge(nudge as Nudge) });
           settled = true;
           clearTimeout(timer);
-          line = { ws, mux, openedAt: Date.now(), pingedAt: Date.now(), answered: true };
+          line = { ws, mux, pingedAt: Date.now(), answered: true };
           this.line = line;
           this.tickedAt = Date.now();
           this.ticker = setInterval(() => this.tick(), TICK_MS);
@@ -221,7 +245,6 @@ export class MachineChannel {
     const slept = Math.abs(now - this.tickedAt) > SLEPT_MS;
     this.tickedAt = now;
     if (slept) { this.retryMs = RETRY_MIN_MS; return this.lost(line, new HubUnreachable('This computer was asleep. Connecting again.')); }
-    if (now - line.openedAt > LASTED_MS) this.retryMs = RETRY_MIN_MS;
     if (!line.answered && now - line.pingedAt > PONG_WITHIN_MS) return this.lost(line, new HubUnreachable('The connection to your hub was lost.'));
     if (now - line.pingedAt < PING_EVERY_MS) return;
     line.pingedAt = now;
@@ -252,17 +275,15 @@ async function send(stream: MuxStream, body: RequestInit['body']): Promise<void>
   stream.end();
 }
 
-function bodyOf(stream: MuxStream, done: () => void, signal: AbortSignal | null | undefined): ReadableStream<Uint8Array> {
+function bodyOf(stream: MuxStream, signal: AbortSignal | null | undefined): ReadableStream<Uint8Array> {
   return new ReadableStream({
     async pull(controller) {
       try {
         const part = await stream.read();
-        if (part) return controller.enqueue(part);
-        controller.close();
+        if (part) controller.enqueue(part); else controller.close();
       } catch (err) { controller.error(signal?.aborted ? signal.reason : err); }
-      done();
     },
-    cancel() { stream.reset('The request was canceled.'); done(); },
+    cancel() { stream.reset('The request was canceled.'); },
   }, { highWaterMark: 0 });
 }
 

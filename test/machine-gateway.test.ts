@@ -316,3 +316,25 @@ test('nobody joins under the id of the hub or of another computer, and the refus
   const again = await w.invite();
   assert.equal((await joinFleet({ hub, code: again.code, hubKey: key, machineId: 'm-far' })).identity.machineId, 'm-far', 'once its old access is revoked, so does one that lost it');
 });
+
+test('an answer nobody reads gives its place back, and waiting for a place can be given up', async (t) => {
+  const w = await joinedWorld(t);
+  const m = await joined(w);
+  const real = globalThis.fetch;
+  let refuse = true;
+  t.after(() => { globalThis.fetch = real; });
+  globalThis.fetch = async (url, init) => (refuse && /base-bundle/.test(String(url)) ? new Response('The disk is full.', { status: 500 }) : real(url, init));
+  const bundle = () => fetchFromHub({ url: m.hub, token: m.token, hubKey: m.key }, w.project.id, w.repo, AbortSignal.timeout(5_000));
+  for (let i = 0; i < 20; i++) await assert.rejects(bundle(), /refused the base bundle \(500\)/);
+  for (let i = 0; i < 20; i++) assert.equal((await m.ask(`/api/projects/${w.project.id}/base-bundle`, { headers: bearer(m.token) })).status, 500, 'also when its reader forgets it');
+  const list = (signal: AbortSignal) => m.ask('/api/rpc/task.list', { method: 'POST', headers: bearer(m.token), body: JSON.stringify({ projectId: w.project.id }), signal });
+  assert.equal((await list(AbortSignal.timeout(3_000))).status, 200);
+  refuse = false;
+  const { created } = w.hub.coord.addTasks(w.project.id, [{ title: 'Wait for me', agent: 'mock' }], 'test');
+  const stop = new AbortController();
+  const waits = Array.from({ length: 16 }, () => m.ask('/api/rpc/task.wait', { method: 'POST', headers: bearer(m.token), body: JSON.stringify({ ids: [created[0]!.id], timeoutSec: 60 }), signal: stop.signal }).catch(() => null));
+  await assert.rejects(list(AbortSignal.timeout(300)), { name: 'TimeoutError' });
+  stop.abort();
+  await Promise.all(waits);
+  assert.equal((await list(AbortSignal.timeout(3_000))).status, 200);
+});

@@ -2,6 +2,8 @@ import { cpus, hostname, loadavg, platform } from 'node:os';
 import type { Client } from './api.ts';
 import { agentSettings, deepMerge, resolveConfig, type Config, worktreeRootOf } from './config.ts';
 import { HubUnreachable } from './machine-channel.ts';
+import { patientClient } from './patience.ts';
+import { LEASE_MS } from './worker-policy.ts';
 import { runAttempt, Semaphore, type Pace, type StopReason } from './runner.ts';
 import { currentProcessScopeSignal, withProcessScope } from './proc.ts';
 import { memoryHold, sampleMemory, type MemorySampler } from './machine-pressure.ts';
@@ -26,6 +28,8 @@ export interface BranchTransport {
 interface Active {
   task: Task;
   agent: string;
+  /** Until when the claim surely lasts, by this computer's clock. */
+  leaseUntil: number;
   stop?: (reason: StopReason, message: string) => void;
 }
 
@@ -74,7 +78,8 @@ export class WorkerLoop {
   private recovering: Promise<void> | null = null;
   private tidying: Promise<void> | null = null;
   private readonly uploading = new Map<string, AbortController>();
-  private claiming = false;
+  private claiming: Promise<void> | null = null;
+  private lookAgain = false;
   private stopped = false;
   private lastResourceWarn = 0;
   private lastDiskWarn = 0;
@@ -167,13 +172,18 @@ export class WorkerLoop {
     await this.prepare();
     const running = new Map([...this.active.values()].map(({ task }) => [task.id, { taskId: task.id, generation: task.generation }]));
     for (const artifact of Object.values(this.journal?.artifacts ?? {})) if (!artifact.uploaded && !artifact.retired && artifact.failures < 6) running.set(artifact.taskId, { taskId: artifact.taskId, generation: artifact.generation });
+    const askedAt = Date.now();
     const result = await this.client['machine.heartbeat']({
       id: this.machineId,
       name: this.name,
       info: await this.info(),
       running: [...running.values()],
     });
-    for (const control of result.controls) this.applyControl(control.taskId, control);
+    for (const control of result.controls) {
+      const entry = this.active.get(control.taskId);
+      if (entry && control.renewed) entry.leaseUntil = askedAt + LEASE_MS;
+      this.applyControl(control.taskId, control);
+    }
     // Uploads outlive runAttempt's control poll; inspect their current owner every heartbeat.
     for (const taskId of this.uploading.keys()) {
       const current = await this.client['task.peek']({ id: taskId }).catch(() => null);
@@ -320,15 +330,19 @@ export class WorkerLoop {
     this.uploading.set(artifact.taskId, abort);
     try {
       const detail = await this.client['task.get']({ id: artifact.taskId });
-      const fresh = detail.task;
+      let fresh = detail.task;
       // Never adopt a replacement claim or upload a later local commit.
       if (fresh.generation !== artifact.generation || fresh.assignee !== artifact.assignee || !['running', 'verifying', 'ready'].includes(fresh.status) || fresh.control) {
         artifact.retired = true; this.journal.save(); return;
       }
-      if (fresh.status !== 'ready' || fresh.head_sha !== artifact.head || fresh.branch !== artifact.branch) return;
       const recorded = detail.runs.filter(run => run.role === 'implement' && run.generation === artifact.generation && run.machine_id === this.machineId).at(-1);
       if (!recorded || ['running', 'lost', 'cleanup_failed'].includes(recorded.status) || recorded.pid !== null || recorded.phase?.endsWith(':spawning')) throw new Error('Upload held: no stopped implementation process belongs to this claim.');
       const owner = { generation: artifact.generation, assignee: artifact.assignee };
+      if (fresh.head_sha === artifact.head && fresh.branch === artifact.branch && fresh.status !== 'ready') fresh = await this.reportReady(artifact, recorded) ?? fresh;
+      if (fresh.status !== 'ready' || fresh.head_sha !== artifact.head || fresh.branch !== artifact.branch) {
+        // The hub never accepted this work, so holding on to its claim would keep the task from everyone.
+        artifact.retired = true; this.journal.save(); return;
+      }
       // Coding has already acknowledged run.exit. Reopen only its durable utility journal,
       // never a model attempt or budget reservation, before doing any local bundle work.
       if (this.journal.runs[recorded.id]) throw new Error('Upload held: the implementation run still requires recovery.');
@@ -337,7 +351,7 @@ export class WorkerLoop {
       const api = this.journal.wrap(this.client);
       try {
         await api['run.update']({ runId: recorded.id, owner, patch: { phase: 'upload' } });
-        const accepted = await withProcessScope({ signal: abort.signal,
+        const accepted = await withProcessScope({ signal: abort.signal, hookTimeoutMs: this.pace?.hookMs,
           beforeSpawn: child => api['run.utility']({ runId: recorded.id, taskId: artifact.taskId, owner, operation: { action: 'intent', token: child.token, command: child.command } }),
           onSpawn: (token, child) => api['run.utility']({ runId: recorded.id, taskId: artifact.taskId, owner, operation: { action: 'spawn', token, pid: child.pid, startedAt: child.startedAt } }),
           onExit: (token, result) => api['run.utility']({ runId: recorded.id, taskId: artifact.taskId, owner, operation: { action: 'exit', token, pid: result.pid, startedAt: result.startedAt, reaped: result.reaped } }),
@@ -365,22 +379,35 @@ export class WorkerLoop {
     } finally { this.uploading.delete(artifact.taskId); }
   }
 
-  async tick(): Promise<void> {
-    if (this.claiming || this.stopped) return;
-    this.claiming = true;
+  /** The work passed its checks, but the connection was lost before the hub heard it. */
+  private async reportReady(artifact: JournalArtifact, run: { status: string }): Promise<Task | null> {
+    if (!artifact.ready || run.status !== 'succeeded') return null;
+    return await this.client['task.update']({ id: artifact.taskId, owner: { generation: artifact.generation, assignee: artifact.assignee }, patch: artifact.ready });
+  }
+
+  /** Asked while it already looks, it looks once more: what it was told may be newer than what the hub answered. */
+  tick(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    this.lookAgain = true;
+    return this.claiming ??= this.lookForWork();
+  }
+
+  private async lookForWork(): Promise<void> {
     try {
-      await this.prepare();
-      await this.recoverLocal();
-      const release = await this.slots.gate.acquire();
-      try { await this.claimWork(); } finally { release(); }
-    } finally {
-      this.claiming = false;
-    }
+      while (this.lookAgain && !this.stopped) {
+        this.lookAgain = false;
+        await this.prepare();
+        await this.recoverLocal();
+        const release = await this.slots.gate.acquire();
+        try { await this.claimWork(); } finally { release(); }
+      }
+    } finally { this.claiming = null; }
   }
 
   private async claimWork(): Promise<void> {
     while (!this.stopped && (await this.hasCapacity())) {
       const runningByAgent = this.slots.byAgent();
+      const askedAt = Date.now();
       const claim = await this.client['worker.claim']({ machineId: this.machineId, agents: this.agents(), repos: this.repos(), runningByAgent, reviewFeedback: true,
         activeTaskIds: [...new Set([...this.active.keys(), ...this.held, ...Object.values(this.journal?.artifacts ?? {}).filter(a => !a.uploaded && !a.retired && a.failures < 6).map(a => a.taskId)])] });
       if (!claim) break;
@@ -392,13 +419,13 @@ export class WorkerLoop {
         });
         break;
       }
-      this.launch(claim);
+      this.launch(claim, askedAt + LEASE_MS);
     }
   }
 
-  private launch(claim: NonNullable<Awaited<ReturnType<Client['worker.claim']>>>): void {
+  private launch(claim: NonNullable<Awaited<ReturnType<Client['worker.claim']>>>, leaseUntil: number): void {
     const { task, project, route } = claim;
-    const entry: Active = { task, agent: route.agent };
+    const entry: Active = { task, agent: route.agent, leaseUntil };
     let pendingStop: { reason: StopReason; message: string } | null = null;
     entry.stop = (reason, message) => { pendingStop = { reason, message }; };
     this.active.set(task.id, entry);
@@ -410,7 +437,7 @@ export class WorkerLoop {
       try {
         if (!claim.startPoint) throw new Error('The hub could not provide a starting commit.');
         const outcome = await runAttempt({
-          api: this.journal?.wrap(this.client, { repo: repoPath, branch: task.branch ?? `yardmaster/${task.id}`, base: claim.startPoint }) ?? this.client, machineId: this.machineId, task, project, repoPath, agent: route.agent, model: route.model, config,
+          api: this.journal?.wrap(patientClient(this.client, () => (this.stopped ? 0 : entry.leaseUntil)), { repo: repoPath, branch: task.branch ?? `yardmaster/${task.id}`, base: claim.startPoint }) ?? this.client, machineId: this.machineId, task, project, repoPath, agent: route.agent, model: route.model, config,
           prepareBase: this.transport ? async (signal) => {
             if (!(await revParse(repoPath, claim.startPoint!))) await this.transport!.fetchBase(project, repoPath, claim.startPoint!, signal);
           } : undefined,
@@ -428,6 +455,9 @@ export class WorkerLoop {
           await this.retryUpload(this.journal!.artifacts[task.id]!);
         }
       } catch (err) {
+        // The hub was away longer than the claim lasted. What happened here is in the journal, which settles it with the
+        // hub once it is back; saying something went wrong with the work would not be true.
+        if (err instanceof HubUnreachable) return;
         // Fenced: if the task was taken over elsewhere meanwhile, this stale error must not overwrite it.
         await this.client['task.update']({ id: task.id, owner: { generation: task.generation, attempt: task.attempts, assignee: task.assignee ?? '', statuses: ['running', 'verifying', 'ready'] }, patch: { status: 'needs_human', attention: `This machine (${this.name}) hit an error: ${(err as Error).message}`, lease_until: null } }).catch(() => undefined);
         await this.client['task.event']({ projectId: task.project_id, taskId: task.id, owner: { generation: task.generation, assignee: task.assignee ?? '' }, level: 'error', kind: 'worker.error', message: `${this.name}: ${(err as Error).message}` }).catch(() => undefined);

@@ -16,6 +16,7 @@ import { activityText, clip, errorFingerprint, formatUsd, tail, withoutRunnerNoi
 import type { Project, Task } from './types.ts';
 import { askingTail, Watchdog, type Verdict } from './watchdog.ts';
 import type { Client } from './api.ts';
+import { LEASE_MS } from './worker-policy.ts';
 import type { TaskPatch } from './coordinator.ts';
 import { changedLineCount, formatIssues, runReview, shouldReview } from './review.ts';
 import { siblingWorktrees, warmStart } from './warmstart.ts';
@@ -63,8 +64,12 @@ export class Semaphore {
  * How often a running attempt talks to a hub behind a relay, where every message wakes the relay. Stops and new
  * guidance do not wait for this: the hub nudges the computer.
  */
-export interface Pace { controlMs: number; logMs: number; reportMs: number; overlapMs: number }
-export const RELAY_PACE: Pace = { controlMs: 30_000, logMs: 5_000, reportMs: 5_000, overlapMs: 30_000 };
+export interface Pace {
+  controlMs: number; logMs: number; reportMs: number; overlapMs: number;
+  /** How long a process may wait to be registered: longer than a claim lasts, so a dropped connection can return first. */
+  hookMs: number;
+}
+export const RELAY_PACE: Pace = { controlMs: 30_000, logMs: 5_000, reportMs: 5_000, overlapMs: 30_000, hookMs: LEASE_MS + 30_000 };
 
 export interface RunContext {
   pace?: Pace;
@@ -364,7 +369,7 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   let finalUsageRecorded = true;
   ctx.cleanup?.(() => attemptReaped && finalUsageRecorded ? api['run.exit']({ runId, taskId: task.id, owner: claimOwner(task), reaped: true }) : undefined);
   try {
-    return await withProcessScope({ signal: ctx.signal,
+    return await withProcessScope({ signal: ctx.signal, hookTimeoutMs: ctx.pace?.hookMs,
       beforeSpawn: child => api['run.utility']({ runId, taskId: task.id, owner: claimOwner(task), operation: { action: 'intent', token: child.token, command: child.command } }),
       onSpawn: (token, child) => api['run.utility']({ runId, taskId: task.id, owner: claimOwner(task), operation: { action: 'spawn', token, pid: child.pid, startedAt: child.startedAt } }),
       onExit: (token, result) => api['run.utility']({ runId, taskId: task.id, owner: claimOwner(task), operation: { action: 'exit', token, pid: result.pid, startedAt: result.startedAt, reaped: result.reaped } }),
@@ -1129,7 +1134,7 @@ async function savePartialWork(ctx: RunContext, wt: string): Promise<void> {
     if (!ctx.runId) throw new Error('Partial-work preservation has no recorded attempt.');
     const runId = ctx.runId;
     const preservationId = randomUUID();
-    await withProcessScope({ timeoutMs: 10_000,
+    await withProcessScope({ timeoutMs: 10_000, hookTimeoutMs: ctx.pace?.hookMs,
       beforeSpawn: child => ctx.api['run.utility']({ runId, taskId: task.id, owner: claimOwner(task), operation: { action: 'intent', token: child.token, command: child.command, preserving: true, preservationId } }),
       onSpawn: (token, child) => ctx.api['run.utility']({ runId, taskId: task.id, owner: claimOwner(task), operation: { action: 'spawn', token, pid: child.pid, startedAt: child.startedAt } }),
       onExit: (token, result) => ctx.api['run.utility']({ runId, taskId: task.id, owner: claimOwner(task), operation: { action: 'exit', token, pid: result.pid, startedAt: result.startedAt, reaped: result.reaped } }),

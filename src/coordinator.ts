@@ -32,6 +32,7 @@ import { basename } from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { paths } from './paths.ts';
 import { controllerLastSeen } from './controller-activity.ts';
+import { LEASE_MS } from './worker-policy.ts';
 import type { TerminateResult } from './proc.ts';
 import type { UsageSnapshot } from './usage.ts';
 import { utilitiesStopped, utilities, recordUtility, runUtilityKey, forgetStoppedUtilities, taskHasPendingUtilities, PENDING_UTILITY_SQL, hasUnregisteredUtilities, attestUtilitiesStopped } from './utility-records.ts';
@@ -39,7 +40,7 @@ import { attachRun, createAllowanceReader, describeBudgetHold, enforcementFor, l
 
 type Row = Record<string, unknown>;
 
-export const LEASE_MS = 90_000;
+export { LEASE_MS };
 /** Events of this kind belong to the owner-only Projects view; a paired worker never reads them. */
 export const OWNER_ONLY_EVENT_PREFIX = 'portfolio.';
 

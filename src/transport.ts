@@ -58,7 +58,10 @@ export async function fetchFromHub(hub: { url: string; token: string; hubKey?: s
     await res.body?.cancel();
     await delay(Math.min(BUNDLE_TIMEOUT_MS, bundleRetryDelay(res.headers.get('retry-after'), retries++)), undefined, { signal });
   } while (true);
-  if (!res.ok || !res.body) throw new Error(`Hub refused the base bundle (${res.status}).`);
+  if (!res.ok || !res.body) {
+    await res.body?.cancel();
+    throw new Error(`Hub refused the base bundle (${res.status}).`);
+  }
   const branch = res.headers.get('x-yardmaster-branch') ?? 'yardmaster/integration';
   const file = join(paths.tmp(), `${shortId('b')}.bundle`);
   try {

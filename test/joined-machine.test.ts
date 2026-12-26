@@ -1,43 +1,12 @@
-import { test, type TestContext } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadConfig, resolveConfig } from '../src/config.ts';
-import { fleetClient, joinFleet } from '../src/fleet-client.ts';
-import { machineChannel } from '../src/machine-channel.ts';
-import { RELAY_PACE, Semaphore } from '../src/runner.ts';
-import { httpTransport } from '../src/transport.ts';
-import { MachineSlots, WorkerLoop } from '../src/worker.ts';
-import { WorkerHost } from '../src/worker-host.ts';
-import { joinedWorld } from './joined-harness.ts';
+import { joinedComputer, joinedWorld, mock } from './joined-harness.ts';
 import { settleTasks, sh, until } from './helpers.ts';
 
 /** Whole tasks on a joined computer: real hub, relay, encryption, scheduling, git and checks. Only the model is a mock. */
-
-type World = Awaited<ReturnType<typeof joinedWorld>>;
-
-async function joinedComputer(t: TestContext, w: World, opts: { maxParallel?: number; repos?: Record<string, string>; freeGb?: () => number } = {}) {
-  const { hub, code, hubKey } = await w.invite();
-  const machineId = 'm-far';
-  const { projects: grants } = await joinFleet({ hub, code, hubKey, machineId });
-  const repos = opts.repos ?? { [w.project.id]: w.clone('far') };
-  const slots = new MachineSlots(), verifySlots = new Semaphore(1);
-  const local = () => resolveConfig([loadConfig(), { worktreeRoot: join(w.root, 'far-worktrees'), maxParallel: opts.maxParallel ?? 1, ...(opts.freeGb ? { disk: { minFreeGb: opts.freeGb() } } : {}) }]);
-  const said: string[] = [];
-  const projects = grants.filter((g) => repos[g.identity.projectId]).map((g) => ({ name: g.name!, loop: new WorkerLoop({
-    hub, client: fleetClient(hub, g.token, { hubKey }), machineId, name: 'far', repos: () => ({ [g.identity.projectId]: repos[g.identity.projectId]! }), agents: () => ['mock'],
-    localConfig: local, transport: httpTransport(hub, g.token, machineId, hubKey), verifySlots, slots, pace: RELAY_PACE, partial: true,
-  }) }));
-  // The same connection the clients use, as `ym worker` does.
-  const host = new WorkerHost({ projects, slots, channel: machineChannel(hub, hubKey), say: (line) => said.push(line) });
-  host.start();
-  t.after(() => host.stop());
-  await until(() => w.hub.coord.getMachine(machineId), Boolean, 5000, 'the computer to report');
-  return { host, projects, slots, said, repos, machineId, grants, hubUrl: hub, hubKey };
-}
-
-const mock = (title: string, prompt: string, files: string[], more: object = {}) => ({ title, prompt, files, agent: 'mock', ...more });
 
 test('a joined computer runs tasks from start to finish through the relay, told about each at once', { timeout: 60_000 }, async (t) => {
   const w = await joinedWorld(t);
@@ -93,7 +62,7 @@ test('a 60 MB result that is cut off when the hub goes away arrives once the hub
     if (!wire) return;
     most = Math.max(most, watch(wire));
     // Partway through the upload, the hub's connection to the relay goes away.
-    if (!cut && watch(wire) > 20 * 1024 * 1024) { cut = true; const { peer } = w.tunnel(); peer.close(1006); peer.onClose!(1006); }
+    if (!cut && watch(wire) > 20 * 1024 * 1024) { cut = true; w.cut(); }
   }, 1);
   t.after(() => clearInterval(timer));
   const [done] = await settleTasks(w.hub.coord, [id], w.root, 120_000);

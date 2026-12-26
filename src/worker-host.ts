@@ -12,8 +12,10 @@ export interface WorkerHostOptions {
   /** Set when the hub is reached through a relay. */
   channel?: MachineChannel;
   say: (line: string) => void;
-  /** The hub ended this computer's access to a project. */
-  onEnded?: (project: ServedProject) => void;
+  /** Whether the hub answers. Only changes are reported. */
+  onReach?: (reached: boolean) => void;
+  /** The hub ended this computer's access to a project. False keeps serving it, because it has new access by now. */
+  onEnded?: (project: ServedProject) => boolean;
   /** Nothing is left to work for. */
   onAllEnded?: () => void;
 }
@@ -29,26 +31,36 @@ const LOOK_ANYWAY_MS = 10 * 60_000;
 const TIDY_MS = 10 * 60_000;
 const SOON_MS = 500;
 
+/** A project and what is known about work for it. */
+interface Serving extends ServedProject {
+  /** The hub said there is work, or a place became free. Taken when a look for work starts, so a later word is not lost. */
+  told: boolean;
+  /** There was work this computer could not take: it is short of space or memory, or the hub did not answer. */
+  waits: boolean;
+  looking: boolean;
+}
+
+const CONNECTED = 'Connected to your hub.';
+
 export class WorkerHost {
   private readonly opts: WorkerHostOptions;
-  private projects: ServedProject[];
+  private projects: Serving[];
   private timer: NodeJS.Timeout | null = null;
+  private dueAt = 0;
   private letGo: (() => void) | null = null;
   private beating: Promise<void> | null = null;
   private again = false;
   private beats = 0;
-  /** The hub said there is work this computer has not been able to take yet. */
-  private workWaits = false;
-  /** Look for work with the next report, whether or not there is any. */
-  private look = true;
   private lookedAt = 0;
   private tidiedAt = Date.now();
   private stopped = false;
   private lastSaid = '';
+  /** Projects that ended and still save what their agents did. */
+  private readonly leaving = new Set<Promise<void>>();
 
   constructor(opts: WorkerHostOptions) {
     this.opts = opts;
-    this.projects = [...opts.projects];
+    this.projects = opts.projects.map((project) => ({ ...project, told: true, waits: false, looking: false }));
   }
 
   start(): void {
@@ -59,13 +71,14 @@ export class WorkerHost {
     }
     for (const { loop } of this.projects) loop.onWork = (what) => {
       // The place that is free now may be what another project was waiting for.
-      if (what === 'ended' && this.projects.length > 1) this.look = true;
+      if (what === 'ended' && this.projects.length > 1) this.tellAll();
       this.schedule(SOON_MS);
     };
     this.letGo = channel.hold({
-      onConnected: () => { this.sayOnce('Connected to your hub.'); this.look = true; this.beatNow(); },
-      onLost: (err) => this.sayOnce(err.message),
-      onNudge: (nudge: Nudge) => { if (nudge.work) this.workWaits = true; this.beatNow(); },
+      onConnected: () => { this.opts.onReach?.(true); this.sayOnce(CONNECTED); this.tellAll(); this.beatNow(); },
+      onLost: (err) => { this.opts.onReach?.(false); this.sayOnce(err.message); },
+      onNudge: (nudge: Nudge) => { if (nudge.work) this.tellAll(); this.beatNow(); },
+      working: () => this.projects.some(({ loop }) => loop.active.size > 0),
     });
   }
 
@@ -74,9 +87,11 @@ export class WorkerHost {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     for (const { loop } of this.projects) loop.stopAll('shutdown', message);
-    await Promise.all(this.projects.map(({ loop }) => loop.drain()));
+    await Promise.all([...this.leaving, ...this.projects.map(({ loop }) => loop.drain())]);
     this.letGo?.();
   }
+
+  private tellAll(): void { for (const project of this.projects) project.told = true; }
 
   /** One line for each change, not for each try. */
   private sayOnce(line: string): void {
@@ -94,6 +109,7 @@ export class WorkerHost {
   private schedule(afterMs: number): void {
     if (this.stopped) return;
     if (this.timer) clearTimeout(this.timer);
+    this.dueAt = Date.now() + afterMs;
     this.timer = setTimeout(() => this.beatNow(), afterMs);
   }
 
@@ -108,8 +124,9 @@ export class WorkerHost {
     });
   }
 
-  private get working(): boolean { return this.workWaits || this.projects.some(({ loop }) => loop.unfinished); }
+  private get working(): boolean { return this.projects.some(({ loop, told, waits }) => told || waits || loop.unfinished); }
 
+  /** Only reports. Everything that can take long runs beside it, because the claims on running tasks live from reports. */
   private async beat(): Promise<void> {
     const now = Date.now();
     const next = this.working ? WORKING_BEAT_MS : IDLE_BEAT_MS;
@@ -117,34 +134,55 @@ export class WorkerHost {
     // Asked together, the reports of all projects travel in one message.
     const reports = await Promise.allSettled(this.projects.map(({ loop }) => loop.heartbeat()));
     const ended = this.projects.filter((_, i) => { const r = reports[i]!; return r.status === 'rejected' && r.reason instanceof AccessEnded; });
-    if (ended.length) await this.end(ended);
     const problem = reports.flatMap((r) => (r.status === 'rejected' && !(r.reason instanceof AccessEnded) ? [(r.reason as Error).message] : []))[0];
-    if (problem) this.sayOnce(problem);
     const reached = reports.some((r) => r.status === 'fulfilled');
-    if (reached && !this.stopped && (this.look || this.working || now - this.lookedAt >= LOOK_ANYWAY_MS)) {
-      this.lookedAt = now;
-      this.look = false;
-      await Promise.allSettled(this.projects.map(({ loop }) => loop.tick()));
-      // Held back by a full disk or low memory: look again with each report until that passes.
-      this.workWaits &&= (await Promise.all(this.projects.map(({ loop }) => loop.info()))).some((info) => info.holding);
-    }
-    if (reached && !this.stopped && now - this.tidiedAt >= TIDY_MS) {
-      this.tidiedAt = now;
-      await Promise.allSettled(this.projects.map(({ loop }) => loop.tidyLocal()));
-    }
-    this.schedule((this.working ? WORKING_BEAT_MS : IDLE_BEAT_MS) * (0.9 + Math.random() * 0.1));
+    if (problem) this.sayOnce(problem);
+    else if (reached) this.sayOnce(CONNECTED);
+    this.end(ended);
+    if (this.stopped) return;
+    if (reached) this.workAt(now);
+    // The hub was told how soon to expect the next one, so it must not come later than that.
+    this.schedule((this.working ? WORKING_BEAT_MS : next) * (0.9 + Math.random() * 0.1));
   }
 
-  private async end(ended: ServedProject[]): Promise<void> {
-    this.projects = this.projects.filter((project) => !ended.includes(project));
+  private workAt(now: number): void {
+    const anyway = now - this.lookedAt >= LOOK_ANYWAY_MS, tidy = now - this.tidiedAt >= TIDY_MS;
+    if (anyway) this.lookedAt = now;
+    if (tidy) this.tidiedAt = now;
+    for (const project of this.projects) {
+      if (anyway) project.told = true;
+      if (project.told || project.waits || project.loop.unfinished) void this.lookForWork(project).then(() => (tidy ? project.loop.tidyLocal() : undefined)).catch(() => undefined);
+      else if (tidy) void project.loop.tidyLocal().catch(() => undefined);
+    }
+  }
+
+  /** Delivers finished work first, which can take many minutes, and then takes new work. */
+  private async lookForWork(project: Serving): Promise<void> {
+    if (project.looking) return;
+    project.looking = true;
+    try {
+      do {
+        const wanted = project.told || project.waits;
+        project.told = false;
+        // A hub that could not answer, or a computer without room, is tried again with the next report.
+        project.waits = await project.loop.tick().then(async () => wanted && Boolean((await project.loop.info()).holding), () => wanted);
+      } while (project.told && !this.stopped);
+    } finally { project.looking = false; }
+    // The next report was planned before this was known. Never later than planned.
+    if (project.waits && this.dueAt > Date.now() + WORKING_BEAT_MS) this.schedule(WORKING_BEAT_MS);
+  }
+
+  private end(ended: Serving[]): void {
     for (const project of ended) {
+      if (this.opts.onEnded?.(project) === false) continue;
+      this.projects = this.projects.filter((other) => other !== project);
       project.loop.onWork = null;
       project.loop.stopAll('shutdown', 'This computer\'s access to the project ended.');
       this.opts.say(`Your hub ended this computer's access to ${project.name}. Work already done here is kept in its folder. To join again, make a new link on the hub computer with ym pair invite.`);
-      await project.loop.drain();
-      this.opts.slots.remove(project.loop);
-      this.opts.onEnded?.(project);
+      // Not awaited: the other projects still need their reports.
+      const left: Promise<void> = project.loop.drain().then(() => { this.opts.slots.remove(project.loop); this.leaving.delete(left); });
+      this.leaving.add(left);
     }
-    if (!this.projects.length) this.opts.onAllEnded?.();
+    if (ended.length && !this.projects.length) this.opts.onAllEnded?.();
   }
 }
