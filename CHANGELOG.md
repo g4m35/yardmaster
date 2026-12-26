@@ -34,7 +34,9 @@
 - They can take a task, and hand in the finished branch from their own copy. Your hub runs the same checks, review and merge.
 - `ym land` on a joined computer brings finished work into the copy there. `ym add`, `ym status` and `ym call` work there too.
 - An invitation says what the computer may do. `ym pair invite` allows running tasks and agents, `--only-work` or `--only-agents` one of them. `ym machines` and the System page show it. Computers that joined before only run tasks until they get a new link.
-- Tasks that agents on a joined computer add run on that computer. To run elsewhere they wait for your OK, unless you allow that computer with `ym machines allow NAME` or on the System page.
+- Tasks that agents on a joined computer add run on that computer. To run elsewhere they wait for your OK, unless you allow that computer with `ym machines allow NAME` or on the System page. Agreeing to where a task runs never approves its change.
+- What a joined computer writes, such as notes, lessons and reports on finished tasks, is kept out of the instructions of agents that run by themselves on your other computers, unless you allow it.
+- The newest link decides what a computer may do. One that allows less takes the rest away.
 - Choose where a task runs: `ym add "..." --on NAME`, or `macos`, `linux` or `windows`. Agents and the dashboard's task form can choose too. A task for a computer that is away waits, and says so.
 - `yard_status` and the session briefing list your computers with their system, agents and load.
 - Reserving a file that someone changes on another computer now warns instead of refusing, because the copies are separate.

@@ -909,7 +909,7 @@ async function cmdMachines(a: Args) {
     if (!name) die(`Name the computer: ym machines ${sub} NAME. See ym machines.`);
     const set = await client['machine.elsewhere']({ machineId: name, allow: sub === 'allow' });
     return console.log(green(set.elsewhere ? `✔ Tasks that agents on ${set.name} add may now run on your other computers without asking you.` : `✔ Tasks that agents on ${set.name} add now wait for you before they run on another computer.`)
-      + dim(set.elsewhere ? `\n  To be asked again: ym machines ask ${name}` : ''));
+      + dim(set.elsewhere ? `\n  Agents there now also read its notes, lessons and reports.\n  To be asked again: ym machines ask ${name}` : ''));
   }
   const { machines } = await client['board.status']({});
   if (a.flags.json) return console.log(JSON.stringify(machines, null, 2));

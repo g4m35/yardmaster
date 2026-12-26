@@ -46,7 +46,7 @@ Each computer needs its own coding agents, installed and signed in.
 
 In a copy of a joined project, your agent has the same tools as on the hub computer: it sees the board, adds tasks, waits for them, reserves files, leaves notes and saves lessons. For you, `ym add`, `ym status`, `ym land` and `ym call` work there. Other commands say to run them on the hub computer. One agent can work in several projects, also when their hubs are on different computers.
 
-- **Tasks its agents add run on that computer.** If a task asks for another one, or the computer runs no tasks, it waits for you: approve it with `ym approve ID` on the hub computer or in the dashboard. To stop being asked for one computer, run `ym machines allow NAME` on the hub computer. `ym machines ask NAME` turns that off.
+- **Tasks its agents add run on that computer.** If a task asks for another one, or the computer runs no tasks, it waits for you: approve it with `ym approve ID` on the hub computer or in the dashboard. To stop being asked for one computer, run `ym machines allow NAME` on the hub computer. `ym machines ask NAME` turns that off. Agreeing to where a task runs does not approve its change.
 - **Handing in work.** An agent takes a task, commits to a local branch, and hands it in. Only its new commits go to your hub, which runs the usual checks, review and merge. If other work was finished meanwhile, the agent is told what to merge first.
 - **Getting finished work.** `ym land` there gets the finished work from your hub and moves that copy's branch forward. It never changes your branch on the hub computer.
 - **Files.** The same file on two computers is two copies, so nobody is stopped. Agents are told that someone else changes it too. On one computer, sessions still keep out of each other's way.
@@ -60,7 +60,7 @@ ym add "Build the iOS app" --on macos
 ym add "Run the load test" --on vps
 ```
 
-`--on` takes a name or an id from `ym machines`, `macos`, `linux`, `windows` or `any`. Agents use `on` in `yard_add_tasks`, and the dashboard has **Computer** under **Task options**. Such a task waits while that computer is away, and says so.
+`--on` takes a name or an id from `ym machines`, `macos`, `linux`, `windows` or `any`. Agents use `on` in `yard_add_tasks`, and the dashboard has **Computer** under **Task options**. These words always mean the kind of computer, so use the id of a computer that is called `linux`. Such a task waits while that computer is away, and says so.
 
 ## Look after joined computers
 
@@ -86,11 +86,18 @@ Join only computers you trust, and trust your hub from them:
 - **It runs** what your hub sends: coding agents and check commands, as your user on that computer. Whoever controls your hub or a paired device can run code on every joined computer.
 - **It cannot** open the dashboard, add or remove computers, change settings, approve work, set check commands, or see other projects, not even what they cost. Your hub's owner key is refused on this path, even if someone has it.
 
-Credentials last 90 days. Use a new link then, or earlier: running tasks go on, and the new access takes over.
+Credentials last 90 days. Use a new link then, or earlier: running tasks go on, and the new access takes over. The newest link decides what the computer may do. With one that allows less, earlier access loses the rest, and a computer that may no longer run tasks delivers its finished work first.
 
 A computer keeps one id, and your hub refuses a link for an id that another computer uses. That happens when a computer was copied, such as from a virtual machine image: delete the file `machine-id` in `~/.yardmaster` on the copy, and use the link again. A computer that lost its saved access joins again after you revoke its old entries with `ym pair revoke`.
 
-**Joining a sandbox you trust less?** Its agents cannot start work elsewhere without you. Their notes, lessons and task titles are kept from agents that run by themselves on your other computers, unless you allowed that computer. Three things remain. Work it delivers is checked on your hub computer, which runs that code. An agent you chat with sees its notes, marked with its name. And if it runs tasks, what it reports about them can reach the next attempt or a task that comes after, wherever that runs. Use `--only-agents` for a computer that needs no tasks.
+**What a joined computer says stays there.** Agents that run by themselves on your other computers do not get its notes, lessons, task titles or file lists in their instructions, nor its reports on finished tasks. A task that builds on work done there reads that the work is done, and finds the change in its copy. To share all of it, as for a server of your own, run `ym machines allow NAME`. That also lets its agents add tasks for your other computers.
+
+**Joining a sandbox you trust less?** Do not allow it, and know what remains:
+
+- Your hub computer checks the work it delivers, which runs that code there.
+- A reviewer on your hub computer may read that work. If an agent on the sandbox added the task and you did not agree to it, the reviewer does not see the request, and Claude Code reviews without tools. Other reviewers keep their read-only mode, which can read files on your hub computer. Agents on the sandbox can read what the reviewer answers.
+- An agent you chat with sees its notes, marked with its name, and its tasks on the board.
+- If it runs your tasks, the error of a failed attempt is shown to the next attempt, which can run elsewhere. Use `--only-agents` for a computer that needs no tasks.
 
 ## What the relay can see
 
