@@ -82,6 +82,8 @@ export interface Task {
   place_pending: boolean;
   /** The joined computer whose agent added it. Null when it was added on the hub or in the dashboard. */
   origin_machine: string | null;
+  /** The joined computer that wrote the summary. Null when the hub did. Set with the summary, never by a request. */
+  summary_machine: string | null;
   created_at: number;
   updated_at: number;
   started_at: number | null;

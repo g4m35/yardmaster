@@ -14,7 +14,7 @@ import { fromLiteralPattern, inferScope, literalPattern, normalizePattern, scope
 import { clip, keepCause, sha1, shortId, taskFingerprint } from './text.ts';
 import { featureNameKey } from './features-types.ts';
 import { WAITS_ON_OWNER_SQL } from './attention.ts';
-import { askPlace, fits, nameOf, placeName, placeTask } from './placement.ts';
+import { askPlace, fits, isJoined, nameOf, placeName, placeTask } from './placement.ts';
 import {
   ACTIVE_STATUSES,
   TASK_STATUSES,
@@ -84,7 +84,7 @@ export interface ClaimOwner {
   statuses?: string[];
 }
 
-export type TaskPatch = Partial<Omit<Task, 'id' | 'project_id' | 'created_at' | 'created_by' | 'fingerprint'>>;
+export type TaskPatch = Partial<Omit<Task, 'id' | 'project_id' | 'created_at' | 'created_by' | 'fingerprint' | 'summary_machine'>>;
 
 export interface ClaimRequest {
   machineId: string;
@@ -553,6 +553,10 @@ export class Coordinator {
     const requestFields = options.requestEdit
       ? ['title', 'prompt', 'scope', 'verify', 'priority', 'tier', 'agent', 'model', 'budget_usd', 'review', 'max_attempts', 'guidance', 'needs_approval']
       : ['title', 'prompt', 'scope', 'verify', 'guidance'];
+    if ('summary' in patch) {
+      sets.push('summary_machine = ?');
+      vals.push(this.reporter(this.getTask(id)));
+    }
     if (Object.keys(patch).some(k => requestFields.includes(k))) {
       sets.push('fingerprint = ?');
       vals.push('');
@@ -568,6 +572,15 @@ export class Coordinator {
     const t = this.getTask(id);
     if (!t) throw new Error(`Unknown task ${id}`);
     return t;
+  }
+
+  /** The joined computer whose agent reports on this task now, or null when that is the hub's own. */
+  reporter(t: Task | null): string | null {
+    const native = parseHandoff(t?.native_handoff);
+    // Work that was handed in is checked on the hub, and still described by whoever wrote it.
+    if (native) return native.origin ?? null;
+    const machine = t?.assignee?.startsWith('session:') ? this.machineOf(t.assignee) : t?.machine_id ?? null;
+    return machine !== null && isJoined(this, machine) ? machine : null;
   }
 
   addUsage(id: string, costUsd: number, tokensIn: number, tokensOut: number): void {
@@ -1630,7 +1643,7 @@ export class Coordinator {
       this.advanceGeneration(task.id);
       const owned = this.updateTask(task.id, { summary: clip(p.summary, 1200), ready_at: null });
       return this.queueSessionHandoff(owned, { sessionId: p.sessionId, sessionGeneration: task.generation, machineId: hubMachineId, agent: session.agent ?? 'native',
-        cwd: session.cwd ?? session.machine_id, branch: p.branch, sha: p.head });
+        cwd: session.cwd ?? session.machine_id, branch: p.branch, sha: p.head, origin: session.machine_id });
     });
   }
 

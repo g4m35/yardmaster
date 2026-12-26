@@ -16,6 +16,8 @@ export interface NativeHandoff {
   cwd: string;
   branch: string;
   sha: string | null;
+  /** The joined computer it was sent from. Kept here because sessions are forgotten after a while. */
+  origin?: string;
 }
 export function parseHandoff(raw: string | null | undefined): NativeHandoff | null {
   if (!raw) return null;

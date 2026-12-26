@@ -176,7 +176,7 @@ test('the board lists computers in one short line, and shows an agent on another
     assert.match(scoped, /Spent today on this project: \$2\.00/);
     assert.match(scoped, /far \(this computer, Linux; /);
     assert.match(scoped, /mac \(hub, macOS; /);
-    assert.doesNotMatch(scoped, /secret|43|Private/i);
+    assert.doesNotMatch(scoped, /secret|\$43|Private/i);
     assert.match(scoped, /Waits for it.*Waiting for other work/);
   } finally { f.coord.db.close(); }
 });

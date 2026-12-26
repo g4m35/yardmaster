@@ -33,9 +33,9 @@ import { coupling, filesIn } from './imports.ts';
 import { joinLink } from './join-link.ts';
 import { PairingStore } from './pairing.ts';
 import { MACHINE_USES, savedUses, type MachineUse } from './machine-uses.ts';
-import { fits, mayGoElsewhere, placeWait, PLATFORMS, setElsewhere, shortName } from './placement.ts';
+import { fits, isJoined, mayGoElsewhere, placeWait, PLATFORMS, setElsewhere, shortName, wordsReach } from './placement.ts';
 import { buildRegistry } from './registry.ts';
-import { literalPattern, normalizePattern } from './scope.ts';
+import { literalPattern, normalizePattern, scopesOverlap } from './scope.ts';
 import { tx } from './transaction.ts';
 import { WORKER_ACTIVE_STATUSES, WORKER_FINALIZE_STATUSES } from './worker-policy.ts';
 import { recordUtility, runUtilityKey, utilitiesStopped, utilities, taskHasPendingUtilities } from './utility-records.ts';
@@ -356,6 +356,15 @@ function isToolSessionHere(coord: Coordinator, holder: string, caller: string, c
   return `${cwd}/`.startsWith(`${other.cwd}/`) || `${other.cwd}/`.startsWith(`${cwd}/`);
 }
 
+/**
+ * The files of someone else's task, as a brief names them. A pattern is free text, and so is what a run says it
+ * touched. From a computer whose words do not reach this one, only the overlap with this task's own files is named.
+ */
+function filesToName(coord: Coordinator, task: Task, other: Task, scope: string[]): string[] {
+  if (!wordsReach(coord, other.origin_machine, task.machine_id)) return task.scope.filter((mine) => scopesOverlap([mine], scope).length);
+  return wordsReach(coord, coord.reporter(other), task.machine_id) ? scope : coord.effectiveScope(other);
+}
+
 export function buildMethods(coord: Coordinator, hooks: HubHooks) {
   const artifactDiffs = new ArtifactDiffCache();
   const scopedLessons = (projectId: string, raw: unknown): string[] => {
@@ -615,13 +624,13 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       const cfg = coord.configFor(task.project_id);
       // A raced dependency is represented by whichever member won.
       const winner = (d: Task) => (d.race_group ? coord.raceMembers(d.race_group).find((x) => x.status === 'done') ?? d : d);
-      // Agents that run by themselves have a shell, so words from a computer that may be a sandbox reach only those on
-      // that computer, unless the owner lets its work go elsewhere anyway.
-      const passes = (origin: string | null) => origin === null || origin === task.machine_id || mayGoElsewhere(coord, origin);
-      const others = coord.activeScopes(task.project_id, task.id).map(({ task: o, scope }) => ({ id: o.id, title: passes(o.origin_machine) ? o.title : 'a task from another computer', scope }));
+      const passes = (origin: string | null) => wordsReach(coord, origin, task.machine_id);
+      const titleOf = (t: Task) => (passes(t.origin_machine) ? t.title : 'a task from another computer');
+      const active = coord.activeScopes(task.project_id, task.id);
+      const others = active.map(({ task: o, scope }) => ({ id: o.id, title: titleOf(o), scope: filesToName(coord, task, o, scope) }));
       const graph = cfg.coupling !== 'off' ? coord.graphs.get(task.project_id) : undefined;
       const coupled = graph && task.scope.length
-        ? others.flatMap((o) => coupling(graph, task.scope, o.scope).slice(0, 2).map((c) => `${c.mine} ${c.direction === 'imports' ? 'imports' : 'is imported by'} ${c.theirs}, which ${o.id} "${clip(o.title, 40)}" is changing`))
+        ? active.flatMap(({ task: o, scope }) => coupling(graph, task.scope, scope).slice(0, 2).map((c) => `${c.mine} ${c.direction === 'imports' ? 'imports' : 'is imported by'} ${c.theirs}, which ${o.id} "${clip(titleOf(o), 40)}" is changing`))
         : [];
       const lessons = cfg.learning.lessons ? lessonsFor(coord, task, cfg.learning.maxLessonsPerBrief, passes) : [];
       // A small map of how the owned files connect to the rest of the code, so the agent spends fewer steps exploring.
@@ -634,7 +643,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
           }).filter((l) => l.includes(' '))
         : [];
       return {
-        deps: coord.depsOf(task.id).map(winner).filter((d) => d.status === 'done').map((d) => ({ id: d.id, title: d.title, summary: clip(d.summary, 500) })),
+        deps: coord.depsOf(task.id).map(winner).filter((d) => d.status === 'done').map((d) => ({ id: d.id, title: titleOf(d), summary: passes(d.summary_machine) ? clip(d.summary, 500) : '' })),
         others,
         messages: coord.inbox(task.project_id, task.id, [], passes),
         guidance: task.guidance,
@@ -739,7 +748,11 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
     ),
 
     'msg.send': method(z.object({ projectId: Id, from: Id, to: Id, body: z.string().min(1).max(4000), taskId: z.string().nullish() }), (p) => coord.sendMessage(p.projectId, p.from, p.to, p.body, p.taskId)),
-    'msg.inbox': method(z.object({ projectId: Id, reader: Id, aliases: z.array(z.string()).default([]) }), (p) => coord.inbox(p.projectId, p.reader, p.aliases)),
+    'msg.inbox': method(z.object({ projectId: Id, reader: Id, aliases: z.array(z.string()).default([]) }), (p) => {
+      // A task that reads its notes is an agent that runs by itself, so it gets what its brief would hold.
+      const task = [p.reader, ...p.aliases].filter((name) => !name.startsWith('session:')).map((name) => coord.getTask(name)).find((t) => t !== null);
+      return coord.inbox(p.projectId, p.reader, p.aliases, task ? (origin) => wordsReach(coord, origin, task.machine_id) : undefined);
+    }),
 
     'machine.heartbeat': method(
       z.object({ id: Id, name: MachineName, info: MachineReport, running: z.array(z.object({ taskId: Id, generation: Generation.optional(), runId: z.string().nullish() })).default([]) }),
@@ -814,13 +827,14 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       if (!task) return null;
       const cfg = coord.configFor(task.project_id);
       const run = coord.getRun(p.runId);
+      const origin = run && isJoined(coord, run.machine_id) ? run.machine_id : null;
       creditLessons(coord, run?.lessons ?? [], task.attempts <= 1 && task.review_rounds === 0);
       if (!cfg.learning.lessons) return null;
       if (p.failureBefore) {
         const text = lessonFromFix(task, p.failureBefore, p.summary);
-        if (text) addLesson(coord, task.project_id, text, 'fix', task.scope, task.id);
+        if (text) addLesson(coord, task.project_id, text, 'fix', task.scope, task.id, origin);
       }
-      for (const issue of p.reviewIssues) addLesson(coord, task.project_id, `A reviewer flagged, and the fix was accepted: ${issue}`, 'review', task.scope, task.id);
+      for (const issue of p.reviewIssues) addLesson(coord, task.project_id, `A reviewer flagged, and the fix was accepted: ${issue}`, 'review', task.scope, task.id, origin);
       return null;
     }),
     // `asking` is the question in the agent's latest message, worked out by the worker from the whole message ('' for none).

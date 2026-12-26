@@ -173,6 +173,7 @@ const MIGRATIONS: (string | ((db: Db) => void))[] = [
   ALTER TABLE tasks ADD COLUMN run_on TEXT;
   ALTER TABLE tasks ADD COLUMN place_pending INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE tasks ADD COLUMN origin_machine TEXT;
+  ALTER TABLE tasks ADD COLUMN summary_machine TEXT;
   ALTER TABLE messages ADD COLUMN origin_machine TEXT;
   ALTER TABLE lessons ADD COLUMN origin_machine TEXT;
   `,

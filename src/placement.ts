@@ -43,6 +43,25 @@ export function fits(coord: Coordinator, runOn: string | null, machineId: string
 /** Whether the owner lets agents on this computer use the others without asking. */
 export const mayGoElsewhere = (coord: Coordinator, machineId: string): boolean => coord.getMeta(elsewhereKey(machineId)) === '1';
 
+/** Whether this computer joined, now or before. The hub and a computer with the owner's own token have no entry. */
+export const isJoined = (coord: Coordinator, machineId: string): boolean =>
+  coord.db.prepare('SELECT 1 FROM fleet_credentials WHERE machine_id = ? LIMIT 1').get(machineId) !== undefined;
+
+/**
+ * Whether words from `origin` may be put in front of an agent that runs by itself on `machineId`. Such an agent has a
+ * shell and nobody watches it, and a joined computer may be a sandbox, so they stay on that computer unless the owner
+ * lets its work go elsewhere. `origin` is null for words from the hub or the owner.
+ */
+export const wordsReach = (coord: Coordinator, origin: string | null, machineId: string | null): boolean =>
+  origin === null || origin === machineId || mayGoElsewhere(coord, origin);
+
+/**
+ * Whether a task that an agent on a joined computer kept at home is being looked at on another one, as when its work is
+ * handed in there. Nobody agreed to its words being carried out here.
+ */
+export const isStranger = (t: Pick<Task, 'origin_machine' | 'run_on'>, machineId: string): boolean =>
+  Boolean(t.origin_machine) && t.origin_machine !== machineId && t.run_on === here(t.origin_machine!);
+
 export function setElsewhere(coord: Coordinator, nameOrId: string, allow: boolean): { id: string; name: string; elsewhere: boolean } {
   const wanted = nameOrId.toLowerCase();
   const known = [...new Map([

@@ -140,7 +140,7 @@ test('a database from before upgrades in place: computers keep running tasks, an
   const task = f.add('p-one', 'From before');
   f.coord.sendMessage('p-one', 'you', '*', 'A note from before');
   f.db.exec(`ALTER TABLE fleet_invitations DROP COLUMN may; ALTER TABLE fleet_credentials DROP COLUMN may;
-    ALTER TABLE tasks DROP COLUMN run_on; ALTER TABLE tasks DROP COLUMN place_pending; ALTER TABLE tasks DROP COLUMN origin_machine;
+    ALTER TABLE tasks DROP COLUMN run_on; ALTER TABLE tasks DROP COLUMN place_pending; ALTER TABLE tasks DROP COLUMN origin_machine; ALTER TABLE tasks DROP COLUMN summary_machine;
     ALTER TABLE messages DROP COLUMN origin_machine; ALTER TABLE lessons DROP COLUMN origin_machine;
     UPDATE meta SET value = '22' WHERE key = 'schema_version'`);
   f.db.close();

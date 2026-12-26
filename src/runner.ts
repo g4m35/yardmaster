@@ -11,6 +11,7 @@ import { addWorktree, branchExists, changedFiles, commitAll, conflictedFiles, gi
 import { rememberChecked } from './ci/verified.ts';
 import { cleanEnv, startOwnedProcess, runShell, type OwnedProcess } from './proc.ts';
 import { escalate } from './router.ts';
+import { isStranger } from './placement.ts';
 import { inScope, matches } from './scope.ts';
 import { activityText, clip, errorFingerprint, formatUsd, tail, withoutRunnerNoise } from './text.ts';
 import type { Project, Task } from './types.ts';
@@ -1008,7 +1009,7 @@ async function acceptArtifact(ctx: RunContext, wt: string, baseSha: string, file
     let reviewFinalizing = false;
     let releaseReviewer: (() => void) | undefined;
     const reviewConfig = { ...config, review: { ...config.review } };
-    const outcome = await runReview({ task, config: reviewConfig,
+    const outcome = await runReview({ task, config: reviewConfig, stranger: isStranger(task, ctx.machineId),
       implementer: ctx.agent, installed: ctx.installed ?? [ctx.agent], cwd: wt, base: baseSha!, signal: ctx.signal,
       hooks: {
         beforeLaunch: async ({ reviewer, model }) => {

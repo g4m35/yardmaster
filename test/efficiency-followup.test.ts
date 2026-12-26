@@ -123,7 +123,7 @@ test('upgrading from v13 preserves data and removes the global completion sort',
     DROP TABLE features;
     ALTER TABLE fleet_invitations DROP COLUMN project_ids;
     ALTER TABLE fleet_invitations DROP COLUMN may; ALTER TABLE fleet_credentials DROP COLUMN may;
-    ALTER TABLE tasks DROP COLUMN run_on; ALTER TABLE tasks DROP COLUMN place_pending; ALTER TABLE tasks DROP COLUMN origin_machine;
+    ALTER TABLE tasks DROP COLUMN run_on; ALTER TABLE tasks DROP COLUMN place_pending; ALTER TABLE tasks DROP COLUMN origin_machine; ALTER TABLE tasks DROP COLUMN summary_machine;
     ALTER TABLE messages DROP COLUMN origin_machine; ALTER TABLE lessons DROP COLUMN origin_machine;
     DROP INDEX tasks_feature; DROP INDEX tasks_created;
     ALTER TABLE tasks DROP COLUMN feature_id;

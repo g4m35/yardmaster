@@ -2,6 +2,7 @@ import * as z from 'zod/v4';
 import type { Coordinator } from './coordinator.ts';
 import { AccessDenied, authorizeWorkerRpc, bounded, expandedTask, fail, id, principal, project, record, task, type WorkerIdentity } from './pairing.ts';
 import { mayGoElsewhere } from './placement.ts';
+import { ScopePattern } from './run-schema.ts';
 import { NewTaskSchema, type Task } from './types.ts';
 
 /**
@@ -10,9 +11,11 @@ import { NewTaskSchema, type Task } from './types.ts';
  * project, and nobody speaks for a session of another computer.
  */
 
+/** Patterns are printed in terminals and in the briefs of other agents, where a new line could pass for a new section. */
+const PlainPattern = ScopePattern.refine((p) => !/\p{Cc}/u.test(p), 'File patterns must not contain control characters or line breaks.');
 /** The fields a person may set in the dashboard, and the ones that only make the work stricter. Never check commands, which are run as they are. */
 const AgentTask = NewTaskSchema.pick({ key: true, title: true, prompt: true, files: true, tier: true, agent: true, after: true, feature: true, outcome: true, on: true, bestOf: true, allowNoChanges: true })
-  .extend({ review: z.literal('always').optional() }).strict();
+  .extend({ review: z.literal('always').optional(), files: z.array(PlainPattern).max(200).optional() }).strict();
 
 /** Names and folders are shown on the board and in terminals. */
 const Shown = (max: number) => z.string().min(1).max(max).regex(/^\P{Cc}+$/u);
@@ -31,6 +34,12 @@ function own(coord: Coordinator, who: WorkerIdentity, value: unknown): void {
   }
   const t = task(coord, who, name);
   if (t.machine_id !== who.machineId || t.assignee !== `machine:${who.machineId}` || !['running', 'verifying'].includes(t.status)) fail();
+}
+
+function plain(patterns: unknown): void {
+  if (patterns === undefined) return;
+  const parsed = z.array(PlainPattern).safeParse(patterns);
+  if (!parsed.success) refuse(z.prettifyError(parsed.error));
 }
 
 function newTasks(coord: Coordinator, who: WorkerIdentity, p: Record<string, unknown>): void {
@@ -104,11 +113,11 @@ function check(coord: Coordinator, who: WorkerIdentity, method: string, params: 
     case 'task.control':
       steered(coord, who, p); return;
     case 'lock.claim': case 'lock.release':
-      project(who, p.projectId); own(coord, who, p.holder); return;
+      project(who, p.projectId); own(coord, who, p.holder); plain(p.patterns); return;
     case 'hook.check':
       project(who, p.projectId); own(coord, who, p.sessionId); return;
     case 'hook.reserve':
-      project(who, p.projectId); if (p.machineId !== who.machineId || !Session.safeParse({ name: p.sessionName, cwd: p.cwd }).success) fail(); return;
+      project(who, p.projectId); if (p.machineId !== who.machineId || !Session.safeParse({ name: p.sessionName, cwd: p.cwd }).success) fail(); plain(p.paths); return;
     case 'msg.send':
       project(who, p.projectId); own(coord, who, p.from);
       if (p.taskId !== undefined && p.taskId !== null) task(coord, who, p.taskId);

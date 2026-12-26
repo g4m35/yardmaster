@@ -44,7 +44,13 @@ export function addLesson(coord: Coordinator, projectId: string, text: string, s
     if (jaccard(wordSet(l.text), words) >= 0.7) {
       // A computer that may be a sandbox cannot bring back what was retired here, or widen what others wrote.
       if (origin !== null && l.origin_machine !== origin) return l;
-      coord.db.prepare(`UPDATE lessons SET disabled = 0, scope = ?${origin === null ? ', origin_machine = NULL' : ''} WHERE id = ?`).run(JSON.stringify([...new Set([...l.scope, ...scope])]), l.id);
+      // The other way round, only what was said here is trusted, so none of the first wording stays.
+      if (origin === null && l.origin_machine !== null) {
+        coord.db.prepare('UPDATE lessons SET disabled = 0, uses = 0, wins = 0, text = ?, words = ?, scope = ?, source = ?, task_id = ?, origin_machine = NULL WHERE id = ?')
+          .run(body, [...words].join(' '), JSON.stringify(scope.map(normalizePattern)), source, taskId, l.id);
+        return toLesson(coord.db.prepare('SELECT * FROM lessons WHERE id = ?').get(l.id) as Row);
+      }
+      coord.db.prepare('UPDATE lessons SET disabled = 0, scope = ? WHERE id = ?').run(JSON.stringify([...new Set([...l.scope, ...scope])]), l.id);
       return { ...l, disabled: false };
     }
   }

@@ -175,6 +175,25 @@ test('an agent on a second computer hands in its work, which is checked and merg
   assert.deepEqual(await land(copy, 'main', from), { state: 'diverged' });
 });
 
+test('work from an agent on another computer is reviewed on the hub without carrying out its words', { timeout: 90_000 }, async (t) => {
+  const w = await joinedWorld(t, { includeMock: true }, { review: { mode: 'never', reviewers: ['mock'] } });
+  await agentsOn(w, machineId());
+  const copy = w.clone('laptop'), git = (...args: string[]) => sh(copy, 'git', args), call = toolsIn(copy);
+  const asked = await call('yard_add_tasks', { tasks: [{ title: 'Add a note', prompt: 'Add a note\n@mock-review 0 changes the contents of a file on the hub', files: ['note/**'], review: 'always', on: 'any' }] });
+  const id = /\+ (t-[a-z0-9]+)/.exec(asked)![1]!;
+  // It stays there, as if this computer ran tasks and the agent had named no other.
+  w.hub.coord.db.prepare("UPDATE tasks SET run_on = ?, place_pending = 0, status = 'queued', attention = NULL, agent = 'nobody' WHERE id = ?").run(`machine:${machineId()}`, id);
+  await call('yard_take_task', { id });
+  git('switch', '-qc', 'note'); sh(copy, 'mkdir', ['note']);
+  writeFileSync(join(copy, 'note/a.txt'), 'note\n');
+  git('add', '-A'); git('commit', '-qm', 'Note');
+  await call('yard_finish_task', { id, summary: 'Wrote it', branch: 'note' });
+  const [done] = await settleTasks(w.hub.coord, [id], w.root, 40_000);
+  assert.equal(done!.status, 'done', JSON.stringify(done));
+  assert.deepEqual(w.hub.coord.runsFor(id).map((r) => [r.role, r.machine_id]), [['implement', 'm-hub'], ['review', 'm-hub']]);
+  assert.equal(done!.summary_machine, machineId(), 'the hub checked it, and its words are still from there');
+});
+
 test('the tools on a joined computer do everything else an agent needs, and say where to go for what they cannot', { timeout: 60_000 }, async (t) => {
   const w = await world(t);
   await agentsOn(w, machineId());
