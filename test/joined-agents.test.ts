@@ -9,6 +9,7 @@ import { hubsHere } from '../src/hub-connections.ts';
 import { land } from '../src/land.ts';
 import { buildTools } from '../src/mcp.ts';
 import { machineId } from '../src/paths.ts';
+import { Supervisor } from '../src/supervisor.ts';
 import { fetchFromHub } from '../src/transport.ts';
 import { joinedComputer, joinedWorld, mock, type World } from './joined-harness.ts';
 import { settleTasks, sh, until } from './helpers.ts';
@@ -94,6 +95,16 @@ test('a review that the shared budget refuses tells a joined computer no amounts
   assert.doesNotMatch(refused, amounts);
   const seen = async (id: string) => JSON.stringify([await box.client['task.get']({ id }), await box.client['task.wait']({ ids: [id], timeoutSec: 0 }), await box.client['board.text']({ projectId }), await box.client['events.since']({ projectId })]);
   assert.doesNotMatch(await seen(own.id), /61\.|spent and/);
+  // What is said about all projects together is the owner's too, such as how fast the shared budget goes.
+  const supervisor = new Supervisor(coord);
+  coord.event(null, null, 'warn', 'config.unknown', 'p-other/yardmaster.json: unknown setting');
+  coord.event(null, null, 'warn', 'budget.daily', "Today's budget ($25) is used up.");
+  supervisor.projectedBudgetOut = () => Date.now() + 60_000;
+  assert.ok(supervisor.check().some((x) => x.kind === 'budget'));
+  const shared = /At the current pace|is used up|unknown setting/;
+  assert.doesNotMatch(await seen(own.id), shared);
+  assert.match(JSON.stringify(await w.hub.client['events.since']({ projectId })), shared, 'the owner reads those');
+  assert.ok((await box.client['events.since']({ projectId })).length, 'and the computer still reads what happens in its project');
   assert.match(JSON.stringify((await w.hub.client['task.get']({ id: own.id })).events), /owner\.budget.*\$61\.23 spent/, 'the owner reads the amounts');
   coord.control(own.id, 'cancel', 'you');
 
@@ -291,6 +302,12 @@ test('the tools on a joined computer do everything else an agent needs, and say 
   const id = /\+ (t-[a-z0-9]+)/.exec(asked)![1]!;
   assert.match(asked, new RegExp(`Waiting for the user to let it run on another computer: ${id}`));
   assert.match(await call('yard_wait', { ids: [id], timeoutSec: 1 }), /Approve it to let it run there/);
+  const waits = new RegExp(`Waiting for the user to let it run on another computer: ${id}\\. Tell them\\.`);
+  const waited = await call('yard_wait', { ids: [id], timeoutSec: 1 });
+  assert.match(waited, waits);
+  assert.doesNotMatch(waited, /Needs a look/);
+  assert.match(await call('yard_control', { id, action: 'cancel' }), /is now canceled\.$/);
+  assert.match(await call('yard_control', { id, action: 'retry' }), waits);
   await assert.rejects(call('yard_control', { id, action: 'approve' }), /Only the owner/);
   await assert.rejects(call('yard_devices', {}), /hub computer/);
   assert.match(await call('yard_task', { id }), /Needs you/);

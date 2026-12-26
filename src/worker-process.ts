@@ -12,8 +12,15 @@ import { earlierService, installService, removeOwnCommand, otherWorkerService, r
 
 const stateFile = () => join(paths.home(), 'worker.json');
 const backgroundLog = () => join(paths.home(), 'worker.log');
-/** Where to read what the worker said: a file, or the command that shows it. */
-export const workerLog = (service: ServiceStatus, d = serviceDeps('worker')) => (service.installed ? serviceLog(d) : backgroundLog());
+
+/** Whether this worker runs in the installed service, and not beside it. */
+const inService = async (worker: WorkerState | null, service: ServiceStatus): Promise<boolean> => worker !== null && service.pid !== null && await isWithin(worker.pid, service.pid);
+
+/** Where to read what a running worker said: a file, or the command that shows it. */
+export async function workerLog(worker: WorkerState, service: ServiceStatus, d = serviceDeps('worker')): Promise<string> {
+  // Without an answer from the service manager nobody can say, and a worker is most often in its service.
+  return service.unreachable || await inService(worker, service) ? serviceLog(d) : backgroundLog();
+}
 
 export interface WorkerState {
   pid: number;
@@ -77,20 +84,48 @@ async function startDetached(): Promise<void> {
  * not show. The worker for what this computer joined reports its process within a moment, so the one that stays unknown
  * is not it. A service that keeps failing has a new process each time.
  */
-export async function runsSomethingElse(service: ServiceStatus, d = serviceDeps('worker')): Promise<boolean> {
+async function runsSomethingElse(service: ServiceStatus, d: ServiceDeps): Promise<boolean> {
   if (!service.ownFile || !service.running || service.pid === null) return false;
   for (let i = 0; i < 25; i++) {
-    const ours = await runningWorker();
-    if (ours && await isWithin(ours.pid, service.pid)) return false;
+    if (await inService(await runningWorker(), service)) return false;
     await new Promise((r) => setTimeout(r, 200));
   }
   return (await serviceStatus(d)).pid === service.pid;
 }
 
-/** Stops it and lets its agents save. Returns whether one was running. `other`: the service runs something else and stays. */
-export async function stopWorker(d = serviceDeps('worker'), other?: boolean): Promise<boolean> {
+/**
+ * Whether a person's own service was on without this computer's worker in it. Between two starts it has no process that
+ * could show what it runs, and it can be a worker for another hub that is out of reach now.
+ */
+const wasOnForSomething = async (service: ServiceStatus, d: ServiceDeps): Promise<boolean> =>
+  service.ownFile !== null && !await inService(await runningWorker(), service) && (await earlierService(d)).active;
+
+export interface Stopped {
+  /** Whether a worker was running. */
+  worker: boolean;
+  /** A person's own service that goes on, because it does not run this computer's worker. */
+  left: string | null;
+}
+
+/** Stops it and lets its agents save. */
+export async function stopWorker(d = serviceDeps('worker')): Promise<Stopped> {
   const service = await serviceStatus(d);
-  if (other ?? await runsSomethingElse(service, d)) return await endWorker(await runningWorker());
+  if (await runsSomethingElse(service, d)) return { worker: await endWorker(await runningWorker()), left: service.ownFile };
+  const unclear = await wasOnForSomething(service, d);
+  const worker = await endWithService(service, d);
+  return { worker, left: unclear && await goesOnWithoutWorker(d) ? service.ownFile : null };
+}
+
+/** Starts a person's own service again, unless that brings this computer's worker back. Returns whether it goes on. */
+async function goesOnWithoutWorker(d: ServiceDeps): Promise<boolean> {
+  if (!await startService(d).catch(() => false)) return false;
+  if (!await waitForWorker(15)) return true;
+  await endWithService(await serviceStatus(d), d);
+  return false;
+}
+
+/** Ends the worker and the installed service. Returns whether a worker was running. */
+async function endWithService(service: ServiceStatus, d: ServiceDeps): Promise<boolean> {
   const state = await runningWorker();
   // A person's own service may start the worker again after any exit, so its manager has to stop it, before any signal.
   if (service.ownFile) {
@@ -123,19 +158,21 @@ export interface WorkerKept {
   changed: string[];
   /** The copy kept of a service file a person had changed. */
   copy: string | null;
+  /** Where to read what the worker said. */
+  log: string;
   /** Why a new service file was taken back, when that happened. The service from before runs the worker. */
   undone: string | null;
   state: WorkerState | null;
 }
 
-async function kept(by: WorkerKept['by'], more: Partial<WorkerKept> = {}): Promise<WorkerKept> {
+async function kept(d: ServiceDeps, by: WorkerKept['by'], more: Partial<WorkerKept> = {}): Promise<WorkerKept> {
   const state = await waitForWorker(15, (s) => s.connected);
-  return { by, why: '', lingerCommand: null, ownFile: null, changed: [], copy: null, undone: null, ...more, state };
+  return { by, why: '', lingerCommand: null, ownFile: null, changed: [], copy: null, undone: null, log: by === 'background' ? backgroundLog() : serviceLog(d), ...more, state };
 }
 
 async function byService(d: ServiceDeps, more: Partial<WorkerKept> = {}): Promise<WorkerKept> {
   const { lingerCommand, ownFile } = await serviceStatus(d);
-  return await kept('service', { lingerCommand, ownFile, ...more });
+  return await kept(d, 'service', { lingerCommand, ownFile, ...more });
 }
 
 /** Throws the reason a restart could not bring the worker back, so that it is found before a working one is stopped. */
@@ -154,17 +191,17 @@ export async function ensureWorker(opts: { service: boolean; restart?: boolean }
   const current = running !== null && !opts.restart && JSON.stringify(running.serving) === JSON.stringify(wanted);
   if (service.unreachable) {
     if (!running || opts.restart) throw new Error(service.unreachable);
-    return await kept('unknown', { why: `${current ? '' : 'The worker that runs does not know yet what just changed. '}${service.unreachable}` });
+    return await kept(d, 'unknown', { why: `${current ? '' : 'The worker that runs does not know yet what just changed. '}${service.unreachable}` });
   }
   if (service.ownFile && await runsSomethingElse(service, d)) {
-    if (!current) { await stopWorker(d, true); await startDetached(); }
-    return await kept('background', { why: `your own service file ${service.ownFile} runs something else, so it was left alone` });
+    if (!current) { await endWorker(running); await startDetached(); }
+    return await kept(d, 'background', { why: `your own service file ${service.ownFile} runs something else, so it was left alone` });
   }
-  if (service.ownFile) return current && service.running ? await byService(d) : await useOwnService(service.ownFile, d);
+  if (service.ownFile) return current && await inService(running, service) ? await byService(d) : await useOwnService(service.ownFile, service, d);
   const why = await noService(opts.service || service.installed, service, d);
   if (why) {
     if (!current) { await stopWorker(d); await startDetached(); }
-    return await kept('background', { why });
+    return await kept(d, 'background', { why });
   }
   const earlier = await earlierService(d);
   if (serviceRunsThisInstall(d)) {
@@ -184,13 +221,17 @@ async function noService(wanted: boolean, service: ServiceStatus, d: ServiceDeps
 }
 
 /** Runs the worker through a service file a person wrote. The file itself stays as it is. */
-async function useOwnService(file: string, d: ServiceDeps): Promise<WorkerKept> {
-  await stopWorker(d);
+async function useOwnService(file: string, service: ServiceStatus, d: ServiceDeps): Promise<WorkerKept> {
+  const unclear = await wasOnForSomething(service, d);
+  await endWithService(service, d);
   const why = await startService(d).then(async () => (await waitForWorker(15) ? null : `your own service file ${file} did not start it, see ${serviceLog(d)}`), (err: Error) => err.message);
   if (!why) return await byService(d);
-  await stopService(d); // It must not keep trying beside the one in the background.
+  // It must not keep trying beside the one in the background. One that was on before may do other work, so it goes on;
+  // should it run this worker after all, that one ends by itself while another runs.
+  const left = unclear && (await earlierService(d)).active;
+  if (!left) await stopService(d);
   await startDetached();
-  return await kept('background', { why });
+  return await kept(d, 'background', { why: left ? `${why}. It was on before, so it was left running` : why });
 }
 
 /** Installs a new service file and moves the worker to it. When that fails, what ran before runs again. */
@@ -202,7 +243,7 @@ async function replaceService(earlier: EarlierService, serves: boolean, d: Servi
     staged = stageService(files, d);
   } catch (err) {
     why = (err as Error).message;
-    if (serves) return (await serviceStatus(d)).running ? await byService(d, { undone: why }) : await kept('background', { why });
+    if (serves) return (await serviceStatus(d)).running ? await byService(d, { undone: why }) : await kept(d, 'background', { why });
   }
   await stopWorker(d).catch((err: unknown) => { if (staged) unstage(staged); throw err; });
   try {
@@ -218,7 +259,7 @@ async function replaceService(earlier: EarlierService, serves: boolean, d: Servi
   if (earlier.active && await waitForWorker(15)) return await byService(d, { undone: why });
   await stopService(d);
   await startDetached();
-  return await kept('background', { why });
+  return await kept(d, 'background', { why });
 }
 
 /** What a person should know about the service file after `ensureWorker`. */
@@ -236,9 +277,8 @@ export function serviceNotes(worker: WorkerKept): { problems: string[]; needsUse
 export async function removeWorker(d: ServiceDeps = serviceDeps('worker')): Promise<string[]> {
   const service = await serviceStatus(d);
   if (service.unreachable) throw new Error(`Nothing was changed. ${service.unreachable}`);
-  const other = await runsSomethingElse(service, d);
-  await stopWorker(d, other);
-  if (other) return [`Your own service file ${service.ownFile} runs something else, so it was left running.`];
+  const { left } = await stopWorker(d);
+  if (left) return [`Your own service file ${left} does not run this computer's worker, so it was left running. If you do not need it, run: ${removeOwnCommand(d)}`];
   if (service.ownFile) return [`Your own service file ${service.ownFile} was not changed, and would start a worker again at your next login. To remove it, run: ${removeOwnCommand(d)}`];
   const copy = service.installed ? await uninstallService(d) : null;
   return copy ? [`The worker service file had other settings than Yardmaster writes now. A copy is in ${copy}`] : [];

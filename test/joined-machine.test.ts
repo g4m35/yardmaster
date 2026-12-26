@@ -147,6 +147,7 @@ for (const trainSize of [1, 2]) test(`the hub checks what a joined computer call
   assert.equal(coord.getTask(bad)!.status, 'queued');
   assert.match(coord.getTask(bad)!.retry_note!, /^Checks failed on the hub computer .*check\.mjs/);
   assert.ok(!merged().includes('bad/a.txt'));
+  const before = sh(w.repo, 'git', ['rev-parse', 'yardmaster/integration']);
   coord.control(bad, 'cancel', 'you');
 
   const good = await (await deliver('good', 'fine\n'))();
@@ -155,7 +156,30 @@ for (const trainSize of [1, 2]) test(`the hub checks what a joined computer call
   assert.ok(merged().includes('good/a.txt'));
   assert.ok(coord.eventsSince(0, null, 200, good).some((e) => e.kind === 'integration.reverify' && /on the hub computer before merging/.test(e.message)));
 
-  if (trainSize === 1) return;
+  if (trainSize === 1) {
+    const checked = (id: string) => coord.eventsSince(0, null, 200, id).filter((e) => e.kind === 'integration.reverify').map((e) => e.message);
+    /** Merges what the hub's own worker reported in its attempt at a task that this computer had before. */
+    const onHub = async (title: string, from: string, by: string) => {
+      const [t] = coord.addTasks(projectId, [mock(title, 'x', [`${title}/**`], { agent: 'nobody' })], 'you').created, id = t!.id;
+      const tree = join(w.root, title);
+      sh(w.repo, 'git', ['worktree', 'add', '-q', '-f', '-B', `yardmaster/${id}`, tree, from]);
+      mkdirSync(join(tree, title)); writeFileSync(join(tree, title, 'a.txt'), 'fine\n');
+      sh(tree, 'git', ['add', '-A']); sh(tree, 'git', ['commit', '-qm', title]);
+      coord.db.prepare("INSERT INTO runs (id, task_id, generation, attempt, machine_id, agent, status, started_at, ended_at, role) VALUES (?, ?, ?, 1, ?, 'mock', 'ok', 1, 2, 'implement')").run(`r-${title}`, id, coord.getTask(id)!.generation, by);
+      coord.db.prepare("UPDATE tasks SET joined_by = '[\"m-box\"]' WHERE id = ?").run(id);
+      coord.updateTask(id, { status: 'ready', ready_at: Date.now(), branch: `yardmaster/${id}`, base_sha: sh(w.repo, 'git', ['rev-parse', 'yardmaster/integration']), head_sha: sh(tree, 'git', ['rev-parse', 'HEAD']) });
+      const [settled] = await settleTasks(coord, [id], w.root, 20_000);
+      assert.equal(settled!.status, 'done', JSON.stringify(settled));
+      return checked(id);
+    };
+    assert.deepEqual(await onHub('own', 'yardmaster/integration', 'm-hub'), [], 'checked here already');
+    for (const [title, from, by] of [['stale', before, 'm-hub'], ['theirs', 'yardmaster/integration', 'm-box']] as const) {
+      const said = await onHub(title, from, by);
+      assert.equal(said.length, 1, title);
+      assert.match(said[0]!, /because another computer had this task/);
+    }
+    return;
+  }
   // Both start from the hub's newest commit, so nothing but who wrote them asks for the check.
   const both = [await deliver('one', 'fine\n'), await deliver('two', 'BROKEN\n')] as const, { integrator } = w.hub, step = integrator.step.bind(integrator);
   integrator.step = async () => false;

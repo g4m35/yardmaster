@@ -1773,11 +1773,16 @@ export class Coordinator {
       .run(projectId, taskId, level, kind, message, data === undefined ? null : JSON.stringify(data), Date.now());
   }
 
-  /** `ownerOnly: false` leaves out events only the owner may read (the Projects view's, and amounts of the shared budget), for paired workers. */
+  /**
+   * `ownerOnly: false` is for paired workers. It leaves out events only the owner may read (the Projects view's, and
+   * amounts of the shared budget), and every event without a project: those are about the hub, other computers and what
+   * all projects spend together.
+   */
   eventsSince(afterId: number, projectId?: string | null, limit = 200, taskId?: string | null, opts: { ownerOnly?: boolean } = {}): YardEvent[] {
     const where = ['id > ?'];
     const params: (string | number)[] = [afterId];
     if (opts.ownerOnly === false) {
+      where.push('project_id IS NOT NULL');
       where.push(...OWNER_ONLY_EVENT_PREFIXES.map(() => 'kind NOT LIKE ?'));
       params.push(...OWNER_ONLY_EVENT_PREFIXES.map((prefix) => `${prefix}%`));
     }

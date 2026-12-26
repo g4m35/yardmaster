@@ -12,6 +12,7 @@ import { clearSent, takeDraft, useDraft } from '@/lib/drafts';
 import { featureOfTask } from '@/lib/features';
 import { clip, clock, costOf, elapsed, LABEL, phaseOf, roughAgo, shortQuoted, shortTitle, tidyPaths, usd } from '@/lib/format';
 import { chosenPanel, choosePanel, type Panel } from '@/lib/panels';
+import { printable } from '@/lib/printable';
 import { routeHash } from '@/lib/route';
 import { canStop, linkOf } from '@/lib/store';
 import type { TaskDetail, TaskRecord } from '@/lib/types';
@@ -108,7 +109,7 @@ function Decision({ data, need, onRead }: { data: TaskDetail; need: NeedItem | n
       {!answers && item.kind !== 'approval' && <p className={styles.kind}>{item.status === 'failed' ? 'Failed' : KIND[item.kind].label}</p>}
       {answers ? <Answer item={item} primary disabled={offline} />
         : item.kind === 'approval' ? <Approve item={current} primary disabled={offline} />
-        : item.kind === 'place' ? <AgreePlace item={current} primary disabled={offline} prompt={t.prompt} />
+        : item.kind === 'place' ? <AgreePlace item={current} primary disabled={offline} prompt={t.prompt} files={t.scope} />
           : !hasNeedAction(current)
             ? <p className={styles.prose}>{item.question}</p>
             : <Retry item={current} primary disabled={offline} onReview={onRead} />}
@@ -279,7 +280,7 @@ function Details({ data }: { data: TaskDetail }) {
     ['Cost', (costOf(t.cost_usd, t.budget_usd) || '$0' + (t.budget_usd ? ' of $' + t.budget_usd : '')) + (run?.usage_provenance === 'unknown' ? ' (usage unknown)' : run?.cost_estimated ? ' (estimated)' : '')],
     ['Attempt', `${t.attempts} of ${t.max_attempts}`],
     reviews.length ? ['Reviews', reviews.join(' · ')] : null,
-    t.scope.length ? ['Files', t.scope.join(', ') + (t.scope_inferred ? ' (guessed from the request)' : '')] : null,
+    t.scope.length ? ['Files', printable(t.scope.join(', ')) + (t.scope_inferred ? ' (guessed from the request)' : '')] : null,
     data.deps.length ? ['After', data.deps.map((x) => `${shortTitle(x.title, 60)} (${LABEL[x.status]})`).join(', ')] : null,
     t.policies?.length ? ['Rules', t.policies.join(', ')] : null,
     t.race_group ? ['Race', 'Several agents are trying this; the first verified result wins'] : null,
@@ -290,7 +291,7 @@ function Details({ data }: { data: TaskDetail }) {
     t.base_sha ? ['Started from', t.base_sha] : null,
     t.worktree ? ['Working copy', t.worktree] : null,
   ] as ([string, string] | null)[]).filter((f): f is [string, string] => !!f);
-  const prompt = t.prompt && t.prompt !== shortTitle(t.title) ? t.prompt : null;
+  const prompt = t.prompt && t.prompt !== shortTitle(t.title) ? t.origin_machine ? printable(t.prompt) : t.prompt : null;
   return (
     <div className={styles.panel}>
       <dl className={styles.facts}><PartOf taskId={t.id} />{facts.map(([k, v]) => <div key={k} className={styles.fact}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>

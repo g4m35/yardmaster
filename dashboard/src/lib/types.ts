@@ -174,6 +174,8 @@ export interface TaskRecord {
   native_handoff?: string | null;
   /** Added on a joined computer, and waiting for the owner to let it run on another one. */
   place_pending?: boolean;
+  /** The joined computer whose agent added it. */
+  origin_machine?: string | null;
   prompt?: string | null;
   scope: string[];
   scope_inferred?: boolean | number;

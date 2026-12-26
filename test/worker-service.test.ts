@@ -5,7 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { joinedByLink } from '../src/fleet-client.ts';
 import type { JoinResult } from '../src/join.ts';
 import { serviceFiles, serviceStatus } from '../src/service.ts';
-import { checkWorkerRestart, ensureWorker, removeWorker, runningWorker, stopWorker } from '../src/worker-process.ts';
+import { checkWorkerRestart, ensureWorker, removeWorker, runningWorker, stopWorker, workerLog } from '../src/worker-process.ts';
 import { serviceManager } from './fake-service-manager.ts';
 import { world } from './joined-processes.ts';
 
@@ -48,7 +48,7 @@ for (const platform of ['linux', 'darwin'] as const) {
     assert.equal((await serviceStatus(os.deps)).pid, pid);
     assert.equal((await ensureWorker({ service: true }, os.deps)).state?.pid, pid, 'one that serves everything is left alone');
     const starts = os.state.starts;
-    assert.equal(await stopWorker(os.deps), true);
+    assert.equal((await stopWorker(os.deps)).worker, true);
     await new Promise((r) => setTimeout(r, 1000));
     assert.deepEqual([await c.pid(), os.state.starts], [null, starts], 'a service that always restarts does not bring a stopped worker back');
     assert.notEqual((await ensureWorker({ service: true, restart: true }, os.deps)).state?.pid, pid);
@@ -160,7 +160,8 @@ test('a worker for another hub that runs from a person\'s own service file is le
     }
     const mine = await c.pid();
     assert.equal((await ensureWorker({ service: true }, os.deps)).state?.pid, mine, 'a worker that serves everything goes on');
-    assert.equal(await stopWorker(os.deps), true);
+    assert.equal(await workerLog((await runningWorker())!, await serviceStatus(os.deps), os.deps), join(c.ymHome, 'worker.log'));
+    assert.equal((await stopWorker(os.deps)).worker, true);
     assert.equal(await c.pid(), null);
     const notes = (await removeWorker(os.deps)).join();
     assert.deepEqual([c.file(), String((/MainPID=(\d+)/.exec((await os.deps.run('systemctl', ['--user', 'show'])).stdout))![1])], [text, String(office)]);
@@ -170,10 +171,49 @@ test('a worker for another hub that runs from a person\'s own service file is le
   // Its command says nothing about the hub, and neither does a file that cannot be read.
   c.write(`[Service]\nEnvironmentFile=${env}\nEnvironment=YARDMASTER_HOME=${c.ymHome}\nExecStart=${bin} worker\nRestart=always\n`);
   os.start();
-  assert.match(await alone(/your own service file .*yardmaster-worker\.service runs something else, so it was left alone/), /runs something else, so it was left running/);
+  assert.match(await alone(/your own service file .*yardmaster-worker\.service runs something else, so it was left alone/), /does not run this computer's worker, so it was left running/);
 
   writeFileSync(env, '# office\nYARDMASTER_TOKEN=fixture\nYARDMASTER_HUB="https://office.example"\n');
   await alone(/takes tasks for https:\/\/office\.example/);
   c.write(`[Service]\nEnvironment=YARDMASTER_HOME=${c.ymHome}\nExecStart=${bin} worker --repo /srv/app --token=fixture\n`);
   await alone(/has options of its own \(--repo, --token\)$/);
+});
+
+test('a person\'s own service that is between two starts goes on after the worker is set up, stopped or removed', { timeout: 180_000 }, async (t) => {
+  const c = await joinedComputer(t, 'linux'), { os } = c;
+  const bin = join(dirname(c.wrapper), 'office'), reachable = join(c.ymHome, 'vpn');
+  // Its hub is out of reach, so it exits at once and is started again, until the hub is back.
+  writeFileSync(bin, `#!/bin/sh\n[ -e ${reachable} ] || exit 1\nexec sleep 600\n`, { mode: 0o755 });
+  const text = `[Service]\nEnvironment=YARDMASTER_HOME=${c.ymHome}\nExecStart=${bin} worker\nRestart=always\nRestartSec=1\n`;
+  c.write(text);
+  os.start();
+  const goesOn = async () => {
+    const { starts } = os.state;
+    await new Promise((r) => setTimeout(r, 3000));
+    assert.ok(os.state.starts > starts, 'it is still started again');
+  };
+  const kept = await ensureWorker({ service: true }, os.deps);
+  assert.deepEqual([kept.by, kept.state?.connected, kept.log], ['background', true, join(c.ymHome, 'worker.log')]);
+  assert.match(kept.why, /your own service file .* did not start it.* It was on before, so it was left running/);
+  await goesOn();
+  assert.deepEqual(await stopWorker(os.deps), { worker: true, left: os.path });
+  assert.equal(await c.pid(), null);
+  await goesOn();
+  assert.match((await removeWorker(os.deps)).join(), /does not run this computer's worker, so it was left running/);
+  writeFileSync(reachable, '');
+  await new Promise((r) => setTimeout(r, 2000));
+  assert.deepEqual([(await serviceStatus(os.deps)).running, c.file()], [true, text]);
+  assert.ok(!os.calls.some((x) => x === 'enable' || x === 'disable'), os.calls.join(' '));
+
+  // The same file, when what it starts now and then is this computer's worker after all: stopping it stops it.
+  await os.stop();
+  writeFileSync(bin, `#!/bin/sh\n[ -e ${reachable} ] || exit 1\nexec ${c.wrapper} worker\n`, { mode: 0o755 });
+  rmSync(reachable);
+  os.start();
+  await new Promise((r) => setTimeout(r, 300));
+  const stopped = stopWorker(os.deps);
+  writeFileSync(reachable, '');
+  assert.equal((await stopped).left, null);
+  await new Promise((r) => setTimeout(r, 2500));
+  assert.deepEqual([await c.pid(), (await serviceStatus(os.deps)).running], [null, false]);
 });

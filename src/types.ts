@@ -15,6 +15,9 @@ export function isSettled(t: { status: TaskStatus | 'missing'; attention?: strin
   return t.status === 'missing' || t.status === 'needs_human' || TERMINAL_STATUSES.includes(t.status) || (t.status === 'ready' && !!t.attention);
 }
 
+/** Whether only the owner can move a task on, by agreeing to the computer that an agent on another one wants it to run on. */
+export const asksPlace = (t: Pick<Task, 'status' | 'place_pending'>): boolean => t.place_pending && t.status === 'needs_human';
+
 /** Plain-language labels for the dashboard and CLI, so non-technical users never see raw states. */
 export const STATUS_LABEL: Record<TaskStatus, string> = {
   queued: 'Waiting',

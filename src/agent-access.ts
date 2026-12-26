@@ -3,7 +3,7 @@ import type { Coordinator } from './coordinator.ts';
 import { AccessDenied, authorizeWorkerRpc, bounded, expandedTask, fail, id, principal, project, record, task, type WorkerIdentity } from './pairing.ts';
 import { needsNoOwner } from './placement.ts';
 import { ScopePattern } from './run-schema.ts';
-import { HIDING } from './text.ts';
+import { HIDING } from './printable.ts';
 import { NewTaskSchema, type Task } from './types.ts';
 
 /**
@@ -19,8 +19,8 @@ const readable = (s: string) => !HIDING.test(s);
 /** The fields a person may set in the dashboard, and the ones that only make the work stricter. Never check commands, which are run as they are. */
 const AgentTask = NewTaskSchema.pick({ key: true, title: true, prompt: true, files: true, tier: true, agent: true, after: true, feature: true, outcome: true, on: true, bestOf: true, allowNoChanges: true })
   .extend({ review: z.literal('always').optional(), files: z.array(PlainPattern).max(200).optional(),
-    title: NewTaskSchema.shape.title.refine(readable, 'The title must be one line without control characters.'),
-    feature: NewTaskSchema.shape.feature.refine((name) => name === undefined || readable(name), 'The feature must be one line without control characters.') }).strict();
+    title: NewTaskSchema.shape.title.refine(readable, 'The title must be one line without control characters or characters that do not show.'),
+    feature: NewTaskSchema.shape.feature.refine((name) => name === undefined || readable(name), 'The feature must be one line without control characters or characters that do not show.') }).strict();
 
 /** Names and folders are shown on the board and in terminals. */
 const Shown = (max: number) => z.string().min(1).max(max).regex(/^\P{Cc}+$/u);

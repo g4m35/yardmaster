@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Coordinator } from './coordinator.ts';
 import type { TaskPatch } from './coordinator.ts';
+import { isJoined } from './placement.ts';
 import { tx } from './db.ts';
 import { addWorktree, branchExists, conflictedFiles, git, isAncestor, isClean, isLinkedWorktreeOf, removeWorktree, revParse } from './git.ts';
 import { rememberChecked } from './ci/verified.ts';
@@ -17,12 +18,6 @@ import { randomUUID } from 'node:crypto';
 import type { Config } from './config.ts';
 import type { Project, Task } from './types.ts';
 import { beginService, finishService, serviceHold } from './service-holds.ts';
-
-/**
- * Whether the checks behind "ready" ran on a joined computer. Its word for them, and for the commit it started from,
- * is no reason to skip them here. Work that was handed in was checked by the hub itself.
- */
-const checkedElsewhere = (task: Task): boolean => task.joined_by.length > 0 && !task.native_handoff;
 
 /** Serializes async work per key. */
 class KeyedMutex {
@@ -399,6 +394,17 @@ export class Integrator {
     throw new IntegrationHeld(note);
   }
 
+  /**
+   * Whether only a joined computer says that the checks passed on what is merged now. Its word for them, and for the
+   * commit it started from, is no reason to skip them. They count when the hub's own worker reported this result and it
+   * contains everything merged so far. Work that was handed in was checked by the hub itself.
+   */
+  private async unproven(task: Task, path: string, before: string): Promise<boolean> {
+    if (!task.joined_by.length || task.native_handoff) return false;
+    const ranHere = this.coord.runsFor(task.id).some((r) => r.role === 'implement' && r.generation === task.generation && !isJoined(this.coord, r.machine_id));
+    return !ranHere || !await isAncestor(path, before, task.head_sha!);
+  }
+
   private async integrate(project: Project, task: Task, config: Config): Promise<void> {
     const sha = task.head_sha!;
     if (config.integration.mode === 'none') {
@@ -428,12 +434,12 @@ export class Integrator {
     }
     // Quick per-task checks mean the full suite hasn't run on this change yet, so run it now.
     const combined = !task.base_sha || task.base_sha !== before || config.verifyQuick.length > 0 || config.services.verify.length > 0;
-    const mustCheck = combined || checkedElsewhere(task);
+    const mustCheck = combined || await this.unproven(task, path, before);
     this.coord.setMeta(`integrating_result:${project.id}`, await revParse(path, 'HEAD'));
     const commands = verifyCommands(task, config);
     if (mustCheck && hasVerification(commands, config.services)) {
       this.coord.event(project.id, task.id, 'info', 'integration.reverify', combined ? `Re-checking "${task.title}" combined with work merged since it started`
-        : `Checking "${task.title}" on the hub computer before merging, because another computer wrote it`);
+        : `Checking "${task.title}" on the hub computer before merging, because another computer had this task`);
       await this.prepareDeps(project, path, config, task.worktree ? [task.worktree] : []);
       const result = await this.verifySlots.use(() => verifyArtifact(path, commands, config.verifyTimeoutMinutes, this.lifetime.signal, this.processGuard(project, 'verify', false), {
         envPass: config.env.checks.pass,
@@ -490,8 +496,8 @@ export class Integrator {
     if (!ensured) return true;
     const { path, head: before } = ensured;
     const fresh = train.filter((t) => this.current(t, ['ready']));
-    const needsCheck = fresh.filter((t) => t.base_sha !== before || checkedElsewhere(t) || config.verifyQuick.length > 0 || config.services.verify.length > 0);
-    if (fresh.length < 2 || needsCheck.length < 2 || !hasVerification(config.verify, config.services)) return false;
+    const needsCheck = await Promise.all(fresh.map(async (t) => t.base_sha !== before || config.verifyQuick.length > 0 || config.services.verify.length > 0 || await this.unproven(t, path, before)));
+    if (fresh.length < 2 || needsCheck.filter(Boolean).length < 2 || !hasVerification(config.verify, config.services)) return false;
     this.coord.setMeta(`integrating:${project.id}`, before);
     for (const t of fresh) if (!this.transition(t, ['ready'], { status: 'merging' })) return false;
     const merged: Task[] = [];

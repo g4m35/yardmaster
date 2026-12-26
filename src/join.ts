@@ -15,7 +15,7 @@ import { expandHome, machineId, paths } from './paths.ts';
 import { ownServiceFile, removeOwnCommand, serviceDeps, serviceStatus } from './service.ts';
 import { agentsStep, agentSteps, HOOKS_TEXT, missingSignInStep, sandboxWarning, type StartedAgent } from './start.ts';
 import { fetchFromHub } from './transport.ts';
-import { ensureWorker, removeWorker, runningWorker, serviceNotes, workerLog, type WorkerKept } from './worker-process.ts';
+import { ensureWorker, removeWorker, runningWorker, serviceNotes, type WorkerKept } from './worker-process.ts';
 import { WorkerJournal } from './worker-journal.ts';
 
 /** `ym start --join LINK`: from a pasted link to a computer that does what the link allows, and keeps doing so. */
@@ -164,7 +164,7 @@ async function workerStep(opts: JoinOptions, works: boolean, anything: boolean, 
     report.needsUser.push(`This cannot start by itself here (${kept.why.replace(/\.$/, '')}). After this computer or container restarts, run: ${ymCommand()} start`);
   }
   const connected = kept.state?.connected === true;
-  if (!connected) report.needsUser.push(`This computer has not reached your hub yet. ${kept.state?.status || `See ${workerLog(await serviceStatus(serviceDeps('worker')))}`} It keeps trying`);
+  if (!connected) report.needsUser.push(`This computer has not reached your hub yet. ${kept.state?.status || `See ${kept.log}`} It keeps trying`);
   return { state: 'running', keepsRunning: kept.by, connected, ownServiceFile: kept.ownFile };
 }
 

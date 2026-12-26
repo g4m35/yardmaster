@@ -9,7 +9,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileTail } from './file-tail.ts';
 import { checkLiveOverlap, type Coordinator, type TaskPatch } from './coordinator.ts';
-import { ACTIVE_STATUSES, isSettled, NewTaskSchema, STATUS_LABEL, TASK_STATUSES, TERMINAL_STATUSES, type Machine, type Task, type TaskStatus } from './types.ts';
+import { ACTIVE_STATUSES, asksPlace, isSettled, NewTaskSchema, STATUS_LABEL, TASK_STATUSES, TERMINAL_STATUSES, type Machine, type Task, type TaskStatus } from './types.ts';
 import { hasAgentsNow, isOlder, isOnline, MachineName, MachineReport, mergeInfo } from './machines.ts';
 import { paths } from './paths.ts';
 import { clip, formatUsd } from './text.ts';
@@ -102,7 +102,7 @@ function method<S extends z.ZodType, R>(schema: S, fn: (p: z.infer<S>, gone?: Ab
 
 const EventsSinceSchema = z.object({ after: z.number().int().default(0), projectId: z.string().nullish(), taskId: z.string().nullish(), limit: z.number().int().max(1000).default(200) });
 
-/** What a paired worker reads for events.since: the same page without the owner-only Projects events. */
+/** What a paired worker reads for events.since: only events of its own project, and none that are for the owner. */
 export function workerEventsSince(coord: Coordinator) {
   return method(EventsSinceSchema, (p) => coord.eventsSince(p.after, p.projectId, p.limit, p.taskId, { ownerOnly: false }));
 }
@@ -659,7 +659,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
           }).filter((l) => l.includes(' '))
         : [];
       return {
-        deps: coord.depsOf(task.id).map(winner).filter((d) => d.status === 'done').map((d) => ({ id: d.id, title: titleOf(d), summary: passes(d.summary_machine) ? clip(d.summary, 500) : '' })),
+        deps: coord.depsOf(task.id).map(winner).filter((d) => d.status === 'done').map((d) => ({ id: d.id, title: titleOf(d), summary: passes(d.origin_machine) && passes(d.summary_machine) ? clip(d.summary, 500) : '' })),
         others,
         messages: coord.inbox(task.project_id, task.id, [], passes),
         guidance: task.guidance,
@@ -693,7 +693,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
         const tasks = p.ids.map((id) => coord.getTask(id));
         if ((p.until === 'any' ? tasks.some(settled) : tasks.every(settled)) || Date.now() >= deadline) {
           const machines = coord.listMachines(), now = Date.now();
-          return tasks.map((t, i) => (t ? { id: t.id, title: t.title, status: t.status, label: STATUS_LABEL[t.status], summary: clip(t.summary, 400), attention: t.attention, waiting: t.status === 'queued' ? queueWaiting(coord, t, now, machines, hooks.oneProject) : null } : { id: p.ids[i]!, status: 'missing' as const }));
+          return tasks.map((t, i) => (t ? { id: t.id, title: t.title, status: t.status, label: STATUS_LABEL[t.status], summary: clip(t.summary, 400), attention: t.attention, waiting: t.status === 'queued' ? queueWaiting(coord, t, now, machines, hooks.oneProject) : null, asksPlace: asksPlace(t) } : { id: p.ids[i]!, status: 'missing' as const }));
         }
         await new Promise((r) => setTimeout(r, 1000));
         if (gone?.aborted) throw new Error('Nobody waits for this any more.');
@@ -844,9 +844,11 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       const cfg = coord.configFor(task.project_id);
       creditLessons(coord, coord.getRun(p.runId)?.lessons ?? [], task.attempts <= 1 && task.review_rounds === 0);
       // The checks may have run here, but the summary, the earlier error and what a reviewer said about the work can hold
-      // the words of any computer that had the task. Words of several computers belong to none of them.
-      if (!cfg.learning.lessons || task.joined_by.length > 1) return null;
-      const origin = task.joined_by[0] ?? null;
+      // the words of any computer that had the task, or whose agent asked for it: the owner agreed to one run of the
+      // request, not to its words in later briefs. Words of several computers belong to none of them.
+      const authors = new Set([...task.joined_by, ...(task.origin_machine ? [task.origin_machine] : [])]);
+      if (!cfg.learning.lessons || authors.size > 1) return null;
+      const [origin = null] = authors;
       if (p.failureBefore) {
         const text = lessonFromFix(task, p.failureBefore, p.summary);
         if (text) addLesson(coord, task.project_id, text, 'fix', task.scope, task.id, origin);

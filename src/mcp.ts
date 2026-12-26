@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import type { Client } from './api.ts';
 import { mainRepoRoot, projectIdFor, repoRoot } from './git.ts';
-import { isSettled, NewTaskSchema } from './types.ts';
+import { asksPlace, isSettled, NewTaskSchema } from './types.ts';
 import { clip, formatUsd } from './text.ts';
 import { machineId } from './paths.ts';
 import { VERSION } from './version.ts';
@@ -136,6 +136,9 @@ async function waitForAny(ctx: Ctx, ids: string[], timeoutSec: number, repo?: st
   return { tasks, away };
 }
 
+/** Only the owner can settle this, so an agent that keeps retrying would never get further. */
+const waitsForPlace = (ids: string) => `Waiting for the user to let it run on another computer: ${ids}. Tell them. They approve it on the hub computer or in the dashboard.`;
+
 const inProject = (root: string, paths: string[]): string[] => paths.map((x) => (x.startsWith('/') ? relative(root, x) : x));
 
 const text = (s: string) => ({ content: [{ type: 'text' as const, text: s }] });
@@ -178,7 +181,7 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
       const lines = r.created.map((t) => `+ ${t.id} ${clip(t.title, 70)} [${t.tier}${t.scope.length ? `; ${t.scope.join(', ')}` : ''}]`);
       for (const d of r.duplicates) lines.push(`= skipped "${clip(d.title, 50)}": same as ${d.existing}`);
       const asks = r.created.filter((t) => t.place_pending).map((t) => t.id);
-      if (asks.length) lines.push(`Waiting for the user to let it run on another computer: ${asks.join(', ')}. Tell them. They approve it on the hub computer or in the dashboard.`);
+      if (asks.length) lines.push(waitsForPlace(asks.join(', ')));
       lines.push('Do your own part, then call yard_wait with these ids.');
       return lines.join('\n');
     },
@@ -190,9 +193,12 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
     const idsWhere = (pred: (t: (typeof rs)[number]) => boolean) => rs.filter(pred).map((t) => t.id).join(', ');
     // Worked out here and not by the hub, which can still run the version before this one.
     const working = idsWhere((t) => !isSettled(t));
-    const trouble = idsWhere((t) => ['needs_human', 'failed'].includes(t.status));
+    const forPlace = (t: (typeof rs)[number]) => 'asksPlace' in t && t.asksPlace;
+    const place = idsWhere(forPlace);
+    const trouble = idsWhere((t) => ['needs_human', 'failed'].includes(t.status) && !forPlace(t));
     const approval = idsWhere((t) => t.status === 'ready' && isSettled(t));
     if (trouble) lines.push(`Needs a look: ${trouble}. Read yard_task, then yard_control redirect or retry with a note. If it fails again, ask the user.`);
+    if (place) lines.push(waitsForPlace(place));
     if (approval) lines.push(`Waiting for the user: ${approval}. Show them the change, and approve with yard_control only if they agree.`);
     if (working) lines.push(`Still working: ${working}. Call yard_wait again with only these ids.`);
     for (const a of away) lines.push(`Not known now: ${a.ids.join(', ')}. ${(a.error as Error).message}`);
@@ -305,7 +311,7 @@ export function buildTools(ctx: Ctx): Map<string, Tool> {
   tool('yard_control', 'Steer a task. redirect (needs a note) when it goes the wrong way; retry (optional note) when it failed; approve merges it and needs the user\'s yes; also stop, cancel, prioritize.', z.object({ id: z.string(), action: z.enum(['retry', 'cancel', 'stop', 'approve', 'prioritize', 'redirect']), note: z.string().max(2000).optional(), ...repoArg }), async (a) => {
     const { client, identity } = await taskHome(ctx, a.id, a.repo);
     const t = await client['task.control']({ id: a.id, action: a.action, by: identity || 'agent', note: a.note });
-    return `${t.id} is now ${t.status}.`;
+    return `${t.id} is now ${t.status}.${asksPlace(t) ? ` ${waitsForPlace(t.id)}` : ''}`;
   });
 
   tool('yard_learn', 'Record something future agents on this repo should know (a required build step, a convention, a trap). It is added to the briefing of related tasks.', z.object({ text: z.string().min(12).max(1000), files: z.array(z.string()).default([]), ...repoArg }), async (a) => {

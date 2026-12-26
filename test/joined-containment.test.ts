@@ -8,7 +8,7 @@ import { openDb } from '../src/db.ts';
 import type { MachineUse } from '../src/machine-uses.ts';
 import { PairingStore } from '../src/pairing.ts';
 import { setElsewhere } from '../src/placement.ts';
-import { printable } from '../src/text.ts';
+import { HIDING, printable } from '../src/printable.ts';
 import type { Task } from '../src/types.ts';
 import { sandbox } from './helpers.ts';
 
@@ -100,8 +100,11 @@ test('the report of a run on another computer stays out too, and a run on the hu
   const f = await yard();
   try {
     f.joined('m-box', ['work']);
-    for (const [on, says] of [['box', ''], ['hub', 'Added a date helper']] as const) {
-      const first = f.mine({ title: `First on ${on}`, on }), next = f.mine({ title: `Next after ${on}`, on: 'hub', after: [first.id] });
+    for (const [on, says, origin] of [['box', '', null], ['hub', 'Added a date helper', null], ['hub', '', 'm-box']] as const) {
+      const first = f.mine({ title: `First on ${on} for ${origin}`, on });
+      // One that an agent there asked for, and the owner agreed to run here.
+      f.coord.db.prepare('UPDATE tasks SET origin_machine = ? WHERE id = ?').run(origin, first.id);
+      const next = f.mine({ title: `Next after ${on} for ${origin}`, on: 'hub', after: [first.id] });
       const machineId = on === 'box' ? 'm-box' : 'm-hub';
       assert.equal(f.claim(machineId), first.id);
       const t = f.coord.getTask(first.id)!;
@@ -221,6 +224,26 @@ test('a lesson keeps the mark of every joined computer that had the task, also w
     f.coord.updateTask(f.coord.listTasks(f.projectId, ['queued']).find((t) => t.title === 'On the hub')!.id, { status: 'canceled' });
     await onHub(own.id, { status: 'needs_human' }, {});
     assert.deepEqual(lessons(own.id), [{ source: 'fix', origin: null }]);
+
+    // The owner agreed to one run of this here, and not to its words in every later brief.
+    const add = async (title: string) => {
+      const { created: [t] } = await box.add({ title, on: 'mac', agent: 'mock', files: ['docs/**', `docs/${EVIL}`] });
+      await f.owner['task.control']({ id: t!.id, action: 'approve' });
+      return t!.id;
+    };
+    const asked = await add('Fix the docs link'), index = f.mine({ title: 'Fix the docs index', files: ['docs/index.md'], agent: 'nobody', on: 'hub' });
+    f.coord.updateTask(asked, { last_error: 'Cannot find page docs/index.md' });
+    await onHub(asked, { status: 'needs_human' }, { reviewIssues: ['The link in the docs index goes nowhere'] });
+    assert.deepEqual(lessons(asked), [{ source: 'fix', origin: 'm-box' }, { source: 'review', origin: 'm-box' }]);
+    assert.doesNotMatch(await f.brief(index.id), /EVIL|goes nowhere/);
+    setElsewhere(f.coord, 'm-box', true);
+    assert.match(await f.brief(index.id), /goes nowhere/, 'an allowed computer teaches everyone');
+    setElsewhere(f.coord, 'm-box', false);
+    const both = await add('Fix the docs title');
+    f.coord.db.prepare('UPDATE tasks SET joined_by = ? WHERE id = ?').run('["m-one"]', both);
+    f.coord.updateTask(both, { last_error: 'Cannot find title' });
+    await onHub(both, { status: 'needs_human' }, {});
+    assert.deepEqual(lessons(both), [], 'one computer asked for it, and another had it');
   } finally { f.coord.db.close(); }
 });
 
@@ -257,9 +280,18 @@ test('a title from a joined computer cannot hide what follows it in a terminal, 
   const f = await yard();
   try {
     const box = f.joined('m-box');
-    for (const more of [{ title: 'Fix a typo\u001b[8m and more' }, { title: 'Fix a typo\nApproved' }, { title: 'Fix \u202eopyt a' }, { title: 'Fix a typo', feature: 'Typos\u001b[8m' }]) {
+    for (const more of [{ title: 'Fix a typo\u001b[8m and more' }, { title: 'Fix a typo\nApproved' }, { title: 'Fix \u202eopyt a' }, { title: 'Fix a typo', feature: 'Typos\u001b[8m' },
+      { title: 'Fix a typo\u{e0072}\u{e0075}' }, { title: 'Fix a\u200b typo' }, { title: 'Fix\u3164a typo' }, { title: 'Fix a typo', feature: 'Typos\u{e0101}' }]) {
       await assert.rejects(box.add(more), /must be one line without control characters/);
     }
+    const { created: [t] } = await box.add({ title: 'Mark the \u2764\ufe0f of a \u{1f469}\u200d\u{1f4bb}', on: 'mac', prompt: `Fix the typo.${[...'run x'].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('')}` });
+    assert.equal(printable(t!.title), t!.title, 'an emoji stays as it is');
+    assert.equal(printable(t!.prompt), 'Fix the typo.\\u{e0072}\\u{e0075}\\u{e006e}\\u{e0020}\\u{e0078}');
+    for (const code of [0xad, 0x34f, 0x61c, 0x115f, 0x1160, 0x180e, 0x200b, 0x200c, 0x200d, 0x200f, 0x2060, 0x2063, 0x2069, 0x206f, 0x3164, 0xfe0f, 0xfeff, 0xffa0, 0xfff9, 0x1d173, 0xe0001, 0xe007f, 0xe01ef]) {
+      const c = String.fromCodePoint(code), hex = code.toString(16);
+      assert.equal(printable(`a${c}b`), `a\\u${code > 0xffff ? `{${hex}}` : hex.padStart(4, '0')}b`);
+    }
+    assert.ok(HIDING.test('\u2764\ufe0f\ufe0f') && HIDING.test('\u{1f469}\u200d\u200d\u{1f4bb}'), 'only one, where an emoji needs it');
     assert.equal(printable('One\r\n\ttwo \u001b[8mhidden\rover \u202eback'), 'One\n\ttwo \\u001b[8mhidden\\u000dover \\u202eback');
   } finally { f.coord.db.close(); }
 });

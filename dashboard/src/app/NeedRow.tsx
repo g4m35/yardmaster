@@ -8,6 +8,7 @@ import { clearSent, takeDraft, useDraft } from '@/lib/drafts';
 import { clip, shortTitle } from '@/lib/format';
 import { featuresOf } from '@/lib/features';
 import { choosePanel, type Panel } from '@/lib/panels';
+import { printable } from '@/lib/printable';
 import { go, useRoute } from '@/lib/route';
 import { summariesOf } from '@/lib/summaries';
 import type { AttentionKind } from '@/lib/types';
@@ -151,14 +152,15 @@ export function Approve({ item, primary, disabled, onRead, plain = false, screen
  * An agent on a joined computer wants work done on another one. Agreeing lets it start there. The finished change still
  * goes through the usual checks and approval. `prompt` is shown whole, because it is what the owner agrees to.
  */
-export function AgreePlace({ item, primary, disabled, prompt, onRead }: { item: NeedItem; primary: boolean; disabled: boolean; prompt?: string | null; onRead?: () => void }) {
+export function AgreePlace({ item, primary, disabled, prompt, files, onRead }: { item: NeedItem; primary: boolean; disabled: boolean; prompt?: string | null; files?: string[]; onRead?: () => void }) {
   const store = useStore();
   const [state, run] = useAction();
   const done = state.status === 'done';
   return (
     <>
       <Why text={item.why} />
-      {prompt && <blockquote className={styles.question}>{prompt}</blockquote>}
+      {prompt && <blockquote className={styles.question}>{printable(prompt)}</blockquote>}
+      {files && files.length > 0 && <p className={styles.why}>Files: {printable(files.join(', '))}</p>}
       {state.status === 'error' && <Failed error={state.error} />}
       <div className={styles.actions}>
         <Button variant={primary && !disabled && !done ? 'primary' : 'secondary'} disabled={disabled || done} loading={state.status === 'pending'}

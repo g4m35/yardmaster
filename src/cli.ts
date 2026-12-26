@@ -18,7 +18,8 @@ import { createCleanupSession, type CleanPlan } from './janitor.ts';
 import { freeGb } from './disk.ts';
 import { mainRepoRoot, repoRoot, projectIdFor, git, requireFullHistory, revParse } from './git.ts';
 import { missingProgram, run, which } from './proc.ts';
-import { ago, clip, formatUsd, printable, taskTitle } from './text.ts';
+import { printable } from './printable.ts';
+import { ago, clip, formatUsd, taskTitle } from './text.ts';
 import { STATUS_LABEL, type Task } from './types.ts';
 import { FLAG_LABEL, STAGE_LABEL } from './features-types.ts';
 import { noteLanded } from './features.ts';
@@ -31,7 +32,7 @@ import { describeUses, type MachineUse } from './machine-uses.ts';
 import { PLATFORMS } from './placement.ts';
 import { previewJoinSteps, renderJoin, runJoin, runLeave, startJoined, type JoinResult } from './join.ts';
 import { WorkerHost, type ServedProject } from './worker-host.ts';
-import { checkWorkerRestart, clearWorkerState, ensureWorker, runningWorker, runsSomethingElse, servingList, serviceNotes, servingWithout, stopWorker, workerLog, writeWorkerState } from './worker-process.ts';
+import { checkWorkerRestart, clearWorkerState, ensureWorker, runningWorker, servingList, serviceNotes, servingWithout, stopWorker, workerLog, writeWorkerState } from './worker-process.ts';
 import { processStartTime } from './proc.ts';
 import { resolveEffort, describeEffort } from './effort.ts';
 import { RELAY_PACE, Semaphore } from './runner.ts';
@@ -410,6 +411,8 @@ function placeRequest(t: Task): string {
   return `${yellow(printable(t.attention ?? 'An agent on another computer asks to run this elsewhere.'))}\n\n${bold('What it asks for')}\n${printable(t.prompt)}\n`;
 }
 
+const filesLine = (t: Task): string => (t.scope.length ? `Files: ${printable(t.scope.join(', '))}${t.scope_inferred ? dim(' (guessed from the request)') : ''}` : '');
+
 async function cmdShow(a: Args) {
   const id = a._[1] ?? die('Which task? ym show <id>');
   const client = await getClient(a);
@@ -420,7 +423,7 @@ async function cmdShow(a: Args) {
   if (d.waiting) console.log(yellow(`Waiting: ${d.waiting}`));
   if (t.place_pending) console.log(placeRequest(t));
   else if (t.attention) console.log(yellow(`Needs you: ${printable(t.attention)}`));
-  if (t.scope.length) console.log(`Files: ${t.scope.join(', ')}${t.scope_inferred ? dim(' (guessed from the request)') : ''}`);
+  if (t.scope.length) console.log(filesLine(t));
   if (d.deps.length) console.log(`After: ${d.deps.map((x) => `${x.id} (${x.status})`).join(', ')}`);
   if (t.branch) console.log(`Branch: ${t.branch}${t.worktree ? dim(`  worktree ${t.worktree}`) : ''}`);
   if (t.summary) console.log(`\n${bold('Summary')}\n${printable(t.summary)}`);
@@ -492,7 +495,7 @@ async function cmdControl(a: Args, action: 'retry' | 'cancel' | 'stop' | 'approv
   const client = await getClient(a);
   // A task that waits to run on another computer is agreed to as that, so running this twice never approves a merge.
   const asked = action === 'approve' ? (await client['task.get']({ id })).task : null, place = asked?.place_pending;
-  if (asked && place) console.log(`${bold(asked.id)} ${printable(asked.title)}\n${placeRequest(asked)}`);
+  if (asked && place) console.log(`${bold(asked.id)} ${printable(asked.title)}\n${placeRequest(asked)}${filesLine(asked)}`);
   const t = await client['task.control']({ id, action, by: 'you', ...(note ? { note } : {}), ...(place ? { place } : {}) });
   if (place) return console.log(green(`✔ ${t.id} may run there now.`) + ` Its finished change goes through your usual checks and approval. To stop it: ym cancel ${t.id}`);
   console.log(green(`✔ ${t.id} is now ${STATUS_LABEL[t.status]}${note ? ', with your note for its next attempt' : ''}`));
@@ -1113,9 +1116,9 @@ async function restartWorker(): Promise<void> {
 async function cmdWorker(a: Args) {
   const sub = a._[1];
   if (sub === 'stop') {
-    const service = await serviceStatus(serviceDeps('worker')), { installed, ownFile } = service, other = await runsSomethingElse(service);
-    console.log(await stopWorker(undefined, other) ? green('✔ This computer stopped taking tasks. Unfinished work goes back to your hub.') : dim('This computer was not taking tasks.'));
-    if (other) console.log(dim(`Your own service file, ${ownFile}, runs something else, so it was left running.`));
+    const { installed, ownFile } = await serviceStatus(serviceDeps('worker')), { worker, left } = await stopWorker();
+    console.log(worker ? green('✔ This computer stopped taking tasks. Unfinished work goes back to your hub.') : dim('This computer was not taking tasks.'));
+    if (left) console.log(dim(`Your own service file, ${left}, does not run this computer's worker, so it was left running.`));
     else if (ownFile) console.log(dim(`It ran from your own service file, ${ownFile}, which may start it again at your next login.`));
     else if (installed) console.log(dim('It starts again at your next login.'));
     return console.log(dim('To start again: ym start. To leave the hub for good: ym leave'));
@@ -1126,7 +1129,7 @@ async function cmdWorker(a: Args) {
   }
   if (sub === 'status') {
     const [state, service] = [await runningWorker(), await serviceStatus(serviceDeps('worker'))];
-    if (state) console.log(`${state.connected ? green('● Taking tasks') : yellow('○ Not connected')}  ${state.status}${dim(`  (log: ${workerLog(service)})`)}`);
+    if (state) console.log(`${state.connected ? green('● Taking tasks') : yellow('○ Not connected')}  ${state.status}${dim(`  (log: ${await workerLog(state, service)})`)}`);
     noteOwnService(service, 'worker');
     if (service.unreachable) console.log(yellow(`! ${service.unreachable}`));
     if (state) return;
