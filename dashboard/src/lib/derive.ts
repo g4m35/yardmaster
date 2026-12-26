@@ -36,7 +36,7 @@ export function needsYou(board: Board): NeedItem[] {
     if (t.asking && !listed.has(t.id)) items.push({ id: t.id, title: t.title, status: t.status, native: t.native, kind: 'question', why: '', question: t.asking });
   }
   // Questions first (an agent is blocked), then approvals (finished work waits), then everything stopped.
-  const order: AttentionKind[] = ['question', 'approval', 'scope', 'failure', 'stuck', 'other'];
+  const order: AttentionKind[] = ['question', 'approval', 'place', 'scope', 'failure', 'stuck', 'other'];
   return items.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
 }
 

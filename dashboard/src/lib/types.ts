@@ -1,9 +1,10 @@
 import type { UsageCoverage } from '../../../src/features-types';
+import type { MachineUse } from '../../../src/machine-uses';
 
 // The hub's answers, as the dashboard reads them. Fields added in 0.9.9 are optional so an older hub still renders.
 
 export type TaskStatus = 'queued' | 'running' | 'verifying' | 'ready' | 'merging' | 'done' | 'needs_human' | 'failed' | 'canceled';
-export type AttentionKind = 'approval' | 'question' | 'stuck' | 'scope' | 'failure' | 'other';
+export type AttentionKind = 'approval' | 'question' | 'stuck' | 'scope' | 'failure' | 'other' | 'place';
 export type WarningKind = 'integration_hold' | 'slow_progress' | 'queue_stall' | 'budget';
 
 export interface Project { id: string; name: string; base?: string }
@@ -68,6 +69,12 @@ export interface Machine {
   outdated?: boolean;
   /** Why it is not starting new work. */
   holding?: string | null;
+  /** What a joined computer may do. Null for the hub and for a computer that uses the owner's own token. */
+  may?: MachineUse[] | null;
+  /** Tasks that its agents add may run on the other computers without asking the owner. */
+  elsewhere?: boolean;
+  /** It has a copy of the project in view. */
+  hasProject?: boolean;
 }
 
 /** What the hub made for another computer. Without a link, `linkProblem` says what is missing. */
@@ -75,7 +82,7 @@ export interface MachineInvite {
   link: string | null;
   linkProblem: string | null;
   projects: { id: string; name: string }[];
-  invitation: { expiresAt: number };
+  invitation: { expiresAt: number; may?: MachineUse[] };
 }
 
 export interface Warning { taskId: string | null; message: string; since?: number; kind?: WarningKind; detail?: string | null }
@@ -165,6 +172,8 @@ export interface TaskRecord {
   title: string;
   status: TaskStatus;
   native_handoff?: string | null;
+  /** Added on a joined computer, and waiting for the owner to let it run on another one. */
+  place_pending?: boolean;
   prompt?: string | null;
   scope: string[];
   scope_inferred?: boolean | number;

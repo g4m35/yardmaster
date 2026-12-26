@@ -26,6 +26,7 @@ export const KIND: Record<AttentionKind, { label: string; tone: BadgeTone }> = {
   failure: { label: 'Stopped', tone: 'danger' },
   stuck: { label: 'Stuck', tone: 'danger' },
   other: { label: 'Needs you', tone: 'warning' },
+  place: { label: 'Where it may run', tone: 'warning' },
 };
 
 /**
@@ -67,6 +68,8 @@ export function NeedRow({ item, primary, disabled, plain = false, head = true, s
         ? <Answer item={item} primary={primary} disabled={disabled} />
         : item.kind === 'approval'
           ? <Approve item={item} primary={primary} disabled={disabled} onRead={() => open('change')} plain={plain} screenshot={screenshot} />
+          : item.kind === 'place'
+            ? <AgreePlace item={item} primary={primary} disabled={disabled} onRead={() => open('details')} />
           : !hasNeedAction(item)
             ? <Why text={item.question ?? ''} />
             : <Retry item={item} primary={primary} disabled={disabled} foldNote />}
@@ -140,6 +143,31 @@ export function Approve({ item, primary, disabled, onRead, plain = false, screen
         <CancelTask id={item.id} disabled={disabled} />
       </div>
       <p className={styles.hint} role="status">{armed ? (plain ? 'Press A again, or Enter, to approve.' : 'Press A again, or Enter, to approve and merge.') : ''}</p>
+    </>
+  );
+}
+
+/**
+ * An agent on a joined computer wants work done on another one. Agreeing lets it start there. The finished change still
+ * goes through the usual checks and approval. `prompt` is shown whole, because it is what the owner agrees to.
+ */
+export function AgreePlace({ item, primary, disabled, prompt, onRead }: { item: NeedItem; primary: boolean; disabled: boolean; prompt?: string | null; onRead?: () => void }) {
+  const store = useStore();
+  const [state, run] = useAction();
+  const done = state.status === 'done';
+  return (
+    <>
+      <Why text={item.why} />
+      {prompt && <blockquote className={styles.question}>{prompt}</blockquote>}
+      {state.status === 'error' && <Failed error={state.error} />}
+      <div className={styles.actions}>
+        <Button variant={primary && !disabled && !done ? 'primary' : 'secondary'} disabled={disabled || done} loading={state.status === 'pending'}
+          onClick={() => run(async () => { await store.act('task.control', { id: item.id, action: 'approve', by: 'dashboard' }); featuresOf(store).acted(); })}>
+          {done ? 'Allowed' : 'Let it run there'}
+        </Button>
+        {onRead && <Button variant="secondary" onClick={onRead}>Read the request</Button>}
+        <CancelTask id={item.id} disabled={disabled} />
+      </div>
     </>
   );
 }

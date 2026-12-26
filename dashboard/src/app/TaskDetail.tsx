@@ -19,7 +19,7 @@ import { useAction } from './action';
 import { ChangeView, useChangeCount } from './ChangeView';
 import { DeviceEvidenceView } from './DeviceEvidence';
 import { useFeatures, useHub, useNow, useStore } from './hub';
-import { Answer, Approve, CancelTask, KIND, Retry } from './NeedRow';
+import { AgreePlace, Answer, Approve, CancelTask, KIND, Retry } from './NeedRow';
 import styles from './TaskDetail.module.css';
 
 const TONE: Partial<Record<TaskRecord['status'], BadgeTone>> = { done: 'success', failed: 'danger', needs_human: 'warning', ready: 'info' };
@@ -95,7 +95,7 @@ function Decision({ data, need, onRead }: { data: TaskDetail; need: NeedItem | n
   const t = data.task;
   const offline = useHub((s) => linkOf(s) === 'offline');
   const item: NeedItem | null = need ?? (t.status === 'needs_human' || t.status === 'failed' || t.status === 'canceled' || (t.status === 'ready' && t.attention)
-    ? { id: t.id, title: t.title, status: t.status, kind: t.status === 'ready' ? 'approval' : 'failure', why: t.attention ?? t.last_error ?? '', question: null }
+    ? { id: t.id, title: t.title, status: t.status, kind: t.status === 'ready' ? 'approval' : t.place_pending && t.status === 'needs_human' ? 'place' : 'failure', why: t.attention ?? t.last_error ?? '', question: null }
     : null);
   if (!item) return t.status === 'done' ? null : <Steer task={t} />;
   const native = Boolean(t.native_handoff || item.native);
@@ -108,6 +108,7 @@ function Decision({ data, need, onRead }: { data: TaskDetail; need: NeedItem | n
       {!answers && item.kind !== 'approval' && <p className={styles.kind}>{item.status === 'failed' ? 'Failed' : KIND[item.kind].label}</p>}
       {answers ? <Answer item={item} primary disabled={offline} />
         : item.kind === 'approval' ? <Approve item={current} primary disabled={offline} />
+        : item.kind === 'place' ? <AgreePlace item={current} primary disabled={offline} prompt={t.prompt} />
           : !hasNeedAction(current)
             ? <p className={styles.prose}>{item.question}</p>
             : <Retry item={current} primary disabled={offline} onReview={onRead} />}

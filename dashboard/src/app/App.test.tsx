@@ -578,6 +578,41 @@ describe('adding work', () => {
     expect((within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }) as HTMLTextAreaElement).value).toBe('');
   });
 
+  test('a task can be for one computer, once there is more than one that runs tasks', async () => {
+    const machines = [
+      { id: 'm-hub', name: 'studio (hub)', isHub: true, online: true, agents: ['claude'], running: 0, maxParallel: 1, may: null, hasProject: true },
+      { id: 'm-vps', name: 'vps', online: false, agents: ['claude'], running: 0, maxParallel: 1, may: ['work', 'agents'], hasProject: true },
+      { id: 'm-box', name: 'sandbox', online: true, agents: [], running: 0, maxParallel: 0, may: ['agents'], hasProject: true },
+    ];
+    const hub = fakeHub((m) => m === 'board.status' ? board({ machines } as never) : m === 'registry.list' ? registry([]) : m === 'events.since' ? [] : m === 'task.add' ? { created: [{ id: 't-new', title: 'x' }], duplicates: [] } : null);
+    page();
+    await screen.findByRole('button', { name: 'New AI task' });
+    press('n');
+    const dialog = await screen.findByRole('dialog', { name: 'New AI task' });
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }), 'Build on the server');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Task options' }));
+    await userEvent.click(await within(dialog).findByRole('combobox', { name: 'Computer' }, { timeout: 4000 }));
+    expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(['Any computer', 'studio (hub)', 'vps, away now']);
+    await userEvent.click(screen.getByRole('option', { name: 'vps, away now' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Queue task' }));
+    expect(await within(dialog).findByText('Task queued')).toBeTruthy();
+    expect((hub.calls.find((c) => c.method === 'task.add')!.params as { tasks: object[] }).tasks[0]).toMatchObject({ on: 'm-vps' });
+  });
+
+  test('work that an agent on another computer wants done elsewhere waits for the owner, with its whole request', async () => {
+    const why = 'An agent on vps added this and wants it to run on studio. Read what it asks for. Approve it to let it run there, or cancel it.';
+    const task = { title: 'Do it there', status: 'needs_human' as const, attention: why, place_pending: true, prompt: `Read the config. ${'x'.repeat(5000)} The end.` };
+    const hub = fakeHub((m) => m === 'board.status' ? board({ attention: [{ id: 't-ask', title: task.title, status: 'needs_human', why, kind: 'place', question: null }] } as never)
+      : m === 'registry.list' ? registry([]) : m === 'events.since' ? [] : m === 'task.get' ? detail('t-ask', task) : m === 'task.control' ? {} : null);
+    page();
+    expect(await screen.findByText('Where it may run')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Read the request' }));
+    const decision = await screen.findByRole('region', { name: 'Decision' });
+    expect(decision.textContent).toMatch(/Read the config\..*The end\./);
+    await userEvent.click(within(decision).getByRole('button', { name: 'Let it run there' }));
+    expect(hub.calls.find((c) => c.method === 'task.control')!.params).toEqual({ id: 't-ask', action: 'approve', by: 'dashboard' });
+  });
+
   test('the receipt opens the queued task directly from another dashboard view', async () => {
     const hub = add({ created: [{ id: 't-new', title: 'Add a dark mode toggle' }], duplicates: [] });
     location.hash = '#/system';

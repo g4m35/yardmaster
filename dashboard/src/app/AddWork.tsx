@@ -40,6 +40,7 @@ const TEMPLATES = [
 ];
 const SOON = 'now';
 const AUTO_AGENT = '__auto';
+const ANY_COMPUTER = '__any';
 const DRAFT = 'add:text';
 const NO_FEATURE = '__none';
 const NEW_FEATURE = '__new';
@@ -59,6 +60,7 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
   const [files, setFiles] = useState('');
   const [tier, setTier] = useState('auto');
   const [agent, setAgent] = useState(AUTO_AGENT);
+  const [on, setOn] = useState(ANY_COMPUTER);
   const [after, setAfter] = useState(SOON);
   const [dependencies, setDependencies] = useState<{ scope: string | null; items: { id: string; title: string }[] }>();
   const [dependencyError, setDependencyError] = useState(false);
@@ -80,6 +82,8 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
 
   const onlineMachines = useMemo(() => (board?.machines ?? []).filter((m) => m.online), [board?.machines]);
   const availableAgents = useMemo(() => [...new Set(onlineMachines.flatMap((m) => m.agents))], [onlineMachines]);
+  // Older hubs do not say what a computer may do, and take no choice.
+  const computers = (board?.machines ?? []).filter((m) => m.id && m.may !== undefined && m.hasProject !== false && (m.may === null || m.may.includes('work')));
   const noRunners = Boolean(board && onlineMachines.length > 0 && availableAgents.length === 0);
 
   const loadDependencies = async (expanded: boolean) => {
@@ -111,6 +115,7 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
     setFiles('');
     setTier('auto');
     setAgent(AUTO_AGENT);
+    setOn(ANY_COMPUTER);
     setAfter(SOON);
     setFeatureChoice(NO_FEATURE);
     setFeatureName('');
@@ -139,6 +144,7 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
     if (paths.length) task.files = paths;
     if (tier !== 'auto') task.tier = tier;
     if (agent !== AUTO_AGENT) task.agent = agent;
+    if (computers.some((m) => m.id === on)) task.on = on;
     if (after !== SOON) task.after = [after];
     if (feature) task.feature = feature;
     if (outcome.trim() && !oldHub && !joinedOutcome) task.outcome = outcome.replace(/\s+/g, ' ').trim();
@@ -233,6 +239,11 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
                 <div className={styles.options}>
                   <Input label="Files it will change" description="Optional. Separate with commas, for example src/settings/**, README.md" value={files} autoComplete="off" spellCheck={false} onChange={(e) => setFiles(e.target.value)} />
                   <RadioGroup label="Speed and cost" name="tier" options={TIERS} value={tier} onValueChange={setTier} />
+                  {computers.length > 1 && (
+                    <Select label="Computer" value={computers.some((m) => m.id === on) ? on : ANY_COMPUTER} onValueChange={setOn}
+                      description="A task for one computer waits while that computer is away."
+                      options={[{ value: ANY_COMPUTER, label: 'Any computer' }, ...computers.map((m) => ({ value: m.id!, label: m.online ? m.name : `${m.name}, away now` }))]} />
+                  )}
                   <Select label="Do this after" value={after} onValueChange={setAfter} onOpenChange={loadDependencies}
                     options={[{ value: SOON, label: 'Start as soon as possible' }, ...availableDependencies.map((t) => ({ value: t.id, label: shortTitle(t.title, 70) }))]}
                     description={dependencyError ? 'Could not load all tasks. Open the list again to retry.' : 'Waits until the chosen task is merged.'} />

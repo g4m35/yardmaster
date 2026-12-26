@@ -6,12 +6,14 @@ import { Button } from '@/components/arc/button/button';
 import { CodeBlock } from '@/components/arc/code-block/code-block';
 import { ConfirmMorph } from '@/components/arc/confirm-morph/confirm-morph';
 import { CopyButton } from '@/components/arc/copy-button/copy-button';
+import { RadioGroup } from '@/components/arc/radio-group/radio-group';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { Switch } from '@/components/arc/switch/switch';
 import { ago, agoWords, clip, plural, shortTitle, tidyActivity, unknown, usd, when } from '@/lib/format';
 import { go } from '@/lib/route';
 import { canStop, HubError, linkOf } from '@/lib/store';
 import type { Board, CleanItem, CleanPlan, Machine, MachineInvite, RegistryEntry } from '@/lib/types';
+import { describeUses, type MachineUse } from '../../../src/machine-uses';
 import { joinCommand, joinPrompt, UPDATE_JOINED } from '../../../src/onboarding-text';
 import { useAction } from './action';
 import { useHub, useNow, useStore } from './hub';
@@ -180,6 +182,7 @@ function Machines({ machines }: { machines: Machine[] }) {
 }
 
 function MachineRow({ machine: m }: { machine: Machine }) {
+  const onlyAgents = !!m.may && !m.may.includes('work');
   const offline = useHub((s) => linkOf(s) === 'offline');
   const now = useNow(30_000);
   const low = m.diskFreeGb !== null && m.diskFreeGb !== undefined && m.diskFreeGb < 5;
@@ -187,6 +190,7 @@ function MachineRow({ machine: m }: { machine: Machine }) {
   const live = m.online && !offline;
   // While the hub is unreachable, a machine's last state is history, not a reading.
   const state: { tone: BadgeTone; text: string } = offline ? { tone: 'neutral', text: m.online ? 'Last reported online' : 'Last reported offline' }
+    : onlyAgents ? { tone: 'neutral', text: 'Runs no tasks' }
     : !m.online ? { tone: 'neutral', text: 'Offline' }
       : m.holding ? { tone: 'warning', text: 'Not starting work' } : { tone: 'success', text: 'Online' };
   const about = [m.platform && (PLATFORMS[m.platform] ?? m.platform), m.version && `Yardmaster ${m.version}`].filter(Boolean).join(' · ');
@@ -195,11 +199,13 @@ function MachineRow({ machine: m }: { machine: Machine }) {
       <div className={styles.itemHead}>
         <span className={styles.name}>{m.name}</span>
         <Badge size="sm" dot={!offline} tone={state.tone}>{state.text}</Badge>
-        {live && <span className={styles.meta}>{m.running ? `${m.running} of ${m.maxParallel} busy` : 'Idle'}</span>}
+        {live && !onlyAgents && <span className={styles.meta}>{m.running ? `${m.running} of ${m.maxParallel} busy` : 'Idle'}</span>}
         {!m.online && !offline && m.lastSeenAt && <span className={styles.meta}>Last seen {agoWords(m.lastSeenAt, now)}</span>}
       </div>
       {about && <p className={styles.meta}>{about}</p>}
-      <p className={styles.meta}>{m.agents.length ? `${m.agents.join(', ')} · ${plural(m.maxParallel, 'task', 'tasks')} at a time` : 'No coding agents found. Install one there, such as Claude Code or Codex, and sign in to it.'}</p>
+      {!onlyAgents && <p className={styles.meta}>{m.agents.length ? `${m.agents.join(', ')} · ${plural(m.maxParallel, 'task', 'tasks')} at a time` : 'No coding agents found. Install one there, such as Claude Code or Codex, and sign in to it.'}</p>}
+      {m.may && <p className={styles.meta}>May {describeUses(m.may)}.</p>}
+      {m.may?.includes('agents') && <Elsewhere machine={m} />}
       {live && m.holding && <p className={styles.meta} data-low>New work waits: {m.holding}.</p>}
       {m.diskFreeGb !== null && m.diskFreeGb !== undefined && (
         <p className={styles.meta} data-low={(low && !m.holding) || undefined}>
@@ -211,12 +217,34 @@ function MachineRow({ machine: m }: { machine: Machine }) {
   );
 }
 
+/** Whether the owner is asked before work that an agent there adds runs on another computer. Changed only on the hub computer. */
+function Elsewhere({ machine: m }: { machine: Machine }) {
+  const store = useStore();
+  const offline = useHub((s) => linkOf(s) === 'offline');
+  const [set, run] = useAction();
+  if (store.mode === 'device') return <p className={styles.meta}>{m.elsewhere ? 'Tasks its agents add may run on your other computers.' : 'Tasks its agents add run there, or wait for you.'}</p>;
+  return (
+    <>
+      <Switch label="Let its agents use your other computers without asking you" checked={m.elsewhere === true} disabled={offline || set.status === 'pending'}
+        onCheckedChange={(allow) => { void run(() => store.act('machine.elsewhere', { machineId: m.id, allow })); }} />
+      {set.status === 'error' && <p className={styles.error} role="alert">{set.error}</p>}
+    </>
+  );
+}
+
+const USES: { value: string; label: string; description: string; may?: MachineUse[] }[] = [
+  { value: 'both', label: 'Both', description: 'Runs queued work, and its agents use Yardmaster' },
+  { value: 'work', label: 'Only run queued work', description: 'Its agents get no access', may: ['work'] },
+  { value: 'agents', label: 'Only let its agents use Yardmaster', description: 'It runs no queued tasks', may: ['agents'] },
+];
+
 /** Joining lets a computer run code for this hub, so only the hub computer's own page can start it. */
 function AddMachine() {
   const store = useStore();
   const offline = useHub((s) => linkOf(s) === 'offline');
   const now = useNow(5_000);
   const [invite, setInvite] = useState<MachineInvite | null>(null);
+  const [use, setUse] = useState('both');
   const [create, runCreate] = useAction();
   const expired = invite !== null && now >= invite.invitation.expiresAt;
   const link = expired ? null : invite?.link;
@@ -224,7 +252,7 @@ function AddMachine() {
     <div className={styles.card}>
       <h3 className={styles.name}>Add a machine</h3>
       <p className={styles.note}>
-        Let another laptop, desktop, server or cloud sandbox run tasks for this hub. It connects through your relay, so nothing needs an open port or a VPN.
+        Let another laptop, desktop, server or cloud sandbox run tasks for this hub, and let the coding agents on it use Yardmaster. It connects through your relay, so nothing needs an open port or a VPN.
       </p>
       {store.mode === 'device'
         ? <Command text="Only the hub computer can add machines. Run this there:" command="ym pair invite" label="Copy invite command" />
@@ -237,16 +265,17 @@ function AddMachine() {
                 <p>Or run this there yourself, in your copy of the project:</p>
                 <CodeBlock code={joinCommand(link)} filename="Run in a terminal" language="text" />
                 <p className={styles.note}>
-                  Keep the link private: whoever uses it first gets this access. It works once, until {new Date(invite.invitation.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}, and covers {invite.projects.map((p) => p.name).join(', ')}.
+                  Keep the link private: whoever uses it first gets this access. It works once, until {new Date(invite.invitation.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}, and covers {invite.projects.map((p) => p.name).join(', ')}.{invite.invitation.may && ` That computer may ${describeUses(invite.invitation.may)}.`}
                 </p>
               </div>
             )}
             {expired && <p className={styles.note} role="status">That link expired. Create a new one.</p>}
             {invite?.linkProblem && <Alert tone="warning" title="No join link yet">{invite.linkProblem}</Alert>}
             {create.status === 'error' && <p className={styles.error} role="alert">{create.error}</p>}
+            <RadioGroup label="What may that computer do?" name="machine-use" options={USES} value={use} onValueChange={setUse} />
             <div className={styles.actions}>
               <Button variant="secondary" disabled={offline} loading={create.status === 'pending'}
-                onClick={() => runCreate(async () => setInvite(await store.rpc<MachineInvite>('fleet.invite', {})))}>
+                onClick={() => runCreate(async () => { const may = USES.find((u) => u.value === use)?.may; setInvite(await store.rpc<MachineInvite>('fleet.invite', may ? { may } : {})); })}>
                 {link ? 'Create another link' : 'Create join link'}
               </Button>
             </div>
