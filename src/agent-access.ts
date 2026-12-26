@@ -1,6 +1,6 @@
 import * as z from 'zod/v4';
 import type { Coordinator } from './coordinator.ts';
-import { authorizeWorkerRpc, bounded, expandedTask, fail, id, principal, project, record, task, type WorkerIdentity } from './pairing.ts';
+import { AccessDenied, authorizeWorkerRpc, bounded, expandedTask, fail, id, principal, project, record, task, type WorkerIdentity } from './pairing.ts';
 import { mayGoElsewhere } from './placement.ts';
 import { NewTaskSchema, type Task } from './types.ts';
 
@@ -60,8 +60,16 @@ function steered(coord: Coordinator, who: WorkerIdentity, p: Record<string, unkn
   return t;
 }
 
+const DENIED = 'Agents on a joined computer cannot do this. It is for the owner, or it is about another project or another computer\'s session.';
+
 /** Asserts before dispatch, with the same rule: do not await between this check and the call. */
 export function authorizeAgentRpc(coord: Coordinator, who: WorkerIdentity, method: string, params: unknown): void {
+  try { check(coord, who, method, params); }
+  // One answer for everything out of reach, so it does not tell what exists.
+  catch (err) { throw err instanceof AccessDenied ? new Error(DENIED) : err; }
+}
+
+function check(coord: Coordinator, who: WorkerIdentity, method: string, params: unknown): void {
   principal(coord, who); bounded(params);
   if (!who.may.includes('agents')) refuse('Agents on this computer have no access to your hub. On the hub computer, run ym pair invite and use its link here.');
   const p = record(params);

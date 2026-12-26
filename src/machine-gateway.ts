@@ -76,7 +76,7 @@ const ROUTES: [Kind, Head['method'], RegExp][] = [
 ];
 export const machineRoute = (method: string, path: string): Kind | null => ROUTES.find(([, m, pattern]) => m === method && pattern.test(path))?.[0] ?? null;
 
-const PASSED_BACK = ['content-type', 'content-length', 'retry-after', 'cache-control', 'x-yardmaster-branch'];
+const PASSED_BACK = ['content-type', 'content-length', 'retry-after', 'cache-control', 'x-yardmaster-branch', 'x-yardmaster-head'];
 
 interface Channel {
   id: string;

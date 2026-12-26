@@ -635,7 +635,7 @@ export class Hub {
         const guard = () => { if (worker) authorizeWorkerBaseBundle(this.coord, worker, base[1]!); };
         guard();
         const known = [url.searchParams.get('have') ?? '', ...(url.searchParams.get('known') ?? '').split(',')];
-        return await this.sendBaseBundle(res, base[1]!, known.filter((sha) => /^[0-9a-f]{7,40}$/.test(sha)).slice(0, 9), guard, worker?.machineId);
+        return await this.sendBaseBundle(res, base[1]!, known.filter((sha) => /^[0-9a-f]{7,40}$/.test(sha)).slice(0, 9), guard, worker?.machineId, url.searchParams.get('same') === '1');
       }
 
       const up = url.pathname.match(/^\/api\/tasks\/([\w-]+)\/bundle$/);
@@ -764,7 +764,7 @@ export class Hub {
     res.end(serviceWorkerSource(VERSION));
   }
 
-  private async sendBaseBundle(res: ServerResponse, projectId: string, known: string[], guard: () => void = () => {}, workerId?: string) {
+  private async sendBaseBundle(res: ServerResponse, projectId: string, known: string[], guard: () => void = () => {}, workerId?: string, tellSame = false) {
     if (this.baseBundles >= 4 || (workerId && (this.workerBaseBundles.get(workerId) ?? 0) >= 1)) {
       res.setHeader('retry-after', '5');
       return json(res, 429, { ok: false, error: 'Too many outstanding base-bundle downloads. Retry after the current download finishes.' });
@@ -774,20 +774,30 @@ export class Hub {
     const branch = this.coord.configFor(projectId).integration.branch;
     this.baseBundles++;
     if (workerId) this.workerBaseBundles.set(workerId, (this.workerBaseBundles.get(workerId) ?? 0) + 1);
-    let file: string | undefined;
+    let file: string | undefined, same: string | null = null;
     try {
       const bundleFile = file = join(paths.tmp(), `${shortId('b')}.bundle`);
       await this.integrator.head(projectId);
       // Bundle under the integration lock so an unverified merge is never shipped.
       await this.integrator.withLock(projectId, async () => {
         if (res.destroyed) throw new Error('Base-bundle download disconnected.');
-        const args = ['bundle', 'create', bundleFile, `refs/heads/${branch}`];
-        for (const sha of known) if (await revParse(project.root, sha)) args.push(`^${sha}`);
+        const args = ['bundle', 'create', bundleFile, `refs/heads/${branch}`], has: string[] = [];
+        for (const sha of known) if (await revParse(project.root, sha)) has.push(`^${sha}`);
+        args.push(...has);
+        // Git makes no empty bundle, and the whole history instead would be a long way to say that nothing is new.
+        if (tellSame && has.length && !(await git(project.root, ['rev-list', '-n', '1', `refs/heads/${branch}`, ...has])).stdout.trim()) {
+          same = await revParse(project.root, `refs/heads/${branch}`);
+          return;
+        }
         const r = await git(project.root, args, { allowFail: true });
         if (r.code !== 0 || !existsSync(bundleFile)) await git(project.root, ['bundle', 'create', bundleFile, `refs/heads/${branch}`]);
       });
       guard();
       if (res.destroyed) throw new Error('Base-bundle download disconnected.');
+      if (same) {
+        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': 0, 'x-yardmaster-branch': branch, 'x-yardmaster-head': same });
+        return void res.end();
+      }
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': statSync(bundleFile).size, 'x-yardmaster-branch': branch });
       // A client that stops reading without closing would hold an admission slot forever: end stalled transfers here.
       // The deadline matches the client's ten-minute transfer limit; the idle limit catches a reader that went quiet.

@@ -66,7 +66,8 @@ const MAX_INVITED_PROJECTS = 100;
 /** What fits in a pairing request. */
 const MAX_PROOFS = 20;
 const IN_USE_MS = 90_000;
-export function fail(): never { throw new Error('Worker access denied'); }
+export class AccessDenied extends Error {}
+export function fail(): never { throw new AccessDenied('Worker access denied'); }
 export function id(value: unknown): string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9:_.-]{0,199}$/.test(value)) fail();
   return value;

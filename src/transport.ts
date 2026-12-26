@@ -45,12 +45,15 @@ async function knownCommits(repoPath: string): Promise<string[]> {
   return [...new Set([...hubTips, upstream].map((sha) => sha.trim()).filter((sha) => /^[0-9a-f]{40}$/.test(sha)))].slice(0, MAX_KNOWN);
 }
 
+export interface HubAddress { url: string; token: Access; hubKey?: string }
+
 /** Brings the hub's finished work, with whatever history this copy lacks, into a private ref. Returns that ref. */
-export async function fetchFromHub(hub: { url: string; token: Access; hubKey?: string }, projectId: string, repoPath: string, signal: AbortSignal): Promise<string> {
+export async function fetchFromHub(hub: HubAddress, projectId: string, repoPath: string, signal: AbortSignal): Promise<string> {
   signal.throwIfAborted();
   const have = await revParse(repoPath, 'HEAD');
   const known = have ? await knownCommits(repoPath) : [];
-  const query = [...(have ? [`have=${have}`] : []), ...(known.length ? [`known=${known.join(',')}`] : [])].join('&');
+  // `same`: this version understands the answer that there is nothing new.
+  const query = [...(have ? [`have=${have}`, 'same=1'] : []), ...(known.length ? [`known=${known.join(',')}`] : [])].join('&');
   let res: Response;
   let retries = 0;
   do {
@@ -67,16 +70,43 @@ export async function fetchFromHub(hub: { url: string; token: Access; hubKey?: s
     throw new Error(`Hub refused the base bundle (${res.status}).`);
   }
   const branch = res.headers.get('x-yardmaster-branch') ?? 'yardmaster/integration';
+  const ref = `refs/yardmaster/hub/${branch}`, same = res.headers.get('x-yardmaster-head');
+  if (same !== null) {
+    await res.body.cancel();
+    if (!/^[0-9a-f]{40}$/.test(same) || !(await revParse(repoPath, same))) throw new Error('The hub named finished work that is not here. Try again.');
+    await git(repoPath, ['update-ref', ref, same]);
+    return ref;
+  }
   const file = join(paths.tmp(), `${shortId('b')}.bundle`);
   try {
     await pipeline(Readable.fromWeb(res.body as WebReadableStream<Uint8Array>), createWriteStream(file), { signal });
     signal.throwIfAborted();
     // Into a private ref namespace: never overwrites the user's local branches.
-    await git(repoPath, ['fetch', '--no-tags', file, `+refs/heads/${branch}:refs/yardmaster/hub/${branch}`]);
+    await git(repoPath, ['fetch', '--no-tags', file, `+refs/heads/${branch}:${ref}`]);
   } finally {
     rmSync(file, { force: true });
   }
-  return `refs/yardmaster/hub/${branch}`;
+  return ref;
+}
+
+/** Sends a bundle file, once more with newer access when the first try had access that ended. Returns the commit the hub says it has. */
+export async function sendBundle(hub: HubAddress, path: string, file: string, signal: AbortSignal): Promise<string | undefined> {
+  const send = (token: string) => hubFetch(hub.url, path, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/octet-stream', 'content-length': String(statSync(file).size) },
+    body: Readable.toWeb(createReadStream(file)) as unknown as BodyInit,
+    duplex: 'half',
+    signal,
+  } as RequestInit & { duplex: 'half' }, hub.hubKey);
+  const token = tokenOf(hub.token);
+  let res = await send(token);
+  if (res.status === 401 && renewed(hub.token, token)) {
+    await res.body?.cancel();
+    res = await send(tokenOf(hub.token));
+  }
+  const body = (await res.json()) as { ok: boolean; error?: string; result?: { head?: string } };
+  if (!res.ok || !body.ok) throw new Error(body.error ?? `upload failed (${res.status})`);
+  return body.result?.head;
 }
 
 export function httpTransport(baseUrl: string, access: Access, machineId: string, hubKey?: string): BranchTransport {
@@ -102,23 +132,9 @@ export function httpTransport(baseUrl: string, access: Access, machineId: string
           const head = (await revParse(repoPath, `refs/heads/${branch}`)) ?? '';
           if (head !== task.head_sha || branch !== task.branch) throw new Error('Local branch moved since verification; upload refused.');
           const q = new URLSearchParams({ branch, machine: machineId, head, generation: String(task.generation) });
-          const send = (token: string) => hubFetch(url, `/api/tasks/${task.id}/bundle?${q}`, {
-            method: 'POST',
-            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/octet-stream', 'content-length': String(statSync(file).size) },
-            body: Readable.toWeb(createReadStream(file)) as unknown as BodyInit,
-            duplex: 'half',
-            signal: ownedSignal,
-          } as RequestInit & { duplex: 'half' }, hubKey);
-          const token = tokenOf(access);
-          let res = await send(token);
-          if (res.status === 401 && renewed(access, token)) {
-            await res.body?.cancel();
-            res = await send(tokenOf(access));
-          }
-          const body = (await res.json()) as { ok: boolean; error?: string; result?: { head?: string } };
-          if (!res.ok || !body.ok) throw new Error(body.error ?? `upload failed (${res.status})`);
-          if (body.result?.head !== task.head_sha) throw new Error('Hub did not acknowledge the accepted commit.');
-          return { head: body.result.head };
+          const accepted = await sendBundle({ url, token: access, hubKey }, `/api/tasks/${task.id}/bundle?${q}`, file, ownedSignal);
+          if (accepted !== task.head_sha) throw new Error('Hub did not acknowledge the accepted commit.');
+          return { head: accepted };
         } finally {
           rmSync(file, { force: true });
         }
