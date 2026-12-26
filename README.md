@@ -72,7 +72,7 @@ ym dashboard            # live view in your browser
 
 The dashboard opens on **Overview**: a unified command center with a persistent project sidebar, a prioritized **Needs attention** queue (broken builds with 1-click **Rerun** and **Fix with AI**, failed deployments, down domains or expiring SSL, waiting chats, and upcoming renewals), live **Running now** work, full-screen **Project Workspaces** with live **Stack Maps** and PR **Squash & merge**, automatic **Subscriptions** detection (with RDAP domain expiries and local-only CSV import), and live local/remote **Machine capacity** monitoring (`YARDMASTER_REMOTE_CI_HOST` for an optional SSH CI runner). See [docs/PROJECTS.md](docs/PROJECTS.md).
 
-`ym start` never asks a question and can be run again at any time. It installs the hub as a system service where the system allows it, and says so where it does not. `--agent claude,codex` limits which agents it connects; `--no-hooks`, `--no-service` and `--no-project` skip a step; `--json` prints the result for a program. It lists every file it changed, and exits 1 only when something you asked for failed.
+`ym start` never asks a question and can be run again at any time. It installs the hub as a system service where the system allows it, and says so where it does not. `--agent claude,codex` limits which agents it connects; `--no-hooks`, `--no-service` and `--no-project` skip a step; `--json` prints the result for a program. It lists every file it changed, and exits 1 only when something you asked for failed. It does not test whether your agents are signed in, and prints a command that checks one.
 
 To choose each step yourself, use `ym setup`. In an interactive terminal it asks which client to connect. In a noninteractive shell without `--agent`, it only initializes the repo and prints the connect commands; it does not change native client settings. The choices are `claude`, `codex`, `cursor`, `opencode`, `gemini`, `all` and `none`. Restart the client afterwards so it loads the new tools (`claude --continue` keeps a Claude Code conversation). `ym init` and `ym connect AGENT` also work on their own.
 
@@ -159,22 +159,24 @@ For native code work, commit the result and pass its local branch to `yard_finis
 
 ## Keep the hub running
 
-`ym start` and `ym service install` install a system service that restarts the hub and starts it at login. `ym service` says whether it runs. `ym hub stop` stops it until the next login; `ym service uninstall` removes it.
+`ym start` and `ym service install` install a system service that restarts the hub and starts it at login. `ym service` says whether it runs. `ym hub stop` stops it until the next login; `ym service uninstall` removes it. When an update of the service does not start the hub, the earlier service comes back.
 
 - **Linux servers:** systemd stops your services when you log out unless lingering is on. Yardmaster prints the command that turns it on.
+- **Your own service file:** a `yardmaster-hub.service` or `dev.yardmaster.hub.plist` you wrote yourself is never changed or removed. `ym start` and `ym hub start`, `stop`, `restart` and `status` work through it, and `ym service install` and `uninstall` say what to do instead. If you changed more than the address in a file Yardmaster wrote, it keeps a copy beside it before replacing or removing it. The worker service of a [joined computer](docs/FLEET.md#look-after-joined-computers) follows the same rules.
 - **Containers and sandboxes:** there is usually no service manager. The hub then runs in the background until the container stops. Make `ym hub run` the container's main process to keep it.
-- **Sign-in through variables:** a service does not read your shell profile. If your agents sign in with a variable such as `ANTHROPIC_API_KEY`, put it in `~/.yardmaster/env`, one `NAME=value` per line, readable only by you (`chmod 600`). The hub refuses the file otherwise. Yardmaster names variables the service cannot see and never prints their values.
+- **Sign-in through variables:** a service does not read your shell profile. If your agents sign in with a variable such as `ANTHROPIC_API_KEY`, put it in `~/.yardmaster/env`, one `NAME=value` per line, readable only by you (`chmod 600`). The hub refuses the file otherwise, and `ym hub restart` checks it before it stops a working hub. Yardmaster names variables the service cannot see and never prints their values.
 
 ## Use it from any device
 
 Open your dashboard from a phone or another computer without opening a port. It is off until you turn it on. Your hub stays on your computer and connects out to a relay you run on Cloudflare, while queued work still runs on your machine.
 
 ```sh
-ym cloud setup --url https://YOUR-RELAY --code "..."
+ym cloud setup --url https://YOUR-RELAY
 ym service install
+ym cloud invite          # a QR code and a link that work once, for 10 minutes
 ```
 
-Open the relay's address on the other device, then enter your code and a device name. You can also pair over private HTTPS without a relay. [docs/CLOUD.md](docs/CLOUD.md) covers setting up the relay, access codes and what passes through the relay.
+Scan the code with your phone, or open the link on the other device, and press **Pair this device**. You can also pair over private HTTPS without a relay. [docs/CLOUD.md](docs/CLOUD.md) covers setting up the relay, access codes and what passes through the relay. To let another computer run work through the same relay, see [More machines](#more-machines).
 
 ## More machines
 

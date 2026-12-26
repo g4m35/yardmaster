@@ -6,15 +6,16 @@ import { connectPreview, ymCommand } from './connect.ts';
 import { loadConfig } from './config.ts';
 import { allows, endedJoins, fleetClient, forgetWorkerCredential, joinedByLink, joinFleet, normalizeHubUrl, previewJoin, saveWorkerCredential, type InvitedProject, type SavedWorkerCredential } from './fleet-client.ts';
 import { git, mainRepoRoot, projectIdFor, requireFullHistory } from './git.ts';
+import { readHubEnv } from './hub-env.ts';
 import { runningHubUrl } from './hub-process.ts';
 import { joinedNotice, writeJoinedRoots } from './joined.ts';
 import { describeUses, type MachineUse } from './machine-uses.ts';
 import { parseJoinLink } from './join-link.ts';
 import { expandHome, machineId, paths } from './paths.ts';
-import { serviceStatus } from './service.ts';
+import { ownServiceFile, removeOwnCommand, serviceDeps, serviceStatus } from './service.ts';
 import { agentsStep, agentSteps, HOOKS_TEXT, missingSignInStep, sandboxWarning, type StartedAgent } from './start.ts';
 import { fetchFromHub } from './transport.ts';
-import { ensureWorker, removeWorker, runningWorker, workerLog, type WorkerKept } from './worker-process.ts';
+import { ensureWorker, removeWorker, runningWorker, serviceNotes, workerLog, type WorkerKept } from './worker-process.ts';
 import { WorkerJournal } from './worker-journal.ts';
 
 /** `ym start --join LINK`: from a pasted link to a computer that does what the link allows, and keeps doing so. */
@@ -25,7 +26,7 @@ export interface JoinResult {
   relay: string;
   /** What the link lets this computer do. */
   may: MachineUse[];
-  worker: { state: 'running' | 'failed' | 'off'; keepsRunning: 'service' | 'background' | 'no'; connected: boolean };
+  worker: { state: 'running' | 'failed' | 'off'; keepsRunning: WorkerKept['by'] | 'no'; connected: boolean; ownServiceFile: string | null };
   projects: { id: string; name: string; folder: string | null }[];
   agents: string[];
   /** Agents here that have the Yardmaster tools, connected to the joined hub. */
@@ -50,8 +51,11 @@ async function projectHere(): Promise<Here | null> {
 }
 
 async function refuseHubHere(): Promise<void> {
-  if (!await runningHubUrl() && !(await serviceStatus()).installed) return;
-  throw new Error(`This computer runs its own hub, so it cannot also work for another one. To join, first run: ${ymCommand()} service uninstall && ${ymCommand()} hub stop. Your link still works.`);
+  const { installed, ownFile } = await serviceStatus();
+  if (!installed && !await runningHubUrl()) return;
+  // Yardmaster does not remove a service file that a person wrote.
+  const remove = ownFile ? removeOwnCommand() : `${ymCommand()} service uninstall`;
+  throw new Error(`This computer runs its own hub, so it cannot also work for another one. To join, first run: ${remove} && ${ymCommand()} hub stop. Your link still works.`);
 }
 
 /** Everything that can be wrong here is found before the one-time code is used. */
@@ -66,6 +70,9 @@ export async function runJoin(link: string, opts: JoinOptions): Promise<JoinResu
   if (here && !invited.some((p) => p.id === here.id) && !opts.clone) throw new Error(wrongProject(here, invited));
   const losing = may.includes('work') ? [] : undelivered(joinedByLink().filter((j) => invited.some((p) => p.id === j.projectId)));
   if (losing.length) throw new Error(`Your link does not let this computer run tasks, and finished work for ${quoted(losing.map(nameOf))} has not reached your hub yet. Wait until it has, then use the link. It still works. To give that work up instead, first run: ${ymCommand()} leave --force`);
+  if (may.includes('work')) {
+    try { readHubEnv(); } catch (err) { throw new Error(`${(err as Error).message} Your link still works.`); }
+  }
   const before = Object.fromEntries(joinedByLink().filter((j) => j.repo && existsSync(j.repo)).map((j) => [j.projectId, j.repo!]));
   await joinFleet({ hub, code, hubKey, machineId: id, repos: { ...before, ...(here ? { [here.id]: here.root } : {}) } });
   return await finish(opts);
@@ -129,25 +136,36 @@ async function finish(opts: JoinOptions): Promise<JoinResult> {
 }
 
 async function workerStep(opts: JoinOptions, works: boolean, anything: boolean, report: Report): Promise<JoinResult['worker']> {
-  // A new link can allow less than the one before.
-  if (!anything && await runningWorker()) await removeWorker();
-  if (!anything) return { state: works ? 'failed' : 'off', keepsRunning: 'no', connected: false };
+  const none = { keepsRunning: 'no', connected: false, ownServiceFile: null } as const;
+  if (!anything) {
+    // A new link can allow less than the one before.
+    if (await runningWorker()) {
+      try { report.needsUser.push(...await removeWorker()); }
+      catch (err) { report.problems.push(`The worker of the earlier link still runs: ${(err as Error).message}`); }
+    }
+    return { state: works ? 'failed' : 'off', ...none };
+  }
   let kept: WorkerKept;
   try { kept = await ensureWorker({ service: opts.service }); }
   catch (err) {
     report.problems.push(`This computer is not taking tasks yet: ${(err as Error).message}`);
-    return { state: 'failed', keepsRunning: 'no', connected: false };
+    return { state: 'failed', ...none };
   }
   if (kept.by === 'service') {
-    if (kept.lingerCommand) report.needsUser.push(`Keep working after you log out: ${kept.lingerCommand}`);
+    const notes = serviceNotes(kept);
+    report.changed.push(...kept.changed);
+    report.problems.push(...notes.problems);
+    report.needsUser.push(...notes.needsUser);
     const step = missingSignInStep('worker');
     if (step) report.needsUser.push(step);
+  } else if (kept.by === 'unknown') {
+    report.needsUser.push(kept.why);
   } else if (opts.service) {
-    report.needsUser.push(`This cannot start by itself here (${kept.why}). After this computer or container restarts, run: ${ymCommand()} start`);
+    report.needsUser.push(`This cannot start by itself here (${kept.why.replace(/\.$/, '')}). After this computer or container restarts, run: ${ymCommand()} start`);
   }
   const connected = kept.state?.connected === true;
-  if (!connected) report.needsUser.push(`This computer has not reached your hub yet. ${kept.state?.status || `See ${workerLog()}`} It keeps trying`);
-  return { state: 'running', keepsRunning: kept.by, connected };
+  if (!connected) report.needsUser.push(`This computer has not reached your hub yet. ${kept.state?.status || `See ${workerLog(await serviceStatus(serviceDeps('worker')))}`} It keeps trying`);
+  return { state: 'running', keepsRunning: kept.by, connected, ownServiceFile: kept.ownFile };
 }
 
 /** A new folder with the project's whole history, straight from the hub. Never touches a folder that holds something. */
@@ -182,7 +200,7 @@ export async function runLeave(opts: { force: boolean }): Promise<string[]> {
   if (stuck.length && !opts.force) {
     throw new Error(`Finished work for ${quoted(stuck.map(nameOf))} has not reached your hub yet. Wait until it has, or leave anyway: ${ymCommand()} leave --force. The work stays in its folder on this computer.`);
   }
-  await removeWorker();
+  const notes = await removeWorker();
   const told = await Promise.allSettled(joined.map((j) => Promise.race([
     fleetClient(j.hub, j.token, { hubKey: j.hubKey })['fleet.leave']({}),
     new Promise((_, reject) => { setTimeout(() => reject(new Error('No answer.')), 10_000).unref(); }),
@@ -193,23 +211,29 @@ export async function runLeave(opts: { force: boolean }): Promise<string[]> {
   return [
     'This computer left your hub and takes no more tasks. Your project folders are unchanged.',
     ...(told.some((t) => t.status === 'rejected') ? ['Your hub could not be told. To end this computer\'s access there too, run ym pair list and ym pair revoke on the hub computer.'] : []),
+    ...notes,
   ];
 }
 
 export function previewJoinSteps(link: string | null, opts: JoinOptions): string[] {
+  const ownFile = ownServiceFile(serviceDeps('worker'));
   const host = link ? new URL(parseJoinLink(link).hub).host : null;
   return [
     host ? `Would join this computer to your hub through ${host}, using the one-time code in the link` : 'Would keep this computer joined to its hub',
     opts.clone ? `Would get a copy of each project that has none here, in ${expandHome(opts.clone)}` : 'Would use the project in this folder',
-    `If the link lets this computer run tasks: would start taking them, ${opts.service ? 'as a system service where possible' : 'in the background'}`,
+    `If the link lets this computer run tasks: would start taking them, ${ownFile ? `through your own service file ${ownFile}, without changing it` : opts.service ? 'as a system service where possible' : 'in the background'}`,
     ...connectPreview(opts.agents, { hooks: opts.hooks }).map((l) => `If the link lets agents here use Yardmaster: would connect ${l}`),
   ];
 }
 
+const KEPT_TEXT = {
+  service: 'yes, as a system service that starts again after a restart', background: 'yes, in the background until this computer restarts', unknown: 'yes', no: 'no',
+} as const;
+
 export function renderJoin(r: JoinResult): string {
   const group = (title: string, lines: string[]) => (lines.length ? [title, ...lines.map((l) => `  ${l}`)] : []);
   const short = (path: string) => (path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path);
-  const kept = r.worker.keepsRunning === 'service' ? 'yes, as a system service that starts again after a restart' : 'yes, in the background until this computer restarts';
+  const kept = r.worker.ownServiceFile ? `yes, through your own service file ${short(r.worker.ownServiceFile)}, which was not changed` : KEPT_TEXT[r.worker.keepsRunning];
   return [
     ...group('Ready', [
       `Joined your hub through ${r.relay}${r.worker.connected ? ', and connected' : ''}. What is sent through it is encrypted between this computer and your hub`,

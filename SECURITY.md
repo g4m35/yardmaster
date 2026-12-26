@@ -15,8 +15,8 @@ Fixes go into the latest release. Upgrade with the install script or by download
 ## What is in scope
 
 - The hub's HTTP API, dashboard and event stream, including authentication and the owner key.
-- Cloud access: the relay, access codes, one-time codes and what a paired browser is allowed to do.
-- Join links, worker credentials, the encrypted connection of joined computers, and what a joined computer is allowed to do.
+- Remote access: the relay, access codes, one-time codes and what a paired browser is allowed to do.
+- Worker pairing, join links, worker credentials, the encrypted connection of joined computers, and what a joined computer is allowed to do.
 - How Yardmaster starts agents and commands: environment filtering, sandboxing and process cleanup.
 - Worktree, receipt and cleanup paths (anything that could read or delete files outside Yardmaster's own folders).
 - The GitHub Action, the install script and release artifacts.

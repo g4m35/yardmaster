@@ -20,7 +20,7 @@ test('one command joins another computer, which runs a task for the hub, shows u
   const joined = await w.far.ym(['start', '--join', link!, '--json'], w.clone);
   assert.equal(joined.code, 0, joined.err + joined.out);
   const r = JSON.parse(joined.out) as JoinResult;
-  assert.deepEqual(r.worker, { state: 'running', keepsRunning: 'background', connected: true });
+  assert.deepEqual(r.worker, { state: 'running', keepsRunning: 'background', connected: true, ownServiceFile: null });
   assert.deepEqual(r.projects.map((p) => [p.name, p.folder]), [['repo', w.clone]]);
   assert.ok(r.needsUser.some((s) => /cannot start by itself here/.test(s)), 'it says how it keeps running');
   assert.ok(!(joined.out + joined.err).includes('ymw_'));

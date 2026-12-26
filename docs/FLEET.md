@@ -72,6 +72,8 @@ ym add "Run the load test" --on vps
 | Joined computer | `ym worker stop`, `ym start` | Stops taking tasks, and starts again. |
 | Joined computer | `ym leave` | Stops, and gives up its access. Your project folders stay as they are. |
 
+Where the system allows a service, the worker runs as one: `yardmaster-worker.service` on Linux, `dev.yardmaster.worker.plist` on macOS. A file with that name that you wrote yourself is never changed or removed. `ym start` and `ym worker stop` and `restart` work through it, and `ym leave` says how to remove it. A service that names its own hub (`ym worker --hub URL`) is left alone. A file Yardmaster wrote and you changed is copied beside it before it is replaced or removed, and when a new file does not start the worker, the earlier one comes back. `ym worker restart` checks `~/.yardmaster/env` before it stops a working worker.
+
 Keep versions in step: a computer that is older than its hub is marked, with the command that updates it.
 
 A short break in the connection, such as a hub restart or another Wi-Fi, interrupts nothing: running tasks wait for it to return. The hub computer must be awake, though. When it sleeps, joined computers stop their current tasks within about 90 seconds, keep the work, and connect again by themselves. Finished work that was not delivered yet is delivered then.
@@ -151,7 +153,7 @@ Hub URLs must be absolute `http://` or `https://` endpoints with no user/passwor
 ## Pair a second owner browser
 
 1. Connect the hub host and the second device to your tailnet. Enable MagicDNS and HTTPS certificates, and limit access to the hub host on TCP 443 with your tailnet grants. Find the hub's full MagicDNS name, for example `yardmaster.example-tailnet.ts.net`. [Tailscale Serve setup](https://tailscale.com/docs/features/tailscale-serve)
-2. On the hub host, merge this section into the global configuration at `$YARDMASTER_HOME/config.json` (default `~/.yardmaster/config.json`). Use your actual HTTPS origin. Restart Yardmaster with `ym hub restart`, or restart it through the service that already manages it.
+2. On the hub host, merge this section into the global configuration at `$YARDMASTER_HOME/config.json` (default `~/.yardmaster/config.json`). Use your actual HTTPS origin. Restart Yardmaster with `ym hub restart`; it works through an installed service, also one you wrote yourself.
 
    ```json
    {

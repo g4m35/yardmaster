@@ -37,7 +37,7 @@ function parse(text: string, file: string): Record<string, string> {
     // The line itself may be a secret, so the message names only its number.
     if (!m) throw new Error(`${file}: line ${i + 1} is not NAME=value.`);
     // Everything else in this process already uses the current home.
-    if (m[1] === 'YARDMASTER_HOME') throw new Error(`${file}: YARDMASTER_HOME cannot be set here.`);
+    if (m[1] === 'YARDMASTER_HOME') throw new Error(`${file}: line ${i + 1} sets YARDMASTER_HOME, which cannot be set here.`);
     out[m[1]!] = /^(["'])(.*)\1$/.exec(m[2]!)?.[2] ?? m[2]!;
   }
   return out;

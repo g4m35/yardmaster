@@ -19,9 +19,11 @@ To have live data and work around the clock, run the hub on a computer that stay
 
 ## Set up
 
-You run your own relay on Cloudflare. From a clone of the repository, with a Cloudflare account:
+You run your own relay on Cloudflare. You need a Cloudflare account, git and Node (the versions in [CONTRIBUTING.md](../CONTRIBUTING.md#development-setup)). The relay is built from the repository, also when you installed `ym` another way:
 
 ```sh
+git clone https://github.com/g4m35/yardmaster.git
+cd yardmaster
 npm install -g cf
 cf auth login
 npm ci
@@ -35,7 +37,7 @@ ym cloud setup --url https://YOUR-RELAY
 ym service install
 ```
 
-Yardmaster remembers the address, so you give it once. The relay serves its own copy of the dashboard: after you update Yardmaster, pull the repository and run `npm ci` and `npm run relay:deploy` again. A hub and a relay of different versions keep working together, but live updates need both to be current.
+Yardmaster remembers the address, so you give it once. The relay serves its own copy of the dashboard: after you update Yardmaster, run `git pull`, `npm ci` and `npm run relay:deploy` again. A hub and a relay of different versions keep working together, but live updates need both to be current.
 
 ## Add a phone or another computer
 
@@ -61,7 +63,7 @@ Open your dashboard link on the device and type it. Yardmaster never puts this c
 
 ## Access code rules
 
-A new access code must be 12 to 64 characters long, use at least 5 different characters, and not be the example code. A few unrelated words work well. A shorter code set with a source build before this rule keeps working; replace it with `ym cloud code "..."`.
+A new access code must be 12 to 64 characters long, use at least 5 different characters, and not be the example code. A few unrelated words work well.
 
 A code belongs to the first hub that uses it. If you reinstall Yardmaster and the hub gets a new id, your old code can stay with the old hub for up to 30 days: choose a new code, or use `ym cloud invite`. Pairing stops for a few minutes after 15 attempts from one network.
 
@@ -92,7 +94,7 @@ A relay for one person fits the free plan. The [limits](https://developers.cloud
 | Limit | What uses it |
 |---|---|
 | 100,000 requests | Each request a page makes. An open page uses about 270 an hour while nothing changes. While work changes all the time it uses up to about 1,800 an hour, and about twice that with a running task open. |
-| 13,000 GB-seconds of running time | The relay runs only while it handles something and sleeps in between, open pages included. A page still open from an earlier version keeps it awake: one, all day, uses about 11,000. Reload such pages after you deploy. |
+| 13,000 GB-seconds of running time | The relay runs only while it handles something and sleeps in between, open pages included. |
 
 A computer that runs tasks for your hub uses about 5 requests an hour while idle and up to about 300 while a task is running, plus about 15 to start and finish a task. An open coding agent session there adds about 12 an hour while idle.
 

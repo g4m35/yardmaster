@@ -96,15 +96,15 @@ test('managed projects are listed automatically with their GitHub repo; removing
 test('watch-only projects can be added by folder or repository, edited and removed', async () => {
   const f = fixture();
   try {
-    const folder = join(f.dev, 'site-copilot');
-    gitRepo(folder, 'https://github.com/acme/site-copilot.git');
+    const folder = join(f.dev, 'paper-lantern');
+    gitRepo(folder, 'https://github.com/acme/paper-lantern.git');
     writeFileSync(join(folder, 'package.json'), JSON.stringify({ dependencies: { next: '1', react: '1', pg: '1' } }));
     mkdirSync(join(folder, '.vercel'));
     writeFileSync(join(folder, '.vercel', 'project.json'), JSON.stringify({ projectId: 'prj_abc', orgId: 'team_xyz', projectName: 'site' }));
-    const added = await f.portfolio.addProject({ path: '~/dev/site-copilot'.replace('~', f.home) });
-    assert.deepEqual([added.name, added.repo, added.vercel], ['Site Copilot', 'acme/site-copilot', { projectId: 'prj_abc', teamId: 'team_xyz', name: 'site' }]);
+    const added = await f.portfolio.addProject({ path: '~/dev/paper-lantern'.replace('~', f.home) });
+    assert.deepEqual([added.name, added.repo, added.vercel], ['Paper Lantern', 'acme/paper-lantern', { projectId: 'prj_abc', teamId: 'team_xyz', name: 'site' }]);
     // The page shows the folder from the home folder, never the absolute path.
-    assert.equal(added.pathLabel, '~/dev/site-copilot');
+    assert.equal(added.pathLabel, '~/dev/paper-lantern');
     assert.deepEqual(added.stack?.services.map((s) => s.name), ['Next.js', 'PostgreSQL', 'GitHub', 'Vercel']);
     await assert.rejects(f.portfolio.addProject({ path: folder }), /already listed/);
 
@@ -116,7 +116,7 @@ test('watch-only projects can be added by folder or repository, edited and remov
 
     const edited = f.portfolio.updateProject(remote.id, { name: 'Public API', vercel: { projectId: 'prj_api', teamId: null, name: 'api' } });
     assert.deepEqual([edited.name, edited.vercel?.projectId], ['Public API', 'prj_api']);
-    assert.throws(() => f.portfolio.updateProject(remote.id, { repo: 'acme/site-copilot' }), /already linked/);
+    assert.throws(() => f.portfolio.updateProject(remote.id, { repo: 'acme/paper-lantern' }), /already linked/);
     assert.equal(f.portfolio.updateProject(remote.id, { repo: null }).repo, null);
 
     const renewal = f.portfolio.saveRenewal({ name: 'API host', amount: 5, currency: 'USD', nextDue: '2030-01-01', interval: 'monthly', projectId: remote.id, notes: '' });

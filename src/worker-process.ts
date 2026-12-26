@@ -3,14 +3,17 @@ import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, writ
 import { join } from 'node:path';
 import { selfCommand } from './connect.ts';
 import { allows, joinedByLink, type SavedWorkerCredential } from './fleet-client.ts';
+import { readHubEnv } from './hub-env.ts';
 import { paths } from './paths.ts';
 import { isAlive, processStartTime } from './proc.ts';
-import { installService, serviceBlocker, serviceDeps, serviceFiles, serviceRunsThisInstall, serviceStatus, stopService, uninstallService, type ServiceDeps } from './service.ts';
+import { earlierService, installService, removeOwnCommand, restoreService, serviceBlocker, serviceDeps, serviceFiles, serviceHub, serviceLog, serviceRunsThisInstall, serviceStatus, stageService, startService, stopService, uninstallService, unstage, type EarlierService, type ServiceDeps, type ServiceStatus, type StagedService } from './service.ts';
 
 /** The one process that runs tasks on a joined computer, as an OS service where possible, else in the background. */
 
 const stateFile = () => join(paths.home(), 'worker.json');
-export const workerLog = () => join(paths.home(), 'worker.log');
+const backgroundLog = () => join(paths.home(), 'worker.log');
+/** Where to read what the worker said: a file, or the command that shows it. */
+export const workerLog = (service: ServiceStatus, d = serviceDeps('worker')) => (service.installed ? serviceLog(d) : backgroundLog());
 
 export interface WorkerState {
   pid: number;
@@ -61,55 +64,156 @@ async function waitForWorker(seconds: number, ready: (state: WorkerState) => boo
 }
 
 async function startDetached(): Promise<void> {
-  const log = openSync(workerLog(), 'a', 0o600);
+  const log = openSync(backgroundLog(), 'a', 0o600);
   const [cmd, ...pre] = selfCommand();
   const child = spawn(cmd!, [...pre, 'worker'], { detached: true, stdio: ['ignore', log, log], env: process.env });
   child.unref();
   closeSync(log);
-  if (!await waitForWorker(10)) throw new Error(`It did not start. See ${workerLog()}`);
+  if (!await waitForWorker(10)) throw new Error(`It did not start. See ${backgroundLog()}`);
 }
 
 /** Stops it and lets its agents save. Returns whether one was running. */
 export async function stopWorker(d = serviceDeps('worker')): Promise<boolean> {
   const state = await runningWorker();
+  const service = await serviceStatus(d);
+  // A person's own service may start the worker again after any exit, so its manager has to stop it, before any signal.
+  if (service.ownFile) {
+    if (service.unreachable) throw new Error(`The worker was not stopped, because your own service file could start it again. ${service.unreachable}`);
+    await stopService(d);
+  }
   if (state) {
-    process.kill(state.pid, 'SIGTERM');
+    if (isAlive(state.pid)) process.kill(state.pid, 'SIGTERM');
     for (let i = 0; i < 150 && isAlive(state.pid); i++) await new Promise((r) => setTimeout(r, 200));
     if (isAlive(state.pid)) throw new Error(`The worker (pid ${state.pid}) is still saving its agents' work. Try again in a minute.`);
     clearWorkerState(state.pid);
   }
-  await stopService(d);
+  if (!service.ownFile) await stopService(d);
+  else if ((await serviceStatus(d)).running) throw new Error(`Your own service file ${service.ownFile} did not stop the worker. Its log: ${serviceLog(d)}`);
   return state !== null;
 }
 
-export interface WorkerKept { by: 'service' | 'background'; why: string; lingerCommand: string | null; state: WorkerState | null }
+/** How this computer keeps taking tasks. */
+export interface WorkerKept {
+  /** `unknown`: a worker runs and a service is installed, but nobody here can say whether one belongs to the other. */
+  by: 'service' | 'background' | 'unknown';
+  why: string;
+  lingerCommand: string | null;
+  /** The service file when a person wrote it. */
+  ownFile: string | null;
+  changed: string[];
+  /** The copy kept of a service file a person had changed. */
+  copy: string | null;
+  /** Why a new service file was taken back, when that happened. The service from before runs the worker. */
+  undone: string | null;
+  state: WorkerState | null;
+}
+
+async function kept(by: WorkerKept['by'], more: Partial<WorkerKept> = {}): Promise<WorkerKept> {
+  const state = await waitForWorker(15, (s) => s.connected);
+  return { by, why: '', lingerCommand: null, ownFile: null, changed: [], copy: null, undone: null, ...more, state };
+}
+
+async function byService(d: ServiceDeps, more: Partial<WorkerKept> = {}): Promise<WorkerKept> {
+  const { lingerCommand, ownFile } = await serviceStatus(d);
+  return await kept('service', { lingerCommand, ownFile, ...more });
+}
+
+/** Throws the reason a restart could not bring the worker back, so that it is found before a working one is stopped. */
+export async function checkWorkerRestart(d = serviceDeps('worker')): Promise<void> {
+  readHubEnv();
+  const { unreachable } = await serviceStatus(d);
+  if (unreachable) throw new Error(unreachable);
+}
 
 /** A running worker that serves everything this computer joined, and starts again by itself where the OS allows it. */
 export async function ensureWorker(opts: { service: boolean; restart?: boolean } = { service: true }, d = serviceDeps('worker')): Promise<WorkerKept> {
+  readHubEnv(); // A worker refuses an unsafe file; find out before stopping the one that runs.
   const wanted = servingList(joinedByLink());
   const running = await runningWorker();
-  const status = await serviceStatus(d);
-  const current = running && !opts.restart && JSON.stringify(running.serving) === JSON.stringify(wanted);
-  const connected = (by: WorkerKept['by'], why = '', lingerCommand: string | null = null) => waitForWorker(15, (state) => state.connected).then((state): WorkerKept => ({ by, why, lingerCommand, state }));
-  const why = !opts.service ? 'you asked for no service' : status.otherHome ? `the worker service on this account belongs to ${status.otherHome}` : await serviceBlocker(d);
+  const service = await serviceStatus(d);
+  const current = running !== null && !opts.restart && JSON.stringify(running.serving) === JSON.stringify(wanted);
+  if (service.unreachable) {
+    if (!running || opts.restart) throw new Error(service.unreachable);
+    return await kept('unknown', { why: `${current ? '' : 'The worker that runs does not know yet what just changed. '}${service.unreachable}` });
+  }
+  if (service.ownFile) return current && service.running ? await byService(d) : await useOwnService(service.ownFile, d);
+  const why = await noService(opts.service || service.installed, service, d);
   if (why) {
     if (!current) { await stopWorker(d); await startDetached(); }
-    return await connected('background', why);
+    return await kept('background', { why });
   }
-  if (current && status.running && status.pid === running?.pid && serviceRunsThisInstall(d)) return await connected('service', '', status.lingerCommand);
-  await stopWorker(d);
-  try {
-    await installService(serviceFiles({}, d), d);
-    if (!await waitForWorker(15)) throw new Error(`the service did not start it, see ${workerLog()}`);
-    return await connected('service', '', (await serviceStatus(d)).lingerCommand);
-  } catch (err) {
-    await uninstallService(d);
-    await startDetached();
-    return await connected('background', (err as Error).message);
+  const earlier = await earlierService(d);
+  if (serviceRunsThisInstall(d)) {
+    if (current && service.running && service.pid === running?.pid) return await byService(d);
+    await stopWorker(d);
+    if (await startService(d).catch(() => false) && await waitForWorker(15)) return await byService(d);
   }
+  return await replaceService(earlier, current && await runningWorker() !== null, d);
 }
 
-export async function removeWorker(d: ServiceDeps = serviceDeps('worker')): Promise<void> {
+/** Why there is no service to use here, or null when there is one or one can be installed. */
+async function noService(wanted: boolean, service: ServiceStatus, d: ServiceDeps): Promise<string | null> {
+  if (!wanted) return 'you asked for no service';
+  if (service.otherHome) return `the worker service on this account belongs to ${service.otherHome}`;
+  const hub = serviceHub(d);
+  return hub ? `the worker service on this account takes tasks for ${hub}` : await serviceBlocker(d);
+}
+
+/** Runs the worker through a service file a person wrote. The file itself stays as it is. */
+async function useOwnService(file: string, d: ServiceDeps): Promise<WorkerKept> {
   await stopWorker(d);
-  if (!(await serviceStatus(d)).otherHome) await uninstallService(d);
+  const why = await startService(d).then(async () => (await waitForWorker(15) ? null : `your own service file ${file} did not start it, see ${serviceLog(d)}`), (err: Error) => err.message);
+  if (!why) return await byService(d);
+  await stopService(d); // It must not keep trying beside the one in the background.
+  await startDetached();
+  return await kept('background', { why });
+}
+
+/** Installs a new service file and moves the worker to it. When that fails, what ran before runs again. */
+async function replaceService(earlier: EarlierService, serves: boolean, d: ServiceDeps): Promise<WorkerKept> {
+  const files = serviceFiles({}, d);
+  let why = '';
+  let staged: StagedService | undefined;
+  try {
+    staged = stageService(files, d);
+  } catch (err) {
+    why = (err as Error).message;
+    if (serves) return (await serviceStatus(d)).running ? await byService(d, { undone: why }) : await kept('background', { why });
+  }
+  await stopWorker(d).catch((err: unknown) => { if (staged) unstage(staged); throw err; });
+  try {
+    if (staged) {
+      const copy = await installService(files, d, earlier, staged);
+      if (await waitForWorker(15)) return await byService(d, { copy, changed: [...(earlier.file?.text === files.content ? [] : [files.path]), ...(copy ? [copy] : [])] });
+      why = `The new service did not start the worker. Its log: ${serviceLog(d)}`;
+      await restoreService(earlier, d, copy);
+    } else await restoreService(earlier, d);
+  } catch (err) {
+    why = (err as Error).message;
+  }
+  if (earlier.active && await waitForWorker(15)) return await byService(d, { undone: why });
+  await stopService(d);
+  await startDetached();
+  return await kept('background', { why });
+}
+
+/** What a person should know about the service file after `ensureWorker`. */
+export function serviceNotes(worker: WorkerKept): { problems: string[]; needsUser: string[] } {
+  return {
+    problems: worker.undone ? [`The worker service was not updated, so the earlier one is back and runs the worker: ${worker.undone}`] : [],
+    needsUser: [
+      ...(worker.copy ? [`Look at ${worker.copy}. It is a copy of your worker service file, which had other settings before it was updated`] : []),
+      ...(worker.lingerCommand ? [`Keep working after you log out: ${worker.lingerCommand}`] : []),
+    ],
+  };
+}
+
+/** Ends the worker and its service. Returns what a person should know about their service file. */
+export async function removeWorker(d: ServiceDeps = serviceDeps('worker')): Promise<string[]> {
+  const service = await serviceStatus(d);
+  if (service.unreachable) throw new Error(`Nothing was changed. ${service.unreachable}`);
+  await stopWorker(d);
+  if (service.ownFile) return [`Your own service file ${service.ownFile} was not changed, and would start a worker again at your next login. To remove it, run: ${removeOwnCommand(d)}`];
+  const copy = service.installed ? await uninstallService(d) : null;
+  return copy ? [`The worker service file had other settings than Yardmaster writes now. A copy is in ${copy}`] : [];
 }
