@@ -8,7 +8,7 @@ import { once } from 'node:events';
 import { delimiter, join } from 'node:path';
 import { agentPrompt } from '../src/onboarding-text.ts';
 import { readHubEnv } from '../src/hub-env.ts';
-import { missingSignInStep, pathStep, type StartResult } from '../src/start.ts';
+import { missingSignInStep, pathStep, renderStart, type StartResult } from '../src/start.ts';
 import { which } from '../src/proc.ts';
 import { VERSION } from '../src/version.ts';
 import { fakeClients } from './fake-clients.ts';
@@ -63,11 +63,19 @@ test('ym start sets up the hub, the project and the agents, says what is left, a
     assert.equal(again.code, 0, again.err);
     assert.match(again.out, /^Ready\n[\s\S]*\nYou still need to\n[\s\S]*\nNext\n/);
     assert.match(again.out, /Hub: running in the background/);
+    const ready = again.out.slice(0, again.out.indexOf('You still need to'));
+    assert.match(ready, /^  Agent sign-ins were not tested\. To check Claude Code, run: claude auth status$/m);
     assert.doesNotMatch(again.out, /Changed files/);
     assert.doesNotMatch(again.out, /Restart Claude Code/);
     assert.ok(!(first.out + first.err + again.out + again.err).includes(token), 'never the owner token');
     assert.equal(c.ym(['hub', 'status']).code, 0);
   } finally { c.stop(); }
+});
+
+test('ym start says when the hub runs through a service file the person wrote', () => {
+  const file = '/home/sam/.config/systemd/user/yardmaster-hub.service';
+  const out = renderStart({ ok: true, hub: { state: 'running', keepsRunning: 'service', url: 'http://127.0.0.1:7777', ownServiceFile: file }, project: null, agents: [], changed: [], problems: [], needsUser: [], next: [] });
+  assert.equal(out, `Ready\n  Hub: running through your own service file ${file}, which was not changed`);
 });
 
 test('ym start outside a project skips it with a note; a named agent that is missing fails', { timeout: 60_000 }, async () => {
@@ -104,6 +112,9 @@ test('a dry run changes nothing, and options it does not know are refused', asyn
   assert.match(dry.out, /claude mcp add/);
   assert.deepEqual(readdirSync(c.home).sort(), before);
   assert.deepEqual(readdirSync(c.user), []);
+  const env = { ...c.env, YARDMASTER_HOME: undefined };
+  assert.equal(spawnSync(process.execPath, [cliFile, 'start', '--dry-run'], { cwd: c.root, env, encoding: 'utf8' }).status, 0);
+  assert.deepEqual(readdirSync(c.user), [], 'also not the folder Yardmaster would use');
   assert.equal(c.ym(['hub', 'status']).code, 1);
   for (const args of [['start', '--join', 'x'], ['start', '--agent', 'aider'], ['start', 'extra']]) {
     const r = c.ym(args);

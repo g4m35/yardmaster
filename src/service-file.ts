@@ -1,0 +1,200 @@
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+/** The service file on disk: writing Yardmaster's own, reading any, and telling the two apart. */
+
+export const LABEL = 'dev.yardmaster.hub';
+export const UNIT = 'yardmaster-hub.service';
+const DESCRIPTION = 'Yardmaster hub (coordinates coding agents)';
+
+export interface ServiceAccount {
+  platform: NodeJS.Platform;
+  home: string;
+  user: string;
+  uid: number;
+}
+
+export interface ServiceFile {
+  path: string;
+  text: string;
+  /** Who wrote it: Yardmaster (this or an earlier release), Yardmaster with a person's changes, or a person. */
+  origin: 'yardmaster' | 'edited' | 'own';
+  /** The command it runs, one entry per argument. */
+  args: string[];
+  env: [string, string][];
+  yardHome: string;
+  host?: string;
+  port?: string;
+  /** The file it logs to, when it names one. */
+  log: string | null;
+}
+
+export const servicePath = (d: ServiceAccount) => (d.platform === 'darwin'
+  ? join(d.home, 'Library', 'LaunchAgents', `${LABEL}.plist`)
+  : join(d.home, '.config', 'systemd', 'user', UNIT));
+
+const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+const ENTITIES: Record<string, string> = { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' };
+const unxml = (s: string) => s.replace(/&(lt|gt|quot|apos|amp);/g, (_, name: string) => ENTITIES[name]!);
+
+/** One systemd word. `%` starts a specifier everywhere, and `$` a variable in a command. */
+function unitWord(s: string, inCommand = false): string {
+  if (/^[\w@+=:,./-]+$/.test(s)) return s;
+  const escaped = s.replace(/["\\]/g, '\\$&').replace(/%/g, '%%');
+  return `"${inCommand ? escaped.replace(/\$/g, '$$$$') : escaped}"`;
+}
+
+/** The file Yardmaster writes. Every release so far wrote this text; only the values differ. */
+export function renderService(platform: NodeJS.Platform, args: string[], env: [string, string][], log: string): string {
+  if (platform === 'darwin') {
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+${args.map((a) => `    <string>${xml(a)}</string>`).join('\n')}
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+${env.map(([k, v]) => `    <key>${k}</key><string>${xml(v)}</string>`).join('\n')}
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>${xml(log)}</string>
+  <key>StandardErrorPath</key><string>${xml(log)}</string>
+</dict>
+</plist>
+`;
+  }
+  return `[Unit]
+Description=${DESCRIPTION}
+After=network-online.target
+
+[Service]
+ExecStart=${args.map((a) => unitWord(a, true)).join(' ')}
+${env.map(([k, v]) => `Environment=${unitWord(`${k}=${v}`)}`).join('\n')}
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+`;
+}
+
+type Contents = Pick<ServiceFile, 'args' | 'env' | 'log'>;
+
+function readPlist(text: string): Contents {
+  const plain = text.replace(/<!--[\s\S]*?-->/g, '');
+  const block = (key: string, tag: string) => new RegExp(`<key>${key}</key>\\s*<${tag}>([\\s\\S]*?)</${tag}>`).exec(plain)?.[1] ?? '';
+  const log = block('StandardErrorPath', 'string') || block('StandardOutPath', 'string');
+  return {
+    args: [...block('ProgramArguments', 'array').matchAll(/<string>([^<]*)<\/string>/g)].map((m) => unxml(m[1]!)),
+    env: [...block('EnvironmentVariables', 'dict').matchAll(/<key>([^<]*)<\/key>\s*<string>([^<]*)<\/string>/g)].map((m) => [unxml(m[1]!), unxml(m[2]!)]),
+    log: log ? unxml(log) : null,
+  };
+}
+
+/** systemd's specifiers that do not depend on how the unit was started. Any other stays as written. */
+function specifiers(d: ServiceAccount): Record<string, string> {
+  return {
+    '%': '%', h: d.home, u: d.user, U: String(d.uid), t: `/run/user/${d.uid}`, E: join(d.home, '.config'), C: join(d.home, '.cache'),
+    S: join(d.home, '.local', 'state'), n: UNIT, N: UNIT.replace('.service', ''), p: UNIT.replace('.service', ''),
+  };
+}
+
+const ESCAPES: Record<string, string> = { s: ' ', t: '\t', n: '\n' };
+
+/** Splits a systemd value into words: quotes may open anywhere in one, and a backslash escapes. */
+function unitWords(value: string): string[] {
+  const words: string[] = [];
+  let word: string | null = null;
+  let quote = '';
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i]!;
+    if (c === '\\' && i + 1 < value.length) { const next = value[++i]!; word = (word ?? '') + (ESCAPES[next] ?? next); }
+    else if (quote ? c === quote : c === '"' || c === "'") { quote = quote ? '' : c; word ??= ''; }
+    else if (!quote && /\s/.test(c)) { if (word !== null) words.push(word); word = null; }
+    else word = (word ?? '') + c;
+  }
+  return word === null ? words : [...words, word];
+}
+
+function readUnit(text: string, d: ServiceAccount): Contents {
+  const known = specifiers(d);
+  const expand = (s: string) => s.replace(/%(.)/g, (all, name: string) => known[name] ?? all);
+  const out: Contents = { args: [], env: [], log: null };
+  let section = '';
+  // A comment inside a continued line does not end it.
+  for (const raw of text.replace(/^[ \t]*[#;].*(?:\n|$)/gm, '').replace(/\\\r?\n/g, ' ').split('\n')) {
+    const line = raw.trim();
+    section = /^\[(.*)\]$/.exec(line)?.[1] ?? section;
+    const [, key, value = ''] = /^(\w+)\s*=\s*(.*)$/.exec(line) ?? [];
+    if (section !== 'Service' || !key) continue;
+    if (key === 'ExecStart') out.args = unitWords(value.replace(/^[@:+!-]+/, '')).map((w) => expand(w).replace(/\$\$/g, '$'));
+    if (key === 'Environment') {
+      const pairs = unitWords(value).map(expand).filter((w) => w.includes('=')).map((w): [string, string] => [w.slice(0, w.indexOf('=')), w.slice(w.indexOf('=') + 1)]);
+      out.env = value ? [...out.env, ...pairs] : [];
+    }
+    if (key === 'StandardOutput' || key === 'StandardError') out.log = /^(?:append|file|truncate):(.+)$/.exec(expand(value))?.[1] ?? out.log;
+  }
+  return out;
+}
+
+/** The value of a hub option, as `--port 1` or `--port=1`. */
+function option(words: string[], name: string): string | undefined {
+  const at = words.findLastIndex((w) => w === `--${name}` || w.startsWith(`--${name}=`));
+  return at < 0 ? undefined : words[at] === `--${name}` ? words[at + 1] : words[at]!.slice(name.length + 3);
+}
+
+/** Whether every line Yardmaster always writes is still there, in order. A plist has no name that says who wrote it. */
+function keepsOurLines(text: string): boolean {
+  const lines = text.split(/\r?\n/).map((l) => l.trimEnd());
+  let from = 0;
+  return renderService('darwin', [], [], '').split('\n').filter((l) => l && !l.includes('Path</key>')).every((l) => {
+    const at = lines.indexOf(l, from);
+    from = at + 1;
+    return at >= 0;
+  });
+}
+
+function originOf(text: string, read: Contents, yardHome: string, d: ServiceAccount): ServiceFile['origin'] {
+  const at = read.args.indexOf('hub');
+  const program = read.args.slice(0, at);
+  const ours = program.length === 1 || (program.length === 2 && /[\\/]cli\.[jt]s$/.test(program[1]!));
+  const plainArgs = ours && /^hub run(?: --host \S+)?(?: --port \S+)?$/.test(read.args.slice(at).join(' '));
+  const names = read.env.map(([name]) => name).join(' ');
+  const plainEnv = /^PATH HOME(?: YARDMASTER_HOME)?$/.test(names) && read.env[1]![1] === d.home;
+  if (plainArgs && plainEnv && renderService(d.platform, read.args, read.env, join(yardHome, 'hub.log')) === text) return 'yardmaster';
+  const kept = d.platform === 'darwin' ? keepsOurLines(text) : text.split(/\r?\n/).includes(`Description=${DESCRIPTION}`);
+  return kept ? 'edited' : 'own';
+}
+
+/** The installed service file, or null when there is none. */
+export function readServiceFile(d: ServiceAccount): ServiceFile | null {
+  const path = servicePath(d);
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return null;
+  // A link leads to a file kept elsewhere (dotfiles, or systemd's mask), and may lead nowhere.
+  const linked = stat.isSymbolicLink();
+  let text = '';
+  try { text = readFileSync(path, 'utf8'); } catch (err) { if (!linked) throw err; }
+  const read = d.platform === 'darwin' ? readPlist(text) : readUnit(text, d);
+  // A command can also be one string given to a shell, or set its variables through env.
+  const words = read.args.flatMap((a) => (/\shub\s+run\b/.test(a) ? a.split(/\s+/) : [a]));
+  const env = new Map(read.env);
+  const inCommand = words.find((w) => w.startsWith('YARDMASTER_HOME='))?.slice('YARDMASTER_HOME='.length);
+  // Files of earlier releases name the home only when it is not the default one.
+  const yardHome = resolve(d.home, inCommand || env.get('YARDMASTER_HOME') || join(env.get('HOME') || d.home, '.yardmaster'));
+  const host = option(words, 'host'), port = option(words, 'port');
+  return { path, text, ...read, origin: linked ? 'own' : originOf(text, read, yardHome, d), yardHome, ...(host ? { host } : {}), ...(port ? { port } : {}) };
+}
+
+/** Whether two paths lead to the same place. */
+export function samePath(a: string, b: string): boolean {
+  const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
+  return real(a) === real(b);
+}

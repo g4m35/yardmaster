@@ -7,11 +7,12 @@ import { agentSettings, loadConfig, PROJECT_CONFIG_FILE, writeProjectConfig, typ
 import { connectAgents, connectPreview, inspectAgents, isThisInstall, shQuote, ymCommand } from './connect.ts';
 import { detectVerify } from './detect.ts';
 import { mainRepoRoot } from './git.ts';
-import { ensureService, runningHub, startHubInBackground, type HubKept } from './hub-process.ts';
+import { ensureHub, ensureService, runningHub, type HubKept } from './hub-process.ts';
 import { hubEnvFile, readHubEnv } from './hub-env.ts';
 import type { ConnectActionResult, OnboardingAgentId } from './onboarding-types.ts';
 import { hubToken } from './paths.ts';
 import { missingProgram, signInVariables, which } from './proc.ts';
+import { ownServiceFile } from './service.ts';
 import { VERSION } from './version.ts';
 
 /**
@@ -33,11 +34,13 @@ export interface StartedAgent {
   hooks: 'on' | 'needs_approval' | 'unsupported' | 'off';
   restartNeeded: boolean;
   detail: string;
+  /** Connecting says nothing about whether the agent is signed in. This command shows it. */
+  signInCheck: string;
 }
 
 export interface StartResult {
   ok: boolean;
-  hub: { state: 'running' | 'failed'; keepsRunning: 'service' | 'background' | 'no'; url: string | null };
+  hub: { state: 'running' | 'failed'; keepsRunning: 'service' | 'background' | 'unknown' | 'no'; url: string | null; ownServiceFile: string | null };
   project: { id: string; name: string; checks: string[] } | null;
   agents: StartedAgent[];
   /** Files this run wrote. */
@@ -63,19 +66,24 @@ async function hubStep(opts: StartOptions, report: Report): Promise<StartResult[
   let kept: HubKept;
   try {
     readHubEnv(); // A hub refuses to start with an unsafe file; find out before stopping the one that runs.
-    kept = opts.service ? await ensureService() : { url: await startHubInBackground(), by: 'background', why: '' };
+    kept = opts.service ? await ensureService() : await ensureHub();
   } catch (err) {
     report.problems.push(`The hub did not start: ${(err as Error).message}`);
-    return { state: 'failed', keepsRunning: 'no', url: null };
+    return { state: 'failed', keepsRunning: 'no', url: null, ownServiceFile: null };
   }
   if (kept.by === 'service') {
+    report.changed.push(...kept.changed);
+    if (kept.undone) report.problems.push(`The hub service was not updated, so the earlier one is back and runs the hub: ${kept.undone}`);
+    if (kept.copy) report.needsUser.push(`Look at ${kept.copy}. It is a copy of your hub service file, which had other settings before it was updated`);
     if (kept.lingerCommand) report.needsUser.push(`Keep the hub running after you log out: ${kept.lingerCommand}`);
     const step = missingSignInStep();
     if (step) report.needsUser.push(step);
+  } else if (kept.by === 'unknown') {
+    report.needsUser.push(kept.why);
   } else if (kept.why) {
-    report.needsUser.push(`The hub cannot start by itself here (${kept.why}). After this computer or container restarts, run: ${ymCommand()} start`);
+    report.needsUser.push(`The hub cannot start by itself here (${kept.why.replace(/\.$/, '')}). After this computer or container restarts, run: ${ymCommand()} start`);
   }
-  return { state: 'running', keepsRunning: kept.by, url: kept.url };
+  return { state: 'running', keepsRunning: kept.by, url: kept.url, ownServiceFile: kept.by === 'service' ? kept.ownFile : null };
 }
 
 /** Register a repository, and write its settings file when it has none. */
@@ -123,9 +131,13 @@ async function agentsStep(opts: StartOptions, report: Report): Promise<StartedAg
   });
 }
 
+const SIGN_IN_CHECK: Record<OnboardingAgentId, string> = {
+  claude: 'claude auth status', codex: 'codex login status', cursor: 'cursor-agent status', opencode: 'opencode auth list', gemini: 'gemini -p hello',
+};
+
 function startedAgent(id: OnboardingAgentId, name: string, supported: boolean, tools: ConnectActionResult, hooks?: ConnectActionResult): StartedAgent {
   return {
-    id, name, connected: tools.ok, detail: tools.detail,
+    id, name, connected: tools.ok, detail: tools.detail, signInCheck: SIGN_IN_CHECK[id],
     hooks: !supported ? 'unsupported' : !hooks?.ok ? 'off' : id === 'codex' ? 'needs_approval' : 'on',
     restartNeeded: Boolean(tools.changed?.length || hooks?.changed?.length),
   };
@@ -178,8 +190,10 @@ export function missingSignInStep(): string | null {
 /** What `ym start` would do, without doing or creating anything. */
 export async function previewStart(opts: StartOptions): Promise<string[]> {
   const root = opts.project ? await mainRepoRoot(process.cwd()) : null;
+  const ownFile = ownServiceFile();
   return [
-    opts.service ? 'Would start the hub and install its system service, so it starts at login (a background hub where that is not possible)' : 'Would start the hub in the background',
+    ownFile ? `Would start the hub through your own service file ${ownFile}, without changing it`
+      : opts.service ? 'Would start the hub and install its system service, so it starts at login (a background hub where that is not possible)' : 'Would start the hub in the background',
     ...(root ? [`Would add the project in ${root}${existsSync(join(root, PROJECT_CONFIG_FILE)) ? '' : ` and create ${PROJECT_CONFIG_FILE}`}`] : ['Would not add a project']),
     ...connectPreview(opts.agents, { hooks: opts.hooks }).map((l) => `Would connect ${l}`),
   ];
@@ -187,15 +201,23 @@ export async function previewStart(opts: StartOptions): Promise<string[]> {
 
 const HOOKS_TEXT = { on: ', hooks on', needs_approval: ', hooks installed', unsupported: '', off: ', no hooks' } as const;
 
+const KEPT_TEXT = {
+  service: 'running, starts again after a restart', background: 'running in the background until this computer restarts', unknown: 'running', no: 'not running',
+} as const;
+
+const short = (file: string) => (file.startsWith(`${homedir()}/`) ? `~${file.slice(homedir().length)}` : file);
+
 export function renderStart(r: StartResult): string {
   const group = (title: string, lines: string[]) => (lines.length ? [title, ...lines.map((l) => `  ${l}`)] : []);
-  const kept = r.hub.keepsRunning === 'service' ? 'running, starts again after a restart' : 'running in the background until this computer restarts';
+  const kept = r.hub.ownServiceFile ? `running through your own service file ${short(r.hub.ownServiceFile)}, which was not changed` : KEPT_TEXT[r.hub.keepsRunning];
+  const connected = r.agents.filter((a) => a.connected);
   return [
     ...group('Ready', [
       ...(r.hub.state === 'running' ? [`Hub: ${kept}`] : []),
       ...(r.project ? [`Project: ${r.project.name} (${r.project.checks.length ? `checks: ${r.project.checks.join(', ')}` : 'no checks yet'})`] : []),
-      ...r.agents.filter((a) => a.connected).map((a) => `${a.name}: connected${HOOKS_TEXT[a.hooks]}`),
-      ...(r.changed.length ? [`Changed files: ${r.changed.map((f) => (f.startsWith(`${homedir()}/`) ? `~${f.slice(homedir().length)}` : f)).join(', ')}`] : []),
+      ...connected.map((a) => `${a.name}: connected${HOOKS_TEXT[a.hooks]}`),
+      ...(connected[0] ? [`Agent sign-ins were not tested. To check ${connected[0].name}, run: ${connected[0].signInCheck}`] : []),
+      ...(r.changed.length ? [`Changed files: ${r.changed.map(short).join(', ')}`] : []),
     ]),
     ...group('Did not work', r.problems),
     ...group('You still need to', r.needsUser),

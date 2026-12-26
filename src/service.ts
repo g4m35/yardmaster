@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { selfCommand } from './connect.ts';
-import { yardHome } from './paths.ts';
+import { delimiter, dirname, join, resolve } from 'node:path';
+import { selfCommand, shQuote, ymCommand } from './connect.ts';
+import { yardHomePath } from './paths.ts';
 import { run, type RunResult } from './proc.ts';
+import { LABEL, readServiceFile, renderService, samePath, servicePath, UNIT, type ServiceAccount, type ServiceFile } from './service-file.ts';
 
 /**
  * Process supervision for the hub itself: the OS service manager restarts it if it crashes and starts it at
@@ -15,120 +16,82 @@ export interface ServiceFiles {
   content: string;
 }
 
-const LABEL = 'dev.yardmaster.hub';
-const UNIT = 'yardmaster-hub.service';
-
 /** What the service code needs from the computer, so tests can stand in for the real service manager. */
-export interface ServiceDeps {
-  platform: NodeJS.Platform;
-  home: string;
+export interface ServiceDeps extends ServiceAccount {
   /** The account's home folder, where the service manager looks. HOME can point somewhere else. */
   accountHome: string;
-  user: string;
-  uid: number;
   yardHome: string;
   run: (cmd: string, args: string[]) => Promise<RunResult>;
 }
 
 export function serviceDeps(): ServiceDeps {
   const account = userInfo();
-  return { platform: process.platform, home: homedir(), accountHome: account.homedir, user: account.username, uid: account.uid, yardHome: resolve(yardHome()), run: (cmd, args) => run(cmd, args) };
+  return { platform: process.platform, home: homedir(), accountHome: account.homedir, user: account.username, uid: account.uid, yardHome: resolve(yardHomePath()), run: (cmd, args) => run(cmd, args) };
 }
-
-const servicePath = (d: ServiceDeps) => (d.platform === 'darwin'
-  ? join(d.home, 'Library', 'LaunchAgents', `${LABEL}.plist`)
-  : join(d.home, '.config', 'systemd', 'user', UNIT));
-
-function xml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-
-const unxml = (s: string | undefined) => s?.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
 export function serviceFiles(at: { host?: string; port?: string } = {}, d = serviceDeps()): ServiceFiles {
   const args = [...selfCommand(), 'hub', 'run', ...(at.host ? ['--host', at.host] : []), ...(at.port ? ['--port', at.port] : [])];
-  const log = join(d.yardHome, 'hub.log');
-  const env: Record<string, string> = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: d.home, YARDMASTER_HOME: d.yardHome };
-  if (d.platform === 'darwin') {
-    return {
-      kind: 'launchd',
-      path: servicePath(d),
-      content: `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>${LABEL}</string>
-  <key>ProgramArguments</key>
-  <array>
-${args.map((a) => `    <string>${xml(a)}</string>`).join('\n')}
-  </array>
-  <key>EnvironmentVariables</key>
-  <dict>
-${Object.entries(env).map(([k, v]) => `    <key>${k}</key><string>${xml(v)}</string>`).join('\n')}
-  </dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-  <key>ThrottleInterval</key><integer>10</integer>
-  <key>StandardOutPath</key><string>${xml(log)}</string>
-  <key>StandardErrorPath</key><string>${xml(log)}</string>
-</dict>
-</plist>
-`,
-    };
-  }
-  const quote = (a: string) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `"${a.replace(/(["\\$`])/g, '\\$1')}"`);
-  return {
-    kind: 'systemd',
-    path: servicePath(d),
-    content: `[Unit]
-Description=Yardmaster hub (coordinates coding agents)
-After=network-online.target
-
-[Service]
-ExecStart=${args.map(quote).join(' ')}
-${Object.entries(env).map(([k, v]) => `Environment=${quote(`${k}=${v}`)}`).join('\n')}
-Restart=on-failure
-RestartSec=10
-
-[Install]
-WantedBy=default.target
-`,
-  };
+  const env: [string, string][] = [['PATH', process.env.PATH ?? '/usr/bin:/bin'], ['HOME', d.home], ['YARDMASTER_HOME', d.yardHome]];
+  return { kind: d.platform === 'darwin' ? 'launchd' : 'systemd', path: servicePath(d), content: renderService(d.platform, args, env, join(d.yardHome, 'hub.log')) };
 }
 
 const BORROWED_HOME = 'HOME is not the home folder of this account, so the system would not find the service';
 
 /** The service manager reads the account's own folder, so a file written under another HOME would never start again. */
-function borrowedHome(d: ServiceDeps): boolean {
-  const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
-  return real(d.home) !== real(d.accountHome);
-}
+const borrowedHome = (d: ServiceDeps) => !samePath(d.home, d.accountHome);
+
+const askManager = (d: ServiceDeps) => (d.platform === 'darwin' ? d.run('launchctl', ['print', `gui/${d.uid}`]) : d.run('systemctl', ['--user', 'show-environment'])).catch((err: Error) => ({ code: 1, stdout: '', stderr: err.message }));
 
 /** Why the OS cannot keep the hub running here, or null when it can. */
 export async function serviceBlocker(d = serviceDeps()): Promise<string | null> {
   if (borrowedHome(d)) return BORROWED_HOME;
-  const asked = await (d.platform === 'darwin' ? d.run('launchctl', ['print', `gui/${d.uid}`]) : d.run('systemctl', ['--user', 'show-environment'])).catch(() => null);
-  if (asked?.code === 0) return null;
+  if ((await askManager(d)).code === 0) return null;
   return d.platform === 'darwin' ? 'macOS starts services only in a signed-in desktop session' : 'there is no systemd for your user here, which is usual in containers and sandboxes';
 }
 
-/** The Yardmaster home an installed service file runs the hub for, or null when there is no file. */
-function installedFor(d: ServiceDeps): string | null {
-  const file = servicePath(d);
-  if (!existsSync(file)) return null;
-  const text = readFileSync(file, 'utf8');
-  const home = d.platform === 'darwin'
-    ? unxml(/<key>YARDMASTER_HOME<\/key><string>([^<]*)<\/string>/.exec(text)?.[1])
-    : /^Environment="?YARDMASTER_HOME=(.*?)"?$/m.exec(text)?.[1]?.replace(/\\(.)/g, '$1');
-  // Older files name the home only when it is not the default one.
-  return resolve(home ?? join(d.home, '.yardmaster'));
+/** For an installed service: that its service manager does not answer here, and what to do. Null when it answers. */
+async function unreachable(d: ServiceDeps): Promise<string | null> {
+  const asked = await askManager(d);
+  if (asked.code === 0) return null;
+  const said = (asked.stderr || asked.stdout).trim().split('\n')[0]!.replace(/\.$/, '');
+  const [tool, signIn] = d.platform === 'darwin' ? ['launchctl', 'Sign in to the desktop of this Mac'] : ['systemctl', `Sign in to this computer directly as ${d.user}, not through su or sudo`];
+  return `A hub service is installed, but ${tool} cannot be reached from here${said ? ` (${said})` : ''}. ${signIn} and try again. To run the hub in this terminal until then: ${ymCommand()} hub run`;
 }
 
-const isOurs = (d: ServiceDeps) => !borrowedHome(d) && installedFor(d) === d.yardHome;
+/** The installed file when it runs the hub for this Yardmaster home. */
+function currentFile(d: ServiceDeps): ServiceFile | null {
+  const file = borrowedHome(d) ? null : readServiceFile(d);
+  return file && samePath(file.yardHome, d.yardHome) ? file : null;
+}
 
-function refuseOtherHome(d: ServiceDeps): void {
-  const home = installedFor(d);
-  if (home && home !== d.yardHome) throw new Error(`The service on this account already runs the hub for ${home}. To change it, use that one: YARDMASTER_HOME="${home}" ym service uninstall`);
+/** The installed service file when a person wrote it. */
+export function ownServiceFile(d = serviceDeps()): string | null {
+  const file = currentFile(d);
+  return file?.origin === 'own' ? file.path : null;
+}
+
+/** The home of another Yardmaster that the installed file belongs to, or null. */
+function otherHome(d: ServiceDeps): string | null {
+  const file = borrowedHome(d) ? null : readServiceFile(d);
+  return file && !samePath(file.yardHome, d.yardHome) ? file.yardHome : null;
+}
+
+/** Why Yardmaster will not write or remove the installed file, and what the person can do instead. Null when it may. */
+export function ownFileNote(action: 'install' | 'uninstall', d = serviceDeps()): string | null {
+  const file = borrowedHome(d) ? null : readServiceFile(d);
+  if (file?.origin !== 'own') return null;
+  const path = shQuote(file.path);
+  const stop = d.platform === 'darwin' ? `launchctl bootout gui/${d.uid}/${LABEL};` : `systemctl --user disable --now ${UNIT} &&`;
+  const next = action === 'uninstall' ? `To remove it yourself, run: ${stop} rm ${path}`
+    : `To use it, run: ${ymCommand()} hub start. To let Yardmaster manage the service instead, run: ${stop} mv ${path} ${shQuote(`${file.path}.mine`)} && ${ymCommand()} service install`;
+  return `Nothing was changed. ${file.path} is your own service file, and Yardmaster only changes files it wrote. ${next}`;
+}
+
+function refuseToChange(action: 'install' | 'uninstall', d: ServiceDeps): void {
+  const other = otherHome(d);
+  if (other) throw new Error(`The service on this account already runs the hub for ${other}. To change it, use that one: YARDMASTER_HOME="${other}" ym service uninstall`);
+  const own = ownFileNote(action, d);
+  if (own) throw new Error(own);
 }
 
 export interface ServiceStatus {
@@ -137,49 +100,58 @@ export interface ServiceStatus {
   pid: number | null;
   /** Set when the account's service belongs to a different Yardmaster home. */
   otherHome: string | null;
+  /** The path of the service file when a person wrote it. Yardmaster uses such a file and never changes it. */
+  ownFile: string | null;
+  /** Set when the service manager cannot be asked from here, so nothing is known about the service. */
+  unreachable: string | null;
   /** On Linux, the command that keeps the service running after logout, when that is off. */
   lingerCommand: string | null;
 }
 
 /** Whether the installed file starts the program this command runs as, so an install that moved gets a new file. */
 export function serviceRunsThisInstall(d = serviceDeps()): boolean {
-  if (!isOurs(d)) return false;
-  const text = readFileSync(servicePath(d), 'utf8');
-  return selfCommand().every((part) => text.includes(d.platform === 'darwin' ? xml(part) : part));
+  const file = currentFile(d);
+  return file !== null && selfCommand().every((part) => file.args.includes(part));
 }
 
 /** The address the installed service was given, so no later setup moves the hub away from the machines that use it. */
 export function installedAddress(d = serviceDeps()): { host?: string; port?: string } {
-  if (!isOurs(d)) return {};
-  const text = readFileSync(servicePath(d), 'utf8');
-  const flag = (name: string) => (d.platform === 'darwin'
-    ? unxml(new RegExp(`<string>--${name}</string>\\s*<string>([^<]*)</string>`).exec(text)?.[1])
-    : new RegExp(`^ExecStart=.* --${name} "?([^"\\s]+)`, 'm').exec(text)?.[1]);
-  const host = flag('host'), port = flag('port');
+  const { host, port } = currentFile(d) ?? {};
   return { ...(host ? { host } : {}), ...(port ? { port } : {}) };
+}
+
+/** Where the installed service's log is: a file, or the command that shows it. */
+export function serviceLog(d = serviceDeps()): string {
+  return currentFile(d)?.log ?? (d.platform === 'darwin' ? join(d.yardHome, 'hub.log') : `journalctl --user -u ${UNIT}`);
 }
 
 /** The state the service manager reports. A file on disk alone proves nothing. */
 export async function serviceStatus(d = serviceDeps()): Promise<ServiceStatus> {
-  const home = installedFor(d);
-  const none = { installed: false, running: false, pid: null, lingerCommand: null };
-  if (!home) return { ...none, otherHome: null };
-  if (home !== d.yardHome) return { ...none, otherHome: home };
-  const { running, pid } = d.platform === 'darwin' ? await launchdState(d) : await systemdState(d);
-  return { installed: true, running, pid, otherHome: null, lingerCommand: d.platform === 'darwin' ? null : await lingerCommand(d) };
+  const file = currentFile(d);
+  if (!file) return { installed: false, running: false, pid: null, otherHome: otherHome(d), ownFile: null, unreachable: null, lingerCommand: null };
+  const { answered, running, pid } = d.platform === 'darwin' ? await launchdState(d) : await systemdState(d);
+  return {
+    installed: true, running, pid, otherHome: null, ownFile: ownServiceFile(d),
+    unreachable: answered ? null : await unreachable(d), lingerCommand: d.platform === 'darwin' ? null : await lingerCommand(d),
+  };
 }
 
-async function launchdState(d: ServiceDeps): Promise<{ running: boolean; pid: number | null }> {
+/** `active` is true also while the manager waits to start the hub again. */
+interface ManagerState { answered: boolean; active: boolean; running: boolean; pid: number | null }
+
+async function launchdState(d: ServiceDeps): Promise<ManagerState> {
   const r = await d.run('launchctl', ['print', `gui/${d.uid}/${LABEL}`]).catch(() => null);
-  const pid = r?.code === 0 ? Number(/^\s*pid = (\d+)/m.exec(r.stdout)?.[1] ?? 0) : 0;
-  return { running: pid > 0, pid: pid || null };
+  const loaded = r?.code === 0;
+  const pid = loaded ? Number(/^\s*pid = (\d+)/m.exec(r.stdout)?.[1] ?? 0) : 0;
+  return { answered: loaded, active: loaded, running: pid > 0, pid: pid || null };
 }
 
-async function systemdState(d: ServiceDeps): Promise<{ running: boolean; pid: number | null }> {
+async function systemdState(d: ServiceDeps): Promise<ManagerState> {
   const r = await d.run('systemctl', ['--user', 'show', UNIT, '--property=LoadState,ActiveState,MainPID']).catch(() => null);
   const field = (name: string) => new RegExp(`^${name}=(.*)$`, 'm').exec(r?.stdout ?? '')?.[1];
-  const running = r?.code === 0 && field('LoadState') === 'loaded' && field('ActiveState') === 'active';
-  return { running, pid: running ? Number(field('MainPID')) || null : null };
+  const state = r?.code === 0 && field('LoadState') === 'loaded' ? field('ActiveState') : undefined;
+  const running = state === 'active';
+  return { answered: r?.code === 0, active: running || state === 'activating' || state === 'reloading', running, pid: running ? Number(field('MainPID')) || null : null };
 }
 
 /** Without lingering, systemd stops a user's services at logout and does not start them at boot. */
@@ -194,16 +166,76 @@ async function must(d: ServiceDeps, cmd: string, args: string[]): Promise<void> 
   if (r.code !== 0) throw new Error(`${cmd} ${args.join(' ')}: ${(r.stderr || r.stdout).trim() || `exit code ${r.code}`}`);
 }
 
-/** Installs and activates the service, or throws and leaves things as they were. Stop a running hub first. */
-export async function installService(f: ServiceFiles, d = serviceDeps()): Promise<void> {
+const attempt = (d: ServiceDeps, cmd: string, args: string[]) => d.run(cmd, args).catch(() => undefined);
+
+/** Replaces the file in one step, so a full disk or a crash cannot leave half of one. */
+function writeFile(path: string, content: string, mode: number): void {
+  const next = `${path}.new`;
+  writeFileSync(next, content, { mode });
+  chmodSync(next, mode);
+  renameSync(next, path);
+}
+
+/** Copies a file a person had changed to a name that is still free, and returns that name. */
+function keepCopy(path: string): string {
+  let copy = `${path}.yardmaster-backup`;
+  for (let i = 2; existsSync(copy); i++) copy = `${path}.yardmaster-backup-${i}`;
+  copyFileSync(path, copy);
+  return copy;
+}
+
+/** Whether replacing the file would lose something a person put there. A PATH entry is the one change its form cannot show. */
+function holdsChanges(file: ServiceFile, content: string): boolean {
+  const lost = (file.env.find(([name]) => name === 'PATH')?.[1] ?? '').split(delimiter).filter((dir) => dir && !content.includes(dir));
+  return file.text !== content && (file.origin === 'edited' || lost.length > 0);
+}
+
+/** The service as it was before a change, so that a change that fails can be taken back. */
+export interface EarlierService { file: { text: string; mode: number } | null; enabled: boolean; active: boolean }
+
+export async function earlierService(d = serviceDeps()): Promise<EarlierService> {
+  const file = currentFile(d);
+  if (!file) return { file: null, enabled: false, active: false };
+  const { active } = d.platform === 'darwin' ? await launchdState(d) : await systemdState(d);
+  const enabled = d.platform === 'darwin' || (await attempt(d, 'systemctl', ['--user', 'is-enabled', UNIT]))?.code === 0;
+  return { file: { text: file.text, mode: statSync(file.path).mode & 0o777 }, enabled, active };
+}
+
+/** Puts the earlier service back: its file, whether it starts at login, and whether it runs now. */
+export async function restoreService(earlier: EarlierService, d = serviceDeps(), copy: string | null = null): Promise<void> {
+  const path = servicePath(d);
+  // The file first: whatever the service manager says next, the earlier service is what starts at the next login.
+  if (earlier.file) writeFile(path, earlier.file.text, earlier.file.mode);
+  if (copy) rmSync(copy, { force: true });
+  if (d.platform === 'darwin') {
+    await attempt(d, 'launchctl', ['bootout', `gui/${d.uid}/${LABEL}`]);
+    if (!earlier.file) rmSync(path, { force: true });
+    else if (earlier.active) await must(d, 'launchctl', ['bootstrap', `gui/${d.uid}`, path]);
+    return;
+  }
+  if (!earlier.active) await attempt(d, 'systemctl', ['--user', 'stop', UNIT]);
+  if (!earlier.enabled) await attempt(d, 'systemctl', ['--user', 'disable', UNIT]);
+  if (!earlier.file) rmSync(path, { force: true });
+  await attempt(d, 'systemctl', ['--user', 'daemon-reload']);
+  if (earlier.enabled) await attempt(d, 'systemctl', ['--user', 'enable', UNIT]);
+  if (earlier.active) await must(d, 'systemctl', ['--user', 'restart', UNIT]);
+}
+
+/**
+ * Installs and activates the service, or throws and leaves things as they were. Stop a running hub first, and pass
+ * what `earlierService` said before that. Returns the copy it kept of a file a person had changed.
+ */
+export async function installService(f: ServiceFiles, d = serviceDeps(), before?: EarlierService): Promise<string | null> {
   if (borrowedHome(d)) throw new Error(BORROWED_HOME);
-  refuseOtherHome(d);
-  const previous = existsSync(f.path) ? readFileSync(f.path, 'utf8') : null;
+  refuseToChange('install', d);
+  const earlier = before ?? await earlierService(d);
+  const file = currentFile(d);
+  const copy = file && holdsChanges(file, f.content) ? keepCopy(f.path) : null;
   mkdirSync(dirname(f.path), { recursive: true });
-  writeFileSync(f.path, f.content);
   try {
+    writeFile(f.path, f.content, earlier.file?.mode ?? 0o644);
     if (f.kind === 'launchd') {
-      await d.run('launchctl', ['bootout', `gui/${d.uid}/${LABEL}`]).catch(() => undefined);
+      await attempt(d, 'launchctl', ['bootout', `gui/${d.uid}/${LABEL}`]);
       await must(d, 'launchctl', ['bootstrap', `gui/${d.uid}`, f.path]);
     } else {
       await must(d, 'systemctl', ['--user', 'daemon-reload']);
@@ -211,37 +243,51 @@ export async function installService(f: ServiceFiles, d = serviceDeps()): Promis
       await must(d, 'systemctl', ['--user', 'restart', UNIT]);
     }
   } catch (err) {
-    if (previous === null) rmSync(f.path, { force: true });
-    else writeFileSync(f.path, previous);
-    if (f.kind === 'systemd') await d.run('systemctl', ['--user', 'daemon-reload']).catch(() => undefined);
+    rmSync(`${f.path}.new`, { force: true });
+    await restoreService(earlier, d, copy).catch(() => undefined); // The reason the install failed is the one to report.
     throw err;
   }
+  return copy;
 }
 
 /** Starts the installed service. False when none is installed for this home. */
 export async function startService(d = serviceDeps()): Promise<boolean> {
-  if (!isOurs(d)) return false;
-  if (d.platform === 'darwin') {
-    // Already loaded but not running (the hub was stopped by its own signal): bootstrap refuses, kickstart starts it.
-    const r = await d.run('launchctl', ['bootstrap', `gui/${d.uid}`, servicePath(d)]);
-    if (r.code !== 0) await must(d, 'launchctl', ['kickstart', `gui/${d.uid}/${LABEL}`]);
-  } else await must(d, 'systemctl', ['--user', 'start', UNIT]);
+  const file = currentFile(d);
+  if (!file) return false;
+  if (d.platform !== 'darwin') {
+    // A person's own unit may be new or changed since systemd last read it.
+    if (file.origin === 'own') await attempt(d, 'systemctl', ['--user', 'daemon-reload']);
+    await must(d, 'systemctl', ['--user', 'start', UNIT]);
+    return true;
+  }
+  // Already loaded but not running (the hub was stopped by its own signal): bootstrap refuses, kickstart starts it.
+  const r = await d.run('launchctl', ['bootstrap', `gui/${d.uid}`, file.path]);
+  if (r.code !== 0) await must(d, 'launchctl', ['kickstart', `gui/${d.uid}/${LABEL}`]);
+  // A person's own file may load without starting anything.
+  else if (file.origin === 'own' && !(await launchdState(d)).running) await attempt(d, 'launchctl', ['kickstart', `gui/${d.uid}/${LABEL}`]);
   return true;
 }
 
 /**
- * Stops the service until the next start or login. The hub itself is stopped first, by its own signal, so its agents
- * have time to save; this then keeps the service manager from starting another one.
+ * Stops the service until the next start or login. For Yardmaster's own file the hub is stopped first, by its own
+ * signal, so its agents have time to save; this then keeps the service manager from starting another one.
  */
 export async function stopService(d = serviceDeps()): Promise<void> {
-  if (!isOurs(d)) return;
-  await (d.platform === 'darwin' ? d.run('launchctl', ['bootout', `gui/${d.uid}/${LABEL}`]) : d.run('systemctl', ['--user', 'stop', UNIT])).catch(() => undefined);
+  if (!currentFile(d)) return;
+  await (d.platform === 'darwin' ? attempt(d, 'launchctl', ['bootout', `gui/${d.uid}/${LABEL}`]) : attempt(d, 'systemctl', ['--user', 'stop', UNIT]));
 }
 
-export async function uninstallService(d = serviceDeps()): Promise<void> {
-  refuseOtherHome(d);
-  if (!isOurs(d)) return;
+/** Removes the service. Returns the copy it kept of a file a person had changed. */
+export async function uninstallService(d = serviceDeps()): Promise<string | null> {
+  refuseToChange('uninstall', d);
+  const file = currentFile(d);
+  if (!file) return null;
+  const problem = await unreachable(d);
+  if (problem) throw new Error(`Nothing was changed. ${problem}`);
+  const copy = file.origin === 'edited' ? keepCopy(file.path) : null;
   await stopService(d);
-  if (d.platform !== 'darwin') await d.run('systemctl', ['--user', 'disable', UNIT]).catch(() => undefined);
-  rmSync(servicePath(d), { force: true });
+  if (d.platform !== 'darwin') await attempt(d, 'systemctl', ['--user', 'disable', UNIT]);
+  rmSync(file.path, { force: true });
+  if (d.platform !== 'darwin') await attempt(d, 'systemctl', ['--user', 'daemon-reload']);
+  return copy;
 }

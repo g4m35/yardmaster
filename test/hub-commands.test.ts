@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
-import { join } from 'node:path';
-import { ensureService, stopHub } from '../src/hub-process.ts';
-import { serviceFiles, type ServiceDeps } from '../src/service.ts';
+import { basename, dirname, join } from 'node:path';
+import { checkRestart, ensureService, runningHub, startHubInBackground, stopHub } from '../src/hub-process.ts';
+import { serviceStatus } from '../src/service.ts';
+import { serviceManager } from './fake-service-manager.ts';
 import { sandbox } from './helpers.ts';
 
 async function freePort(): Promise<number> {
@@ -49,6 +50,16 @@ test('hub status exits 1 without a hub, and the hub reads its environment file',
     assert.ok(!existsSync(join(box.home, 'Library')) && !existsSync(join(box.home, '.config', 'systemd')));
     assert.match(ym('service').text, /Not installed/);
     assert.equal(ym('hub', 'status').code, 0);
+    // A file the next hub would refuse is found before the working hub is stopped.
+    const info = readFileSync(join(box.home, 'hub.json'), 'utf8');
+    writeFileSync(envFile, 'A=1\nfixture secret-value\n');
+    const kept = ym('hub', 'restart');
+    assert.equal(kept.code, 1);
+    assert.match(kept.text, /line 2 is not NAME=value[\s\S]*It keeps running as before/);
+    assert.ok(!kept.text.includes('secret-value'));
+    assert.equal(ym('hub', 'status').code, 0);
+    assert.equal(readFileSync(join(box.home, 'hub.json'), 'utf8'), info);
+    writeFileSync(envFile, 'A=1\n');
     const pid = (JSON.parse(readFileSync(join(box.home, 'hub.json'), 'utf8')) as { pid: number }).pid;
     assert.match(ym('hub', 'restart').text, /Hub stopped.*Hub running/s);
     assert.notEqual((JSON.parse(readFileSync(join(box.home, 'hub.json'), 'utf8')) as { pid: number }).pid, pid);
@@ -58,37 +69,167 @@ test('hub status exits 1 without a hub, and the hub reads its environment file',
   assert.equal(ym('hub', 'status').code, 1);
 });
 
-/** launchd as far as the service code uses it: it starts what the service file says, and never touches the real one. */
-function launchd(home: string, yardHome: string) {
-  let child: ChildProcess | null = null;
-  const calls: string[] = [];
-  const alive = () => child !== null && child.exitCode === null && child.signalCode === null;
-  const start = (file: string) => {
-    const text = readFileSync(file, 'utf8');
-    const [cmd, ...args] = [...text.slice(text.indexOf('<array>'), text.indexOf('</array>')).matchAll(/<string>(.*)<\/string>/g)].map((m) => m[1]!);
-    child = spawn(cmd!, args, { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: home, YARDMASTER_HOME: yardHome, YM_GITHUB_API: 'http://127.0.0.1:9' } });
-  };
-  const stop = async () => { if (alive()) { child!.kill('SIGTERM'); await once(child!, 'exit'); } };
-  const deps: ServiceDeps = {
-    platform: 'darwin', home, accountHome: home, user: 'sam', uid: 501, yardHome,
-    run: async (_cmd, args) => {
-      calls.push(args[0]!);
-      if (args[0] === 'print' && args[1] !== 'gui/501') return alive() ? { code: 0, stdout: `\tpid = ${child!.pid}\n`, stderr: '' } : { code: 113, stdout: '', stderr: '' };
-      if (args[0] === 'bootstrap') start(args[2]!);
-      if (args[0] === 'bootout') await stop();
-      return { code: 0, stdout: '', stderr: '' };
-    },
-  };
-  return { deps, calls, start, stop };
+/** A computer whose service manager is a stand-in, with its Yardmaster home in the default place. */
+async function serviceComputer(platform: 'darwin' | 'linux') {
+  const port = await freePort();
+  const box = sandbox({ hub: { host: '127.0.0.1', port } });
+  const home = join(box.root, 'user'), yardHome = join(home, '.yardmaster');
+  mkdirSync(join(home, '.local', 'bin'), { recursive: true });
+  renameSync(box.home, yardHome);
+  process.env.YARDMASTER_HOME = yardHome;
+  writeFileSync(join(home, '.local', 'bin', 'ym'), `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dirname, '../src/cli.ts')}" "$@"\n`, { mode: 0o755 });
+  const os = serviceManager(platform, home, yardHome);
+  const write = (text: string) => { mkdirSync(dirname(os.path), { recursive: true }); writeFileSync(os.path, text); };
+  return { os, port, home, write, url: `http://127.0.0.1:${port}`, file: () => readFileSync(os.path, 'utf8'), pid: async () => (await runningHub())?.pid ?? null,
+    end: async () => { os.state.reachable = true; await stopHub(os.deps); await os.stop(); } };
 }
+
+const OWN_FILE = {
+  linux: `[Unit]
+Description=Yardmaster Always-On Hub
+
+[Service]
+WorkingDirectory=%h
+Environment=PATH=%h/.local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/ym hub run
+Restart=always
+OOMScoreAdjust=100
+StandardOutput=append:%h/.yardmaster/service.log
+StandardError=append:%h/.yardmaster/service.log
+
+[Install]
+WantedBy=default.target
+`,
+  darwin: (home: string) => `<plist version="1.0"><dict>
+  <key>Label</key>
+  <string>dev.yardmaster.hub</string>
+  <key>ProgramArguments</key>
+  <array><string>${home}/.local/bin/ym</string><string>hub</string><string>run</string></array>
+  <key>KeepAlive</key>
+  <true/>
+</dict></plist>
+`,
+};
+
+for (const platform of ['linux', 'darwin'] as const) {
+  test(`${platform}: the hub starts, stops and restarts through a service file a person wrote, which never changes`, { timeout: 90_000 }, async () => {
+    const c = await serviceComputer(platform);
+    const { os } = c;
+    const text = platform === 'linux' ? OWN_FILE.linux : OWN_FILE.darwin(c.home);
+    c.write(text);
+    try {
+      const kept = await ensureService({}, {}, os.deps);
+      assert.ok(kept.by === 'service');
+      assert.deepEqual([kept.url, kept.ownFile, kept.changed], [c.url, os.path, []]);
+      const pid = await c.pid();
+      assert.equal((await serviceStatus(os.deps)).pid, pid);
+
+      await checkRestart([], os.deps);
+      await assert.rejects(checkRestart(['--port', '1'], os.deps), /your own service file.* put --port 1 in /);
+      const starts = os.state.starts;
+      assert.equal(await stopHub(os.deps), true);
+      await new Promise((r) => setTimeout(r, 1000));
+      assert.deepEqual([await c.pid(), os.state.starts], [null, starts], 'Restart=always does not bring a stopped hub back');
+      assert.equal(await startHubInBackground([], os.deps), c.url);
+      assert.notEqual(await c.pid(), pid);
+
+      await assert.rejects(ensureService({ port: '1' }, { reinstall: true }, os.deps), /your own service file/);
+      assert.equal(c.file(), text);
+      assert.deepEqual(readdirSync(dirname(os.path)), [basename(os.path)]);
+      assert.ok(!os.calls.some((x) => x === 'enable' || x === 'disable'));
+    } finally { await c.end(); }
+  });
+
+  test(`${platform}: a new service that does not start the hub gives way to the earlier one`, { timeout: 120_000 }, async () => {
+    const c = await serviceComputer(platform);
+    const { os } = c;
+    const taken = createServer().listen(0, '127.0.0.1');
+    await once(taken, 'listening');
+    const busy = String((taken.address() as { port: number }).port);
+    try {
+      if (platform === 'linux') {
+        // With nothing before it, a failed first install leaves no file. The port is taken for a background hub too.
+        await assert.rejects(ensureService({ port: busy }, { reinstall: true }, os.deps), /did not start/);
+        assert.deepEqual([existsSync(os.path), os.state.enabled], [false, false]);
+      }
+      const first = await ensureService({}, { reinstall: true }, os.deps);
+      assert.ok(first.by === 'service');
+      assert.deepEqual(first.changed, [os.path]);
+      // A change by a person, which the failed update must bring back as it was.
+      const edited = c.file().replace(platform === 'linux' ? 'RestartSec=10' : '  <key>RunAtLoad</key>', platform === 'linux' ? 'RestartSec=20' : '  <key>Nice</key><integer>1</integer>\n  <key>RunAtLoad</key>');
+      assert.notEqual(edited, c.file());
+      c.write(edited);
+      const kept = await ensureService({ port: busy }, { reinstall: true }, os.deps);
+      assert.ok(kept.by === 'service');
+      assert.match(kept.undone!, /did not start the hub/);
+      assert.equal(kept.url, c.url);
+      assert.equal(c.file(), edited);
+      assert.deepEqual(readdirSync(dirname(os.path)), [basename(os.path)]);
+      const status = await serviceStatus(os.deps);
+      assert.deepEqual([status.running, status.pid], [true, await c.pid()]);
+      if (platform === 'linux') assert.equal(os.state.enabled, true);
+    } finally { await c.end(); taken.close(); }
+  });
+
+  test(`${platform}: a service manager that cannot be reached is named, and no second hub starts`, { timeout: 60_000 }, async () => {
+    const c = await serviceComputer(platform);
+    const { os } = c;
+    try {
+      await ensureService({}, { reinstall: true }, os.deps);
+      const pid = await c.pid();
+      os.state.reachable = false;
+      await assert.rejects(checkRestart([], os.deps), /cannot be reached/);
+      const kept = await ensureService({}, {}, os.deps);
+      assert.equal(kept.by, 'unknown');
+      assert.match(kept.by === 'unknown' ? kept.why : '', /A hub service is installed, but (systemctl|launchctl) cannot be reached/);
+      assert.equal(await c.pid(), pid);
+      await stopHub(os.deps);
+      await assert.rejects(startHubInBackground([], os.deps), /cannot be reached/);
+      await assert.rejects(ensureService({}, {}, os.deps), /cannot be reached/);
+      assert.equal(await c.pid(), null);
+    } finally { await c.end(); }
+  });
+}
+
+test('an earlier service that cannot run either stays in place, and the hub runs in the background', { timeout: 120_000 }, async () => {
+  const c = await serviceComputer('linux');
+  const { os } = c;
+  try {
+    await ensureService({}, { reinstall: true }, os.deps);
+    await stopHub(os.deps);
+    const gone = c.file().replace('src/cli.ts', 'gone/cli.ts');
+    c.write(gone);
+    const failing = { ...os.deps, run: async (cmd: string, args: string[]) => (args.includes('restart') ? { code: 1, stdout: '', stderr: 'Job failed' } : os.deps.run(cmd, args)) };
+    const kept = await ensureService({}, {}, failing);
+    assert.deepEqual([kept.by, kept.url], ['background', c.url]);
+    assert.match(kept.by === 'background' ? kept.why : '', /Job failed/);
+    assert.equal(c.file(), gone);
+  } finally { await c.end(); }
+});
+
+test('a background hub moves into a person\'s own service, and comes back when that does not work', { timeout: 120_000 }, async () => {
+  const c = await serviceComputer('linux');
+  const { os } = c;
+  try {
+    await startHubInBackground([], os.deps);
+    c.write(OWN_FILE.linux.replace('.local/bin/ym', '.local/bin/missing'));
+    const failed = await ensureService({}, {}, os.deps);
+    assert.deepEqual([failed.by, failed.url], ['background', c.url]);
+    assert.match(failed.by === 'background' ? failed.why : '', /Your own service file .* did not start the hub\. Its log: .*service\.log/);
+    c.write(OWN_FILE.linux);
+    const moved = await ensureService({}, {}, os.deps);
+    assert.deepEqual([moved.by, moved.url], ['service', c.url]);
+    assert.equal((await serviceStatus(os.deps)).pid, await c.pid());
+  } finally { await c.end(); }
+});
 
 test('setting up again keeps the address the service was installed with, and waits for a hub that is still starting', { timeout: 90_000 }, async () => {
   const [normal, chosen] = [await freePort(), await freePort()];
   const box = sandbox({ hub: { host: '127.0.0.1', port: normal } });
   const home = join(box.root, 'user');
   mkdirSync(home);
-  const os = launchd(home, box.home);
-  const { path } = serviceFiles({}, os.deps);
+  const os = serviceManager('darwin', home, box.home);
+  const { path } = os;
   try {
     const installed = await ensureService({ port: String(chosen) }, { reinstall: true }, os.deps);
     assert.deepEqual([installed.by, installed.url], ['service', `http://127.0.0.1:${chosen}`]);
@@ -100,7 +241,7 @@ test('setting up again keeps the address the service was installed with, and wai
     assert.equal(readFileSync(path, 'utf8'), file);
 
     await stopHub(os.deps);
-    os.start(path);
+    os.start();
     os.calls.length = 0;
     assert.equal((await ensureService({}, {}, os.deps)).url, `http://127.0.0.1:${chosen}`);
     assert.deepEqual(os.calls.filter((c) => c !== 'print'), [], 'a service that is already starting is left to finish');

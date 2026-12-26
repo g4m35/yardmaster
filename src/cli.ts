@@ -34,8 +34,8 @@ import { hookClient, hubCredential } from './hookclient.ts';
 import { creatorPrompt, loadPlugins, scaffoldPlugin, testPlugin } from './plugins.ts';
 import { PlanError, planGoal } from './planner.ts';
 import { BUILD, VERSION } from './version.ts';
-import { serviceFiles, serviceStatus, uninstallService } from './service.ts';
-import { ensureService, runningHubUrl, startHubInBackground, stopHub } from './hub-process.ts';
+import { ownFileNote, serviceFiles, serviceLog, serviceStatus, uninstallService, type ServiceStatus } from './service.ts';
+import { checkRestart, ensureService, hubLog, runningHubUrl, startHubInBackground, stopHub, type HubKept } from './hub-process.ts';
 import { loadHubEnv, readHubEnv } from './hub-env.ts';
 import { inSea } from './assets.ts';
 import { runMockAgent } from './mockagent.ts';
@@ -605,34 +605,54 @@ async function cmdFeatures(a: Args) {
 
 async function cmdService(a: Args) {
   const sub = a._[1] ?? 'status';
-  const at = { host: flag(a, 'host'), port: flag(a, 'port') };
-  if (sub === 'install') {
-    if (a.flags['dry-run']) {
-      const files = serviceFiles(at);
-      return console.log(`${bold(files.path)}\n${files.content}`);
-    }
-    readHubEnv(); // An unsafe file would keep the new service from starting; say so before changing anything.
-    const kept = await ensureService(at, { reinstall: true });
-    if (kept.by === 'background') {
-      console.log(yellow(`✖ The service is not installed: ${kept.why}.`));
-      console.log(`The hub runs in the background for now, at ${kept.url}. It stops when this computer or container stops.\nIn a container, make "ym hub run" its main process.`);
-      process.exitCode = 1;
-      return;
-    }
-    console.log(green(`✔ The hub runs at ${kept.url}, starts at login and restarts if it crashes.`) + dim('\n  Stop it for good with: ym service uninstall'));
-    for (const step of [kept.lingerCommand && `This computer stops the hub when you log out. To keep it running: ${kept.lingerCommand}`, missingSignInStep()]) if (step) console.log(yellow(`! ${step}`));
-    return;
-  }
+  if (sub === 'install') return installHubService(a);
   if (sub === 'uninstall') {
-    await uninstallService();
-    return console.log(green('✔ Removed the hub service. Start it by hand with "ym hub start" when needed.'));
+    const { installed } = await serviceStatus();
+    const copy = await uninstallService();
+    console.log(installed ? green('✔ Removed the hub service. Start it by hand with "ym hub start" when needed.') : dim('No hub service is installed.'));
+    if (copy) console.log(`You had changed the service file. A copy is in ${copy}`);
+    return;
   }
   if (sub !== 'status') die('ym service install [--host H] [--port P] | uninstall | status');
   const st = await serviceStatus();
   if (st.otherHome) return console.log(yellow(`The service on this account runs the hub for ${st.otherHome}, not for ${paths.home()}.`));
   if (!st.installed) return console.log(dim('Not installed. Run "ym service install" to keep the hub running in the background.'));
-  console.log(st.running ? green(`● Installed and running (pid ${st.pid ?? 'unknown'})`) : yellow(`○ Installed, but not running. Start it with: ym hub start. Its log: ${paths.hubLog()}`));
+  if (st.unreachable) console.log(yellow(`! ${st.unreachable}`));
+  else console.log(st.running ? green(`● Installed and running (pid ${st.pid ?? 'unknown'})`) : yellow(`○ Installed, but not running. Start it with: ym hub start. Its log: ${serviceLog()}`));
+  noteOwnService(st);
   if (st.lingerCommand) console.log(yellow(`! This computer stops the hub when you log out. To keep it running: ${st.lingerCommand}`));
+}
+
+function noteOwnService(st: ServiceStatus): void {
+  if (st.ownFile) console.log(dim(`  The hub service is your own file, ${st.ownFile}. Yardmaster does not change it.`));
+}
+
+async function installHubService(a: Args) {
+  const at = { host: flag(a, 'host'), port: flag(a, 'port') };
+  const refused = ownFileNote('install');
+  if (refused) die(refused);
+  if (a.flags['dry-run']) {
+    const files = serviceFiles(at);
+    return console.log(`${bold(files.path)}\n${files.content}`);
+  }
+  readHubEnv(); // An unsafe file would keep the new service from starting; say so before changing anything.
+  const kept = await ensureService(at, { reinstall: true });
+  const failed = installProblem(kept);
+  if (failed) {
+    console.log(yellow(`✖ ${failed}`));
+    process.exitCode = 1;
+    return;
+  }
+  console.log(green(`✔ The hub runs at ${kept.url}, starts at login and restarts if it crashes.`) + dim('\n  Stop it for good with: ym service uninstall'));
+  if (kept.by !== 'service') return;
+  if (kept.copy) console.log(`The earlier service file had other settings. A copy is in ${kept.copy}`);
+  for (const step of [kept.lingerCommand && `This computer stops the hub when you log out. To keep it running: ${kept.lingerCommand}`, missingSignInStep()]) if (step) console.log(yellow(`! ${step}`));
+}
+
+function installProblem(kept: HubKept): string | null {
+  if (kept.by === 'unknown') return `Nothing was changed. ${kept.why}`;
+  if (kept.by === 'service') return kept.undone && `The service was not changed. ${kept.undone}\nThe earlier service is back and runs the hub at ${kept.url}.`;
+  return `The service is not installed: ${kept.why.replace(/\.$/, '')}.\nThe hub runs in the background for now, at ${kept.url}. It stops when this computer or container stops.\nIn a container, make "ym hub run" its main process.`;
 }
 
 async function cmdLand(a: Args) {
@@ -687,6 +707,8 @@ async function cmdClean(a: Args) {
   for (const f of res.failed) console.log(yellow(`  kept ${f.item.target}: ${f.error}`));
 }
 
+const HUB_STOPPED = green('✔ Hub stopped. Running agents were paused and will resume from their worktrees.');
+
 async function cmdHub(a: Args) {
   const sub = a._[1] ?? 'status';
   const extra: string[] = [];
@@ -709,20 +731,30 @@ async function cmdHub(a: Args) {
   }
   if (sub === 'start') {
     const url = await startHubInBackground(extra);
-    return console.log(green(`✔ Hub running at ${url}`) + dim(`  (logs: ${paths.hubLog()})`));
-  }
-  if (sub === 'stop' || sub === 'restart') {
     const service = await serviceStatus();
-    if (sub === 'restart' && extra.length && service.installed) die(`The hub runs as a service. To change its address: ym service install ${extra.join(' ')}`);
-    console.log(await stopHub() ? green('✔ Hub stopped. Running agents were paused and will resume from their worktrees.') : dim('Hub was not running.'));
-    if (sub === 'restart') console.log(green(`✔ Hub running at ${await startHubInBackground(extra)}`));
+    console.log(green(`✔ Hub running at ${url}`) + dim(`  (logs: ${hubLog(service)})`));
+    return noteOwnService(service);
+  }
+  if (sub === 'stop') {
+    const service = await serviceStatus();
+    console.log(await stopHub() ? HUB_STOPPED : dim('Hub was not running.'));
+    if (service.ownFile) console.log(dim(`It ran from your own service file, ${service.ownFile}, which may start it again at your next login.`));
     else if (service.installed) console.log(dim('It starts again at your next login. To stop it for good: ym service uninstall'));
     return;
   }
-  const url = await runningHubUrl();
-  if (url) return console.log(green(`● Hub running at ${url}`));
-  console.log(yellow('○ Hub not running. Start it with: ym hub start'));
-  process.exitCode = 1;
+  if (sub === 'restart') {
+    const running = await runningHubUrl();
+    await checkRestart(extra).catch((err: Error) => die(`${err.message}\n${running ? 'The hub was not restarted. It keeps running as before.' : 'The hub was not started.'}`));
+    console.log(await stopHub() ? HUB_STOPPED : dim('Hub was not running.'));
+    console.log(green(`✔ Hub running at ${await startHubInBackground(extra)}`));
+    return noteOwnService(await serviceStatus());
+  }
+  const [url, service] = [await runningHubUrl(), await serviceStatus()];
+  if (url) console.log(green(`● Hub running at ${url}`));
+  else console.log(yellow('○ Hub not running. Start it with: ym hub start'));
+  noteOwnService(service);
+  if (service.unreachable) console.log(yellow(`! ${service.unreachable}`));
+  if (!url) process.exitCode = 1;
 }
 
 function lanAddresses(): string[] {
