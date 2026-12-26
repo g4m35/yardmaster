@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fleetClient, joinFleet } from '../src/fleet-client.ts';
 import { httpTransport } from '../src/transport.ts';
@@ -76,6 +76,35 @@ test('a 60 MB result that is cut off when the hub goes away arrives once the hub
   assert.equal(w.hub.coord.eventsSince(0, null, 200, id).filter((e) => e.kind === 'task.branch_received').length, 1);
   assert.ok(far.said.some((s) => /lost|offline/.test(s)), far.said.join(' | '));
   assert.equal(far.said.at(-1), 'Connected to your hub.');
+});
+
+test('a result that is damaged on the way is noticed, sent again and arrives unchanged', { timeout: 90_000 }, async (t) => {
+  const w = await joinedWorld(t);
+  const far = await joinedComputer(t, w);
+  const big = join(w.root, 'big.bin');
+  writeFileSync(big, randomBytes(8 * 1024 * 1024));
+  const sent = createHash('sha256').update(readFileSync(big)).digest('hex');
+  let passed = 0, damaged = 0;
+  const first = w.wires().length;
+  // One bit, partway through the upload, as a bad network card or cable would change it.
+  w.tunnel().alter = (data) => {
+    passed += data.byteLength;
+    if (!damaged && passed > 3 * 1024 * 1024) { damaged = passed; new Uint8Array(data)[data.byteLength >> 1]! ^= 1; }
+    return [data];
+  };
+  const { created } = w.hub.coord.addTasks(w.project.id, [mock('Add a file', `@mock write large/start.txt x\n@mock git -c alias.take=!cp take ${big} large/big.bin`, ['large/**'])], 'test');
+  const id = created[0]!.id;
+  const [done] = await settleTasks(w.hub.coord, [id], w.root, 70_000);
+  assert.equal(first, 1);
+  assert.ok(damaged, 'the upload was damaged');
+  assert.ok(passed - damaged > 8 * 1024 * 1024, `the whole file went out again after the damage: ${passed - damaged} bytes`);
+  assert.ok(far.said.some((line) => /lost|offline/.test(line)), far.said.join(' | '));
+  assert.equal(done!.status, 'done', (done as unknown as { attention: string }).attention);
+  const arrived = join(w.root, 'arrived.bin');
+  sh(w.root, 'sh', ['-c', `git -C '${w.repo}' show yardmaster/integration:large/big.bin > '${arrived}'`]);
+  assert.equal(createHash('sha256').update(readFileSync(arrived)).digest('hex'), sent);
+  assert.equal(w.hub.coord.eventsSince(0, null, 200, id).filter((e) => e.kind === 'task.branch_received').length, 1, 'accepted once');
+  assert.equal(w.hub.coord.runsFor(id).length, 1, 'the work was not done twice');
 });
 
 test('one computer serves several projects with one limit, one connection and a steady list of projects', { timeout: 90_000 }, async (t) => {
