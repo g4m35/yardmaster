@@ -165,8 +165,7 @@ async function currentProject(client: Client, cwd = process.cwd()) {
 async function joinedProject(a: Args, cwd = process.cwd()) {
   if (flag(a, 'hub') ?? process.env.YARDMASTER_HUB) return null;
   const root = await mainRepoRoot(cwd);
-  const projectId = root && joinFor(await projectIdFor(root).catch(() => null))?.projectId;
-  const joined = joinFor(projectId || null);
+  const joined = root && joinFor(await projectIdFor(root).catch(() => null));
   if (!root || !joined) return null;
   const client = joinedClient(joined);
   return { client, joined, root, projectId: joined.projectId,
@@ -845,6 +844,11 @@ async function cmdPair(a: Args) {
       if (status.enabled && !status.machines) { await client['cloud.reload']({}); await relayStatus(client); }
     }
     const result = await invite();
+    // A hub that still runs the version before ignores the choice, and would give the wrong access.
+    if (!result.invitation.may) {
+      if (may) { await client['fleet.revoke']({ id: result.invitation.id, invitation: true }); die('The running hub is older than this command and cannot limit a link. Run ym hub restart, then try again.'); }
+      result.invitation.may = ['work'];
+    }
     if (a.flags.json) return console.log(JSON.stringify(result, null, 2));
     const minutes = Math.round((result.invitation.expiresAt - result.invitation.createdAt) / 60_000);
     const covers = result.projects ? result.projects.map((p) => p.name).join(', ') : result.invitation.projectId;
@@ -865,7 +869,7 @@ async function cmdPair(a: Args) {
   } else if (sub === 'list') {
     const devices = await client['fleet.devices']({});
     if (a.flags.json) return console.log(JSON.stringify(devices, null, 2));
-    for (const device of devices.credentials) console.log(`${device.id}  machine ${device.machineId}  project ${device.projectId}  ${device.revokedAt !== null ? 'revoked' : device.expiresAt <= Date.now() ? 'expired' : 'active'}  expires ${new Date(device.expiresAt).toISOString()}  may ${describeUses(device.may)}`);
+    for (const device of devices.credentials) console.log(`${device.id}  machine ${device.machineId}  project ${device.projectId}  ${device.revokedAt !== null ? 'revoked' : device.expiresAt <= Date.now() ? 'expired' : 'active'}  expires ${new Date(device.expiresAt).toISOString()}  may ${describeUses(device.may ?? ['work'])}`);
     for (const invitation of devices.invitations) console.log(`${invitation.id}  invitation for ${(invitation.projectIds ?? [invitation.projectId]).join(', ')}  ${invitation.revokedAt !== null ? 'revoked' : invitation.redeemedAt !== null ? 'used' : invitation.expiresAt <= Date.now() ? 'expired' : 'unused'}  expires ${new Date(invitation.expiresAt).toISOString()}`);
     if (!devices.credentials.length && !devices.invitations.length) console.log('No paired devices or invitations. Run ym pair invite --project ID.');
   } else {
@@ -908,7 +912,7 @@ async function cmdMachines(a: Args) {
   if (a.flags.json) return console.log(JSON.stringify(machines, null, 2));
   if (!machines.length) return console.log('No machine has checked in yet. Start Yardmaster with ym start.');
   for (const m of machines) {
-    const onlyAgents = m.may !== null && !m.may.includes('work');
+    const onlyAgents = Boolean(m.may && !m.may.includes('work'));
     const state = onlyAgents ? dim(`runs no tasks, its agents were last here ${ago(m.lastSeenAt)} ago`) : !m.online ? dim(`offline, last seen ${ago(m.lastSeenAt)} ago`) : m.running ? cyan(`working on ${m.running} of ${m.maxParallel} at a time`) : green('ready');
     console.log(`${bold(m.name)}  ${state}`);
     console.log(dim(`  ${[m.platform ? PLATFORMS[m.platform] ?? m.platform : null, m.version ? `Yardmaster ${m.version}` : null, onlyAgents ? null : m.agents.join(', ') || 'no coding agents found'].filter(Boolean).join(' · ')}`));

@@ -135,13 +135,18 @@ test('a link only for agents starts no worker, one only for work leaves agents o
   const w = await world(t);
   assert.match((await w.hub.ym(['pair', 'invite', '--only-work', '--only-agents'], w.repo)).err, /one of/);
   assert.match(await w.ok(w.hub.ym(['pair', 'invite', '--only-agents'], w.repo)), /That computer may let its agents use Yardmaster/);
-  const agents = await joinAll(w, '--only-agents');
+  const only = (await w.invite('--only-agents')).link;
+  const agents = JSON.parse(await w.ok(w.far.ym(['start', '--join', only, '--agent', 'cursor', '--json'], w.clone))) as JoinResult;
+  assert.deepEqual(agents.connected.map((c) => [c.id, c.connected]), [['cursor', true]]);
+  assert.match(readFileSync(join(w.far.home, '.cursor/mcp.json'), 'utf8'), /"mcp"/, 'the agent gets the tools with the join');
+  assert.ok(agents.changed.includes(join(w.far.home, '.cursor/mcp.json')));
   assert.deepEqual([agents.ok, agents.may, agents.worker.state], [true, ['agents'], 'off']);
   assert.match(await w.ok(w.far.ym(['call', 'yard_status'], w.clone)), /runs no tasks/);
   assert.match(await w.ok(w.hub.ym(['machines'], w.repo)), /runs no tasks, its agents were last here[\s\S]*May let its agents use Yardmaster/);
   assert.match((await w.far.ym(['worker'], w.clone)).out, /for its agents only/);
 
   const work = await joinAll(w, '--only-work');
+  assert.deepEqual(work.connected, []);
   assert.deepEqual([work.may, work.worker.state], [['work'], 'running']);
   assert.match((await w.far.ym(['call', 'yard_status'], w.clone)).err, /its agents may not use Yardmaster/);
   assert.match(await w.ok(w.far.ym(['land'], w.clone)), /already has all finished work/);
