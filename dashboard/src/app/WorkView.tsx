@@ -24,11 +24,11 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
   if (!board.projects.length) {
     return (
       <EmptyState
-        title="Add a repository"
-        description="Run ym init in your repository."
+        title="Add a project"
+        description="Run ym start in your project folder on the hub computer."
         action={
           <>
-            <CopyButton value="ym init" label="Copy ym init" />
+            <CopyButton value="ym start" label="Copy ym start" />
             <Button variant="secondary" onClick={() => go({ view: 'connections', project: null, task: null, entry: null, feature: null })}>
               Open setup guide
             </Button>
@@ -51,15 +51,15 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
   return (
     <div className={styles.work}>
       {!offline && (
-        <div className={styles.readiness} role="region" aria-label="Task runner readiness">
+        <div className={styles.readiness} role="region" aria-label="Coding agent readiness">
           <div className={styles.readinessMain}>
             <Badge size="sm" dot tone={runners.length > 0 ? 'success' : 'warning'}>
-              {runners.length > 0 ? `${plural(runners.length, 'runner', 'runners')} ready` : 'No runners ready'}
+              {runners.length > 0 ? `${plural(runners.length, 'coding agent', 'coding agents')} ready` : 'No coding agents ready'}
             </Badge>
             <span className={styles.readinessMeta}>
               {runners.length > 0
                 ? `${runners.join(', ')}${totalSlots > 0 ? ` · ${busySlots} of ${totalSlots} slots busy` : ''}`
-                : 'Install a CLI agent (Claude Code, Codex, Gemini) or configure a local model.'}
+                : 'Install a coding agent (such as Claude Code, Codex, or Gemini) or set up a local model.'}
             </span>
           </div>
           <div className={styles.readinessActions}>
@@ -89,7 +89,7 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
       {nothing && !connected && !offline && (
         <EmptyState
           title="Connect a coding agent"
-          description="Run ym connect all in your repository to connect MCP tools and hooks, or open the setup guide for prompt and code onboarding."
+          description="Run ym connect all in your project folder, or open the setup guide to paste a setup prompt."
           action={
             <>
               <CopyButton value="ym connect all" label="Copy ym connect all" />
@@ -113,10 +113,10 @@ export function WorkView({ lists, paused, primaryNeed }: { lists: WorkLists | nu
       )}
       {board.recentDone.length > 0 && (
         <div className={styles.shipStrip}>
-          <span>Merged tasks live on <code>yardmaster/integration</code>. Bring them to your branch or open one PR:</span>
+          <span>Finished work is ready, but not in your branch yet. Run one of these in your project folder on the hub computer:</span>
           <div className={styles.shipCommands}>
-            <span className={styles.cmdPill}><code>ym land</code><CopyButton value="ym land" label="Copy ym land" iconOnly /></span>
-            <span className={styles.cmdPill}><code>ym ci ship</code><CopyButton value="ym ci ship" label="Copy ym ci ship" iconOnly /></span>
+            <span className={styles.cmdPill}>Add it to my branch: <code>ym land</code><CopyButton value="ym land" label="Copy ym land" iconOnly /></span>
+            <span className={styles.cmdPill}>Open a pull request: <code>ym ci ship</code><CopyButton value="ym ci ship" label="Copy ym ci ship" iconOnly /></span>
           </div>
         </div>
       )}
@@ -214,7 +214,7 @@ function Queue({ queued, board, paused }: { queued: ActiveTask[]; board: Board; 
     return () => { current = false; };
   }, [board, currentPage, extraPages, offline, retry, store]);
   return (
-    <Section id="queued" title={<Term word="queue" standalone>Queued</Term>} count={total}>
+    <Section id="queued" title={<Term word="queue" standalone>Waiting</Term>} count={total}>
       <div className={styles.queue}>
         <p className={styles.queueLine}>
           <button type="button" className={styles.inlineLink} data-item={total === 1 ? first.id : undefined} onClick={() => open(first.id)}>{shortTitle(first.title, 80)}</button>
@@ -222,7 +222,7 @@ function Queue({ queued, board, paused }: { queued: ActiveTask[]; board: Board; 
         </p>
         {total > 1 && (
           <Accordion defaultOpen={-1} items={[{
-            title: 'Show queue',
+            title: 'Show waiting list',
             content: (
               <>
                 <ol className={styles.queueList}>

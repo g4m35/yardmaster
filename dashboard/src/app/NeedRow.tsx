@@ -17,12 +17,11 @@ import { useArmed } from './approve';
 import { Screenshot } from './FeatureParts';
 import { focusAfterRemoval } from './focus';
 import { useStore } from './hub';
-import { Term } from './Term';
 import styles from './NeedRow.module.css';
 
 export const KIND: Record<AttentionKind, { label: string; tone: BadgeTone }> = {
   question: { label: 'Question', tone: 'warning' },
-  approval: { label: 'Ready to merge', tone: 'info' },
+  approval: { label: 'Ready to approve', tone: 'info' },
   scope: { label: 'Changed other files', tone: 'warning' },
   failure: { label: 'Stopped', tone: 'danger' },
   stuck: { label: 'Stuck', tone: 'danger' },
@@ -44,7 +43,7 @@ export function NeedRow({ item, primary, disabled, plain = false, head = true, s
   const kind = KIND[item.kind];
   const nativeQuestion = item.kind === 'question' && item.native && takesGuidance({ status: item.status });
   const label = item.status === 'failed' ? 'Failed'
-    : item.kind === 'approval' ? (plain ? 'Ready for your OK' : <>Ready to <Term word="merge">merge</Term></>) : kind.label;
+    : item.kind === 'approval' ? (plain ? 'Ready for your OK' : 'Ready to approve') : kind.label;
   const rowRef = useRef<HTMLLIElement>(null);
   // A control used here (by click, Enter or the A key) is disabled once its work is done, and a browser then drops focus
   // to the page body before the row leaves; the row remembers it was used so focus still moves on.
@@ -105,7 +104,7 @@ export function Answer({ item, primary, disabled }: { item: NeedItem; primary: b
     <>
       <blockquote className={styles.question}>{item.question || clip(item.why, 600)}</blockquote>
       <Textarea label="Your answer" data-note={item.id} value={text} rows={2} maxLength={4000}
-        description={running ? 'The agent restarts with your answer and keeps its work so far.' : 'The task goes back in the queue with your answer.'}
+        description={running ? 'The coding agent restarts with your answer and keeps its work so far.' : 'The task goes back to waiting with your answer.'}
         onChange={(e) => setText(e.target.value)} />
       {state.status === 'error' && <Failed error={state.error} />}
       <div className={styles.actions}>
@@ -232,11 +231,11 @@ export function Retry({ item, primary, disabled, foldNote = false, onReview }: {
         <Textarea id={noteId} label="Retry note (optional)" data-note={item.id} value={text} rows={2} maxLength={4000} autoFocus={noteOpen}
           onFocus={() => setNoteOpen(true)} onChange={(e) => setText(e.target.value)} />
       )}
-      {state.status === 'error' && <Failed error={`It was not queued again. ${state.error}`} />}
+      {state.status === 'error' && <Failed error={`It could not be added again. ${state.error}`} />}
       <div className={styles.actions}>
         {review && <Button variant={primary ? 'primary' : 'secondary'} onClick={review}>Review allowed files</Button>}
         <Button variant={primary && !review && !disabled && state.status !== 'done' ? 'primary' : 'secondary'} disabled={disabled || state.status === 'done'} loading={state.status === 'pending'} onClick={retry}>
-          {state.status === 'done' ? 'Queued again' : 'Try again'}
+          {state.status === 'done' ? 'Waiting again' : 'Try again'}
         </Button>
         {foldNote && notes && (
           <Button type="button" variant="ghost" aria-expanded={showNote} aria-controls={showNote ? noteId : undefined} onClick={toggleNote}>

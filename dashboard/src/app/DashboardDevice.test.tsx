@@ -44,11 +44,11 @@ test('the pairing gate opens the normal dashboard and sign-out clears the device
   expect(deviceApi.mock.calls.every(([url]) => url === '/api/dashboard/session')).toBe(true);
   fireEvent.change(name, { target: { value: 'My phone' } });
   fireEvent.change(code, { target: { value: 'invalid-invite' } });
-  await userEvent.click(screen.getByRole('button', { name: 'Pair this device' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Open dashboard' }));
   expect((await screen.findByRole('alert')).textContent).toBe('Enter a new code.');
   expect([code.selectionStart, code.selectionEnd]).toEqual([0, 'invalid-invite'.length]);
   fireEvent.change(code, { target: { value: 'fixture-invite' } });
-  await userEvent.click(screen.getByRole('button', { name: 'Pair this device' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Open dashboard' }));
   expect(await screen.findByRole('button', { name: 'Overview' })).toBeTruthy();
   expect(instance.getState().device).toEqual(device);
   const rpc = deviceApi.mock.calls.find(([url]) => url === '/api/rpc/board.status');
@@ -70,7 +70,7 @@ test('restored cookie session loses its read state as soon as the event stream r
   await screen.findByRole('button', { name: 'Overview' });
   await waitFor(() => expect(hub.streams).toHaveLength(1));
   act(() => hub.streams[0]!.push('event: session-ended\ndata: {}\n\n'));
-  expect(await screen.findByText(/This device’s access has ended/)).toBeTruthy();
+  expect(await screen.findByText(/You are signed out/)).toBeTruthy();
   expect(hub.streams[0]!.aborted).toBe(true);
   expect(instance.getState()).toMatchObject({ auth: 'expired', device: null, board: null, registry: null, streamAlive: false });
   expect(Object.keys(localStorage).filter((k) => k.startsWith('ym-offline:v1:'))).toEqual([]);
@@ -114,7 +114,7 @@ test('offline PWA startup boots from device-scoped storage, queues safe actions,
   act(() => {
     offlineStore.queueAction('fleet.pause', { projectId: null, stopRunning: false, by: 'dashboard' }, 'Pause every project');
   });
-  expect(await screen.findByText(/1 action queued for reconnect/i)).toBeTruthy();
+  expect(await screen.findByText(/1 action waiting to send/i)).toBeTruthy();
   expect(screen.getByText('Pause every project')).toBeTruthy();
   expect(localStorage.getItem(`ym-offline:v1:device:${device.deviceId}:queue`)).toContain('Pause every project');
 
@@ -170,7 +170,7 @@ test('a code from a link stays filled in after a failed try, and pairs once the 
   render(<HubContext.Provider value={store}><App /></HubContext.Provider>);
   const code = await screen.findByLabelText<HTMLInputElement>('Your code');
   fireEvent.change(screen.getByLabelText('Device name'), { target: { value: 'Phone' } });
-  const press = () => userEvent.click(screen.getByRole('button', { name: 'Pair this device' }));
+  const press = () => userEvent.click(screen.getByRole('button', { name: 'Open dashboard' }));
   await press();
   expect((await screen.findByRole('alert')).textContent).toMatch(/Your hub computer is offline\. It may be asleep/);
   expect(code.value).toBe(oneTime);

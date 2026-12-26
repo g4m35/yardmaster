@@ -156,42 +156,42 @@ export function AgentOnboarding({ offline, onAddProject }: { offline: boolean; o
 
         <div className={styles.checkCard}>
           <div className={styles.checkHead}>
-            <span className={styles.checkLabel}>Task runners</span>
+            <span className={styles.checkLabel}>Coding agents</span>
             <Badge size="sm" dot tone={data.availableRunners.length > 0 ? 'success' : 'warning'}>
               {data.availableRunners.length > 0 ? 'Ready' : 'Needed'}
             </Badge>
           </div>
           <span className={styles.checkValue}>
-            {data.availableRunners.length > 0 ? data.availableRunners.join(', ') : 'None detected'}
+            {data.availableRunners.length > 0 ? data.availableRunners.join(', ') : 'None found'}
           </span>
-          <span className={styles.checkDetail}>Execute background AI tasks in worktrees</span>
+          <span className={styles.checkDetail}>Run background tasks in their own copy of your code</span>
         </div>
 
         <div className={styles.checkCard}>
           <div className={styles.checkHead}>
-            <span className={styles.checkLabel}>Editor MCP & hooks</span>
+            <span className={styles.checkLabel}>Agents using Yardmaster</span>
             <Badge size="sm" dot tone={connectedClients.length > 0 ? 'success' : 'neutral'}>
               {connectedClients.length > 0 ? `${connectedClients.length} connected` : 'Optional'}
             </Badge>
           </div>
           <span className={styles.checkValue}>
-            {connectedClients.length > 0 ? connectedClients.map((a) => a.name).join(', ') : 'Not wired yet'}
+            {connectedClients.length > 0 ? connectedClients.map((a) => a.name).join(', ') : 'Not connected yet'}
           </span>
           <span className={styles.checkDetail}>
-            {data.skillInstalled ? 'Agent skill installed' : 'Install MCP + file-lock hooks below'}
+            {data.skillInstalled ? 'Agent skill installed' : 'Connect your coding agents below'}
           </span>
         </div>
 
         <div className={styles.checkCard}>
           <div className={styles.checkHead}>
-            <span className={styles.checkLabel}>Task repos</span>
+            <span className={styles.checkLabel}>Projects</span>
             <Badge size="sm" dot tone={data.projectsCount > 0 ? 'success' : 'warning'}>
               {data.projectsCount > 0 ? 'Ready' : 'Add one'}
             </Badge>
           </div>
-          <span className={styles.checkValue}>{plural(data.projectsCount, 'repo', 'repos')} registered</span>
+          <span className={styles.checkValue}>{plural(data.projectsCount, 'project', 'projects')} added</span>
           <span className={styles.checkDetail}>
-            {data.projectsCount > 0 ? 'Ready for isolated worktree tasks' : 'Register any local git repo'}
+            {data.projectsCount > 0 ? 'Ready for background tasks' : 'Add any local git project'}
           </span>
         </div>
       </div>
@@ -199,9 +199,9 @@ export function AgentOnboarding({ offline, onAddProject }: { offline: boolean; o
       <section className={styles.panel} aria-labelledby="agent-onboarding-h">
         <div className={styles.panelHead}>
           <div className={styles.panelCopy}>
-            <h2 id="agent-onboarding-h" className={styles.panelTitle}>Agent & Yardmaster onboarding</h2>
+            <h2 id="agent-onboarding-h" className={styles.panelTitle}>Connect your coding agents</h2>
             <p className={styles.panelDesc}>
-              Choose the fastest way to wire your coding agents: paste one prompt into your agent, connect detected clients in one click, or copy exact config files.
+              Paste this prompt into any coding agent to set up Yardmaster and connect it.
             </p>
           </div>
           {liveRpc && installedClients.length > 0 && (
@@ -240,15 +240,15 @@ export function AgentOnboarding({ offline, onAddProject }: { offline: boolean; o
         )}
 
         <Tabs value={mode} onValueChange={(v) => setMode(v as Mode)}>
-          <TabsList aria-label="Onboarding methods">
+          <TabsList aria-label="Setup methods">
             <TabsTrigger value="prompt">
-              <span className={styles.tabLabel}><Sparkles size={14} aria-hidden="true" />Prompt your agent</span>
+              <span className={styles.tabLabel}><Sparkles size={14} aria-hidden="true" />Paste a prompt</span>
             </TabsTrigger>
             <TabsTrigger value="connect">
-              <span className={styles.tabLabel}><CheckCircle2 size={14} aria-hidden="true" />1-click & CLI</span>
+              <span className={styles.tabLabel}><CheckCircle2 size={14} aria-hidden="true" />Connect here</span>
             </TabsTrigger>
             <TabsTrigger value="code">
-              <span className={styles.tabLabel}><Code2 size={14} aria-hidden="true" />Code onboarding</span>
+              <span className={styles.tabLabel}><Code2 size={14} aria-hidden="true" />Set up by hand</span>
             </TabsTrigger>
           </TabsList>
 
@@ -259,7 +259,7 @@ export function AgentOnboarding({ offline, onAddProject }: { offline: boolean; o
             <CodeBlock code={data.snippets.agentPrompt} filename="Setup prompt" language="markdown" />
             {onAddProject && data.projectsCount === 0 && (
               <div className={styles.inlineActionRow}>
-                <span>Want to register a folder from the dashboard right now?</span>
+                <span>Want to add a project from the dashboard right now?</span>
                 <Button size="sm" variant="secondary" disabled={offline} onClick={onAddProject}>Add project</Button>
               </div>
             )}
@@ -267,12 +267,12 @@ export function AgentOnboarding({ offline, onAddProject }: { offline: boolean; o
 
           <TabsContent value="connect" className={styles.tabBody}>
             <p className={styles.note}>
-              Background AI tasks run automatically with any installed CLI runner. Connecting MCP and hooks also lets your interactive editor sessions fan out tasks and avoid file collisions.
+              Background tasks use any coding agent installed on this computer. Connecting an agent also lets it start parallel tasks and respect reserved files while you work.
             </p>
             <ul className={styles.agentList}>
               {data.agents.map((agent) => {
                 const statusBadge = agent.mcpConfigured
-                  ? { tone: 'success' as const, label: agent.hooksConfigured ? 'Connected + hooks' : 'MCP connected' }
+                  ? { tone: 'success' as const, label: agent.hooksConfigured ? 'Connected (with file guard)' : 'Connected' }
                   : agent.installed
                     ? { tone: 'info' as const, label: 'Installed' }
                     : { tone: 'neutral' as const, label: 'Not installed' };
@@ -282,7 +282,7 @@ export function AgentOnboarding({ offline, onAddProject }: { offline: boolean; o
                       <div className={styles.agentHead}>
                         <span className={styles.agentName}>{agent.name}</span>
                         <Badge size="sm" dot tone={statusBadge.tone}>{statusBadge.label}</Badge>
-                        {agent.canRunTasks && <Badge size="sm" tone="neutral">Task runner</Badge>}
+                        {agent.canRunTasks && <Badge size="sm" tone="neutral">Coding agent</Badge>}
                       </div>
                       <span className={styles.agentMeta}>
                         {agent.installed ? agent.configPath : `Install: ${agent.setupHint}`}
@@ -330,12 +330,12 @@ export function AgentOnboarding({ offline, onAddProject }: { offline: boolean; o
                 </div>
               </li>
             </ul>
-            <CodeBlock code={data.snippets.quickCli} filename="One-line repo setup" language="bash" />
+            <CodeBlock code={data.snippets.quickCli} filename="One-line project setup" language="bash" />
           </TabsContent>
 
           <TabsContent value="code" className={styles.tabBody}>
             <p className={styles.note}>
-              Configure MCP servers, repository verification rules, or agent instructions directly in code so your team and CI share the exact same setup.
+              Put your setup in files you can commit, so every machine and teammate shares it.
             </p>
             <div className={styles.pills} role="group" aria-label="Code onboarding snippets">
               <button type="button" className={styles.pill} aria-pressed={codeFormat === 'mcp'} onClick={() => setCodeFormat('mcp')}>
@@ -374,7 +374,7 @@ export function AgentOnboarding({ offline, onAddProject }: { offline: boolean; o
                 />
                 {codeClient === 'cursor' && cursorAgent?.cursorDeeplink && (
                   <div className={styles.inlineActionRow}>
-                    <span>Skip editing JSON manually — install the Yardmaster MCP server directly into Cursor:</span>
+                    <span>Skip editing JSON by hand. Add Yardmaster directly in Cursor:</span>
                     <a className={styles.deeplink} href={cursorAgent.cursorDeeplink}>
                       Install in Cursor
                       <ArrowUpRight size={13} aria-hidden="true" />

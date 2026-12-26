@@ -254,7 +254,7 @@ describe('a task in view', () => {
     expect(within(decision).queryByText(/try it again, then send guidance/i)).toBeNull();
     await userEvent.type(within(decision).getByRole('textbox', { name: 'Retry note (optional)' }), 'Run the tests with the fake clock');
     await userEvent.click(within(decision).getByRole('button', { name: 'Try again' }));
-    expect(await within(decision).findByRole('button', { name: 'Queued again' })).toBeTruthy();
+    expect(await within(decision).findByRole('button', { name: 'Waiting again' })).toBeTruthy();
     expect(hub.controls()).toEqual([['t-one', 'retry', 'Run the tests with the fake clock']]);
   });
 
@@ -324,7 +324,7 @@ describe('a task in view', () => {
     const task = { status, native_handoff: nativeHandoff };
     const { panel } = await openTask((m) => m === 'task.get' ? detail('t-one', task) : undefined);
     expect(within(panel).queryByRole('textbox')).toBeNull();
-    expect(within(panel).getAllByText(/make the change in your native client, then take the task again by its ID and resubmit/i)).toHaveLength(1);
+    expect(within(panel).getAllByText(/make the change there, take the task again by its id, and submit it again/i)).toHaveLength(1);
     expect(within(panel).getByRole('button', { name: 'Cancel task' })).toBeTruthy();
   });
 
@@ -333,7 +333,7 @@ describe('a task in view', () => {
     const { panel } = await openTask((m) => m === 'task.get' ? detail('t-one', task) : undefined);
     const decision = within(panel).getByRole('region', { name: 'Decision' });
     expect(within(decision).queryByText(/try it again, then send guidance/i)).toBeNull();
-    expect(within(decision).getByText(/choose Try again.*take the task again by its ID and resubmit/i)).toBeTruthy();
+    expect(within(decision).getByText(/choose Try again, then take the task again by its id and submit it again/i)).toBeTruthy();
     expect(within(decision).getAllByRole('button').map((b) => b.textContent)).toEqual(['Try again', 'Cancel task']);
     expect(within(panel).queryByRole('textbox')).toBeNull();
   });
@@ -360,7 +360,7 @@ describe('a task in view', () => {
     const decision = within(panel).getByRole('region', { name: 'Decision' });
     await userEvent.type(within(decision).getByRole('textbox', { name: 'Retry note (optional)' }), 'Keep the old format');
     await userEvent.click(within(decision).getByRole('button', { name: 'Try again' }));
-    expect((await within(decision).findByRole('alert')).textContent).toBe('It was not queued again. Cannot reach your hub. Check that it is running with ym doctor.');
+    expect((await within(decision).findByRole('alert')).textContent).toBe('It could not be added again. Cannot reach your hub. Start it with ym hub start, or run ym doctor.');
     expect((within(decision).getByRole('textbox', { name: 'Retry note (optional)' }) as HTMLTextAreaElement).value).toBe('Keep the old format');
     expect(hub.controls()).toEqual([['t-one', 'retry', 'Keep the old format']]);
   });
@@ -369,7 +369,7 @@ describe('a task in view', () => {
     const { hub, panel } = await openTask((m) => m === 'task.get' ? detail('t-one', { status: 'queued' }) : m === 'task.control' ? new Error('down') : undefined);
     await userEvent.type(within(panel).getByRole('textbox', { name: 'Guidance for this task' }), 'Keep the old format');
     await userEvent.click(within(panel).getByRole('button', { name: 'Save guidance' }));
-    expect((await within(panel).findByRole('alert')).textContent).toBe('The guidance was not sent. Cannot reach your hub. Check that it is running with ym doctor.');
+    expect((await within(panel).findByRole('alert')).textContent).toBe('The guidance was not sent. Cannot reach your hub. Start it with ym hub start, or run ym doctor.');
     expect((within(panel).getByRole('textbox', { name: 'Guidance for this task' }) as HTMLTextAreaElement).value).toBe('Keep the old format');
     expect(hub.controls()).toEqual([['t-one', 'redirect', 'Keep the old format']]);
   });
@@ -456,7 +456,7 @@ describe('agent connections', () => {
 
   test('each record says its state literally; only a stoppable record offers stop', async () => {
     const { region } = await hubView();
-    await within(region).findAllByRole('button', { name: /^Inspect / });
+    await within(region).findAllByRole('button', { name: /^Open / });
     expect(within(region).getAllByRole('listitem').map((li) => li.getAttribute('data-state'))).toEqual(['managed', 'observed', 'stale', 'unconnected']);
     expect(within(region).getAllByRole('button', { name: 'Request stop' })).toHaveLength(1);
   });
@@ -489,7 +489,7 @@ describe('agent connections', () => {
       utilityChildren: i === 2 ? [{ token: 'held', state: 'spawning', pid: null }] : [], capabilities: { inspect: true, requestStop: false } }));
     rows.push(entry({ id: 'finished', status: 'succeeded', exitUnconfirmed: false, capabilities: { inspect: true, requestStop: false } }));
     const { region } = await hubView(rows);
-    await within(region).findAllByRole('button', { name: /^Inspect / });
+    await within(region).findAllByRole('button', { name: /^Open / });
     expect(within(region).getAllByRole('listitem')).toHaveLength(3);
     expect(within(region).queryByRole('button', { name: 'Request stop' })).toBeNull();
     await userEvent.click(within(region).getByRole('switch', { name: 'Include recent runs' }));

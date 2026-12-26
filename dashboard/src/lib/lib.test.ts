@@ -36,7 +36,7 @@ describe('plain words for a row', () => {
     expect(phaseOf({ status: 'running', phase: 'agent' })).toBe('Coding');
     expect(phaseOf({ status: 'running', phase: 'setup:spawning' })).toBe('Installing dependencies');
     expect(phaseOf({ status: 'verifying', phase: 'review_wait' })).toBe('In review');
-    expect(phaseOf({ status: 'ready', needsApproval: true })).toBe('Waiting for your approval');
+    expect(phaseOf({ status: 'ready', needsApproval: true })).toBe('Ready to approve');
     expect(phaseOf({ status: 'needs_human', phase: 'agent' })).toBe('');
   });
   test('elapsed time keeps counting from the start', () => {
@@ -67,7 +67,7 @@ describe('one list of what needs the owner', () => {
     expect(lists.needs[0]!.question).toBe('Should I also update the schema?');
     expect(lists.working.map((t) => t.id)).toEqual(['t-run']);
     expect(lists.queued).toHaveLength(22);
-    expect(statusSentence(b, lists, null)).toBe('3 tasks need you. 1 task working. 22 tasks queued');
+    expect(statusSentence(b, lists, null)).toBe('3 tasks need you. 1 task working. 22 tasks waiting');
   });
   test('an older or newer hub without kinds still tells questions and scope stops from failures', () => {
     const b = board({

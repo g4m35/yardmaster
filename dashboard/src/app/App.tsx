@@ -121,11 +121,11 @@ function Shell() {
     if (!projectOverview) return null;
     if (overviewNeeds > 0) {
       const parts: string[] = [];
-      if (homeCounts.projects) parts.push(plural(homeCounts.projects, 'project needs attention', 'projects need attention'));
+      if (homeCounts.projects) parts.push(plural(homeCounts.projects, 'project needs you', 'projects need you'));
       if (taskNeeds) parts.push(plural(taskNeeds, 'task needs you', 'tasks need you'));
       if (homeCounts.renewals) parts.push(plural(homeCounts.renewals, 'overdue renewal', 'overdue renewals'));
       if (waitingChats && !homeCounts.projects) parts.push(plural(waitingChats, 'chat needs you', 'chats need you'));
-      return parts.join(' · ') || `${overviewNeeds} items need attention`;
+      return parts.join(' · ') || `${overviewNeeds} items need you`;
     }
     return connectedRows.length > 0 ? `All clear across ${plural(connectedRows.length, 'project', 'projects')}` : 'No connected projects yet';
   }, [projectOverview, overviewNeeds, homeCounts.projects, homeCounts.renewals, taskNeeds, waitingChats, connectedRows.length]);
@@ -138,7 +138,7 @@ function Shell() {
       : onConnections
         ? 'Connections'
         : onSystem
-          ? 'System & Hub'
+          ? 'System'
           : board && lists && !waitingForPortfolio
             ? (onOverview
                 ? overviewLine
@@ -208,7 +208,7 @@ function Shell() {
             </button>
             <div className={styles.brandRight}>
               <Badge size="sm" dot tone={link === 'live' ? 'success' : link === 'stale' ? 'warning' : link === 'offline' ? 'danger' : 'neutral'}>
-                {link === 'live' ? 'Live' : link === 'offline' ? 'Offline' : 'Sync'}
+                {link === 'live' ? 'Live' : link === 'offline' ? 'Offline' : 'Updating'}
               </Badge>
               {menuOpen && (
                 <button type="button" className={styles.menuBtn} aria-label="Close navigation" onClick={() => setMenuOpen(false)}>
@@ -304,7 +304,7 @@ function Shell() {
                     aria-expanded={showUnconnected || !!trimmedQuery}
                     onClick={() => setShowUnconnected((v) => !v)}
                   >
-                    {showUnconnected || trimmedQuery ? 'Hide' : 'Show'} {sidebarUnconnected.length} unconnected
+                    {showUnconnected || trimmedQuery ? 'Hide' : 'Show'} {sidebarUnconnected.length} not connected
                   </button>
                   {(showUnconnected || !!trimmedQuery) && sidebarUnconnected.map((row) => {
                     const active = onProjectWorkspace && route.project === row.project.id;
@@ -355,7 +355,7 @@ function Shell() {
             >
               <span className={styles.navLeft}>
                 <Server size={15} aria-hidden="true" />
-                <span className={styles.navText}>System & Hub</span>
+                <span className={styles.navText}>System</span>
               </span>
             </button>
             <div className={styles.footerTools}>
@@ -389,7 +389,7 @@ function Shell() {
                       {!pageHeading
                         ? <h1 className={styles.sentence}><span className="sr-only">Loading</span><Skeleton lines={1} label="Loading" className={styles.sentenceSkeleton} /></h1>
                         : offline
-                          ? <><h1 className={styles.sentence}>Not connected to your hub</h1><p className={styles.summaryNote}>Last update at {boardAt ? when(boardAt, Date.now()) : 'an unknown time'}. {pageHeading}.</p></>
+                          ? <><h1 className={styles.sentence}>{store.mode === 'device' ? 'Your hub computer is offline' : 'Your hub has stopped'}</h1><p className={styles.summaryNote}>Last update at {boardAt ? when(boardAt, Date.now()) : 'an unknown time'}. {pageHeading}.</p></>
                           : <h1 className={styles.sentence}>{pageHeading}</h1>}
                     </div>
                     <div className={styles.summaryActions}>
@@ -420,7 +420,7 @@ function Shell() {
                                 labelHidden
                                 value={choice || ALL}
                                 onValueChange={(v) => store.setProject(v === ALL ? '' : v)}
-                                options={[{ value: ALL, label: 'All repos' }, ...board.projects.map((p) => ({ value: p.id, label: p.name }))]}
+                                options={[{ value: ALL, label: 'All projects' }, ...board.projects.map((p) => ({ value: p.id, label: p.name }))]}
                               />
                             </div>
                           )}
@@ -463,7 +463,7 @@ function Shell() {
                       defaultOpen={-1}
                       items={[
                         { title: 'Recent hub activity', content: <ActivityView /> },
-                        { title: 'T3 snapshot file', content: <T3OverviewView /> },
+                        { title: 'T3 overview', content: <T3OverviewView /> },
                       ]}
                     />
                   </div>
@@ -495,7 +495,7 @@ function DeviceControl() {
       </PopoverTrigger>
       <PopoverContent className={styles.pausePopover} align="start" aria-label="Paired device">
         <p className={styles.pauseTitle}>{device.label}</p>
-        <p className={styles.pauseText}>Signing out forgets this device. You’ll need a new code to pair again.</p>
+        <p className={styles.pauseText}>Signing out removes this device. You will need your access code or a new one-time code to open your dashboard here again.</p>
         {state.status === 'error' && <p role="alert" className={styles.pauseError}>{state.error}</p>}
         <Button size="sm" loading={state.status === 'pending'} onClick={() => void run(() => store.signOutDevice())}>Sign out</Button>
       </PopoverContent>

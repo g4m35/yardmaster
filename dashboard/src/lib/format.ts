@@ -1,7 +1,7 @@
 import type { TaskStatus } from './types';
 
 export const LABEL: Record<TaskStatus, string> = {
-  queued: 'Queued', running: 'Working', verifying: 'Checking', ready: 'Ready to merge', merging: 'Merging',
+  queued: 'Waiting', running: 'Working', verifying: 'Checking', ready: 'Ready to approve', merging: 'Merging',
   done: 'Done', needs_human: 'Needs you', failed: 'Failed', canceled: 'Canceled',
 };
 
@@ -100,7 +100,7 @@ export function dayAndClock(ts: number, now: number): string {
 }
 
 export function phaseOf(t: { status: TaskStatus; phase?: string | null; needsApproval?: boolean; attention?: string | null }): string {
-  if (t.status === 'ready') return t.needsApproval || t.attention ? 'Waiting for your approval' : 'Merging soon';
+  if (t.status === 'ready') return t.needsApproval || t.attention ? 'Ready to approve' : 'Merging soon';
   // A phase describes live work; a stopped or finished task keeps its last one only as history.
   if (t.status !== 'running' && t.status !== 'verifying') return '';
   return PHASE[String(t.phase || '').split(':')[0] ?? ''] || '';

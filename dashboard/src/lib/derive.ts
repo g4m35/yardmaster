@@ -55,7 +55,7 @@ export function hasNeedAction(item: NeedItem): boolean {
   return !(item.kind === 'question' && item.native && item.status !== 'needs_human' && takesGuidance({ status: item.status }));
 }
 
-export const NATIVE_GUIDANCE = 'Your editor’s agent holds this work. Make the change in your native client, then take the task again by its ID and resubmit.';
+export const NATIVE_GUIDANCE = 'Your coding agent session holds this task. Make the change there, take the task again by its id, and submit it again.';
 
 export interface WorkLists {
   needs: NeedItem[];
@@ -98,7 +98,7 @@ export function statusSentence(board: Board, lists: WorkLists, paused: PauseView
   const waiting = board.queuedTotal ?? lists.queued.length;
   if (needs) parts.push(`${plural(needs, 'task needs', 'tasks need')} you.`);
   if (moving) parts.push(`${plural(moving, 'task', 'tasks')} working.`);
-  if (waiting) parts.push(`${plural(waiting, 'task', 'tasks')} queued${paused ? ' while paused' : ''}.`);
+  if (waiting) parts.push(`${plural(waiting, 'task', 'tasks')} waiting${paused ? ' while paused' : ''}.`);
   if (!parts.length) return paused ? 'Paused. Nothing is running' : 'All quiet. Nothing is running';
   if (!needs) parts.push('Nothing needs you.');
   return parts.join(' ').replace(/\.$/, '');

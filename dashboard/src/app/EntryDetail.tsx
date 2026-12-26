@@ -44,8 +44,8 @@ export function EntryDetail({ id }: { id: string }) {
       </div>
       {stop.status === 'error' && <p className={styles.error} role="alert">{stop.error}</p>}
       <dl className={styles.facts}>{entryFacts(entry, state.registryAt, !!state.registryError, now).map(([k, v]) => <div key={k} className={styles.fact}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-      <p className={styles.note}>{entry.taskId ? 'Task controls affect this task and its owned work. A stop request does not confirm process exit.' : 'No task is linked to this record. Connect a supported session with ym connect all; an installed client alone does not report work.'}</p>
-      <p className={styles.note}>Unknown means the hub has no attested signal. Heartbeat freshness is connection evidence, not process liveness. Native stop is unavailable.</p>
+      <p className={styles.note}>{entry.taskId ? 'Stopping a task asks the coding agent to stop; wait for the next update to confirm it exited.' : 'No task is linked to this record. Connect a coding agent with ym connect all; installing an agent does not connect it by itself.'}</p>
+      <p className={styles.note}>Unknown means the hub has no confirmed report for that field. A recent check-in does not prove the process is still running. Yardmaster cannot stop sessions you started outside it.</p>
     </div>
   );
 }

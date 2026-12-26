@@ -30,8 +30,8 @@ test('T3 Overview shows settled work with an open gate as follow-up and preserve
   const page = renderApp();
   try {
     expect(hub.calls.some(c => c.method === 'owner.t3Overview')).toBe(false);
-    await userEvent.click(screen.getByRole('button', { name: 'System & Hub' }));
-    await userEvent.click(await screen.findByRole('button', { name: 'T3 snapshot file' }));
+    await userEvent.click(screen.getByRole('button', { name: 'System' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'T3 overview' }));
     const goal = await screen.findByRole('heading', { name: 'Ship the release' });
     const row = within(goal.closest('li')!);
     expect(row.getByText('Follow-up')).toBeTruthy();
@@ -69,7 +69,7 @@ test('a retained snapshot stays last known until a retry succeeds', async () => 
   const hub = fakeHub((method, params) => method === 'owner.t3Overview' ? result : defaults(method, params));
   const page = renderApp();
   try {
-    await userEvent.click(await screen.findByRole('button', { name: 'T3 snapshot file' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'T3 overview' }));
     const retry = await screen.findByRole('button', { name: 'Read snapshot' });
     result = new Error('read failed');
     await userEvent.click(retry);
@@ -108,7 +108,7 @@ test('a stalled first read can time out and be retried', async () => {
   });
   const page = renderApp();
   try {
-    await userEvent.click(await screen.findByRole('button', { name: 'T3 snapshot file' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'T3 overview' }));
     await waitFor(() => expect(timeout).toHaveBeenCalledWith(5000));
     deadline.abort();
     expect(await screen.findByText('Could not read the overview')).toBeTruthy();

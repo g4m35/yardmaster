@@ -111,8 +111,8 @@ describe('Unified ProjectWorkspace, StackMap, Subscriptions, Connections, and Ca
     expect(await screen.findByRole('heading', { level: 1, name: 'Connections' })).toBeTruthy();
     expect(screen.getByText('Connected with your GitHub login.')).toBeTruthy();
 
-    await userEvent.click(screen.getByRole('button', { name: 'System & Hub' }));
-    expect(await screen.findByText('Machine capacity (95% limit)')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'System' }));
+    expect(await screen.findByText('Machine load (pauses new work at 95%)')).toBeTruthy();
     expect(await screen.findByText('build-box (remote CI)')).toBeTruthy();
   });
 
