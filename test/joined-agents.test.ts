@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createReadStream, statSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { fleetClient, joinFleet } from '../src/fleet-client.ts';
@@ -314,7 +315,10 @@ test('the tools on a joined computer do everything else an agent needs, and say 
   assert.match(await call('yard_claim_files', { patterns: ['src/a.ts'] }), /Reserved src\/a\.ts/);
   const hubChat = w.hub.coord.registerSession('h', 'test', w.project.id, w.repo, 'm-hub');
   w.hub.coord.claimLocks(w.project.id, hubChat, ['src/b.ts'], null, 5);
-  assert.match(await call('yard_claim_files', { patterns: ['src/b.ts'] }), /Reserved src\/b\.ts.*\nAlso being changed on mac: src\/b\.ts/);
+  // By now the hub's own heartbeat may have put its real name back.
+  const claimed = await call('yard_claim_files', { patterns: ['src/b.ts'] });
+  assert.match(claimed, /Reserved src\/b\.ts.*\nAlso being changed on \S+: src\/b\.ts/);
+  assert.ok(['mac', hostname()].some((name) => claimed.includes(`changed on ${name}:`)), claimed);
   assert.match(await call('yard_release_files', {}), /Released 2/);
   assert.equal(await call('yard_send', { to: hubChat, body: 'I need the API' }), 'Sent.');
   assert.equal(w.hub.coord.inbox(w.project.id, hubChat)[0]!.machine !== null, true);
