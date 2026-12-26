@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { cpus, freemem, homedir, hostname, loadavg, totalmem } from 'node:os';
+import { lookup } from 'node:dns/promises';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { cpus, freemem, homedir, hostname, loadavg, networkInterfaces, totalmem } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { CapacitySnapshot, MachineCapacity } from '../portfolio-types.ts';
@@ -73,13 +74,49 @@ export function resolveRemoteCiHost(home: string): string | null {
   }
 }
 
-/** Optional non-blocking probe of a remote Linux CI host over SSH when configured. */
-async function readRemoteCiCapacity(home: string): Promise<MachineCapacity | null> {
-  const host = resolveRemoteCiHost(home);
-  if (!host) return null;
+/** What tells this computer apart from others, so tests can stand in for it. */
+export interface ThisComputer {
+  hostname: string;
+  addresses: string[];
+  /** The settings ssh would use for a host, as `ssh -G` prints them. */
+  sshSettings: (host: string) => Promise<string>;
+  resolve: (name: string) => Promise<string[]>;
+}
+
+const thisComputer = (): ThisComputer => ({
+  hostname: hostname(),
+  addresses: Object.values(networkInterfaces()).flatMap((all) => (all ?? []).map((a) => a.address)),
+  sshSettings: async (host) => (await execFileAsync('ssh', ['-G', '--', host], { timeout: 2_500 })).stdout,
+  resolve: async (name) => (await lookup(name, { all: true })).map((a) => a.address),
+});
+
+const within = <T>(ms: number, work: Promise<T>, otherwise: T): Promise<T> =>
+  Promise.race([work.catch(() => otherwise), new Promise<T>((done) => { setTimeout(() => done(otherwise), ms).unref(); })]);
+
+/** Whether an SSH target leads back here. A computer often has no key for itself, so asking it over SSH would not tell. */
+export async function isThisComputer(host: string, here = thisComputer()): Promise<boolean> {
+  const settings = await here.sshSettings(host).catch(() => '');
+  const setting = (name: string) => new RegExp(`^${name} (.+)$`, 'm').exec(settings)?.[1]?.trim();
+  // Another port can be a virtual machine or a container here, and behind a jump host the name means something else.
+  if ((setting('port') ?? '22') !== '22' || ['proxyjump', 'proxycommand'].some((name) => (setting(name) ?? 'none') !== 'none')) return false;
+  const name = (setting('hostname') ?? host.replace(/^[^@]+@/, '')).toLowerCase();
+  const own = here.hostname.toLowerCase();
+  if (name === own || name === own.split('.')[0]) return true;
+  const addresses = await within(2_500, here.resolve(name), []);
+  return addresses.some((address) => address === '::1' || address.startsWith('127.') || here.addresses.includes(address));
+}
+
+const CI_JOBS = '/tmp/dev-ci-running';
+
+function localCiJobs(): number {
+  try { return readdirSync(CI_JOBS).length; } catch { return 0; }
+}
+
+/** Optional non-blocking probe of a remote Linux CI host over SSH. */
+async function readRemoteCiCapacity(host: string): Promise<MachineCapacity> {
   const fallbackLabel = process.env.YARDMASTER_REMOTE_CI_NAME?.trim() || host.replace(/^[^@]+@/, '');
   try {
-    const cmd = 'hostname -s 2>/dev/null || echo remote-ci; cat /proc/loadavg; nproc; free -m | awk \'/^Mem:/ {print $2, $7}\'; ls -1 /tmp/dev-ci-running 2>/dev/null | wc -l || echo 0';
+    const cmd = 'hostname -s 2>/dev/null || echo remote-ci; cat /proc/loadavg; nproc; free -m | awk \'/^Mem:/ {print $2, $7}\'; ls -1 ' + CI_JOBS + ' 2>/dev/null | wc -l || echo 0';
     const { stdout } = await execFileAsync(
       'ssh',
       ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'StrictHostKeyChecking=accept-new', '--', host, cmd],
@@ -125,8 +162,11 @@ export async function readCapacitySnapshot(opts: { home?: string; refresh?: bool
   const now = opts.now ?? Date.now();
   if (!opts.refresh && cached && now - cached.at < CACHE_MS) return cached.snapshot;
   const home = opts.home ?? homedir();
-  const [local, remote] = await Promise.all([readLocalCapacity(), readRemoteCiCapacity(home)]);
-  const machines = remote ? [local, remote] : [local];
+  const host = resolveRemoteCiHost(home);
+  // The CI host can be the hub's own computer, which is in the list already.
+  const ciHere = host !== null && await isThisComputer(host);
+  const [local, remote] = await Promise.all([readLocalCapacity(), host && !ciHere ? readRemoteCiCapacity(host) : null]);
+  const machines = remote ? [local, remote] : [ciHere ? { ...local, activeJobs: localCiJobs() } : local];
   const snapshot: CapacitySnapshot = { machines, checkedAt: now };
   cached = { snapshot, at: now };
   return snapshot;

@@ -31,6 +31,9 @@
 - Reserving a file that someone changes on another computer now warns instead of refusing, because the copies are separate.
 - A joined computer no longer downloads the whole history when the hub has nothing new.
 
+### Checks and capacity
+- On the System page, a remote CI host that is the hub's own computer is no longer listed a second time as offline.
+
 ### Upgrade notes
 - Update your relay too: run `npm run relay:deploy` again.
 - The database gains migrations 22 (projects of an invitation) and 23 (what a joined computer may do, and where tasks run). A database upgraded by this version cannot be opened by an older one, so update the hub and its other computers together, when no work is running.

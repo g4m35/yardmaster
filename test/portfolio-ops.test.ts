@@ -6,7 +6,7 @@ import test from 'node:test';
 import { Coordinator } from '../src/coordinator.ts';
 import { openDb } from '../src/db.ts';
 import type { GitHub } from '../src/ci/github.ts';
-import { isValidSshTarget, parseMacMemoryPressure, resolveRemoteCiHost } from '../src/portfolio/capacity.ts';
+import { isThisComputer, isValidSshTarget, parseMacMemoryPressure, readCapacitySnapshot, resolveRemoteCiHost, type ThisComputer } from '../src/portfolio/capacity.ts';
 import { allowsDashboardRpc } from '../src/dashboard-auth.ts';
 import { RenewalInputSchema } from '../src/portfolio/renewals.ts';
 import { Portfolio } from '../src/portfolio/service.ts';
@@ -42,6 +42,28 @@ test('resolveRemoteCiHost reads YARDMASTER_REMOTE_CI_HOST, DEV_CI_HOST, or ~/.lo
     else process.env.DEV_CI_HOST = prev;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a remote CI host that is the hub\'s own computer is recognised by name and address', async () => {
+  const here = (settings: Record<string, string>, over: Partial<ThisComputer> = {}): ThisComputer => ({
+    hostname: 'ci-01', addresses: ['127.0.0.1', '100.64.0.7'], sshSettings: async () => Object.entries({ port: '22', ...settings }).map(([k, v]) => `${k} ${v}\n`).join(''),
+    resolve: async (name) => ({ 'vps.example': ['100.64.0.7'], 'other.example': ['100.64.0.9'], localhost: ['127.0.0.1'], 'ci-01.example': ['100.64.0.9'] })[name] ?? Promise.reject(new Error('ENOTFOUND')), ...over });
+  for (const hostname of ['ci-01', 'CI-01', 'vps.example', 'localhost']) assert.equal(await isThisComputer('ops@alias', here({ hostname })), true, hostname);
+  for (const hostname of ['other.example', 'ci-01.example', 'ci-02', 'unknown.example']) assert.equal(await isThisComputer('ops@alias', here({ hostname })), false, hostname);
+  // Something else can answer on another port here, or stand behind another computer.
+  assert.equal(await isThisComputer('alias', here({ hostname: 'localhost', port: '2222' })), false);
+  assert.equal(await isThisComputer('alias', here({ hostname: 'localhost', proxyjump: 'gate.example' })), false);
+  const noSsh = here({}, { sshSettings: async () => { throw new Error('no ssh'); } });
+  assert.deepEqual([await isThisComputer('ops@ci-01', noSsh), await isThisComputer('ops@ci-02', noSsh)], [true, false]);
+});
+
+test('the capacity list shows the hub\'s own computer once when it is also the remote CI host', async () => {
+  const before = process.env.YARDMASTER_REMOTE_CI_HOST;
+  process.env.YARDMASTER_REMOTE_CI_HOST = '127.0.0.1';
+  try {
+    const { machines } = await readCapacitySnapshot({ refresh: true });
+    assert.deepEqual(machines.map((m) => [m.id, m.online]), [['local', true]]);
+  } finally { if (before === undefined) delete process.env.YARDMASTER_REMOTE_CI_HOST; else process.env.YARDMASTER_REMOTE_CI_HOST = before; }
 });
 
 test('SSRF and SSH injection guards reject private hosts, metadata IPs, and flag-like SSH targets', async () => {
