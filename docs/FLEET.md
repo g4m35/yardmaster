@@ -40,7 +40,7 @@ Hub URLs must be absolute `http://` or `https://` endpoints with no user/passwor
 ## Pair a second owner browser
 
 1. Connect the hub host and the second device to your tailnet. Enable MagicDNS and HTTPS certificates, and limit access to the hub host on TCP 443 with your tailnet grants. Find the hub's full MagicDNS name, for example `yardmaster.example-tailnet.ts.net`. [Tailscale Serve setup](https://tailscale.com/docs/features/tailscale-serve)
-2. On the hub host, merge this section into the global configuration at `$YARDMASTER_HOME/config.json` (default `~/.yardmaster/config.json`). Use your actual HTTPS origin. Restart Yardmaster with `ym hub restart`, or restart it through the service that already manages it.
+2. On the hub host, merge this section into the global configuration at `$YARDMASTER_HOME/config.json` (default `~/.yardmaster/config.json`). Use your actual HTTPS origin. Restart Yardmaster with `ym hub restart`; it works through an installed service, also one you wrote yourself.
 
    ```json
    {

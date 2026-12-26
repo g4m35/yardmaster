@@ -1,82 +1,60 @@
 # Changelog
 
-## Unreleased
-
-### Remote access
-- Your dashboard link stays live through the relay. New events and what each agent is doing arrive within seconds, and the page no longer switches between live and reconnecting.
-- When your hub computer is asleep or offline, a paired device shows its last saved board, with its time and the computer's name, clearly marked as not live. It updates by itself when the computer is back.
-- Add a phone with one scan: `ym cloud invite` prints a link that works once, and a QR code in a terminal. The page fills in the code and a name; you press **Pair this device**. If that fails, the code stays filled in so you can try again.
-- A device you use stays paired: its 30 days start again about once a day, for up to 180 days. A session length you chose is kept. `ym dashboard devices` shows when each device was last used.
-- The hub reconnects as soon as the computer wakes, and within a minute after a network change. When the computer goes away, the relay notices within about a minute and then answers at once.
-- An open page uses far fewer requests, a hidden one uses none, and the relay sleeps between updates. [docs/CLOUD.md](docs/CLOUD.md) lists what counts toward Cloudflare's free plan.
-- Signing out on a device while the hub computer is away now says that it did not work, instead of leaving the device on the hub's list.
-- Messages on a phone name the computer to look at. The dashboard says plainly that live data and work need the hub computer awake, and how to run it on a computer that stays on.
-- Update the relay and the hub together to get this: run `npm run relay:deploy` again. Different versions keep working together.
-
-### Start with one prompt
-- Paste one prompt into any coding agent and it sets Yardmaster up: it installs `ym`, starts the hub, adds your project and connects your agents. The prompt is at the top of the README, at the end of the installer and on the Connections page. `ym prompt` prints it.
-- `ym start` does the whole setup in one command that you can run again at any time. It says what is ready, what you still need to do, what comes next, and which files it changed. It never asks a question. If another program called `ym` comes first on your PATH, it prints commands with the full path.
-- The installer runs the new program once before it says "Installed", and says what to do where it cannot run. It keeps an install that is newer or whose hub is running, and prints how to update it. `sh -s -- start` runs a command right after installing.
-- Setting up in a shallow clone, or pairing from one, now says to run `git fetch --unshallow`.
-
-### For your agents
-- `ym call` gives any agent the Yardmaster tools from its shell, before a restart and for agents Yardmaster cannot connect by itself.
-- In Claude Code, an agent can now edit the files it reserved or took a task for. If the session before `/clear` still holds them, the message says how to release them or hand the task back.
-- `yard_wait` returns when any task finishes or needs help, and names the ones still working. It waits 50 seconds by default instead of 120, so Codex no longer cuts it off.
-- Agents are told the whole routine: split the work, keep one part, wait, fix problems, tell you what changed, and ask before `ym land`.
-- Tools started outside your project find it through Claude Code's project folder, or say how to name it.
-
-### Setup and service
-- `ym doctor` says for each installed agent whether it is connected and has hooks, warns when Claude Code background agents on Linux would run without a sandbox, and ends with "Ready" or a list of fixes.
-- `ym service` reports whether the hub really runs, and an install that fails is no longer called installed. On Linux it prints the command that keeps the hub running after you log out.
-- `ym hub stop` and `ym hub restart` keep an installed service in charge of the hub. Setting up again keeps the address the service was installed with.
-- The hub reads sign-in variables from `~/.yardmaster/env`, a file only you may read. Setup names variables that the service cannot see, never their values.
-- `ym hub status` exits 1 when no hub is running. Before, it always exited 0.
-- `ym connect` exits 1 when an agent you named could not be connected, leaves finished connections alone, and shows what to paste for an agent it does not know.
-
 ## 0.13.0
 
-### Use Yardmaster from any device
-- Open your dashboard from a phone or another computer with `ym cloud setup --url https://YOUR-RELAY --code "..."`, without opening a port. Cloud access is off by default. Pair with a reusable code or a 10-minute one-time code (`ym cloud invite`), through a relay you run on Cloudflare. [docs/CLOUD.md](docs/CLOUD.md) says what passes through the relay.
-- An access code must be 12 to 64 characters with at least 5 different ones, and cannot be the example code. A shorter code set with a source build before this rule keeps working.
-- The relay only sends browser requests to a hub that has proven its identity, and a code stays with the hub that registered it first. Paired devices can manage work, projects and tasks, but cannot change access codes, create invitations or change the cloud connection.
-
-### Easier start
-- A new **Connections** page helps you connect installed coding agents (Claude Code, Codex, Cursor, Gemini CLI and OpenCode) with a prompt to paste, one-click setup, or manual config snippets.
-- Turn on AI tasks for a local project in one click.
-- When adding a task in the dashboard, choose which coding agent runs it or start from a task template.
-
-### Bills
-- Project scans and CSV imports tell apart service names, domains and project files, so one renewal name no longer hides another service.
-- Combined bills no longer get a guessed billing link. Suggested links follow a rename. Links already saved stay as they are, including ones an older version filled in; correct them in Subscriptions.
-
-### Usage and cost gaps
-- `ym report` separates confirmed merges from report-only and branch-only completions, and flags missing or estimated costs.
-- Hub usage shows how much of today's work has a recorded cost, including runs that cross midnight. Existing budget limits still apply.
-- `ym doctor --strict --json` catches missing local setup before work starts, and exits with an error when something is missing.
-- `ym version --json` and the hub report the build revision when available.
-
-### CI spending holds
-- Before holding a push over the Actions budget, the check asks GitHub.com whether the repository is public now.
-- Usage from another GitHub host can no longer overwrite cached GitHub.com usage.
-
-### First steps
-- A check that cannot run because its program is missing stops the task before an agent is paid for, and says what to install. `ym doctor` finds this too.
-- When an agent is not signed in or not installed, the message ends with the command that tries the task again.
-- `ym status` says why a queued task cannot start, for example when no coding agent is installed.
-- The short summary of a failed check starts with the failure instead of npm's own lines.
+### Set it up with one prompt
+- Paste one prompt into any coding agent and it installs `ym`, starts the hub, adds your project and connects your agents. The prompt is at the top of the README, at the end of the installer and on the new **Connections** page. `ym prompt` prints it.
+- `ym start` does that setup in one command that you can run again at any time. It never asks a question. It says what is ready, what you still need to do, what comes next and which files it changed. It does not test agent sign-ins, and prints a command that checks one.
+- On the **Connections** page you can also connect installed agents (Claude Code, Codex, Cursor, Gemini CLI and OpenCode) with one click, or copy the settings to paste. A local project gets AI tasks in one click.
+- `ym connect` leaves a finished connection alone. When it has to replace one, it keeps your own settings on it, such as `env`, and puts the earlier one back if the agent refuses the new one. It exits 1 when an agent you named could not be connected, and shows what to paste for an agent it does not know.
+- `ym doctor` says for each installed agent whether it is connected and has hooks, warns when Claude Code background agents on Linux would run without a sandbox, and ends with "Ready" or a list of fixes. `ym doctor --strict --json` exits with an error when local setup is missing something.
+- The installer runs the new program once before it says "Installed". It keeps an install that is newer or whose hub is running, and prints how to update it.
 - `ym setup` prints less, and `ym demo` leaves nothing behind when it stops.
 
-### Fixes
-- A task held because a Git or copy process could not be confirmed stopped now says which command and why. A slow process listing is checked again before the task is held.
+### Open your dashboard from any device
+- See and manage your work from a phone or another computer, without opening a port. You run your own relay on Cloudflare, and your hub connects out to it. It is off until you run `ym cloud setup --url https://YOUR-RELAY`. [docs/CLOUD.md](docs/CLOUD.md) has the steps, what passes through the relay, and what counts toward Cloudflare's free plan.
+- Add a phone with one scan: `ym cloud invite` prints a link that works once, for 10 minutes, and a QR code. You can also choose an access code to use again, of 12 to 64 characters.
+- The page is live: new events and what each agent is doing arrive within seconds. When the hub computer is asleep or offline, a paired device shows its last saved board, clearly marked as not live, and updates by itself when the computer is back.
+- A device you use stays paired: its 30 days start again about once a day, for up to 180 days. `ym dashboard devices` shows when each was last used, and `ym dashboard revoke` ends its access. Signing out while the hub computer is away says that it did not work.
+- A paired device can manage work, projects and tasks. It cannot change access codes, create invitations or change remote access.
+
+### Keep the hub running
+- `ym start` and `ym service install` install a service that restarts the hub and starts it at login. `ym service` says whether it really runs. On Linux, Yardmaster prints the command that keeps it running after you log out.
+- A service file you wrote yourself is never overwritten, disabled or deleted. `ym start` and `ym hub start`, `stop`, `restart` and `status` work through it and say so.
+- When an update of the service does not start the hub, the earlier service comes back. If you had changed the file, a copy is kept beside it. Setting up again keeps the address the service was installed with.
+- `ym hub restart` checks your environment file first, and leaves a working hub running when the file has a problem. When the system's service manager cannot be reached, Yardmaster says so and does not start a second hub.
+- Agents that sign in through a variable work under the service too: put it in `~/.yardmaster/env`, a file only you may read. Setup names the variables that are missing, never their values.
+- `ym hub status` exits 1 when no hub is running.
+
+### Give work to agents
+- `ym call` gives any agent the Yardmaster tools from its shell, before a restart and for agents Yardmaster cannot connect by itself.
+- `yard_wait` returns when any task finishes or needs help, and names the ones still working. It waits 50 seconds by default instead of 120, so Codex no longer cuts it off.
+- In Claude Code, an agent can edit the files it reserved or took a task for. If the session before `/clear` still holds them, the message says how to release them or hand the task back.
+- Agents are told the whole routine: split the work, keep one part, wait, fix problems, tell you what changed, and ask before `ym land`.
+- When adding a task in the dashboard, choose which coding agent runs it or start from a task template.
+
+### See why work waits or failed
+- A check that cannot run because its program is missing stops the task before an agent is paid for, and says what to install.
+- When an agent is not signed in or not installed, the message ends with the command that tries the task again. `ym status` says why a queued task cannot start.
+- The short summary of a failed check starts with the failure instead of npm's own lines.
+- A task held because a Git or copy process could not be confirmed stopped says which command and why. A slow process listing is checked again before the task is held.
+- When a project's folder cannot be scanned, its stack map says why. Setting up or pairing from a shallow clone says to run `git fetch --unshallow`.
+- `ym version --json` and the hub report the build revision when available.
+
+### Follow costs and bills
+- `ym report` separates confirmed merges from report-only and branch-only completions, and flags missing or estimated costs. Hub usage shows how much of today's work has a recorded cost, including runs that cross midnight.
+- Project scans and CSV imports tell apart service names, domains and project files, so one renewal name no longer hides another service.
+- Combined bills no longer get a guessed billing link, and suggested links follow a rename. Links already saved stay as they are, including ones an older version filled in; correct them in Subscriptions.
+- Before holding a push over the Actions budget, the check asks GitHub.com whether the repository is public now. Usage from another GitHub host can no longer overwrite cached GitHub.com usage.
+
+### Other fixes
 - Evidence from tests on a phone or simulator no longer keeps the phone's identifiers or your declared credentials in file and folder names, or in output past the recording limits. [docs/DEVICES.md](docs/DEVICES.md) lists what is not covered.
 - Deployment environments named "Production / web" or "Production - web" count as production, and two long environment names that differ only at the end stay separate.
 - A simulator screenshot that runs out of time is tried again for longer.
-- On a phone, a waiting task's title and a project's run, pull request and issue links are taller, so they are easier to tap.
-- When a project's folder cannot be scanned, its stack map says why.
+- On a phone, a waiting task's title and a project's run, pull request and issue links are easier to tap.
 
 ### Upgrade notes
-- There is no database change since 0.12.0.
+- The database gains migration 21 (when a paired device was last used). A database upgraded by this version cannot be opened by an older one, so update the hub and its workers together, when no work is running.
 
 ## 0.12.0
 
