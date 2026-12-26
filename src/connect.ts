@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, copyFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync, copyFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import * as z from 'zod/v4';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { run, which } from './proc.ts';
 import { inSea, readAsset } from './assets.ts';
 import { AGENTS_MD, INSTALL_CLI, QUICK_CLI, agentPrompt } from './onboarding-text.ts';
@@ -94,51 +95,170 @@ export function connectPlan(agents: string[]): ConnectStep[] {
   return steps;
 }
 
+type Entry = Record<string, unknown>;
+
+/** The entry an agent keeps for Yardmaster in its JSON settings, or null. */
+function jsonEntry(file: string, key: 'mcpServers' | 'mcp' = 'mcpServers'): Entry | null {
+  const entry = z.record(z.string(), z.unknown()).safeParse((readJsonSafe(file)?.[key] as Entry | undefined)?.yardmaster);
+  return entry.success ? entry.data : null;
+}
+
 /** The command an agent has registered for Yardmaster's tools, or null when it has none that can be read. */
 function registeredCommand(agent: OnboardingAgentId, home = homedir()): string[] | null {
-  if (agent === 'codex') return codexCommand(home);
+  if (agent === 'codex') {
+    const file = codexConfig(home);
+    return existsSync(file) ? codexCommand(readFileSync(file, 'utf8')) : null;
+  }
   const file = { claude: '.claude.json', cursor: '.cursor/mcp.json', gemini: '.gemini/settings.json', opencode: '.config/opencode/opencode.json' }[agent];
-  const entry = ServerEntry.safeParse((readJsonSafe(join(home, file))?.[agent === 'opencode' ? 'mcp' : 'mcpServers'] as Record<string, unknown> | undefined)?.yardmaster);
+  const entry = ServerEntry.safeParse(jsonEntry(join(home, file), agent === 'opencode' ? 'mcp' : 'mcpServers'));
   return entry.success ? [entry.data.command, entry.data.args ?? []].flat() : null;
 }
 
 const ServerEntry = z.object({ command: z.union([z.string(), z.array(z.string())]), args: z.array(z.string()).optional() });
 
-/** Codex writes plain quoted strings, which read the same in TOML and JSON. Anything else counts as unreadable. */
-function codexCommand(home: string): string[] | null {
-  const file = join(home, '.codex', 'config.toml');
-  if (!existsSync(file)) return null;
-  const section = readFileSync(file, 'utf8').split(/^\[mcp_servers\.yardmaster\]\s*$/m)[1]?.split(/^\[/m)[0] ?? '';
-  const command = /^command\s*=\s*(".*")\s*$/m.exec(section)?.[1];
-  const args = /^args\s*=\s*(\[[\s\S]*?\])\s*$/m.exec(section)?.[1];
+/** What a person added to an entry, such as env or a timeout. How to reach another kind of server does not carry over. */
+function keptSettings(entry: Entry | null): Entry {
+  return Object.fromEntries(Object.entries(entry ?? {}).filter(([name, value]) => (name === 'type' ? value === 'stdio' : !['url', 'httpUrl', 'serverUrl', 'headers'].includes(name))));
+}
+
+const codexConfig = (home = homedir()) => join(home, '.codex', 'config.toml');
+
+const TOML_STRING = `"(?:[^"\\\\\\n]|\\\\.)*"|'[^'\\n]*'`;
+const CODEX_TABLE = /^[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*(?:yardmaster|"yardmaster"|'yardmaster')[ \t]*\][ \t]*(?:#.*)?\r?$/m;
+const CODEX_COMMAND = new RegExp(`^([ \\t]*command[ \\t]*=[ \\t]*)(${TOML_STRING})(?=[ \\t]*(?:#.*)?\\r?$)`, 'm');
+const CODEX_ARGS = new RegExp(`^([ \\t]*args[ \\t]*=[ \\t]*)(\\[(?:[^\\]"'#]|${TOML_STRING}|#.*)*\\])(?=[ \\t]*(?:#.*)?\\r?$)`, 'm');
+
+/** Where Codex's own table for Yardmaster starts and ends in its settings, or null when it is written another way. */
+function codexTable(text: string): { start: number; end: number } | null {
+  const header = CODEX_TABLE.exec(text);
+  if (!header) return null;
+  const start = header.index + header[0].length;
+  const next = /^[ \t]*\[/m.exec(text.slice(start));
+  return { start, end: next ? start + next.index : text.length };
+}
+
+const tomlStrings = (value: string) => [...value.replace(new RegExp(`(${TOML_STRING})|#.*`, 'g'), '$1').matchAll(new RegExp(TOML_STRING, 'g'))]
+  .map(([word]) => (word.startsWith("'") ? word.slice(1, -1) : JSON.parse(word) as string));
+
+function codexCommand(text: string): string[] | null {
+  const at = codexTable(text);
+  const table = at ? text.slice(at.start, at.end) : '';
+  const command = CODEX_COMMAND.exec(table)?.[2];
   if (!command) return null;
   try {
-    return z.array(z.string()).parse([JSON.parse(command), ...(args ? JSON.parse(args) as unknown[] : [])]);
+    return [command, CODEX_ARGS.exec(table)?.[2] ?? ''].flatMap(tomlStrings);
   } catch {
-    return null;
+    return null; // An escape that only TOML has.
   }
 }
 
-/** Registers one agent. Returns the file it changed, or null when it was already connected with this command. */
-async function applyStep(step: ConnectStep): Promise<string | null> {
+/** Codex's settings with only Yardmaster's command replaced, or null when the entry is not one this can read. */
+function withCodexCommand(text: string, [program, ...args]: string[]): string | null {
+  const at = codexTable(text);
+  const table = at ? text.slice(at.start, at.end) : '';
+  if (!at || !CODEX_COMMAND.test(table)) return null;
+  const argLine = JSON.stringify(args);
+  const hasArgs = CODEX_ARGS.test(table);
+  if (!hasArgs && /^[ \t]*["']?args\b/m.test(table)) return null;
+  const next = table.replace(CODEX_COMMAND, (_, key: string) => `${key}${JSON.stringify(program)}${hasArgs ? '' : `\nargs = ${argLine}`}`)
+    .replace(CODEX_ARGS, (_, key: string) => `${key}${argLine}`);
+  const out = text.slice(0, at.start) + next + text.slice(at.end);
+  return isDeepStrictEqual(codexCommand(out), [program, ...args]) ? out : null;
+}
+
+/** Replaces a client's own settings file in one step, because the client may read or write it at any time. */
+function replaceFile(file: string, text: string): void {
+  const target = existsSync(file) ? realpathSync(file) : file;
+  const mode = existsSync(target) ? statSync(target).mode & 0o777 : 0o600;
+  const next = `${target}.yardmaster-${process.pid}`;
+  writeFileSync(next, text, { mode });
+  renameSync(next, target);
+}
+
+/** Runs a client's command. A client that cannot run at all counts as one that failed. */
+const client = (cmd: string, args: string[], input?: string) => run(cmd, args, { timeoutMs: 30_000, ...(input === undefined ? {} : { input }) })
+  .catch((err: Error) => ({ code: 1, stdout: '', stderr: err.message }));
+
+const BACK = 'The earlier registration is back, so nothing changed';
+
+/** The last line a failed client printed, without the values of the entry's settings, which can be secret. */
+function clientError(r: { stdout: string; stderr: string }, name: string, entry: Entry | null): string {
+  const values = [entry?.env, entry?.headers].flatMap((group) => Object.values(group ?? {})).filter((v): v is string => typeof v === 'string' && v.length > 3);
+  const line = (r.stderr || r.stdout).trim().split('\n').pop()?.replace(/\.$/, '') || `${name} mcp add failed`;
+  return values.reduce((text, value) => text.replaceAll(value, '...'), line);
+}
+
+const claudeConfig = () => join(homedir(), '.claude.json');
+
+/** Writes the entry through Claude Code, on standard input so that no value shows in a process list. */
+const claudeAddJson = (entry: Entry) => client('claude', ['mcp', 'add-json', 'yardmaster', '-', '-s', 'user'], JSON.stringify(entry));
+
+/** For what Claude Code's command did not take: puts the entry in its file, and leaves everything else there alone. */
+function writeClaudeEntry(entry: Entry): void {
+  const cfg = readJsonSafe(claudeConfig());
+  if (!cfg && existsSync(claudeConfig())) throw new Error(`${claudeConfig()} is not plain JSON`);
+  replaceFile(claudeConfig(), JSON.stringify({ ...cfg, mcpServers: { ...(cfg?.mcpServers as Entry | undefined), yardmaster: entry } }, null, 2));
+}
+
+/** Claude Code does not replace a registration, so the earlier one is removed first and put back when adding fails. */
+async function registerClaude(add: string[], [program, ...args]: string[]): Promise<string> {
+  const earlier = jsonEntry(claudeConfig());
+  await client('claude', ['mcp', 'remove', 'yardmaster', '-s', 'user']);
+  const { env, ...kept } = keptSettings(earlier);
+  const entry: Entry = { ...kept, type: 'stdio', command: program, args, ...(env && Object.keys(env).length ? { env } : {}) };
+  const hasMore = Object.keys(entry).length > 3;
+  let r = hasMore ? await claudeAddJson(entry) : null;
+  // Older versions do not read the entry from standard input.
+  if (r?.code !== 0) r = await client('claude', add);
+  if (r.code === 0) {
+    if (hasMore && !isDeepStrictEqual(jsonEntry(claudeConfig()), entry)) writeClaudeEntry(entry);
+    return 'Connected';
+  }
+  const reason = clientError(r, 'claude', earlier);
+  if (!earlier) throw new Error(reason);
+  await claudeAddJson(earlier);
+  if (!isDeepStrictEqual(jsonEntry(claudeConfig()), earlier)) writeClaudeEntry(earlier);
+  throw new Error(`${reason}. ${BACK}`);
+}
+
+/** Codex's command drops every other setting of an entry it replaces, so an entry that can be read is changed in place. */
+async function registerCodex(add: string[], wanted: string[]): Promise<string> {
+  const file = codexConfig(), copy = `${file}.yardmaster-backup`;
+  const earlier = existsSync(file) ? readFileSync(file, 'utf8') : null;
+  const edited = earlier && withCodexCommand(earlier, wanted);
+  if (earlier !== null) copyFileSync(file, copy);
+  if (edited) {
+    replaceFile(file, edited);
+    return 'Connected';
+  }
+  await client('codex', ['mcp', 'remove', 'yardmaster']);
+  const r = await client('codex', add);
+  if (r.code === 0) return earlier?.includes('yardmaster') ? `Connected. If the earlier entry had other settings, they are in ${copy}` : 'Connected';
+  const lost = earlier !== null && (!existsSync(file) || readFileSync(file, 'utf8') !== earlier);
+  if (lost) replaceFile(file, earlier);
+  throw new Error(`${clientError(r, 'codex', null)}${lost ? `. ${BACK}` : ''}`);
+}
+
+const ALREADY = { detail: 'Already connected', changed: [] };
+
+/** Registers one agent, unless it already has this command. */
+async function applyStep(step: ConnectStep): Promise<{ detail: string; changed: string[] }> {
   const command = step.command!;
   if (step.agent === 'claude' || step.agent === 'codex') {
     const wanted = command.slice(command.indexOf('--') + 1);
-    if (JSON.stringify(registeredCommand(step.agent)) === JSON.stringify(wanted)) return null;
-    // Neither client replaces an existing registration, so remove a different one first.
-    await run(command[0]!, step.agent === 'claude' ? ['mcp', 'remove', 'yardmaster', '-s', 'user'] : ['mcp', 'remove', 'yardmaster'], { timeoutMs: 30_000 }).catch(() => undefined);
-    const r = await run(command[0]!, command.slice(1), { timeoutMs: 30_000 });
-    if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().split('\n').pop() || `${command[0]} mcp add failed`);
-    return step.agent === 'claude' ? join(homedir(), '.claude.json') : join(homedir(), '.codex', 'config.toml');
+    if (isDeepStrictEqual(registeredCommand(step.agent), wanted)) return ALREADY;
+    return step.agent === 'claude' ? { detail: await registerClaude(command.slice(1), wanted), changed: [claudeConfig()] }
+      : { detail: await registerCodex(command.slice(1), wanted), changed: [codexConfig()] };
   }
   const changed = backupAndWriteJson(step.file!, (cfg) => {
     const key = step.agent === 'opencode' ? 'mcp' : 'mcpServers';
-    const servers = (cfg[key] ?? {}) as Record<string, unknown>;
-    servers.yardmaster = step.agent === 'opencode' ? { type: 'local', command, enabled: true } : { command: command[0], args: command.slice(1) };
+    const servers = (cfg[key] ?? {}) as Entry;
+    const kept = keptSettings(jsonEntry(step.file!, key));
+    servers.yardmaster = step.agent === 'opencode' ? { ...kept, type: 'local', command, enabled: true } : { ...kept, command: command[0], args: command.slice(1) };
     cfg[key] = servers;
     if (step.agent === 'opencode') cfg.$schema ??= 'https://opencode.ai/config.json';
   });
-  return changed ? step.file! : null;
+  return changed ? { detail: 'Connected', changed: [step.file!] } : ALREADY;
 }
 
 export function shQuote(p: string): string {
@@ -443,8 +563,7 @@ export async function connectAgents(target: 'all' | string[], opts: ConnectOptio
   for (const step of connectPlan(agents)) {
     await attempt(step.agent, async () => {
       if (step.skipped) throw new Error(step.skipped);
-      const file = await applyStep(step);
-      return file ? { detail: 'Connected', changed: [file] } : { detail: 'Already connected', changed: [] };
+      return await applyStep(step);
     });
   }
   // Nothing to teach when no agent was connected.
