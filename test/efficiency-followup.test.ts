@@ -121,6 +121,7 @@ test('upgrading from v13 preserves data and removes the global completion sort',
   db.exec(`DROP TABLE portfolio_renewals; DROP TABLE portfolio_projects;
     DROP TABLE dashboard_devices; DROP TABLE dashboard_invitations;
     DROP TABLE features;
+    ALTER TABLE fleet_invitations DROP COLUMN project_ids;
     DROP INDEX tasks_feature; DROP INDEX tasks_created;
     ALTER TABLE tasks DROP COLUMN feature_id;
     ALTER TABLE tasks DROP COLUMN attention_since;

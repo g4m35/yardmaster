@@ -80,6 +80,7 @@ test('a database from before features upgrades in place, and waiting work keeps 
     DROP TABLE dashboard_devices; DROP TABLE dashboard_invitations;
     DROP TABLE features;
     DROP INDEX tasks_feature; DROP INDEX tasks_created;
+    ALTER TABLE fleet_invitations DROP COLUMN project_ids;
     ALTER TABLE tasks DROP COLUMN feature_id;
     ALTER TABLE tasks DROP COLUMN attention_since;
     ALTER TABLE tasks DROP COLUMN landed_at;
