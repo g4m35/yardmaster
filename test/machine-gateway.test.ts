@@ -30,7 +30,7 @@ test('a computer joins through the relay with one link, and the relay sees neith
   w.net.onMachine = seen;
   const { hub, code, hubKey: key, link } = await w.invite();
   assert.match(link, /^https:\/\/relay\.example\/h\/hub-[0-9a-f]{16}#ymi_[\w-]{43}\.[\w-]{43}$/);
-  assert.deepEqual((await previewJoin({ hub, code, hubKey: key, machineId: 'm-far' })).map((p) => p.name), ['repo']);
+  assert.deepEqual((await previewJoin({ hub, code, hubKey: key, machineId: 'm-far' })).projects.map((p) => p.name), ['repo']);
   const { projects } = await joinFleet({ hub, code, hubKey: key, machineId: 'm-far' });
   assert.deepEqual(projects.map((p) => [p.name, p.base, p.identity.projectId]), [['repo', 'main', w.project.id]]);
   await assert.rejects(joinFleet({ hub, code, hubKey: key, machineId: 'm-far' }), /already used/);
@@ -79,7 +79,7 @@ test('with the wrong hub key nothing private is sent, and an address without a k
   await assert.rejects(joinFleet({ hub, code, hubKey: other, machineId: 'm-far' }), /does not belong to that hub/);
   assert.deepEqual(sizes, [48], 'only the first handshake message, which holds one public key');
   await assert.rejects(joinFleet({ hub, code, machineId: 'm-far' }), /needs a join link/);
-  assert.equal((await previewJoin({ hub, code, hubKey: publicBytes(hubKey()).toString('base64url'), machineId: 'm-far' })).length, 1, 'the code still works');
+  assert.equal((await previewJoin({ hub, code, hubKey: publicBytes(hubKey()).toString('base64url'), machineId: 'm-far' })).projects.length, 1, 'the code still works');
 });
 
 test('changed, repeated, swapped or missing messages end the connection, whichever way they go', async (t) => {

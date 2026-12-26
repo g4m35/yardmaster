@@ -190,6 +190,7 @@ function MachineRow({ machine: m }: { machine: Machine }) {
   const live = m.online && !offline;
   // While the hub is unreachable, a machine's last state is history, not a reading.
   const state: { tone: BadgeTone; text: string } = offline ? { tone: 'neutral', text: m.online ? 'Last reported online' : 'Last reported offline' }
+    : m.may?.length === 0 ? { tone: 'neutral', text: 'Access ended' }
     : onlyAgents ? { tone: 'neutral', text: 'Runs no tasks' }
     : !m.online ? { tone: 'neutral', text: 'Offline' }
       : m.holding ? { tone: 'warning', text: 'Not starting work' } : { tone: 'success', text: 'Online' };
@@ -204,7 +205,7 @@ function MachineRow({ machine: m }: { machine: Machine }) {
       </div>
       {about && <p className={styles.meta}>{about}</p>}
       {!onlyAgents && <p className={styles.meta}>{m.agents.length ? `${m.agents.join(', ')} · ${plural(m.maxParallel, 'task', 'tasks')} at a time` : 'No coding agents found. Install one there, such as Claude Code or Codex, and sign in to it.'}</p>}
-      {m.may && <p className={styles.meta}>May {describeUses(m.may)}.</p>}
+      {!!m.may?.length && <p className={styles.meta}>May {describeUses(m.may)}.</p>}
       {m.may?.includes('agents') && <Elsewhere machine={m} />}
       {live && m.holding && <p className={styles.meta} data-low>New work waits: {m.holding}.</p>}
       {m.diskFreeGb !== null && m.diskFreeGb !== undefined && (

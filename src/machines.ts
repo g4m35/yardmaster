@@ -61,6 +61,10 @@ export function onlineWindowMs(info: Pick<MachineInfo, 'beatSec'>): number {
 
 export const isOnline = (m: Pick<Machine, 'info' | 'last_seen'>, now = Date.now()): boolean => now - m.last_seen < onlineWindowMs(m.info);
 
+/** A computer that only has agents never reports. Behind a relay they say hello every five minutes. */
+const AGENTS_WITHIN_MS = 6 * 60_000;
+export const hasAgentsNow = (m: Pick<Machine, 'last_seen'>, now = Date.now()): boolean => now - m.last_seen < AGENTS_WITHIN_MS;
+
 /**
  * A joined computer reports once per project, because each credential opens only one. The other projects it reported
  * lately still count, so the computer does not seem to lose and gain them with every report.

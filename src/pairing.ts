@@ -177,10 +177,22 @@ export class PairingStore {
       // A computer that starts afresh gets no more than the link says.
       const live = this.db.prepare('SELECT 1 FROM fleet_credentials WHERE machine_id = ? AND revoked_at IS NULL AND expires_at > ?').get(machineId, now);
       if (!live) this.db.prepare('DELETE FROM meta WHERE key = ?').run(elsewhereKey(machineId));
+      for (const project of projects) this.narrow(machineId, project.id, savedUses(row.may));
       const grants = projects.map((project) => this.grant(row, project, machineId, now));
       // The first one also stands alone, for computers whose version knows only one project per code.
       return { ...grants[0]!, grants };
     });
+  }
+  /**
+   * The newest link decides what a computer may do, so its earlier access to the project keeps nothing the link leaves
+   * out. What both allow goes on, because running tasks still use it.
+   */
+  private narrow(machineId: string, projectId: string, may: MachineUse[]): void {
+    const rows = this.db.prepare('SELECT id, may FROM fleet_credentials WHERE machine_id = ? AND project_id = ?').all(machineId, projectId) as { id: string; may: string | null }[];
+    for (const old of rows) {
+      const kept = savedUses(old.may).filter((use) => may.includes(use));
+      if (kept.length < savedUses(old.may).length) this.db.prepare('UPDATE fleet_credentials SET may = ? WHERE id = ?').run(kept.join(','), old.id);
+    }
   }
   private grant(row: InvitationRow, project: InvitedProject, machineId: string, now: number): Grant {
     const token = `ymw_${randomBytes(32).toString('base64url')}`;

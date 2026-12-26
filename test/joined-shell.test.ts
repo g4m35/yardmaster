@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hookPlan } from '../src/connect.ts';
 import type { JoinResult } from '../src/join.ts';
@@ -159,4 +159,19 @@ test('a link only for agents starts no worker, one only for work leaves agents o
   assert.match((await w.hub.ym(['add', 'Nowhere', '--on', 'nas'], w.repo)).err, /no computer called "nas"/);
   assert.match(await w.ok(w.hub.ym(['machines', 'allow', machine.id], w.repo)), /without asking you/);
   assert.match(await w.ok(w.hub.ym(['machines', 'ask', machine.id], w.repo)), /wait for you/);
+
+  // Only the access it has now can deliver work, so a link without that waits, unused.
+  const file = readdirSync(w.far.ymHome).filter((f) => /^worker-[0-9a-f]{64}\.json$/.test(f)).map((f) => join(w.far.ymHome, f))[0]!;
+  const journal = JSON.parse(readFileSync(file, 'utf8')) as { artifacts: object };
+  const keep = (artifacts: object) => writeFileSync(file, JSON.stringify({ ...journal, artifacts }), { mode: 0o600 });
+  keep({ 't-1': { taskId: 't-1', uploaded: false } });
+  const less = (await w.invite('--only-agents')).link;
+  assert.match((await w.far.ym(['start', '--join', less], w.clone)).err, /finished work for "repo" has not reached your hub yet.*still works/);
+  keep({});
+  assert.deepEqual((JSON.parse(await w.ok(w.far.ym(['start', '--join', less, '--agent', 'cursor', '--json'], w.clone))) as JoinResult).may, ['agents']);
+  const row = async () => (JSON.parse(await w.ok(w.hub.ym(['machines', '--json'], w.repo))) as { id: string; may: string[] }[]).find((m) => m.id === machine.id)!;
+  assert.deepEqual((await row()).may, ['agents'], 'the earlier links allow nothing more');
+  await w.ok(w.far.ym(['leave'], w.clone));
+  assert.deepEqual((await row()).may, [], 'also after it gave up the newest one');
+  assert.match(await w.ok(w.hub.ym(['machines'], w.repo)), /its access has ended/);
 });

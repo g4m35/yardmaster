@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { fileTail } from './file-tail.ts';
 import { checkLiveOverlap, type Coordinator, type TaskPatch } from './coordinator.ts';
 import { ACTIVE_STATUSES, isSettled, NewTaskSchema, STATUS_LABEL, TASK_STATUSES, TERMINAL_STATUSES, type Machine, type Task, type TaskStatus } from './types.ts';
-import { isOlder, isOnline, MachineName, MachineReport, mergeInfo } from './machines.ts';
+import { hasAgentsNow, isOlder, isOnline, MachineName, MachineReport, mergeInfo } from './machines.ts';
 import { paths } from './paths.ts';
 import { clip, formatUsd } from './text.ts';
 import { ArtifactDiffCache, changeSince, mainRepoRoot, revParse } from './git.ts';
@@ -242,14 +242,28 @@ function boardUsage(coord: Coordinator, now: number) {
   return { spentToday: micros / 1_000_000, usageToday };
 }
 
-/** What each computer's live access lets it do. The hub needs none, and a computer with the owner's own token has no entry. */
-function machineUses(coord: Coordinator, now: number): Map<string, MachineUse[]> {
-  const uses = new Map<string, MachineUse[]>();
-  for (const row of coord.db.prepare('SELECT machine_id, may FROM fleet_credentials WHERE revoked_at IS NULL AND expires_at > ?').all(now) as { machine_id: string; may: string | null }[]) {
-    const had = uses.get(row.machine_id) ?? [], more = savedUses(row.may);
-    uses.set(row.machine_id, MACHINE_USES.filter(use => had.includes(use) || more.includes(use)));
+interface MachineAccess { may: MachineUse[]; projects: Set<string> }
+
+/** What each joined computer's live access lets it do, and where. Nothing, once it ended. The hub and a computer with the owner's own token have no entry. */
+function machineAccess(coord: Coordinator, now: number): Map<string, MachineAccess> {
+  const found = new Map<string, MachineAccess>();
+  for (const row of coord.db.prepare('SELECT machine_id, project_id, may, revoked_at IS NULL AND expires_at > ? AS live FROM fleet_credentials').all(now) as { machine_id: string; project_id: string; may: string | null; live: number }[]) {
+    const access = found.get(row.machine_id) ?? { may: [], projects: new Set<string>() };
+    found.set(row.machine_id, access);
+    if (!row.live) continue;
+    const more = savedUses(row.may);
+    access.may = MACHINE_USES.filter(use => access.may.includes(use) || more.includes(use));
+    access.projects.add(row.project_id);
   }
-  return uses;
+  return found;
+}
+
+function boardMachine(coord: Coordinator, m: Machine, access: MachineAccess | null, projectId: string | null, now: number) {
+  const onlyAgents = access !== null && access.may.includes('agents') && !access.may.includes('work');
+  return { id: m.id, name: m.name, online: isOnline(m, now) || (onlyAgents && hasAgentsNow(m, now)), lastSeenAt: m.last_seen, isHub: m.is_hub, agents: m.info.agents, running: m.info.running, maxParallel: m.info.maxParallel, diskFreeGb: m.info.diskFreeGb ?? null, worktreesGb: m.info.worktreesGb ?? null, loadPerCpu: m.info.loadPerCpu, freeMemMb: m.info.freeMemMb,
+    platform: m.info.platform ?? null, version: m.info.version ?? null, outdated: isOlder(m.info.version, VERSION), holding: m.info.holding ?? null,
+    may: access?.may ?? null, elsewhere: !m.is_hub && mayGoElsewhere(coord, m.id),
+    hasProject: m.is_hub || !projectId || (m.info.repos[projectId] !== undefined && (!access || access.projects.has(projectId))) };
 }
 
 export function boardSummary(coord: Coordinator, projectId?: string | null, supervisor?: Supervisor, queueLimit?: number, oneProject = false) {
@@ -267,7 +281,7 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
   const machines = coord.listMachines();
   const active = tasks.filter(t => !TERMINAL_STATUSES.includes(t.status) && t.status !== 'needs_human')
     .map(t => boardTask(coord, t, now, machines, oneProject));
-  const uses = machineUses(coord, now);
+  const access = machineAccess(coord, now);
   const queue = queueLimit ? boardQueue(coord, scope, queueLimit, null, machines) : null;
   const visibleQueue = new Set(queue?.items.map(t => t.id));
   const projects = coord.listProjects();
@@ -285,9 +299,7 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
     dailyBudget: budgetProject ? coord.configFor(budgetProject.id).budget.dailyUsd : null,
     dailyBudgetProject: budgetProject ? { id: budgetProject.id, name: budgetProject.name } : null,
     totalSpent: totals.spent,
-    machines: machines.map((m) => ({ id: m.id, name: m.name, online: isOnline(m, now), lastSeenAt: m.last_seen, isHub: m.is_hub, agents: m.info.agents, running: m.info.running, maxParallel: m.info.maxParallel, diskFreeGb: m.info.diskFreeGb ?? null, worktreesGb: m.info.worktreesGb ?? null, loadPerCpu: m.info.loadPerCpu, freeMemMb: m.info.freeMemMb,
-      platform: m.info.platform ?? null, version: m.info.version ?? null, outdated: isOlder(m.info.version, VERSION), holding: m.info.holding ?? null,
-      may: m.is_hub ? null : uses.get(m.id) ?? null, elsewhere: !m.is_hub && mayGoElsewhere(coord, m.id), hasProject: m.is_hub || !projectId || m.info.repos[projectId] !== undefined })),
+    machines: machines.map((m) => boardMachine(coord, m, m.is_hub ? null : access.get(m.id) ?? null, scope, now)),
     paused: pausedNow(coord, projectId),
     pausedProjects: pausedProjects(coord).filter((p) => !projectId || p.id === projectId),
     warnings: (supervisor?.current(projectId) ?? []).filter(w => !queue || w.kind !== 'queue_stall' || visibleQueue.has(w.taskId ?? '')).map((w) => ({ taskId: w.taskId, message: w.message, since: w.since, kind: w.kind, detail: w.detail ?? null })),
@@ -307,7 +319,7 @@ function machinesLine(all: BoardMachine[], forMachine?: string): string | null {
     const which = forMachine ? m.id === forMachine ? 'this computer' : m.isHub ? 'hub' : '' : m.isHub ? 'this hub' : '';
     const what = [which, m.platform ? PLATFORMS[m.platform] ?? m.platform : ''].filter(Boolean).join(', ');
     const load = `${m.running}/${m.maxParallel} busy${m.holding ? `, not starting work: ${clip(m.holding, 60)}` : ''}`;
-    const state = !m.online ? ['away'] : m.may && !m.may.includes('work') ? ['runs no tasks'] : [m.agents.join(', ') || 'no agents', load];
+    const state = m.may && !m.may.includes('work') ? ['runs no tasks'] : !m.online ? [m.id === forMachine ? 'not taking tasks now' : 'away'] : [m.agents.join(', ') || 'no agents', load];
     return `${clip(shortName(m), 40)} (${[what, ...state].filter(Boolean).join('; ')})`;
   };
   const shown = machines.sort((a, b) => Number(b.isHub) - Number(a.isHub) || Number(b.online) - Number(a.online)).slice(0, LISTED_MACHINES).map(about);

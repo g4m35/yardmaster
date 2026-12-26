@@ -43,6 +43,7 @@ const machines = [
   { id: 'm-vps', name: 'vps', online: true, agents: ['codex'], running: 1, maxParallel: 2, platform: 'linux', version: '1.1.0', outdated: true, may: ['work', 'agents'], elsewhere: false, holding: 'only 2.0 GB free on the worktree disk (minimum 5 GB)', lastSeenAt: Date.now() },
   { id: 'm-box', name: 'sandbox', online: true, agents: [], running: 0, maxParallel: 0, platform: 'linux', version: '1.2.0', outdated: false, may: ['agents'], elsewhere: false, holding: null, lastSeenAt: Date.now() },
   { id: 'm-old', name: 'laptop', online: false, agents: [], running: 0, maxParallel: 1, platform: 'linux', version: '1.2.0', outdated: false, holding: null, lastSeenAt: Date.now() - 3 * 3_600_000 },
+  { id: 'm-gone', name: 'old-vps', online: false, agents: ['codex'], running: 0, maxParallel: 1, platform: 'linux', version: '1.2.0', outdated: false, may: [], elsewhere: false, holding: null, lastSeenAt: Date.now() - 3 * 3_600_000 },
 ];
 
 test('each machine shows its system, version, agents, and why it is not starting work', async () => {
@@ -51,8 +52,10 @@ test('each machine shows its system, version, agents, and why it is not starting
   const view = renderApp();
   try {
     const section = (await screen.findByRole('heading', { name: 'Machines' })).closest('section')!;
-    const [hub, vps, box, laptop] = within(section).getAllByRole('listitem');
+    const [hub, vps, box, laptop, gone] = within(section).getAllByRole('listitem');
     expect(hub!.textContent).toMatch(/Online.*Idle.*macOS · Yardmaster 1\.2\.0.*claude · 3 tasks/);
+    expect(gone!.textContent).toMatch(/Access ended/);
+    expect(gone!.textContent).not.toMatch(/May |codex/);
     expect(hub!.textContent).not.toMatch(/Older than this hub/);
     expect(vps!.textContent).toMatch(/Not starting work.*Linux · Yardmaster 1\.1\.0/);
     expect(vps!.textContent).toMatch(/New work waits: only 2\.0 GB free/);

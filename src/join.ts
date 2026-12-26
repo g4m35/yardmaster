@@ -62,12 +62,18 @@ export async function runJoin(link: string, opts: JoinOptions): Promise<JoinResu
   const here = await projectHere();
   if (!here && !opts.clone) throw new Error(noCopy('Your link still works.'));
   const id = machineId();
-  const invited = await previewJoin({ hub, code, hubKey, machineId: id });
+  const { projects: invited, may } = await previewJoin({ hub, code, hubKey, machineId: id });
   if (here && !invited.some((p) => p.id === here.id) && !opts.clone) throw new Error(wrongProject(here, invited));
+  const losing = may.includes('work') ? [] : undelivered(joinedByLink().filter((j) => invited.some((p) => p.id === j.projectId)));
+  if (losing.length) throw new Error(`Your link does not let this computer run tasks, and finished work for ${quoted(losing.map(nameOf))} has not reached your hub yet. Wait until it has, then use the link. It still works. To give that work up instead, first run: ${ymCommand()} leave --force`);
   const before = Object.fromEntries(joinedByLink().filter((j) => j.repo && existsSync(j.repo)).map((j) => [j.projectId, j.repo!]));
   await joinFleet({ hub, code, hubKey, machineId: id, repos: { ...before, ...(here ? { [here.id]: here.root } : {}) } });
   return await finish(opts);
 }
+
+/** Joined projects with finished work here that only the access they have now can deliver. */
+const undelivered = (joined: SavedWorkerCredential[]): SavedWorkerCredential[] =>
+  joined.filter((j) => Object.values(new WorkerJournal(j.machineId, { hub: j.hub, projectIds: [j.projectId] }).artifacts).some((a) => !a.uploaded && !a.retired));
 
 function noCopy(end: string): string {
   return 'This folder is not a copy of your project. Go to the folder that has it and run the same command there. '
@@ -172,7 +178,7 @@ export async function runLeave(opts: { force: boolean }): Promise<string[]> {
   const joined = joinedByLink();
   const ended = endedJoins();
   if (!joined.length && !ended.length) return ['This computer has not joined a hub.'];
-  const stuck = joined.filter((j) => Object.values(new WorkerJournal(j.machineId, { hub: j.hub, projectIds: [j.projectId] }).artifacts).some((a) => !a.uploaded && !a.retired));
+  const stuck = undelivered(joined);
   if (stuck.length && !opts.force) {
     throw new Error(`Finished work for ${quoted(stuck.map(nameOf))} has not reached your hub yet. Wait until it has, or leave anyway: ${ymCommand()} leave --force. The work stays in its folder on this computer.`);
   }

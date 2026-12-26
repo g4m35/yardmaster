@@ -916,10 +916,10 @@ async function cmdMachines(a: Args) {
   if (!machines.length) return console.log('No machine has checked in yet. Start Yardmaster with ym start.');
   for (const m of machines) {
     const onlyAgents = Boolean(m.may && !m.may.includes('work'));
-    const state = onlyAgents ? dim(`runs no tasks, its agents were last here ${ago(m.lastSeenAt)} ago`) : !m.online ? dim(`offline, last seen ${ago(m.lastSeenAt)} ago`) : m.running ? cyan(`working on ${m.running} of ${m.maxParallel} at a time`) : green('ready');
+    const state = m.may?.length === 0 ? dim('its access has ended') : onlyAgents ? dim(`runs no tasks, its agents were last here ${ago(m.lastSeenAt)} ago`) : !m.online ? dim(`offline, last seen ${ago(m.lastSeenAt)} ago`) : m.running ? cyan(`working on ${m.running} of ${m.maxParallel} at a time`) : green('ready');
     console.log(`${bold(m.name)}  ${state}`);
     console.log(dim(`  ${[m.platform ? PLATFORMS[m.platform] ?? m.platform : null, m.version ? `Yardmaster ${m.version}` : null, onlyAgents ? null : m.agents.join(', ') || 'no coding agents found'].filter(Boolean).join(' · ')}`));
-    if (m.may) console.log(dim(`  May ${describeUses(m.may)}${m.may.includes('agents') ? `. Tasks its agents add ${m.elsewhere ? 'may run on any computer' : 'run there, or wait for you'}` : ''}`));
+    if (m.may?.length) console.log(dim(`  May ${describeUses(m.may)}${m.may.includes('agents') ? `. Tasks its agents add ${m.elsewhere ? 'may run on any computer' : 'run there, or wait for you'}` : ''}`));
     if (m.online && m.holding) console.log(yellow(`  Not starting new work: ${m.holding}`));
     if (m.outdated) console.log(yellow(`  Older than this hub (${VERSION}). On that computer run: ${UPDATE_JOINED}`));
   }

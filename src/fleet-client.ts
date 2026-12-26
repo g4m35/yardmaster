@@ -283,10 +283,11 @@ function proofFor(hub: string, id: string): string[] {
 /** Shown on the hub for a computer that only has agents, which never reports otherwise. */
 const about = () => ({ name: hostname(), platform: platform(), version: VERSION });
 
-/** Which projects a code opens, without using it. Only hubs that serve joined computers through a relay know this. */
-export async function previewJoin(input: JoinInput): Promise<InvitedProject[]> {
+/** Which projects a code opens and what it allows, without using it. Only hubs that serve joined computers through a relay know this. */
+export async function previewJoin(input: JoinInput): Promise<{ projects: InvitedProject[]; may: MachineUse[] }> {
   const hub = joinRequest(input);
-  return (await request<{ projects: InvitedProject[] }>(hub, '/api/pair', { code: input.code, machineId: input.machineId, preview: true, proof: proofFor(hub, input.machineId) }, undefined, PAIR_WITHIN_MS, input.hubKey)).projects;
+  const { projects, may } = await request<{ projects: InvitedProject[]; may?: MachineUse[] }>(hub, '/api/pair', { code: input.code, machineId: input.machineId, preview: true, proof: proofFor(hub, input.machineId) }, undefined, PAIR_WITHIN_MS, input.hubKey);
+  return { projects, may: may ?? savedUses(null) };
 }
 
 /** Uses the code and saves access to every project it covers. `repos` says where this computer keeps them. */

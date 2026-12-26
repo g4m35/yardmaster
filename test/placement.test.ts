@@ -153,6 +153,7 @@ test('a task runs where it was told to, by name, id or kind of computer', async 
       assert.equal(f.claim(takes), t.id, on);
     }
     assert.equal(add('any').run_on, null);
+    assert.throws(() => add('constructor'), /no computer called/);
     assert.throws(() => add('nas'), /no computer called "nas".*mac, .*vps.*macos, linux, windows/i);
     f.beat('m-vps2', 'vps', 'linux');
     assert.throws(() => add('vps'), /m-vps, m-vps2/);
@@ -161,6 +162,85 @@ test('a task runs where it was told to, by name, id or kind of computer', async 
     // The same request for another computer is not the same request.
     const one = f.coord.addTasks(f.project.id, [{ title: 'Same', on: 'macos' }], 'cli'), two = f.coord.addTasks(f.project.id, [{ title: 'Same', on: 'linux' }, { title: 'Same', on: 'linux' }], 'cli');
     assert.deepEqual([one.created.length, two.created.length, two.duplicates.length], [1, 1, 1]);
+  } finally { f.coord.db.close(); }
+});
+
+test('a computer cannot draw work to itself by calling itself a kind of computer, any or hub', async () => {
+  const f = await yard();
+  try {
+    const run_on = (on: string) => f.coord.addTasks(f.project.id, [{ title: `On ${on}`, on, agent: 'mock' }], 'cli', { force: true }).created[0]!.run_on;
+    for (const [name, place] of [['macOS', 'platform:darwin'], ['linux', 'platform:linux'], ['any', null], ['hub', 'machine:m-hub'], ['m-hub', 'machine:m-hub'], ['darwin', 'platform:darwin']] as const) {
+      f.beat('m-far', name, 'linux');
+      assert.equal(run_on(name), place, name);
+      assert.equal(run_on('m-far'), 'machine:m-far', 'its id still means it');
+    }
+  } finally { f.coord.db.close(); }
+});
+
+test('the same request is not done twice because an agent on another computer asked for it too', async () => {
+  const f = await yard();
+  try {
+    const same = { title: 'Same work', agent: 'mock' };
+    const add = (more: object = {}, origin?: string) => {
+      const r = f.coord.addTasks(f.project.id, [{ ...same, ...more }], origin ? f.coord.registerSession('agent', 'test', f.project.id, '/copy', origin) : 'you', { origin });
+      return r.created[0]?.id ?? `same as ${r.duplicates[0]!.existing}`;
+    };
+    const first = add();
+    assert.equal(add({}, 'm-far'), `same as ${first}`);
+    assert.notEqual(add({ on: 'vps' }, 'm-far'), `same as ${first}`, 'unless it names another computer');
+    f.coord.control(first, 'cancel', 'you');
+    f.coord.db.prepare("UPDATE tasks SET status = 'canceled'").run();
+    const far = add({}, 'm-far');
+    assert.equal(add({}, 'm-far'), `same as ${far}`);
+    assert.match(add(), /^t-/, 'the owner\'s own request is not left to that computer');
+  } finally { f.coord.db.close(); }
+});
+
+test('joining again with a link that allows less takes the rest away', async () => {
+  const f = await yard();
+  try {
+    const old = f.join('m-far').credential.id;
+    const may = () => f.coord.db.prepare('SELECT may FROM fleet_credentials WHERE id = ?').get(old)!.may;
+    const listed = async () => (await f.client['board.status']({ projectId: f.project.id })).machines.find((m) => m.id === 'm-far')!.may;
+    f.join('m-far', ['work', 'agents']);
+    assert.deepEqual([may(), await listed()], ['work,agents', ['work', 'agents']], 'access that allows the same goes on, with its running tasks');
+    f.join('m-far', ['agents']);
+    assert.deepEqual([may(), await listed()], ['agents', ['agents']]);
+    const t = f.from('m-far');
+    assert.deepEqual([t.status, t.run_on], ['needs_human', null], 'nothing there would ever start it');
+    f.join('m-far', ['work']);
+    assert.deepEqual([may(), await listed()], ['', ['work']]);
+    f.join('m-far');
+    assert.deepEqual([may(), await listed()], ['', ['work', 'agents']], 'a wider link does not bring old access back');
+  } finally { f.coord.db.close(); }
+});
+
+test('a computer whose access ended is offered nowhere', async () => {
+  const f = await yard();
+  try {
+    f.coord.db.prepare("UPDATE fleet_credentials SET revoked_at = 1 WHERE machine_id = 'm-far'").run();
+    f.beat('m-own', 'own', 'linux');
+    const rows = Object.fromEntries((await f.client['board.status']({ projectId: f.project.id })).machines.map((m) => [m.id, [m.may, m.hasProject]]));
+    assert.deepEqual(rows, { 'm-hub': [null, true], 'm-vps': [['work', 'agents'], true], 'm-far': [[], false], 'm-own': [null, true] });
+    assert.doesNotMatch(boardText(f.coord, f.project.id), /far/);
+  } finally { f.coord.db.close(); }
+});
+
+test('a computer that only has agents reads that it runs no tasks, however long ago it registered', async () => {
+  const f = await yard();
+  try {
+    f.join('m-box', ['agents']);
+    f.coord.noteMachine('m-box', { name: 'box', platform: 'linux', version: '1.0.0' });
+    const seen = (min: number) => f.coord.db.prepare("UPDATE machines SET last_seen = ? WHERE id = 'm-box'").run(Date.now() - min * 60_000);
+    const online = async () => (await f.client['board.status']({})).machines.find((m) => m.id === 'm-box')!.online;
+    seen(4);
+    assert.match(boardText(f.coord, f.project.id, undefined, { forMachine: 'm-box' }), /box \(this computer, Linux; runs no tasks\)/);
+    assert.equal(await online(), true, 'its agents say hello every five minutes');
+    seen(10);
+    assert.equal(await online(), false);
+    // One that runs tasks and reads the board is not away either, whatever its last report says.
+    f.coord.db.prepare("UPDATE machines SET last_seen = ? WHERE id = 'm-far'").run(Date.now() - 600_000);
+    assert.match(boardText(f.coord, f.project.id, undefined, { forMachine: 'm-far' }), /far \(this computer, Linux; not taking tasks now\)/);
   } finally { f.coord.db.close(); }
 });
 

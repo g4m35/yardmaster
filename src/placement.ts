@@ -11,7 +11,9 @@ import type { Machine, Task } from './types.ts';
  */
 
 export const PLATFORMS: Record<string, string> = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' };
-const KINDS: Record<string, string> = { macos: 'darwin', mac: 'darwin', darwin: 'darwin', linux: 'linux', windows: 'win32', win32: 'win32' };
+const KINDS = new Map([['macos', 'darwin'], ['linux', 'linux'], ['windows', 'win32']]);
+/** Understood too, unless the hub computer is called that. */
+const KINDS_TOO = new Map([['mac', 'darwin'], ['darwin', 'darwin'], ['win32', 'win32']]);
 
 const here = (machineId: string) => `machine:${machineId}`;
 const machineIn = (runOn: string) => (runOn.startsWith('machine:') ? runOn.slice(8) : null);
@@ -81,15 +83,19 @@ export function setElsewhere(coord: Coordinator, nameOrId: string, allow: boolea
 function resolvePlace(coord: Coordinator, projectId: string, on: string): string | null {
   const wanted = on.toLowerCase();
   const machines = coord.listMachines().filter((m) => runsWork(coord, m.id, projectId));
-  const named = machines.filter((m) => m.id === on || shortName(m).toLowerCase() === wanted || (wanted === 'hub' && m.is_hub));
+  const exact = machines.find((m) => m.id === on);
+  const called = machines.filter((m) => (wanted === 'hub' ? m.is_hub : shortName(m).toLowerCase() === wanted));
+  // A joined computer chooses its own name, so these words never mean one that calls itself that.
+  if (!exact && wanted === 'any') return null;
+  const kind = KINDS.get(wanted) ?? (called.some((m) => m.is_hub) ? undefined : KINDS_TOO.get(wanted));
+  if (!exact && kind) return `platform:${kind}`;
+  const named = exact ? [exact] : called;
   const [first] = named;
-  if (named.length > 1 && first!.id !== on) throw new Error(`Several computers are called "${on}". Use an id instead: ${named.map((m) => m.id).join(', ')}.`);
+  if (named.length > 1) throw new Error(`Several computers are called "${on}". Use an id instead: ${named.map((m) => m.id).join(', ')}.`);
   if (first) {
     if (!first.is_hub && !first.info.repos[projectId]) throw new Error(`${shortName(first)} has no copy of this project. Run ym start in a copy there first.`);
     return here(first.id);
   }
-  if (wanted === 'any') return null;
-  if (KINDS[wanted]) return `platform:${KINDS[wanted]}`;
   const names = machines.filter((m) => m.is_hub || m.info.repos[projectId]).map(shortName);
   throw new Error(`There is no computer called "${on}". ${names.length ? `Your computers: ${names.join(', ')}. ` : ''}You can also use macos, linux, windows or any.`);
 }

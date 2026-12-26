@@ -250,11 +250,14 @@ export class Coordinator {
         // repeated request look new, so it stays out of the identity like the key, title and prompt.
         const { key: _key, title: _title, prompt: _prompt, feature: _feature, outcome: _outcome, on, ...options } = input;
         const place = placeTask(this, projectId, on, opts.origin ?? null);
-        const fingerprint = taskFingerprint(input.title, prompt, { ...options, ...(place.runOn || place.pending ? { on: place } : {}),
+        const request = taskFingerprint(input.title, prompt, { ...options,
           files: [...new Set((input.files ?? []).map(normalizePattern))].sort(),
           // A batch-local key can name different prerequisite work in the next request.
           after: [...new Set((input.after ?? []).map(ref => batchKeys.has(ref) ? `${batchIdentity}:${ref}` : ref))].sort() });
-        const dup = opts.force ? undefined : batchSeen.find((s) => s.fingerprint === fingerprint && s.title.trim() === input.title.trim() && s.prompt === prompt);
+        const fingerprint = place.runOn || place.pending ? `${request} on ${place.runOn ?? 'any'}${place.pending ? ', asked' : ''}` : request;
+        // An agent on a joined computer that names no place asks for the work, not for its own computer to do it.
+        const same = (s: string) => s === fingerprint || (opts.origin !== undefined && on === undefined && s.split(' on ')[0] === request);
+        const dup = opts.force ? undefined : batchSeen.find((s) => same(s.fingerprint) && s.title.trim() === input.title.trim() && s.prompt === prompt);
         if (dup) {
           duplicates.push({ title: input.title, existing: dup.id, existingTitle: dup.title });
           if (input.key) keyToId.set(input.key, dup.id);
