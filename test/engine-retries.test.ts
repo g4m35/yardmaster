@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { buildMethods, localClient } from '../src/api.ts';
 import { Coordinator } from '../src/coordinator.ts';
 import { openDb } from '../src/db.ts';
+import { Integrator } from '../src/integrator.ts';
 import { runAttempt, Semaphore } from '../src/runner.ts';
 import { nextUsageHold, usageLimit } from '../src/usage-limits.ts';
 import { sandbox, sh } from './helpers.ts';
@@ -133,4 +134,80 @@ test('a claim already in preparation cannot launch after its agent is parked', a
     try { assert.deepEqual(reopened.limitedAgents('m'), f.coord.limitedAgents('m')); }
     finally { reopened.db.close(); }
   } finally { f.coord.db.close(); }
+});
+
+for (const { recoverImmediately, trainSize } of [
+  { recoverImmediately: false, trainSize: 1 },
+  { recoverImmediately: false, trainSize: 2 },
+  { recoverImmediately: true, trainSize: 1 },
+]) test(`integration setup retries ${recoverImmediately ? 'within the pass' : 'and holds work for a later pass'} (train size ${trainSize})`, async (t) => {
+  const f = await fixture({
+    verifyQuick: ['node -e "process.exit(0)"'],
+    integration: { syncBase: false, trainSize },
+    worktree: { warmStart: 'off', setup: ['node setup.mjs'] },
+  });
+  const integrator = new Integrator(f.coord, f.verifySlots);
+  try {
+    const log = join(f.root, 'setup-attempts');
+    const recovered = join(f.root, 'recovered');
+    const checks = join(f.root, 'integration-checks');
+    writeFileSync(join(f.repo, 'setup.mjs'), `import {appendFileSync, existsSync, writeFileSync} from 'node:fs';
+if (process.cwd().endsWith('/_integration') && existsSync('package-lock.json')) {
+  const previous = existsSync(${JSON.stringify(log)});
+  appendFileSync(${JSON.stringify(log)}, 'attempt\\n');
+  if (!existsSync(${JSON.stringify(recovered)}) && !(${recoverImmediately} && previous)) {
+    console.error('mirror temporarily unavailable');
+    process.exit(1);
+  }
+  writeFileSync('.installed', 'ok');
+}
+`);
+    writeFileSync(join(f.repo, '.gitignore'), '.installed\n');
+    writeFileSync(join(f.repo, 'check.mjs'), `import {existsSync, appendFileSync} from 'node:fs';
+if (process.cwd().endsWith('/_integration')) {
+  appendFileSync(${JSON.stringify(checks)}, 'check\\n');
+  if (!existsSync('.installed')) process.exit(1);
+}
+`);
+    sh(f.repo, 'git', ['add', '-A']);
+    sh(f.repo, 'git', ['commit', '-qm', 'Set up integration-only dependency fixture']);
+    const base = await integrator.head(f.project.id);
+    const key = `deps:${f.project.id}`;
+    const baseHash = f.coord.getMeta(key);
+    const task = f.coord.addTasks(f.project.id, [{ title: 'Change the lockfile', agent: 'mock',
+      prompt: '@mock write package-lock.json {}', files: ['package-lock.json'] }], 'test').created[0]!;
+    assert.equal((await f.run()).status, 'ready');
+    const artifact = f.coord.getTask(task.id)!.head_sha;
+    const tasks = [task.id];
+    if (trainSize === 2) {
+      tasks.push(f.coord.addTasks(f.project.id, [{ title: 'Prepare another artifact', agent: 'mock',
+        prompt: '@mock write other.txt accepted', files: ['other.txt'] }], 'test').created[0]!.id);
+      assert.equal((await f.run()).status, 'ready');
+    }
+
+    const progressed = await integrator.step(f.project.id);
+    if (!recoverImmediately) {
+      for (const id of tasks) assert.equal(f.coord.getTask(id)!.status, 'ready', 'setup failures must keep finished work ready');
+      assert.equal(progressed, false);
+      assert.match(f.coord.eventsSince(0, f.project.id, 100).find(e => e.kind === 'integration.setup_failed')?.message ?? '', /Setup.*mirror temporarily unavailable/s);
+      assert.equal(f.coord.getTask(task.id)!.head_sha, artifact);
+      assert.equal(f.coord.getMeta(key), null, 'the failed install must not be cached');
+      assert.equal(await integrator.head(f.project.id), base);
+      assert.equal(existsSync(checks), false, 'combined checks must wait for setup');
+      assert.equal(readFileSync(log, 'utf8'), 'attempt\nattempt\n');
+      writeFileSync(recovered, '');
+      assert.equal(await integrator.step(f.project.id), false, 'a busy hub must not spin on setup');
+      const retryAt = Number(f.coord.getMeta(`integration_setup_retry:${f.project.id}`));
+      t.mock.method(Date, 'now', () => retryAt + 1);
+      assert.equal(await integrator.step(f.project.id), true);
+    }
+    for (const id of tasks) {
+      assert.equal(f.coord.getTask(id)!.status, 'done');
+      assert.equal(f.coord.getTask(id)!.attention, null);
+      assert.equal(f.coord.runsFor(id).length, 1);
+    }
+    assert.notEqual(f.coord.getMeta(key), baseHash);
+    assert.equal(readFileSync(log, 'utf8'), 'attempt\n'.repeat(recoverImmediately ? 2 : 3));
+    assert.equal(readFileSync(checks, 'utf8'), 'check\n');
+  } finally { await integrator.stop(); f.coord.db.close(); }
 });
