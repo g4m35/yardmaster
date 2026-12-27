@@ -187,7 +187,7 @@ function DeliverRow({ item, first, offline, named }: { item: Extract<TurnItem, {
       notes={<p className={styles.notes}>{result?.state === 'sending' ? 'Still sending. You can leave this page.' : github ? 'Goes out as one pull request.' : 'Moves your own copy on the hub computer forward.'}</p>}
       action={url ? <a className={styles.link} href={url} target="_blank" rel="noreferrer noopener">Open on GitHub</a>
         : <Button variant={first && state.status !== 'done' ? 'primary' : 'secondary'} disabled={offline || state.status === 'done'} loading={state.status === 'pending'} onClick={send} data-item={item.id}>
-          {state.status === 'done' ? 'Sent' : work.problem ? 'Try again' : github ? 'Send to GitHub' : 'Put them in'}
+          {state.status === 'done' ? 'Sent' : work.problem ? 'Try again' : github ? 'Send to GitHub' : 'Add to project'}
         </Button>} />
   );
 }

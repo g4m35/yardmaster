@@ -19,3 +19,4 @@
 .site { display: inline-flex; align-items: center; gap: 4px; min-height: 40px; color: var(--foreground); font-size: var(--text-field); font-weight: 500; text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
 .technical { display: grid; gap: var(--space-6); justify-items: start; min-width: 0; }
 .technical > div { width: 100%; min-width: 0; }
+.problem { color: var(--danger); font-size: var(--text-sm); }

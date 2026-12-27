@@ -86,6 +86,8 @@ describe('Unified ProjectWorkspace, StackMap, Subscriptions, Connections, and Ca
 
     // Full-screen project workspace header + live uptime badge
     expect(await screen.findByRole('heading', { level: 1, name: 'AcmeApp' })).toBeTruthy();
+    expect(hub.calls.some((c) => c.method === 'portfolio.project')).toBe(false);
+    await userEvent.click(await screen.findByRole('button', { name: 'Technical details and settings' }));
     expect(await screen.findByText(/acme\.ai · 200 · 120ms · SSL 180d/)).toBeTruthy();
 
     // StackMap shows live overlays and monthly cost on Vercel node
@@ -107,11 +109,13 @@ describe('Unified ProjectWorkspace, StackMap, Subscriptions, Connections, and Ca
     await waitFor(() => expect(hub.calls.find((c) => c.method === 'portfolio.mergePullRequest')?.params).toEqual({ projectId: id, number: 42, method: 'squash' }));
 
     // Check Connections and System & Hub capacity monitor via sidebar
-    await userEvent.click(screen.getByRole('button', { name: 'Connections' }));
-    expect(await screen.findByRole('heading', { level: 1, name: 'Connections' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    await userEvent.click(await screen.findByRole('button', { name: /Agents and connections/ }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Agents and connections' })).toBeTruthy();
     expect(screen.getByText('Connected with your GitHub login.')).toBeTruthy();
 
-    await userEvent.click(screen.getByRole('button', { name: 'System' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Back to Settings' }));
+    await userEvent.click(await screen.findByRole('button', { name: /Computers, spending and history/ }));
     expect(await screen.findByText('Machine load (warns at 95%)')).toBeTruthy();
     expect(await screen.findByText('build-box (remote CI)')).toBeTruthy();
   });
@@ -123,6 +127,7 @@ describe('Unified ProjectWorkspace, StackMap, Subscriptions, Connections, and Ca
       : portfolioAnswers({ overview: overview([overviewRow(id, { project: detail.project })]), project: detail },
         (m) => m === 'board.status' ? board() : m === 'events.since' ? [] : null)(method, params));
     page();
+    await userEvent.click(await screen.findByRole('button', { name: 'Technical details and settings' }));
     expect(await screen.findByText('This folder could not be scanned')).toBeTruthy();
     expect(screen.getByText('Yardmaster is not allowed to read that folder.')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Scan folder' }));
@@ -130,19 +135,14 @@ describe('Unified ProjectWorkspace, StackMap, Subscriptions, Connections, and Ca
     expect(hub.calls.filter((c) => c.method === 'portfolio.rescan').map((c) => c.params)).toEqual([{ id }]);
   });
 
-  test('sidebar project search filters projects live', async () => {
-    const a = overviewRow('pp-000000000001', { project: project('pp-000000000001', { name: 'AcmeApp' }), health: 'on_track' });
-    const b = overviewRow('pp-000000000002', { project: project('pp-000000000002', { name: 'CopilotApp' }), health: 'on_track' });
-    location.hash = '#/overview';
-    fakeHub(portfolioAnswers({ overview: overview([a, b]) }, (m) => m === 'board.status' ? board() : m === 'events.since' ? [] : null));
+  test('Projects says how each project is in plain words, the ones that need the owner first', async () => {
+    const calm = overviewRow('pp-000000000001', { project: project('pp-000000000001', { name: 'AcmeApp' }) });
+    const broken = overviewRow('pp-000000000002', { project: project('pp-000000000002', { name: 'CopilotApp' }), health: 'needs_you', why: 'x', build: { state: 'ready', fetchedAt: now, tone: 'bad', label: 'Failing', branch: 'main' } });
+    location.hash = '#/projects';
+    fakeHub(portfolioAnswers({ overview: overview([calm, broken]) }, (m) => m === 'board.status' ? board() : m === 'events.since' ? [] : null));
     page();
-
-    const nav = await screen.findByRole('navigation');
-    expect(within(nav).getByRole('button', { name: 'AcmeApp' })).toBeTruthy();
-    expect(within(nav).getByRole('button', { name: 'CopilotApp' })).toBeTruthy();
-
-    await userEvent.type(screen.getByRole('searchbox', { name: 'Find a project' }), 'copilot');
-    expect(within(nav).queryByRole('button', { name: 'AcmeApp' })).toBeNull();
-    expect(within(nav).getByRole('button', { name: 'CopilotApp' })).toBeTruthy();
+    const rows = within(await screen.findByRole('main'));
+    await rows.findByText('CopilotApp');
+    expect([...document.querySelectorAll('main [data-project]')].map((n) => n.textContent)).toEqual(['CopilotApp1 thing needs you', 'AcmeAppNothing needs you']);
   });
 });

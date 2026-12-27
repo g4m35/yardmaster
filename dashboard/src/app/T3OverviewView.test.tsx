@@ -30,7 +30,8 @@ test('T3 Overview shows settled work with an open gate as follow-up and preserve
   const page = renderApp();
   try {
     expect(hub.calls.some(c => c.method === 'owner.t3Overview')).toBe(false);
-    await userEvent.click(screen.getByRole('button', { name: 'System' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    await userEvent.click(await screen.findByRole('button', { name: /Computers, spending and history/ }));
     await userEvent.click(await screen.findByRole('button', { name: 'T3 overview' }));
     const goal = await screen.findByRole('heading', { name: 'Ship the release' });
     const row = within(goal.closest('li')!);
@@ -47,7 +48,6 @@ test('T3 Overview shows settled work with an open gate as follow-up and preserve
     expect(complete.getByText('Done')).toBeTruthy();
     expect(complete.getByText(/Review annually/)).toBeTruthy();
     expect(complete.queryByText('Follow-up')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'New AI task' })).toBeNull();
     await userEvent.click(screen.getByRole('link', { name: 'Skip to content' }));
     expect(document.activeElement).toBe(screen.getByRole('main'));
     expect(location.hash).toBe('#/system');

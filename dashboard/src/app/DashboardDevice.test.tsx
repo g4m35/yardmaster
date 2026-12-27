@@ -49,7 +49,7 @@ test('the pairing gate opens the normal dashboard and sign-out clears the device
   expect([code.selectionStart, code.selectionEnd]).toEqual([0, 'invalid-invite'.length]);
   fireEvent.change(code, { target: { value: 'fixture-invite' } });
   await userEvent.click(screen.getByRole('button', { name: 'Open dashboard' }));
-  expect(await screen.findByRole('button', { name: 'Overview' })).toBeTruthy();
+  expect(await screen.findByRole('button', { name: /^Home/ })).toBeTruthy();
   expect(instance.getState().device).toEqual(device);
   const rpc = deviceApi.mock.calls.find(([url]) => url === '/api/rpc/board.status');
   expect(rpc?.[1]).toMatchObject({ credentials: 'same-origin', headers: { 'x-yardmaster-device': device.deviceId } });
@@ -67,7 +67,7 @@ test('the pairing gate opens the normal dashboard and sign-out clears the device
 
 test('restored cookie session loses its read state as soon as the event stream revokes it', async () => {
   const { hub, instance } = page(true);
-  await screen.findByRole('button', { name: 'Overview' });
+  await screen.findByRole('button', { name: /^Home/ });
   await waitFor(() => expect(hub.streams).toHaveLength(1));
   act(() => hub.streams[0]!.push('event: session-ended\ndata: {}\n\n'));
   expect(await screen.findByText(/You are signed out/)).toBeTruthy();
@@ -80,7 +80,7 @@ test('offline PWA startup boots from device-scoped storage, queues safe actions,
   localStorage.clear();
   // 1. Pair online so the scoped snapshot is persisted.
   const first = page(true);
-  await screen.findByRole('button', { name: 'Overview' });
+  await screen.findByRole('button', { name: /^Home/ });
   await waitFor(() => expect(localStorage.getItem(`ym-offline:v1:device:${device.deviceId}:snapshot`)).toBeTruthy());
   first.instance.stop();
 

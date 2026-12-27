@@ -70,21 +70,21 @@ describe('finishing a send keeps what was typed since', () => {
     expect(hub.controls()).toEqual([['t-one', 'redirect', 'Use the date helper']]);
   });
 
-  test('work typed into New AI task while it was being queued is still there for the next task', async () => {
+  test('work typed into Ask an agent while it was being queued is still there for the next task', async () => {
     const queued = later();
     hubWith(() => board(), (m) => m === 'task.add' ? queued.promise : undefined);
     page();
-    await userEvent.click(await screen.findByRole('button', { name: 'New AI task' }));
-    const dialog = await screen.findByRole('dialog', { name: 'New AI task' });
-    const box = within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }) as HTMLTextAreaElement;
+    await userEvent.click(await screen.findByRole('button', { name: 'Ask an agent' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Ask an agent' });
+    const box = within(dialog).getByRole('textbox', { name: /What should be done/ }) as HTMLTextAreaElement;
     await userEvent.type(box, 'Add a dark mode toggle');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Add task' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
     await userEvent.clear(box);
     await userEvent.type(box, 'Then remember the choice');
     await act(async () => { queued.resolve({ created: [{ id: 't-new', title: 'Add a dark mode toggle' }], duplicates: [] }); await settle(); });
     expect(await within(dialog).findByText('Task added')).toBeTruthy();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Add another task' }));
-    expect((within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }) as HTMLTextAreaElement).value).toBe('Then remember the choice');
+    expect((within(dialog).getByRole('textbox', { name: /What should be done/ }) as HTMLTextAreaElement).value).toBe('Then remember the choice');
   });
 });
 

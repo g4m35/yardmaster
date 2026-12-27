@@ -58,9 +58,9 @@ describe('the owner\'s real situation', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'No project yet' })).toBeTruthy();
     expect(screen.getByText('Run ym start in your project folder on the hub computer.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'New AI task' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Ask an agent' })).toBeNull();
     press('n');
-    expect(screen.queryByRole('dialog', { name: 'New AI task' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Ask an agent' })).toBeNull();
   });
 
   test('without a key the page shows only how to open it', async () => {
@@ -88,7 +88,7 @@ describe('one list of what needs the owner', () => {
     expect(within(needs).getByRole('heading', { level: 2 }).textContent).toBe('Needs you 3');
     expect(within(needs).getAllByRole('listitem')).toHaveLength(3);
     await waitFor(() => expect(document.title).toBe('(3) Yardmaster'));
-    const create = screen.getByRole('button', { name: 'New AI task' });
+    const create = screen.getByRole('button', { name: 'Ask an agent' });
     expect(create).toBeTruthy();
     expect(create.compareDocumentPosition(needs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
@@ -123,7 +123,7 @@ describe('one list of what needs the owner', () => {
     const hub = withBoard(board({ active }));
     const { store } = page();
     await screen.findByRole('button', { name: question.title });
-    expect(primaries()).toEqual(['New AI task']);
+    expect(primaries()).toEqual(['Ask an agent']);
     hub.respond((m) => m === 'board.status' ? board({ active, attention: [approval] }) : registry([]));
     await act(() => store.refresh());
     expect(primaries()).toEqual(['Approve and merge']);
@@ -557,25 +557,24 @@ describe('adding work', () => {
     let finish!: (v: unknown) => void;
     const hub = add(new Promise((r) => { finish = r; }));
     page();
-    await screen.findByRole('button', { name: 'New AI task' });
+    await screen.findByRole('button', { name: 'Ask an agent' });
     press('n');
-    const dialog = await screen.findByRole('dialog', { name: 'New AI task' });
-    expect(within(dialog).getByText('Fixture')).toBeTruthy();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Add task' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Ask an agent' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
     expect(within(dialog).getByText('Describe the change in a few words.')).toBeTruthy();
-    await userEvent.type(within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }), 'Add a dark mode toggle. Remember the choice.');
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /What should be done/ }), 'Add a dark mode toggle. Remember the choice.');
     // Task options fold away; the request alone is enough.
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Task options' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'More choices' }));
     await userEvent.click(await within(dialog).findByRole('radio', { name: /Cheapest/ }, { timeout: 4000 }));
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Add task' }));
-    expect(within(dialog).getByRole('button', { name: /Add task/ }).getAttribute('aria-busy')).toBe('true');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
+    expect(within(dialog).getByRole('button', { name: /Start/ }).getAttribute('aria-busy')).toBe('true');
     finish({ created: [{ id: 't-new', title: 'Add a dark mode toggle' }], duplicates: [] });
     expect(await within(dialog).findByText('Task added')).toBeTruthy();
     const sent = hub.calls.find((c) => c.method === 'task.add')!.params as { projectId: string; tasks: { title: string; prompt: string; tier: string }[] };
     expect(sent.projectId).toBe('p-one');
     expect(sent.tasks[0]).toMatchObject({ title: 'Add a dark mode toggle', prompt: 'Add a dark mode toggle. Remember the choice.', tier: 'cheap' });
     await userEvent.click(within(dialog).getByRole('button', { name: 'Add another task' }));
-    expect((within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }) as HTMLTextAreaElement).value).toBe('');
+    expect((within(dialog).getByRole('textbox', { name: /What should be done/ }) as HTMLTextAreaElement).value).toBe('');
   });
 
   test('a task can be for one computer, once there is more than one that runs tasks', async () => {
@@ -586,15 +585,15 @@ describe('adding work', () => {
     ];
     const hub = fakeHub((m) => m === 'board.status' ? board({ machines } as never) : m === 'registry.list' ? registry([]) : m === 'events.since' ? [] : m === 'task.add' ? { created: [{ id: 't-new', title: 'x' }], duplicates: [] } : null);
     page();
-    await screen.findByRole('button', { name: 'New AI task' });
+    await screen.findByRole('button', { name: 'Ask an agent' });
     press('n');
-    const dialog = await screen.findByRole('dialog', { name: 'New AI task' });
-    await userEvent.type(within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }), 'Build on the server');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Task options' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Ask an agent' });
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /What should be done/ }), 'Build on the server');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'More choices' }));
     await userEvent.click(await within(dialog).findByRole('combobox', { name: 'Computer' }, { timeout: 4000 }));
     expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(['Any computer', 'studio (hub)', 'vps, away now']);
     await userEvent.click(screen.getByRole('option', { name: 'vps, away now' }));
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Add task' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
     expect(await within(dialog).findByText('Task added')).toBeTruthy();
     expect((hub.calls.find((c) => c.method === 'task.add')!.params as { tasks: object[] }).tasks[0]).toMatchObject({ on: 'm-vps' });
   });
@@ -621,11 +620,11 @@ describe('adding work', () => {
     const hub = add({ created: [{ id: 't-new', title: 'Add a dark mode toggle' }], duplicates: [] });
     location.hash = '#/system';
     page();
-    await screen.findByRole('heading', { level: 1, name: 'System' });
+    await screen.findByRole('heading', { level: 1, name: 'Computers, spending and history' });
     press('n');
-    const dialog = await screen.findByRole('dialog', { name: 'New AI task' });
-    await userEvent.type(within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }), 'Add a dark mode toggle');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Add task' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Ask an agent' });
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /What should be done/ }), 'Add a dark mode toggle');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
     const view = await within(dialog).findByRole('button', { name: 'View task' });
     expect(document.activeElement).toBe(view);
     await userEvent.click(view);
@@ -637,9 +636,9 @@ describe('adding work', () => {
   test('closing the form returns focus to the button that opened it', async () => {
     add({});
     page();
-    const opener = await screen.findByRole('button', { name: 'New AI task' });
+    const opener = await screen.findByRole('button', { name: 'Ask an agent' });
     await userEvent.click(opener);
-    await screen.findByRole('dialog', { name: 'New AI task' });
+    await screen.findByRole('dialog', { name: 'Ask an agent' });
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(document.activeElement).toBe(opener);
@@ -648,13 +647,13 @@ describe('adding work', () => {
   test('a duplicate and a refusal are said in the form', async () => {
     const hub = add({ created: [], duplicates: [{ existingTitle: 'Add a dark mode toggle' }] });
     page();
-    await userEvent.click(await screen.findByRole('button', { name: 'New AI task' }));
-    const dialog = await screen.findByRole('dialog', { name: 'New AI task' });
-    await userEvent.type(within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }), 'Add a dark mode toggle');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Add task' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Ask an agent' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Ask an agent' });
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /What should be done/ }), 'Add a dark mode toggle');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
     expect(await within(dialog).findByText('Task already exists')).toBeTruthy();
     hub.respond((m) => { if (m === 'task.add') throw new Error('x'); return board(); });
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Add task' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
     expect(await within(dialog).findByText('The task could not be added')).toBeTruthy();
   });
 });
@@ -773,7 +772,7 @@ describe('navigation resilience', () => {
     withBoard(board());
     location.hash = '#/system';
     page();
-    await screen.findByRole('heading', { level: 1, name: 'System' });
+    await screen.findByRole('heading', { level: 1, name: 'Computers, spending and history' });
     await userEvent.click(screen.getByRole('link', { name: 'Skip to content' }));
     expect(location.hash).toBe('#/system');
     expect(document.activeElement?.id).toBe('main');
@@ -825,7 +824,7 @@ describe('keyboard', () => {
     const box = await screen.findByRole('textbox', { name: 'Your answer' });
     box.focus();
     press('n');
-    expect(screen.queryByRole('dialog', { name: 'New AI task' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Ask an agent' })).toBeNull();
     (document.activeElement as HTMLElement).blur();
     press('?');
     const help = await screen.findByRole('dialog', { name: 'Keyboard shortcuts' });
@@ -839,9 +838,9 @@ describe('keyboard', () => {
     const order = [...document.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), textarea, input, [tabindex="0"]')].filter((n) => !n.closest('[aria-hidden="true"]'));
     const names = order.map((n) => n.getAttribute('aria-label') || n.textContent?.trim());
     expect(names[0]).toBe('Skip to content');
-    expect(names.findIndex((n) => n?.startsWith('Overview'))).toBeGreaterThan(0);
+    expect(names.findIndex((n) => n?.startsWith('Home'))).toBeGreaterThan(0);
     const firstDecision = names.indexOf('Add a schema field');
-    expect(firstDecision).toBeGreaterThan(names.indexOf('New AI task'));
-    expect(firstDecision).toBeGreaterThan(names.indexOf('System'));
+    expect(firstDecision).toBeGreaterThan(names.indexOf('Ask an agent'));
+    expect(firstDecision).toBeGreaterThan(names.indexOf('Settings'));
   });
 });

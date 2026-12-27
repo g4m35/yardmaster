@@ -134,7 +134,7 @@ describe('Agent onboarding, code onboarding, and AI task improvements', () => {
     expect(await screen.findByText(/yard_add_tasks/)).toBeTruthy();
   });
 
-  test('AddWork lets users pick a coding agent and use quick starter templates', async () => {
+  test('AddWork lets users pick a coding agent and say how they will know it worked', async () => {
     location.hash = '#/work';
     const hub = fakeHub((method) => {
       if (method === 'board.status') {
@@ -154,23 +154,20 @@ describe('Agent onboarding, code onboarding, and AI task improvements', () => {
     expect(within(bar).getByText('2 coding agents ready')).toBeTruthy();
     expect(within(bar).getByText(/claude, codex · 0 of 3 slots busy/)).toBeTruthy();
 
-    await userEvent.click(screen.getByRole('button', { name: 'New AI task' }));
-    const dialog = await screen.findByRole('dialog', { name: 'New AI task' });
+    await userEvent.click(screen.getByRole('button', { name: 'Ask an agent' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Ask an agent' });
 
-    // Clicking a template chip fills the request box
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Fix failing tests' }));
-    const promptBox = within(dialog).getByRole<HTMLTextAreaElement>('textbox', { name: /What should the coding agent do/ });
-    expect(promptBox.value).toContain('Investigate the failing tests');
-
-    // Coding agent selector is directly visible in the dialog
-    const agentSelect = within(dialog).getByRole('combobox', { name: 'Coding agent' });
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /What should be done/ }), 'Fix the login page');
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /How will you know it worked/ }), 'I can sign in again.');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'More choices' }));
+    const agentSelect = await within(dialog).findByRole('combobox', { name: 'Coding agent' }, { timeout: 4000 });
     await userEvent.click(agentSelect);
     await userEvent.click(await screen.findByRole('option', { name: 'Codex CLI' }));
 
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Add task' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
     await waitFor(() => expect(hub.calls.find((c) => c.method === 'task.add')).toBeTruthy());
-    const sent = hub.calls.find((c) => c.method === 'task.add')!.params as { tasks: { agent?: string }[] };
-    expect(sent.tasks[0]?.agent).toBe('codex');
+    const sent = hub.calls.find((c) => c.method === 'task.add')!.params as { tasks: { agent?: string; prompt: string }[] };
+    expect(sent.tasks[0]).toMatchObject({ agent: 'codex', prompt: 'Fix the login page\n\nIt is done when: I can sign in again.' });
   });
 
   test('ProjectWorkspace shows project tasks by projectId even on multi-project hubs and offers 1-click Enable AI tasks', async () => {
@@ -206,7 +203,6 @@ describe('Agent onboarding, code onboarding, and AI task improvements', () => {
 
     page();
     expect(await screen.findByRole('heading', { level: 1, name: 'BetaApp' })).toBeTruthy();
-    await userEvent.click(screen.getByRole('tab', { name: /Chats & Tasks/ }));
     expect(await screen.findByText('Beta task')).toBeTruthy();
     expect(screen.queryByText('Alpha task')).toBeNull();
   });

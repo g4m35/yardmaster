@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { FolderKanban, House, Keyboard, Plus, Settings, Smartphone, Waypoints } from 'lucide-react';
 import { Accordion } from '@/components/arc/accordion/accordion';
 import { Alert } from '@/components/arc/alert/alert';
+import { Badge } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/components/arc/popover/popover';
 import { Select } from '@/components/arc/select/select';
@@ -25,7 +26,7 @@ import { Gate } from './Gate';
 import { Help } from './Help';
 import { HomeView } from './HomeView';
 import { HubView } from './HubView';
-import { useHub, useNow, usePortfolio, useStore, useTapSize } from './hub';
+import { useHub, useMedia, useNow, usePortfolio, useStore, useTapSize } from './hub';
 import { useShortcuts } from './keys';
 import { ProjectsView } from './ProjectsView';
 import { ProjectView } from './ProjectView';
@@ -73,6 +74,7 @@ function Shell() {
   const [addingProject, setAddingProject] = useState(false);
   const [help, setHelp] = useState(false);
 
+  const narrow = useMedia('(max-width: 899px)');
   const onWork = route.view === 'work';
   const projectPage = route.view === 'projects' ? route.project ?? null : null;
   // A project chosen in the list of all work must not hide the other projects on Home.
@@ -95,7 +97,7 @@ function Shell() {
 
   const canAddProject = !!board && !projectsOld;
   const canAdd = !!board?.projects.length && !offline;
-  const newTask = (projectId?: string) => { if (canAdd) setAdding({ projectId }); };
+  const newTask = (projectId?: string) => { if (canAdd) setAdding({ projectId: projectId ?? (onWork ? store.actionProject ?? undefined : undefined) }); };
   const newProject = () => { if (canAddProject && !offline) setAddingProject(true); };
   useShortcuts({ lists, route, openAdd: () => newTask(), openHelp: () => setHelp(true), blocked: !!adding || addingProject || help });
   const open = (view: View, project: string | null = null) => go({ view, project, task: null, entry: null, feature: null });
@@ -112,15 +114,15 @@ function Shell() {
         Skip to content
       </a>
       <div className={styles.shell}>
-        <aside className={styles.sidebar} aria-label="Navigation">
+        {!narrow && <aside className={styles.sidebar} aria-label="Navigation">
           <button type="button" className={styles.brand} onClick={() => open('overview')}>
             <Waypoints size={19} strokeWidth={1.85} aria-hidden="true" />
             Yardmaster
           </button>
-          <Button variant="secondary" className={styles.newTask} onClick={() => newTask()} disabled={!canAdd} aria-haspopup="dialog" aria-keyshortcuts="N">
+          {(!board || board.projects.length > 0) && <Button variant={primaryNeed || (!onWork && waiting) || route.view === 'overview' || projectPage ? 'secondary' : 'primary'} className={styles.newTask} onClick={() => newTask()} disabled={!canAdd} aria-haspopup="dialog" aria-keyshortcuts="N">
             <Plus size={16} aria-hidden="true" />
             Ask an agent
-          </Button>
+          </Button>}
           <nav className={styles.places} aria-label="Pages">
             {PLACES.map((p) => <PlaceButton key={p.view} place={p} active={p === place} count={p.view === 'overview' ? waiting : 0} onClick={() => open(p.view)} />)}
           </nav>
@@ -139,7 +141,7 @@ function Shell() {
             <DeviceControl />
             <Button variant="ghost" size="sm" aria-label="Keyboard shortcuts" onClick={() => setHelp(true)}><Keyboard size={15} aria-hidden="true" /></Button>
           </div>
-        </aside>
+        </aside>}
 
         <ErrorBoundary className={styles.page} resetKey={routeHash(route)} onReset={() => { setAdding(null); setAddingProject(false); setHelp(false); }}>
           <div className={styles.page} data-wide={route.view === 'system' || route.view === 'connections' || route.view === 'subscriptions' || undefined}>
@@ -170,7 +172,6 @@ function Shell() {
                         </div>
                       )}
                       {!paused && <PauseControl name={store.actionProject ? board.projects.find((p) => p.id === store.actionProject)?.name ?? 'this project' : 'every project'} projectId={store.actionProject} />}
-                      <Button variant={primaryNeed ? 'secondary' : 'primary'} onClick={() => newTask(store.actionProject ?? undefined)} disabled={offline} aria-haspopup="dialog"><Plus size={16} aria-hidden="true" />Ask an agent</Button>
                     </div>
                   )}
                 </header>
@@ -199,12 +200,12 @@ function Shell() {
           <Help open={help} onOpenChange={setHelp} />
         </ErrorBoundary>
 
-        <nav className={styles.tabBar} aria-label="Pages">
+        {narrow && <nav className={styles.tabBar} aria-label="Pages">
           <PlaceButton place={PLACES[0]} active={place === PLACES[0]} count={waiting} onClick={() => open('overview')} />
           <PlaceButton place={PLACES[1]} active={place === PLACES[1]} count={0} onClick={() => open('projects')} />
           <button type="button" className={styles.place} disabled={!canAdd} onClick={() => newTask()} aria-haspopup="dialog"><Plus size={20} aria-hidden="true" /><span>Ask an agent</span></button>
           <PlaceButton place={PLACES[2]} active={place === PLACES[2]} count={0} onClick={() => open('settings')} />
-        </nav>
+        </nav>}
       </div>
     </>
   );
@@ -221,17 +222,21 @@ function PlaceButton({ place, active, count, onClick }: { place: (typeof PLACES)
   );
 }
 
-/** Proof that the quiet is real: how much is being worked on, and how old what you see is. */
+/** Proof that the quiet is real: how much is being worked on, and whether what you see is live. */
 function Freshness({ working, heading }: { working: number; heading: string | null }) {
   const link = useHub(linkOf);
   const boardAt = useHub((s) => s.boardAt);
   const chats = usePortfolio((s) => s.chats);
   const now = useNow(5000);
   if (!boardAt) return null;
-  if (link === 'offline') return <p className={styles.note}>Last update at {when(boardAt, now)}.{heading ? ` ${heading}.` : ''}</p>;
-  if (heading) return null;
   const all = working + busyChats(chats).length;
-  return <p className={styles.note}>{all ? `${all} being worked on.` : 'Nothing is being worked on.'} Checked {agoWords(Math.min(boardAt, now), now)}.</p>;
+  return (
+    <p className={styles.note}>
+      <Badge size="sm" dot tone={link === 'live' ? 'success' : link === 'stale' ? 'warning' : 'danger'}>{link === 'live' ? 'Live' : link === 'stale' ? 'Updating' : 'Offline'}</Badge>
+      {link === 'offline' ? <span>Last update at {when(boardAt, now)}.{heading ? ` ${heading}.` : ''}</span>
+        : <span>{heading ? '' : all ? `${all} being worked on. ` : 'Nothing is being worked on. '}Checked {agoWords(Math.min(boardAt, now), now)}.</span>}
+    </p>
+  );
 }
 
 function DeviceControl() {

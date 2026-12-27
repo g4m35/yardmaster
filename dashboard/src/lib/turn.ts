@@ -65,7 +65,7 @@ export function turnItems(input: TurnInput): TurnItem[] {
     if (work.sending) continue;
     items.push({
       kind: 'deliver', id: `deliver:${work.projectId}`, work, project: work.name, since: null, urgent: false, score: DONE * 0.9,
-      title: `${plural(work.count, 'finished change is', 'finished changes are')} ready to go ${work.way === 'pull_request' ? 'to GitHub' : `into ${work.branch}`}`,
+      title: `${plural(work.count, 'finished change', 'finished changes')} can go ${work.way === 'pull_request' ? 'to GitHub' : `into ${work.name}`}`,
       text: work.problem ?? clip(work.tasks.map((t) => shortTitle(t.title, 60)).join(', '), 200),
     });
   }

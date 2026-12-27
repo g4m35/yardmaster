@@ -7,6 +7,7 @@ import { busyChats, portfolioOf, safeLink } from '@/lib/portfolio';
 import { go } from '@/lib/route';
 import type { TurnItem } from '@/lib/turn';
 import type { OverviewRow } from '../../../src/portfolio-types';
+import { useAction } from './action';
 import { useHub, useNow, usePortfolio, useStore } from './hub';
 import { ChatRow, DoneRow, Section, stillToSend, WorkingRow } from './HomeView';
 import { ProjectWorkspace } from './ProjectWorkspace';
@@ -63,6 +64,7 @@ export function ProjectView({ projectId, turn, lists, offline, onNewTask }: {
         </div>
         <div className={styles.actions}>
           {url && <a className={styles.site} href={url} target="_blank" rel="noreferrer noopener">Open the site<ArrowUpRight size={15} aria-hidden="true" /></a>}
+          {!yard && row.project.path && <LetAgentsWork path={row.project.path} offline={offline} />}
           {yard && <Button variant={needs.length ? 'secondary' : 'primary'} disabled={offline} onClick={() => onNewTask(yard)} aria-haspopup="dialog"><Plus size={16} aria-hidden="true" />Ask an agent</Button>}
         </div>
       </header>
@@ -81,5 +83,21 @@ export function ProjectView({ projectId, turn, lists, offline, onNewTask }: {
         {technical && <ProjectWorkspace projectId={projectId} offline={offline} embedded onNewTask={(id) => onNewTask(id)} />}
       </section>
     </div>
+  );
+}
+
+/** A project that is only watched becomes one that agents can work on, with one press. */
+function LetAgentsWork({ path, offline }: { path: string; offline: boolean }) {
+  const store = useStore();
+  const [state, run] = useAction();
+  const start = () => void run(async () => {
+    await store.rpc('onboarding.initProject', { path, writeConfig: false });
+    await Promise.all([store.refresh(), portfolioOf(store).readAll(true)]);
+  });
+  return (
+    <>
+      {state.status === 'error' && <p className={styles.problem} role="alert">{state.error}</p>}
+      <Button disabled={offline} loading={state.status === 'pending'} onClick={start}>Let agents work on it</Button>
+    </>
   );
 }

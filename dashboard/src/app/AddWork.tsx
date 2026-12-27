@@ -178,9 +178,9 @@ export function AddWork({ open, onOpenChange, projectId }: { open: boolean; onOp
         {...(result.kind === 'queued' ? { 'aria-describedby': undefined } : { description: 'A coding agent works on this in its own copy of your code. It comes back to you when it is ready.' })}>
         {result.kind === 'queued' ? (
           <div className={styles.done}>
-            <Alert className={styles.notice} tone="success" title={paused ? 'Task added' : 'Task started'}>
+            <Alert className={styles.notice} tone="success" title="Task added">
               {result.title}
-              {paused && <span className={styles.receiptNote}>It will wait until the project resumes.</span>}
+              <span className={styles.receiptNote}>{paused ? 'It will wait until the project resumes.' : 'It starts as soon as an agent is free. You will see it on Home.'}</span>
             </Alert>
             <div className={styles.actions}>
               <Button variant="secondary" onClick={reset}>Add another task</Button>
