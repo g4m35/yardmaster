@@ -121,7 +121,7 @@
   text-wrap: balance;
 }
 .sentenceSkeleton { max-width: 24rem; }
-.note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); color: var(--text-secondary); }
+.note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); color: var(--text-secondary); font-size: var(--text-sm); }
 .repoFilter { min-width: 10.5rem; }
 .systemStack { display: grid; gap: var(--space-8); min-width: 0; }
 

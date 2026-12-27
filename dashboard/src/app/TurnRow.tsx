@@ -88,7 +88,7 @@ function Proof({ row, now }: { row: AttentionItem | undefined; now: number }) {
   return (
     <p className={styles.notes}>
       {checked !== null && <span className={styles.proof} data-ok={!!checked || undefined}>
-        {checked ? <CircleCheck size={15} aria-hidden="true" /> : <CircleAlert size={15} aria-hidden="true" />}{checked ? checked[0]!.toUpperCase() + checked.slice(1) : 'Not checked by anything but the agent'}
+        {!checked && <CircleAlert size={15} aria-hidden="true" />}{checked ? checked[0]!.toUpperCase() + checked.slice(1) : 'Not checked by anything but the agent'}
       </span>}
       {facts && <span>{facts}</span>}
     </p>
