@@ -16,7 +16,7 @@ const KINDS = new Map([['macos', 'darwin'], ['linux', 'linux'], ['windows', 'win
 const KINDS_TOO = new Map([['mac', 'darwin'], ['darwin', 'darwin'], ['win32', 'win32']]);
 
 const here = (machineId: string) => `machine:${machineId}`;
-const machineIn = (runOn: string) => (runOn.startsWith('machine:') ? runOn.slice(8) : null);
+export const machineIn = (runOn: string) => (runOn.startsWith('machine:') ? runOn.slice(8) : null);
 const platformIn = (runOn: string) => (runOn.startsWith('platform:') ? runOn.slice(9) : null);
 /** The hub's own entry is called "name (hub)". */
 export const shortName = (m: Pick<Machine, 'name'>) => m.name.replace(/ \(hub\)$/, '');
@@ -36,14 +36,20 @@ export function runsWork(coord: Coordinator, machineId: string, projectId: strin
   return !access.length || access.some((c) => c.project_id === projectId && c.revoked_at === null && c.expires_at > Date.now() && savedUses(c.may).includes('work'));
 }
 
+const readyByKey = (taskId: string) => `ready_by:${taskId}`;
+
 /**
- * Whether finished work on this computer cannot come here any more: its access for that has ended, and it did not report
- * since, as one that goes on with the owner's own token does.
+ * Remembers who finished a claim when that was a computer with access of its own, which it then needs to send the work.
+ * One that works with the owner's own token can always send it, whatever other access it has.
  */
-export function cannotDeliver(coord: Coordinator, machineId: string, projectId: string): boolean {
-  if (runsWork(coord, machineId, projectId)) return false;
-  const { ended } = coord.db.prepare('SELECT MAX(COALESCE(revoked_at, expires_at)) AS ended FROM fleet_credentials WHERE machine_id = ?').get(machineId) as { ended: number };
-  return (coord.getMachine(machineId)?.last_seen ?? 0) <= ended;
+export const noteReady = (coord: Coordinator, taskId: string, claim: { generation?: number; assignee: string }, joined: boolean): void =>
+  coord.setMeta(readyByKey(taskId), joined ? `${claim.generation} ${claim.assignee}` : null);
+
+/** The computer whose access for tasks ended after it finished this one, so that it cannot send the work any more. */
+export function strandedOn(coord: Coordinator, t: Task): string | null {
+  const [generation, assignee = ''] = (coord.getMeta(readyByKey(t.id)) ?? '').split(' ');
+  const machine = Number(generation) === t.generation ? machineIn(assignee) : null;
+  return machine !== null && !runsWork(coord, machine, t.project_id) ? machine : null;
 }
 
 export function fits(coord: Coordinator, runOn: string | null, machineId: string | null): boolean {

@@ -38,9 +38,10 @@ import { Portfolio } from './portfolio/service.ts';
 import { DashboardSessions } from './dashboard-session.ts';
 import { allowsDashboardRpc, dashboardCookie, dashboardOrigin, DashboardPairInput, dashboardToken, directDashboardOrigin,
   isLoopbackAddress, isPrivateDashboardRequest, sameDashboardOrigin } from './dashboard-auth.ts';
-import { CloudRelayClient } from './relay-client.ts';
+import { CloudRelayClient, SLEPT_MS } from './relay-client.ts';
 import { CHANNEL_HEADER, MachineGateway } from './machine-gateway.ts';
 import { MachineName, pendingFor, Shown } from './machines.ts';
+import { machineIn } from './placement.ts';
 import { authorizeMachineRpc, authorizeSessionUpload } from './agent-access.ts';
 import { agentMethods, type UploadedHandoff } from './agent-methods.ts';
 import { hubKey } from './hub-identity.ts';
@@ -151,6 +152,7 @@ export class Hub {
   private lastNotified = 0;
   private plugins: LoadedPlugins = { adapters: [], notifiers: [], providers: [], errors: [] };
   readonly supervisor: Supervisor;
+  private tickedAt = Date.now();
   private looping = false;
   private again = false;
   private kickTimer: NodeJS.Timeout | null = null;
@@ -172,7 +174,10 @@ export class Hub {
     this.privateDashboardOrigin = dashboardOrigin(opts.dashboardOrigin ?? cfg.hub.dashboardOrigin);
     const verifySlots = new Semaphore(verifySlotsFor(cfg));
     // Merge checks get a slot of their own: a long combined test run must not hold up every finished task's checks.
-    this.integrator = new Integrator(this.coord, new Semaphore(1), (t) => this.transfers.awaited(taskClaim(t.id, t.generation, t.machine_id ?? ''), t.ready_at ?? 0));
+    this.integrator = new Integrator(this.coord, new Semaphore(1), (t) => {
+      this.noticeSleep();
+      return this.transfers.awaited(taskClaim(t.id, t.generation, machineIn(t.assignee ?? '') ?? ''), t.ready_at ?? 0);
+    });
     this.supervisor = new Supervisor(this.coord);
     const cleanup = createCleanupSession(this.coord);
     this.portfolio = new Portfolio(this.coord);
@@ -345,6 +350,7 @@ export class Hub {
     this.timers.push(
       setInterval(() => {
         n++;
+        this.noticeSleep();
         this.trackBackground(this.loop(n), 'Hub loop error');
       }, tick),
     );
@@ -438,6 +444,13 @@ export class Hub {
 
   private readonly invalidConfigs = new Set<string>();
   private readonly providerPlans = new Map<string, string>();
+
+  /** Also asked before work is called missing, because that can come before the first tick after a sleep. */
+  private noticeSleep(): void {
+    const now = Date.now();
+    if (Math.abs(now - this.tickedAt) > SLEPT_MS) this.transfers.awake(now);
+    this.tickedAt = now;
+  }
 
   private async loop(n: number): Promise<void> {
     if (this.captureAbort.signal.aborted) return;
@@ -1074,8 +1087,9 @@ export class Hub {
         if (part && (statSync(file).size !== part.size || await sha256Of(file) !== part.sha256)) return json(res, 422, { ok: false, error: 'The work did not arrive as it was sent.', code: 'damaged' });
         return await this.importBundle(res, upload, file);
       } catch (err) {
-        // A hub that stops did not refuse the work. Without an answer its sender tries again, as after any break.
-        if (this.captureAbort.signal.aborted) return void req.destroy();
+        // A hub that stops did not refuse the work. Without an answer its sender tries again, as after any break. Ending
+        // the request would not close the connection once all of it was read.
+        if (this.captureAbort.signal.aborted) return void res.destroy();
         return json(res, 409, { ok: false, error: (err as Error).message });
       } finally {
         if (!receiving) this.transfers.cameNearer(upload.claim);

@@ -58,6 +58,7 @@ export class TransferStore {
   private readonly flows = new Set<Flow>();
   /** When work for a claim last came nearer, also once its file is gone. */
   private readonly progress = new Map<string, number>();
+  /** Since when senders could reach this hub: its start, or the end of a sleep. */
   private startedAt = Date.now();
   private closed = false;
 
@@ -156,12 +157,15 @@ export class TransferStore {
     return now - transfer.movedAt < this.limits.restMs || (transfer.active !== null && arrivedOf(transfer) === transfer.size);
   }
 
+  /** This computer slept, so nothing could arrive. */
+  awake(now = Date.now()): void { this.startedAt = now; }
+
   /** Some of the work for this claim arrived, all of it was looked at, or its sender was told to wait for a place. */
   cameNearer(claim: string, now = Date.now()): void { this.progress.set(claim, now); }
 
   /**
    * Whether finished work that is not here yet may still come: all of it arrived and is being taken, or it is not long
-   * since it was ready or came nearer. Senders start again after this hub did, so the time starts again too.
+   * since it was ready or came nearer. Senders start again after this hub did or woke up, so the time starts again too.
    */
   awaited(claim: string, readyAt: number, now = Date.now()): boolean {
     if ([...this.kept.values()].some((t) => t.active && t.purpose.startsWith(`${claim} `) && arrivedOf(t) === t.size)) return true;

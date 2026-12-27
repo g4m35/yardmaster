@@ -523,6 +523,8 @@ export class Coordinator {
     return tx(this.db, () => {
       const task = this.assertTaskOwner(id, owner);
       if ((patch.status === 'ready' || patch.status === 'done') && task.control) throw new Error(`Task control pending: ${task.control}`);
+      // By this computer's clock: the hub counts from it how long the work may take to arrive.
+      if (patch.status === 'ready' || 'ready_at' in patch) patch = { ...patch, ready_at: patch.status === 'ready' ? Date.now() : task.ready_at };
       if (patch.status === 'ready' && patch.head_sha) {
         const approved = task.approved && (!task.approved_sha || task.approved_sha === patch.head_sha);
         const required = task.needs_approval || this.configFor(task.project_id).integration.requireApproval;

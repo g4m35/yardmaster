@@ -317,9 +317,11 @@ export class WorkerLoop {
       await this.prepare();
       if (this.stopped) return;
       this.held = await this.journal!.recover(this.client, new Set(this.active.keys()));
-      for (const artifact of Object.values(this.journal!.artifacts)) {
-        if (!this.stopped && !artifact.uploaded && !artifact.retired && artifact.failures < 6 && artifact.retryAt <= Date.now() && !this.held.has(artifact.taskId) && !this.active.has(artifact.taskId)) await this.retryUpload(artifact);
-      }
+      // Side by side: the hub calls work missing of which it hears nothing for long, also when it only waits here.
+      const uploads = await Promise.allSettled(Object.values(this.journal!.artifacts)
+        .filter((a) => !a.uploaded && !a.retired && a.failures < 6 && a.retryAt <= Date.now() && !this.held.has(a.taskId) && !this.active.has(a.taskId))
+        .map((artifact) => this.retryUpload(artifact)));
+      for (const upload of uploads) if (upload.status === 'rejected') throw upload.reason;
     })();
     try { await this.recovering; } finally { this.recovering = null; }
   }

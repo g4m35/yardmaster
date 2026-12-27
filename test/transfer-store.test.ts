@@ -180,6 +180,8 @@ test('work is awaited for a while after it came nearer or the hub started, and a
   await new Promise((r) => setImmediate(r));
   assert.equal(kept.awaited('for a', long, start + 200_000), true);
   await end();
+  kept.awake(start + 300_000);
+  assert.deepEqual([359_000, 360_000].map((ms) => kept.awaited('for a', long, start + ms)), [true, false], 'nothing could arrive while this computer slept');
 });
 
 test('a joined computer may ask how much of an upload arrived, and nothing more than that was opened', () => {

@@ -9,6 +9,7 @@ import { fleetClient, joinFleet } from '../src/fleet-client.ts';
 import { Hub, type HubOptions } from '../src/hub.ts';
 import { parseJoinLink } from '../src/join-link.ts';
 import { machineChannel } from '../src/machine-channel.ts';
+import type { MachineUse } from '../src/machine-uses.ts';
 import { paths } from '../src/paths.ts';
 import { RELAY_PACE, Semaphore, type Pace } from '../src/runner.ts';
 import { httpTransport } from '../src/transport.ts';
@@ -41,8 +42,8 @@ export async function joinedWorld(t: TestContext, options: HubOptions = {}, conf
   const project = await hub.coord.registerProject(box.repo);
   await until(async () => (await hub.client['cloud.status']({})).machines, Boolean, 5000, 'the hub to reach its relay');
   t.after(async () => { await hub.stop(); hub.coord.db.close(); Object.assign(globalThis, native); });
-  const invite = async (projectIds?: string[]) => {
-    const made = await hub.client['fleet.invite']({ projectIds });
+  const invite = async (projectIds?: string[], may?: MachineUse[]) => {
+    const made = await hub.client['fleet.invite']({ projectIds, may });
     if (!made.link) throw new Error(made.linkProblem ?? 'no link');
     return { ...made, ...parseJoinLink(made.link), link: made.link };
   };

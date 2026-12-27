@@ -246,20 +246,21 @@ test('final sequenced usage survives restart and replays exactly once before exi
   } finally { await s.close(); }
 });
 
-async function readyArtifact(s: Awaited<ReturnType<typeof fixture>>) {
+async function readyArtifact(s: Awaited<ReturnType<typeof fixture>>, task = s.task) {
+  const owner = { generation: task.generation, assignee: task.assignee! };
   const base = sh(s.repo, 'git', ['rev-parse', 'HEAD']);
-  const path = join(s.root, 'worktrees', `repo-${s.project.id.slice(2, 8)}`, s.task.id);
+  const path = join(s.root, 'worktrees', `repo-${s.project.id.slice(2, 8)}`, task.id);
   mkdirSync(join(path, '..'), { recursive: true });
-  sh(s.repo, 'git', ['worktree', 'add', '-qb', s.task.branch!, path, base]);
+  sh(s.repo, 'git', ['worktree', 'add', '-qb', task.branch!, path, base]);
   writeFileSync(join(path, 'result.txt'), 'accepted');
   sh(path, 'git', ['add', '-A']); sh(path, 'git', ['commit', '-qm', 'accepted']);
   const head = sh(path, 'git', ['rev-parse', 'HEAD']);
   const journal = s.journal();
-  const api = journal.wrap(s.client, { repo: s.repo, branch: s.task.branch!, base });
-  const runId = await api['run.start']({ taskId: s.task.id, machineId: 'm-worker', agent: 'mock', logPath: '', owner: s.owner });
-  await api['run.update']({ runId, owner: s.owner, patch: { status: 'done', pid: null, phase: 'prepare' } });
-  await api['run.exit']({ runId, taskId: s.task.id, owner: s.owner, reaped: true, noLaunchPhase: 'prepare' });
-  await api['task.update']({ id: s.task.id, owner: s.owner, patch: { status: 'ready', head_sha: head, base_sha: base, worktree: path, ready_at: Date.now(), lease_until: null } });
+  const api = journal.wrap(s.client, { repo: s.repo, branch: task.branch!, base });
+  const runId = await api['run.start']({ taskId: task.id, machineId: 'm-worker', agent: 'mock', logPath: '', owner });
+  await api['run.update']({ runId, owner, patch: { status: 'done', pid: null, phase: 'prepare' } });
+  await api['run.exit']({ runId, taskId: task.id, owner, reaped: true, noLaunchPhase: 'prepare' });
+  await api['task.update']({ id: task.id, owner, patch: { status: 'ready', head_sha: head, base_sha: base, worktree: path, ready_at: Date.now(), lease_until: null } });
   journal.release();
   return { path, head, base };
 }
@@ -281,6 +282,25 @@ test('ready artifact is durable before ready RPC; transient upload retries acros
     assert.equal(calls, 2);
     assert.equal(s.journal().artifacts[s.task.id]!.uploaded, true);
     assert.equal(s.coord.runsFor(s.task.id).length, 1, 'upload must not launch another model attempt');
+  } finally { await s.close(); }
+});
+
+test('uploads that a break left over go side by side, so that a long one holds up no other', async () => {
+  const s = await fixture();
+  try {
+    await readyArtifact(s);
+    s.coord.addTasks(s.project.id, [{ title: 'Small unrelated work', prompt: '@mock write other.txt correct', agent: 'mock' }], 'test');
+    const second = s.coord.claimNext({ machineId: 'm-worker', agents: ['mock'], repos: { [s.project.id]: s.repo }, runningByAgent: {}, activeTaskIds: [s.task.id] })!.task;
+    await readyArtifact(s, second);
+    const uploaded = (id: string) => s.journal().artifacts[id]!.uploaded, long = Promise.withResolvers<void>();
+    const worker = s.worker({ async fetchBase() {}, async uploadBranch(task) { if (task.id === s.task.id) await long.promise; return { head: task.head_sha! }; } });
+    const recovering = worker.recoverLocal();
+    try {
+      await until(() => uploaded(second.id), Boolean, 10_000, 'the small one to arrive');
+      assert.equal(uploaded(s.task.id), false);
+    } finally { long.resolve(); await recovering; }
+    assert.equal(uploaded(s.task.id), true);
+    assert.deepEqual(s.journal().runs, {});
   } finally { await s.close(); }
 });
 

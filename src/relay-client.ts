@@ -34,7 +34,7 @@ export interface RelayClientDeps {
 
 const TICK_MS = 2_000;
 /** The clock moved this far between two ticks: the computer slept and its old connection is gone, or the time was corrected and no ping would be due for long. */
-const SLEPT_MS = 20_000;
+export const SLEPT_MS = 20_000;
 const PING_EVERY_MS = 25_000;
 const PONG_WITHIN_MS = 10_000;
 const CONNECT_WITHIN_MS = 10_000;

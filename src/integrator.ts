@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Coordinator } from './coordinator.ts';
 import type { TaskPatch } from './coordinator.ts';
-import { cannotDeliver, isJoined, nameOf } from './placement.ts';
+import { isJoined, nameOf, strandedOn } from './placement.ts';
 import { tx } from './db.ts';
 import { addWorktree, branchExists, conflictedFiles, git, isAncestor, isClean, isLinkedWorktreeOf, removeWorktree, revParse } from './git.ts';
 import { rememberChecked } from './ci/verified.ts';
@@ -53,6 +53,8 @@ export class Integrator {
   private readonly busy = new Set<string>();
   private readonly lastGood = new Map<string, string>();
   private readonly warned = new Map<string, string>();
+  /** Finished commits that were seen here, so that a task which waits for approval is not looked up again and again. */
+  private readonly arrived = new Set<string>();
   /** Tasks whose batch failed checks; they go through one at a time to find the culprit. */
   private readonly trainFailed = new Set<string>();
   private readonly pending = new Set<Promise<unknown>>();
@@ -325,26 +327,37 @@ export class Integrator {
     return operation;
   }
 
-  /** Finished work whose computer lost its access before sending it. Told at once, also when it waits for approval. */
-  private async reportStranded(project: Project): Promise<void> {
+  /**
+   * Finished work that is not here: at once when its computer lost its access before sending it, and otherwise when it
+   * did not come in time. Told also while it waits for approval or other work is merged.
+   */
+  private async reportMissing(project: Project): Promise<void> {
     for (const t of this.coord.listTasks(project.id, ['ready'])) {
-      if (!t.machine_id || !t.head_sha || !cannotDeliver(this.coord, t.machine_id, project.id) || await commitExists(project.root, t.head_sha)) continue;
-      const next = t.run_on === `machine:${t.machine_id}` ? 'This task runs only there, so let that computer join again before you try again.'
+      const commit = `${project.id} ${t.head_sha}`;
+      if (this.arrived.has(commit)) continue;
+      if (t.head_sha && await commitExists(project.root, t.head_sha)) { this.arrived.add(commit); continue; }
+      const stranded = strandedOn(this.coord, t);
+      if (!stranded) {
+        // Work from another machine may still be uploading; only complain if it never arrives.
+        if (!this.awaited(t)) this.transition(t, ['ready'], { status: 'needs_human', attention: `Its verified commit never arrived on the hub machine. Check that the worker on ${t.machine_id ? nameOf(this.coord, t.machine_id) : 'the other machine'} is online, then retry.` });
+        continue;
+      }
+      const next = t.run_on === `machine:${stranded}` ? 'This task runs only there, so let that computer join again before you try again.'
         : 'Try again to have the task done anew, or copy the branch from there yourself.';
-      this.transition(t, ['ready'], { status: 'needs_human', attention: `The finished work is only on ${nameOf(this.coord, t.machine_id)}, in the branch ${t.branch}. That computer's access for tasks has ended, so it cannot send the work here. ${next}` });
+      this.transition(t, ['ready'], { status: 'needs_human', attention: `The finished work is only on ${nameOf(this.coord, stranded)}, in the branch ${t.branch}. That computer's access for tasks has ended, so it cannot send the work here. ${next}` });
     }
   }
 
   private async stepOnce(projectId: string): Promise<boolean> {
-    if (this.busy.has(projectId)) return false;
     const project = this.coord.getProject(projectId);
-    if (project && this.coord.getMeta(`integration_process:${project.id}`)) {
+    if (!project) return false;
+    await this.reportMissing(project);
+    if (this.busy.has(projectId)) return false;
+    if (this.coord.getMeta(`integration_process:${project.id}`)) {
       const recovered = await this.lock.run(project.id, () => this.owned(project.id, () => this.ensureLocked(project)));
       if (!recovered) return false;
     }
-    if (!project) return false;
     const config = this.coord.configFor(projectId);
-    await this.reportStranded(project);
     const ready = this.coord
       .listTasks(projectId, ['ready'])
       .filter((t) => {
@@ -361,10 +374,7 @@ export class Integrator {
         task = t;
         break;
       }
-      // Work from another machine may still be uploading; only complain if it never arrives.
-      if (!this.awaited(t)) {
-        this.transition(t, ['ready'], { status: 'needs_human', attention: `Its verified commit never arrived on the hub machine. Check that the worker on ${t.machine_id ? nameOf(this.coord, t.machine_id) : 'the other machine'} is online, then retry.` });
-      }
+      this.arrived.delete(`${project.id} ${t.head_sha}`);
     }
     if (!task) return false;
     if (config.integration.trainSize > 1 && !task.race_group) {

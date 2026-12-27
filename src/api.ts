@@ -33,7 +33,7 @@ import { coupling, filesIn } from './imports.ts';
 import { joinLink } from './join-link.ts';
 import { PairingStore } from './pairing.ts';
 import { MACHINE_USES, savedUses, type MachineUse } from './machine-uses.ts';
-import { fits, mayGoElsewhere, placeWait, PLATFORMS, setElsewhere, shortName, wordsReach } from './placement.ts';
+import { fits, mayGoElsewhere, noteReady, placeWait, PLATFORMS, setElsewhere, shortName, wordsReach } from './placement.ts';
 import { buildRegistry } from './registry.ts';
 import { literalPattern, normalizePattern, scopesOverlap } from './scope.ts';
 import { tx } from './transaction.ts';
@@ -593,9 +593,11 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       const file = activityLogPath(run.id);
       return fileTail(file, p.lines);
     }),
-    'task.update': method(z.object({ id: TaskId, patch: z.record(z.string(), z.unknown()), owner: Owner.optional() }), (p) =>
-      coord.updateTaskIfOwner(p.id, p.owner ?? { assignee: '' }, p.patch as TaskPatch),
-    ),
+    'task.update': method(z.object({ id: TaskId, patch: z.record(z.string(), z.unknown()), owner: Owner.optional() }), (p) => tx(coord.db, () => {
+      const owner = p.owner ?? { assignee: '' }, updated = coord.updateTaskIfOwner(p.id, owner, p.patch as TaskPatch);
+      if (p.patch.status === 'ready') noteReady(coord, p.id, owner, hooks.oneProject === true);
+      return updated;
+    })),
     // Explicit administrative writes never masquerade as a worker claim.
     'task.adminUpdate': method(z.object({ id: TaskId, patch: z.record(z.string(), z.unknown()) }), (p) => coord.updateTask(p.id, p.patch as TaskPatch, { requestEdit: true })),
     // The owner's answer to "it changed files outside its scope": widen (or correct) what the task may touch.
