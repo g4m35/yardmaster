@@ -537,6 +537,7 @@ export class Coordinator {
         patch = { ...patch, approved, approved_sha: approved ? patch.head_sha : null, feedback_sha: null, feedback_started: false };
         if (required) patch.attention = approved ? null : 'Waiting for your approval to merge';
       }
+      patch = this.limitUsageRefund(task, patch);
       const updated = this.updateTask(id, patch);
       if (patch.status && !['running', 'verifying'].includes(patch.status)) {
         // An explicit owner handback with no attached run is conclusive no-launch proof. Lease recovery uses
@@ -545,6 +546,23 @@ export class Coordinator {
       }
       return updated;
     });
+  }
+
+  private limitUsageRefund(task: Task, patch: TaskPatch): TaskPatch {
+    if (patch.status !== 'queued' || patch.attempts !== task.attempts - 1) return patch;
+    const run = this.latestRun(task.id);
+    if (!run || run.generation !== task.generation || run.status !== 'failed' || !readUsageStopReason(run.stop_reason)?.[1]) return patch;
+    // Keep this count independently of ordinary failures, which have their own retry rules.
+    const key = `usage_refunds:${task.id}`;
+    const refunds = Number(this.getMeta(key) ?? 0);
+    if (refunds < 3) {
+      this.setMeta(key, String(refunds + 1));
+      return patch;
+    }
+    const label = getAdapter(run.agent, this.configFor(task.project_id))?.label ?? run.agent;
+    const reason = `${label} still has a usage limit after three automatic retries. Check the agent on this machine, then retry the task.`;
+    this.event(task.project_id, task.id, 'warn', 'task.needs_human', reason);
+    return { status: 'needs_human', lease_until: null, attention: reason, last_error: reason };
   }
 
   updateTask(id: string, patch: TaskPatch, options: { requestEdit?: boolean } = {}): Task {
@@ -704,7 +722,7 @@ export class Coordinator {
   }
 
   /** User and agent controls. All are safe to repeat. `askPlace`: a retry waits until the owner agrees again to where it runs. */
-  control(id: string, action: 'retry' | 'cancel' | 'stop' | 'approve' | 'prioritize' | 'redirect' | 'confirm-stopped', by: string, note?: string, options: { remote?: boolean; expectedCommit?: string; learn?: boolean; place?: boolean; askPlace?: boolean } = {}): Task {
+  control(id: string, action: 'retry' | 'cancel' | 'stop' | 'approve' | 'prioritize' | 'redirect' | 'confirm-stopped', by: string, note?: string, options: { remote?: boolean; expectedCommit?: string; learn?: boolean; place?: boolean; askPlace?: boolean; clearUsageHold?: boolean } = {}): Task {
     const t = this.getTask(id);
     if (!t) throw new Error(`No task ${id}`);
     switch (action) {
@@ -758,12 +776,16 @@ export class Coordinator {
           return next;
         });
       }
-      case 'retry': {
-        if (note === undefined) return this.retry(id, by, undefined, undefined, undefined, options.askPlace);
-        const text = note.trim();
-        if (!text) throw new Error('Write the note, or leave it out to try the task again without one.');
-        return this.retry(id, by, text, undefined, options.learn, options.askPlace);
-      }
+      case 'retry': return tx(this.db, () => {
+        const text = note?.trim();
+        if (text === '') throw new Error('Write the note, or leave it out to try the task again without one.');
+        const next = this.retry(id, by, text, undefined, options.learn, options.askPlace);
+        if (options.clearUsageHold && next.status === 'queued') {
+          this.setMeta(`usage_refunds:${id}`, null);
+          this.clearUsageHold(next, by);
+        }
+        return next;
+      });
       case 'cancel': {
         if (TERMINAL_STATUSES.includes(t.status)) return t;
         const next = this.updateTask(id, { status: 'canceled', control: ACTIVE_STATUSES.includes(t.status) ? 'stop' : null, finished_at: Date.now(), attention: null });
@@ -796,8 +818,12 @@ export class Coordinator {
         this.event(current.project_id, id, 'info', 'task.approved', `${by} approved merging "${current.title}"`);
         return next;
       });
-      case 'prioritize':
-        return this.updateTask(id, { priority: t.priority + 5 });
+      case 'prioritize': return tx(this.db, () => {
+        const current = this.getTask(id)!;
+        const next = this.updateTask(id, { priority: current.priority + 5 });
+        if (options.clearUsageHold && next.status === 'queued') this.clearUsageHold(next, by);
+        return next;
+      });
     }
   }
 
@@ -966,13 +992,16 @@ export class Coordinator {
     return Object.entries(this.usageHolds(machineId)).filter(([, hold]) => hold.until > now).map(([agent, { until }]) => ({ agent, until }));
   }
 
-  private usageWait(task: Task, now: number): string | null {
+  private machinesForUsage(task: Task, now: number): Machine[] {
+    return this.listMachines().filter(m => isOnline(m, now) && fits(this, task.run_on, m.id) &&
+      m.info.repos[task.project_id] && (!task.feedback_sha || m.info.reviewFeedback));
+  }
+
+  private waitingForUsage(task: Task, now: number): { agent: string; hold: UsageHold } | null {
     const config = this.configFor(task.project_id);
     const agents = (task.agent ? [task.agent] : routingFor(config, task.tier)).filter(a => agentSettings(config, a).enabled);
     let first: { agent: string; hold: UsageHold } | null = null;
-    for (const machine of this.listMachines()) {
-      if (!isOnline(machine, now) || !fits(this, task.run_on, machine.id) || !machine.info.repos[task.project_id] ||
-          (task.feedback_sha && !machine.info.reviewFeedback)) continue;
+    for (const machine of this.machinesForUsage(task, now)) {
       for (const agent of agents) {
         if (!machine.info.agents.includes(agent)) continue;
         const hold = this.usageHolds(machine.id)[agent];
@@ -980,7 +1009,29 @@ export class Coordinator {
         if (!first || hold.until < first.hold.until) first = { agent, hold };
       }
     }
-    return first ? usageWaitMessage(getAdapter(first.agent, config)?.label ?? first.agent, first.hold) : null;
+    return first;
+  }
+
+  private usageWait(task: Task, now: number): string | null {
+    const first = this.waitingForUsage(task, now);
+    return first ? usageWaitMessage(getAdapter(first.agent, this.configFor(task.project_id))?.label ?? first.agent, first.hold) : null;
+  }
+
+  private clearUsageHold(task: Task, by: string): void {
+    if (task.native_handoff || task.place_pending) return;
+    const now = Date.now();
+    const waiting = this.waitingForUsage(task, now);
+    if (!waiting) return;
+    const { agent } = waiting;
+    for (const machine of this.machinesForUsage(task, now)) {
+      if (!machine.info.agents.includes(agent)) continue;
+      const holds = { ...this.usageHolds(machine.id) };
+      if (!holds[agent] || holds[agent].until <= now) continue;
+      delete holds[agent];
+      this.setMeta(`agent_usage:${machine.id}`, Object.keys(holds).length ? JSON.stringify(holds) : null);
+    }
+    this.invalidate();
+    this.event(task.project_id, task.id, 'info', 'task.usage_retry', `${by} asked Yardmaster to try ${agent} again for "${task.title}".`);
   }
 
   /** Why a queued task is not running yet, in plain language. Null means it can start now. */

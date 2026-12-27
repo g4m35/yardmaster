@@ -571,7 +571,8 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       /** With approve: only agree to where the task runs, and never to merging it. */
       place: z.boolean().optional() })
       .refine((p) => p.action !== 'retry' || p.note === undefined || p.note.trim() !== '', { message: 'Write the note, or leave it out to try the task again without one.', path: ['note'] }),
-    (p) => coord.control(p.id, p.action, p.by, p.note, { remote: p.remote, expectedCommit: p.expectedCommit, place: p.place })),
+    (p) => coord.control(p.id, p.action, p.by, p.note, { remote: p.remote, expectedCommit: p.expectedCommit, place: p.place,
+      clearUsageHold: p.by === 'you' || p.by === 'dashboard' })),
     'task.pullRequest': method(z.object({ id: TaskId, commit: z.string().regex(/^[a-f0-9]{40,64}$/) }), async p => {
       const task = coord.getTask(p.id);
       const root = task && coord.getProject(task.project_id)?.root;

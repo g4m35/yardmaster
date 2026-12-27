@@ -2,18 +2,24 @@ const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 const QUOTA = /\b(?:usage[ _-]+limit(?:[ _-]+reached)?|(?:insufficient_|exceeded_)?quota|hit your (?:(?:session|weekly|daily) )?limit|subscription limit|spend cap|out of (?:credits|usage))\b/i;
 const BUSY = /\b(?:429|529|overloaded|too many requests)\b/i;
+const USAGE_WARNING = /\b(?:approaching|nearing|close to)\b|\b(?:usage limit|quota|rate limit) warning\b|\bwarning\b(?!.*\b(?:hit|reached|exceeded|exhausted)\b)/i;
 const RATE_LIMIT = /\brate[ _-]+limit(?:[ _-]+exceeded)?\b/i;
 
+export function withoutUsageWarnings(output: string): string {
+  return output.split('\n').filter(line => !(USAGE_WARNING.test(line) && (QUOTA.test(line) || RATE_LIMIT.test(line)))).join('\n');
+}
+
 export function usageLimit(output: string, now = Date.now()): { reset: number | null } | null {
+  output = withoutUsageWarnings(output);
   if (!QUOTA.test(output) && (!RATE_LIMIT.test(output) || BUSY.test(output))) return null;
   const at = resetTime(output, now);
   // A provider that says its quota resets immediately is reporting a short retry.
   if (at === now) return null;
-  return { reset: validReset(at, now) ? at : null };
+  return { reset: validReset(at) ? at : null };
 }
 
-function validReset(at: number, now: number): boolean {
-  return Number.isFinite(new Date(at).getTime()) && at > now;
+function validReset(at: number): boolean {
+  return Number.isFinite(new Date(at).getTime());
 }
 
 function resetTime(output: string, now: number): number {
@@ -59,8 +65,9 @@ export const readUsageStopReason = (reason: string | null | undefined) => /^usag
 export interface UsageHold { until: number; streak: number }
 
 export function nextUsageHold(previous: UsageHold | null, reset: number | null, now: number): UsageHold {
-  if (reset !== null && validReset(reset, now)) {
-    return { until: Math.max(reset, previous?.streak === 0 ? previous.until : 0), streak: 0 };
+  if (reset !== null && validReset(reset)) {
+    const until = Math.max(reset, previous?.streak === 0 ? previous.until : 0);
+    return { until: Math.max(now + MINUTE, Math.min(now + 8 * DAY, until)), streak: 0 };
   }
   // Several processes can report the same outage. Increase the delay only after a later probe.
   if (previous && previous.until > now) return previous;

@@ -39,6 +39,11 @@ class SetupFailed extends Error {}
 interface IntegrationProcess { phase: string; pid: number | null; startedAt: number | null }
 
 const setupRetryKey = (projectId: string) => `integration_setup_retry:${projectId}`;
+const taskSetupKey = (taskId: string) => `integration_setup_task:${taskId}`;
+const SETUP_RETRY_MS = 30_000;
+const MAX_SETUP_FAILURES = 3;
+
+interface TaskSetupRetry { head: string | null; failures: number; retryAt: number }
 
 /**
  * The merge queue. Finished work lands on an integration branch inside a worktree Yardmaster owns, so the
@@ -194,17 +199,6 @@ export class Integrator {
     const created = !existsSync(path);
     if (created) await addWorktree(project.root, path, branch, branch);
     if (!isLinkedWorktreeOf(path, project.root)) throw new Error(`${path} exists but is not a Yardmaster worktree of ${project.root}; refusing to use it.`);
-    if (created) {
-      this.coord.setMeta(`deps:${project.id}`, null);
-      try {
-        await this.prepareDeps(project, path, config, []);
-      } catch (err) {
-        if (!(err instanceof SetupFailed)) throw err;
-        this.holdSetup(project, err.message);
-        if (forMerge) throw new IntegrationHeld(err.message);
-        return null;
-      }
-    }
     const marker = this.coord.getMeta(`integrating:${project.id}`);
     if (!(await isClean(path))) {
       if (!marker) {
@@ -229,6 +223,15 @@ export class Integrator {
     this.coord.setMeta(`integrating:${project.id}`, null);
     this.coord.setMeta(`integrating_result:${project.id}`, null);
     if (config.integration.syncBase) await this.syncBase(project, path);
+    if (created) this.coord.setMeta(`deps:${project.id}`, null);
+    if (created || (forMerge && this.coord.getMeta(setupRetryKey(project.id)))) {
+      try {
+        await this.prepareUnchangedDeps(project, path, config);
+      } catch (err) {
+        if (!forMerge && err instanceof IntegrationHeld && this.coord.getMeta(setupRetryKey(project.id))) return null;
+        throw err;
+      }
+    }
     const head = (await revParse(path, 'HEAD'))!;
     this.lastGood.set(project.id, head);
     return { path, head };
@@ -328,14 +331,14 @@ export class Integrator {
         if (first.code === 0) continue;
         const second = await runSetup();
         if (second.code !== 0) {
-          throw new SetupFailed(`Setup command \`${command}\` failed twice in the merge worktree (exit ${second.code}). Finished work is kept. Yardmaster will try merging again.\n${tail(second.stdout.trim(), 8, 900)}`.trimEnd());
+          throw new SetupFailed(`Setup command \`${command}\` failed twice in the merge worktree (exit ${second.code}).\n${tail(second.stdout.trim(), 8, 900)}`.trimEnd());
         }
       }
       this.coord.setMeta(key, stamp);
       if (r?.cloned.length) this.coord.event(project.id, null, 'info', 'integration.deps', `Merge worktree has ${r.cloned.map((c) => c.rel).join(', ')} (${(r.ms / 1000).toFixed(1)}s, no reinstall)`);
     } catch (err) {
       if (err instanceof IntegrationHeld || err instanceof SetupFailed || err instanceof UtilityProcessError || this.coord.getMeta(`integration_process:${project.id}`)) throw err;
-      throw new SetupFailed(`Could not prepare dependencies for the merge worktree. Finished work is kept. Yardmaster will try merging again.\n${clip((err as Error).message, 900)}`);
+      throw new SetupFailed(`Could not prepare dependencies for the merge worktree.\n${clip((err as Error).message, 900)}`);
     }
   }
 
@@ -343,10 +346,61 @@ export class Integrator {
     return Number(this.coord.getMeta(setupRetryKey(projectId))) > Date.now();
   }
 
-  private holdSetup(project: Project, message: string): void {
-    // A persistent failure should not restart setup on every hub tick.
-    this.coord.setMeta(setupRetryKey(project.id), String(Date.now() + 30_000));
-    this.warnOnce(project, 'setup_failed', message);
+  private holdSetup(project: Project, message: string, changed: boolean): void {
+    const next = changed ? 'Setup changed the merge worktree. Inspect its files and commits before merging again.'
+      : 'Yardmaster will try again.';
+    const reason = `Merging for ${project.name} is on hold after setup ran without any task changes. Finished work is kept. ${next}\n${message}`.trimEnd();
+    tx(this.coord.db, () => {
+      this.coord.setMeta(setupRetryKey(project.id), String(Date.now() + SETUP_RETRY_MS));
+      this.coord.setMeta(`integration_setup_hold:${project.id}`, reason);
+    });
+    this.warnOnce(project, 'setup_failed', reason);
+  }
+
+  private taskSetupRetry(task: Task): TaskSetupRetry | null {
+    const saved = JSON.parse(this.coord.getMeta(taskSetupKey(task.id)) ?? 'null') as TaskSetupRetry | null;
+    return saved?.head === task.head_sha ? saved : null;
+  }
+
+  private async prepareUnchangedDeps(project: Project, path: string, config: Config): Promise<void> {
+    const head = await revParse(path, 'HEAD');
+    if (!head) throw new Error('The merge worktree has no starting commit.');
+    // A setup command can edit files or make a commit. Keep new tasks on the previous base until the checkout is inspected.
+    this.coord.setMeta(`integrating:${project.id}`, head);
+    let failure: SetupFailed | null = null;
+    try {
+      await this.prepareDeps(project, path, config, []);
+    } catch (err) {
+      if (!(err instanceof SetupFailed)) throw err;
+      failure = err;
+    }
+    const changed = await revParse(path, 'HEAD') !== head || !(await isClean(path));
+    if (changed || failure) {
+      this.holdSetup(project, failure?.message ?? '', changed);
+      if (changed) this.coord.setMeta(`deps:${project.id}`, null);
+      else this.coord.setMeta(`integrating:${project.id}`, null);
+      throw new IntegrationHeld(failure?.message ?? 'Setup changed the merge worktree.');
+    }
+    tx(this.coord.db, () => {
+      this.coord.setMeta(`integrating:${project.id}`, null);
+      this.coord.setMeta(setupRetryKey(project.id), null);
+      this.coord.setMeta(`integration_setup_hold:${project.id}`, null);
+    });
+    this.warned.delete(`${project.id}:setup_failed`);
+  }
+
+  private recordTaskSetupFailure(task: Task, message: string): void {
+    const failures = (this.taskSetupRetry(task)?.failures ?? 0) + 1;
+    const exhausted = failures >= MAX_SETUP_FAILURES;
+    const reason = exhausted
+      ? `Merging this change failed during setup three times. Setup passed without this change. Its saved work is kept.\n${message}`
+      : `Setup failed with this change. Yardmaster will try merging it again.\n${message}`;
+    tx(this.coord.db, () => {
+      if (exhausted && !this.transition(task, ['ready'], { status: 'needs_human', attention: reason, last_error: reason })) return;
+      if (!exhausted && !this.current(task, ['ready'])) return;
+      this.coord.setMeta(taskSetupKey(task.id), JSON.stringify({ head: task.head_sha, failures, retryAt: Date.now() + SETUP_RETRY_MS } satisfies TaskSetupRetry));
+      this.coord.event(task.project_id, task.id, 'warn', 'integration.setup_failed', reason);
+    });
   }
 
   private async prepareMergeDeps(project: Project, path: string, before: string, config: Config, tasks: Task[]): Promise<void> {
@@ -355,7 +409,6 @@ export class Integrator {
       await this.prepareDeps(project, path, config, tasks.flatMap(t => t.worktree ? [t.worktree] : []));
     } catch (err) {
       if (!(err instanceof SetupFailed)) throw err;
-      this.holdSetup(project, err.message);
       await this.preserveChangedVerification(project, path, expected, tasks, 'Setup');
       await git(path, ['reset', '--hard', before]);
       tx(this.coord.db, () => {
@@ -363,11 +416,18 @@ export class Integrator {
         this.coord.setMeta(`integrating:${project.id}`, null);
         this.coord.setMeta(`integrating_result:${project.id}`, null);
       });
+      // A successful install at the same base distinguishes a task's changes from a project-wide failure.
+      await this.prepareUnchangedDeps(project, path, config);
+      if (tasks.length > 1) {
+        for (const task of tasks) this.trainFailed.add(task.id);
+        this.coord.event(project.id, null, 'warn', 'integration.train_setup_failed', `Setup failed for these changes together. Yardmaster will try merging them one at a time.\n${err.message}`);
+      } else {
+        this.recordTaskSetupFailure(tasks[0]!, err.message);
+      }
       throw new IntegrationHeld(err.message);
     }
     if (config.worktree.setup.length) await this.preserveChangedVerification(project, path, expected, tasks, 'Setup');
-    this.coord.setMeta(setupRetryKey(project.id), null);
-    this.warned.delete(`${project.id}:setup_failed`);
+    for (const task of tasks) this.coord.setMeta(taskSetupKey(task.id), null);
   }
 
   /** Pulls new commits from the base branch (the user's own work) into the integration branch. */
@@ -424,6 +484,7 @@ export class Integrator {
     const ready = this.coord
       .listTasks(projectId, ['ready'])
       .filter((t) => {
+        if ((this.taskSetupRetry(t)?.retryAt ?? 0) > Date.now()) return false;
         if (!hasVerification(verifyCommands(t, config), config.services)) {
           this.transition(t, ['ready'], { status: 'needs_human', attention: 'No verification commands are configured. Work is preserved; add verify commands and retry.' });
           return false;
@@ -525,7 +586,7 @@ export class Integrator {
     }
     // Quick per-task checks mean the full suite hasn't run on this change yet, so run it now.
     const combined = !task.base_sha || task.base_sha !== before || config.verifyQuick.length > 0 || config.services.verify.length > 0;
-    const retryingSetup = this.coord.getMeta(setupRetryKey(project.id)) !== null;
+    const retryingSetup = this.taskSetupRetry(task) !== null || this.trainFailed.has(task.id);
     const mustCheck = combined || retryingSetup || await this.unproven(task, path, before);
     this.coord.setMeta(`integrating_result:${project.id}`, await revParse(path, 'HEAD'));
     const commands = verifyCommands(task, config);
