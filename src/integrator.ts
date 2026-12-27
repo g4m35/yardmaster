@@ -320,7 +320,6 @@ export class Integrator {
           this.processFinished(project, result.reaped);
           if (!result.reaped) throw new IntegrationHeld('Verification process cleanup is unconfirmed. Integration work is preserved.');
           await this.preserveChangedVerification(project, path, head, []);
-          if (this.lifetime.signal.aborted) throw new IntegrationHeld('Yardmaster stopped before the checks ended. Nothing was sent. Send it again.');
           settle();
           if (!result.ok) throw new Error(`The checks failed on the finished work together with the newest changes in ${project.name}. Nothing was sent. Ask a coding agent to fix this: ${tail(result.output, 12, 300)}`);
           if (!config.services.verify.length) await rememberChecked(path, head, config.verify);
@@ -328,6 +327,10 @@ export class Integrator {
         settle();
         this.coord.setMeta(key, head);
       }));
+    } catch (err) {
+      // Whatever was running then ends with an error of its own, which would tell the owner nothing.
+      if (this.lifetime.signal.aborted) throw new IntegrationHeld('Yardmaster stopped before the checks ended. Nothing was sent. Send it again.');
+      throw err;
     } finally { release(); }
   }
 
