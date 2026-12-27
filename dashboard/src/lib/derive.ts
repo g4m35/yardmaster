@@ -11,6 +11,7 @@ export interface NeedItem {
   headSha?: string | null;
   kind: AttentionKind;
   why: string;
+  waiting?: string | null;
   question: string | null;
 }
 
@@ -28,7 +29,7 @@ function kindOf(item: Board['attention'][number]): AttentionKind {
 
 export function needsYou(board: Board): NeedItem[] {
   const items: NeedItem[] = board.attention.map((a) => ({
-    id: a.id, title: a.title, status: a.status, kind: kindOf(a), why: a.why,
+    id: a.id, title: a.title, status: a.status, kind: kindOf(a), why: a.why, waiting: a.waiting,
     native: a.native, headSha: a.headSha, question: a.question ?? ASKED.exec(a.why)?.[1] ?? null,
   }));
   // A running agent that asks something is waiting on the owner before the watchdog stops it.

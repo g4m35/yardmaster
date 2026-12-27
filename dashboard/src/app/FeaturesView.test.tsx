@@ -1,8 +1,8 @@
 import { expect, test, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { featuresOf } from '@/lib/features';
-import { board, defaults, fakeHub, featureAnswers, scorecard } from '@/test/fixtures';
+import { board, defaults, fakeHub, feature, featureAnswers, featureList, now, piece, scorecard, settle } from '@/test/fixtures';
 import { renderApp } from '@/test/render';
 import { CostTile } from './FeaturesView';
 
@@ -58,4 +58,23 @@ test('an approval makes the next read ask for the scorecard, which is otherwise 
     await features.read();
     expect(asked()).toBe(before + 1);
   } finally { view.unmount(); vi.unstubAllGlobals(); }
+});
+
+test('an approval in a feature does not promise to add work that is still on another computer', async () => {
+  const waiting = 'Remote access is off, so the finished work is still on box.';
+  const promise = 'Approving adds this finished work to your project.';
+  let away = true;
+  const asks = () => board({ attention: [{ id: 't-ready', title: 'Approval fixture', status: 'ready', kind: 'approval', why: 'Waiting for your approval to merge.', waiting: away ? waiting : null }] });
+  const pieces = [piece('t-ready', { stage: 'ready', wait: 'approval', waitingSince: now })];
+  fakeHub(featureAnswers({ list: featureList([feature('one', { stage: 'ready', pieces })]) }, (method, params) => method === 'board.status' ? asks() : defaults(method, params)));
+  location.hash = '#/overview/feature/one';
+  const view = renderApp();
+  const panel = await screen.findByRole('dialog');
+  expect(await within(panel).findByText(waiting)).toBeTruthy();
+  expect(within(panel).queryByText(promise)).toBeNull();
+  away = false;
+  await act(async () => { await view.store.refresh(); await settle(); });
+  expect(await within(panel).findByText(promise)).toBeTruthy();
+  expect(within(panel).queryByText(waiting)).toBeNull();
+  view.unmount();
 });

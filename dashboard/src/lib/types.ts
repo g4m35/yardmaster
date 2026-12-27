@@ -44,6 +44,8 @@ export interface AttentionItem {
   native?: boolean;
   headSha?: string | null;
   why: string;
+  /** Why finished work cannot be added yet, even when it is approved. */
+  waiting?: string | null;
   kind?: AttentionKind;
   question?: string | null;
   featureId?: string | null;

@@ -417,7 +417,7 @@ async function cmdStatus(a: Args) {
     if (b.budgetRunsOutAt) lines.push(yellow(`At this pace today's budget runs out around ${new Date(b.budgetRunsOutAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`));
     if (b.attention.length) {
       lines.push('', yellow(bold(`Needs you (${b.attention.length})`)));
-      for (const t of b.attention) lines.push(`  ${yellow('!')} ${bold(t.id)} ${printable(clip(t.title, 60))}\n    ${printable(clip(t.why, 220))}`);
+      for (const t of b.attention) lines.push(`  ${yellow('!')} ${bold(t.id)} ${printable(clip(t.title, 60))}\n    ${printable(clip(t.why, 320))}`);
     }
     if (b.warnings.length) {
       lines.push('', bold('Heads up'));

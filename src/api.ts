@@ -131,7 +131,7 @@ function attentionItems(coord: Coordinator, tasks: Task[]) {
     .map((t) => {
       const { why, question } = attentionReason(t);
       const away = workAway(coord, t);
-      return { id: t.id, projectId: t.project_id, title: t.title, status: t.status, native: Boolean(t.native_handoff), headSha: t.head_sha, why: away ? `${why}. ${away}` : why, kind: attentionKind(t), question };
+      return { id: t.id, projectId: t.project_id, title: t.title, status: t.status, native: Boolean(t.native_handoff), headSha: t.head_sha, why: away ? `${why}. ${away}` : why, waiting: away, kind: attentionKind(t), question };
     });
 }
 

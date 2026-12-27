@@ -128,7 +128,7 @@ export function Approve({ item, primary, disabled, onRead, plain = false, screen
     <>
       {plain ? (
         <>
-          <p className={styles.why}>Approving adds this finished work to your project.</p>
+          <p className={styles.why}>{item.waiting ?? 'Approving adds this finished work to your project.'}</p>
           <AgentSummary id={item.id} head={item.headSha ?? null} />
           {screenshot && <Screenshot taskId={item.id} large alt={`Screenshot of ${shortTitle(item.title)}`} />}
         </>

@@ -247,6 +247,7 @@ test('while remote access is off, finished work that needs it says so wherever i
   const board = await client['board.status']({ projectId: w.project.id });
   assert.deepEqual([work.now().status, board.active.find((one) => one.id === work.id)!.waiting, await step()], ['ready', why, 'Waiting for remote access']);
   assert.equal(board.attention.find((one) => one.id === approval.id)!.why, `Waiting for your approval to merge. ${why}`);
+  assert.equal(board.attention.find((one) => one.id === approval.id)!.waiting, why, 'by itself too, for a page with its own words about approval');
   assert.deepEqual(said(), [`"Fill held" waits. ${why}`], 'once in its activity');
 
   // As after more than a minute.
