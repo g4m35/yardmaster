@@ -309,19 +309,26 @@ export class WorkerLoop {
     }
   }
 
-  /** Recovery precedes admission and is shared by overlapping timer calls. */
+  /** Whether finished work that an earlier try left here is on its way now. */
+  get delivering(): boolean { return [...this.uploading.keys()].some((id) => !this.active.has(id)); }
+
+  /**
+   * Recovery precedes admission and is shared by overlapping timer calls. It starts the uploads that are due and does not
+   * wait for them: the hub calls work missing of which it hears nothing for long, so one that failed must be tried again
+   * while a long one is still under way.
+   */
   async recoverLocal(): Promise<void> {
     if (!this.journal || this.stopped) return;
     if (this.recovering) return this.recovering;
     this.recovering = (async () => {
       await this.prepare();
       if (this.stopped) return;
-      this.held = await this.journal!.recover(this.client, new Set(this.active.keys()));
-      // Side by side: the hub calls work missing of which it hears nothing for long, also when it only waits here.
-      const uploads = await Promise.allSettled(Object.values(this.journal!.artifacts)
-        .filter((a) => !a.uploaded && !a.retired && a.failures < 6 && a.retryAt <= Date.now() && !this.held.has(a.taskId) && !this.active.has(a.taskId))
-        .map((artifact) => this.retryUpload(artifact)));
-      for (const upload of uploads) if (upload.status === 'rejected') throw upload.reason;
+      // The run of an upload under way belongs to a live process here, not to one that an earlier controller left.
+      this.held = await this.journal!.recover(this.client, new Set([...this.active.keys(), ...this.uploading.keys()]));
+      for (const a of Object.values(this.journal!.artifacts)) {
+        if (a.uploaded || a.retired || a.failures >= 6 || a.retryAt > Date.now() || this.held.has(a.taskId) || this.active.has(a.taskId) || this.uploading.has(a.taskId)) continue;
+        void this.retryUpload(a).catch((err: Error) => console.error(`Could not send finished work: ${err.message}`)).finally(() => this.onWork?.('ended'));
+      }
     })();
     try { await this.recovering; } finally { this.recovering = null; }
   }
@@ -400,6 +407,8 @@ export class WorkerLoop {
         this.lookAgain = false;
         await this.prepare();
         await this.recoverLocal();
+        // Finished work goes first, so that it cannot pile up here. The next look after it went is for new work.
+        if (this.delivering) continue;
         const release = await this.slots.gate.acquire();
         try { await this.claimWork(); } finally { release(); }
       }

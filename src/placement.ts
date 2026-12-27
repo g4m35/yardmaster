@@ -40,16 +40,25 @@ const readyByKey = (taskId: string) => `ready_by:${taskId}`;
 
 /**
  * Remembers who finished a claim when that was a computer with access of its own, which it then needs to send the work.
- * One that works with the owner's own token can always send it, whatever other access it has.
+ * One that works with the owner's own token can always send it, whatever other access it has. `way` is null for that one,
+ * and otherwise says how the computer reached this hub.
  */
-export const noteReady = (coord: Coordinator, taskId: string, claim: { generation?: number; assignee: string }, joined: boolean): void =>
-  coord.setMeta(readyByKey(taskId), joined ? `${claim.generation} ${claim.assignee}` : null);
+export const noteReady = (coord: Coordinator, taskId: string, claim: { generation?: number; assignee: string }, way: 'relay' | 'direct' | null): void =>
+  coord.setMeta(readyByKey(taskId), way && `${claim.generation} ${claim.assignee} ${way}`);
+
+function readyBy(coord: Coordinator, t: Task): { machine: string; way: string } | null {
+  const [generation, assignee = '', way = ''] = (coord.getMeta(readyByKey(t.id)) ?? '').split(' ');
+  const machine = Number(generation) === t.generation ? machineIn(assignee) : null;
+  return machine === null ? null : { machine, way };
+}
+
+/** Whether the computer that finished this task reaches the hub only through the relay. */
+export const comesOverRelay = (coord: Coordinator, t: Task): boolean => readyBy(coord, t)?.way === 'relay';
 
 /** The computer whose access for tasks ended after it finished this one, so that it cannot send the work any more. */
 export function strandedOn(coord: Coordinator, t: Task): string | null {
-  const [generation, assignee = ''] = (coord.getMeta(readyByKey(t.id)) ?? '').split(' ');
-  const machine = Number(generation) === t.generation ? machineIn(assignee) : null;
-  return machine !== null && !runsWork(coord, machine, t.project_id) ? machine : null;
+  const machine = readyBy(coord, t)?.machine;
+  return machine && !runsWork(coord, machine, t.project_id) ? machine : null;
 }
 
 export function fits(coord: Coordinator, runOn: string | null, machineId: string | null): boolean {

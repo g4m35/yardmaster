@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Db } from '../src/db.ts';
 import { controllerActivityKey } from '../src/controller-activity.ts';
+import type { WorkerLoop } from '../src/worker.ts';
 
 /** Fault-injected elapsed controller time, alongside the tests' backdated run/machine timestamps. */
 export function ageControllerActivity(db: Db, taskId: string, seenAt = Date.now() - 120_000): void {
@@ -114,6 +115,12 @@ export async function until<T>(fn: () => T | Promise<T>, pred: (v: T) => boolean
     if (Date.now() > deadline) throw new Error(`Timed out waiting for ${label}. Last value: ${JSON.stringify(last, null, 1).slice(0, 1500)}`);
     await new Promise((r) => setTimeout(r, 150));
   }
+}
+
+/** Recovers what an earlier worker left and waits until its uploads went, or failed. */
+export async function deliver(worker: WorkerLoop): Promise<void> {
+  await worker.recoverLocal();
+  await until(() => worker.delivering, (sending) => !sending, 20_000, 'the uploads to end');
 }
 
 /**

@@ -15,7 +15,7 @@ import { loadConfig } from '../src/config.ts';
 import { currentProcessScopeSignal, groupAlive, processStartTime, terminateOwnedGroup } from '../src/proc.ts';
 import { httpTransport } from '../src/transport.ts';
 import { recordUtility, runUtilityKey, utilities } from '../src/utility-records.ts';
-import { sandbox, sh, until, waitForMarker } from './helpers.ts';
+import { deliver, sandbox, sh, until, waitForMarker } from './helpers.ts';
 
 async function fixture(ready = true) {
   const box = sandbox({ review: { mode: 'never' }, worktree: { warmStart: 'off' }, cleanup: { auto: false } });
@@ -65,7 +65,7 @@ test('upload bundle orphan is reaped from its journal before retry without anoth
     recordUtility(s.coord.db, runUtilityKey(s.runId), { action: 'spawn', token: 'orphan-bundle', pid: child.pid!, startedAt });
     let uploads = 0;
     journal.release();
-    await s.worker({ async fetchBase() {}, async uploadBranch(task) { uploads++; assert.equal(groupAlive(child.pid!), false); return { head: task.head_sha! }; } }).recoverLocal();
+    await deliver(s.worker({ async fetchBase() {}, async uploadBranch(task) { uploads++; assert.equal(groupAlive(child.pid!), false); return { head: task.head_sha! }; } }));
     assert.equal(uploads, 1);
     assert.equal(groupAlive(child.pid!), false);
     assert.equal(s.journal().artifacts[s.task.id]!.uploaded, true);
@@ -127,7 +127,7 @@ test('canceling a hung git bundle reaps the registered utility and preserves an 
     } });
     const worker = s.worker(httpTransport('http://127.0.0.1:1', 'test', 'm-worker'), api);
     worker.active.set(second.id, { task: claim, agent: 'mock' });
-    const pending = worker.recoverLocal();
+    const pending = deliver(worker);
     pid = Number(await waitForMarker(marker));
     await until(() => Object.values(s.journal().runs).some(run => run.utilities?.some(child => child.pid === pid)), Boolean);
     s.coord.control(s.task.id, 'cancel', 'test');
@@ -201,7 +201,7 @@ test('upload journal survives a lost final exit acknowledgment and retries only 
       return target[key];
     } });
     const transport: BranchTransport = { async fetchBase() {}, async uploadBranch(task) { uploads++; assert.equal(task.head_sha, s.base); return { head: task.head_sha! }; } };
-    await s.worker(transport, api).recoverLocal();
+    await deliver(s.worker(transport, api));
     await s.stopControllers();
     const interrupted = s.journal();
     await interrupted.acquire(s.client);
@@ -211,7 +211,7 @@ test('upload journal survives a lost final exit acknowledgment and retries only 
     assert.equal(interrupted.artifacts[s.task.id]!.uploaded, false);
     interrupted.artifacts[s.task.id]!.retryAt = 0; interrupted.save(); interrupted.release();
     offline = false;
-    await s.worker(transport, api).recoverLocal();
+    await deliver(s.worker(transport, api));
     assert.equal(uploads, 2);
     assert.deepEqual(s.journal().runs, {});
     assert.equal(s.journal().artifacts[s.task.id]!.uploaded, true);
@@ -231,7 +231,7 @@ for (const state of ['missing', 'running'] as const) test(`${state} implementati
       if (key === 'run.utility') return async () => { utilityCalls++; throw new Error('must not spawn'); };
       return target[key];
     } });
-    await s.worker({ async fetchBase() {}, async uploadBranch() { throw new Error('must not upload'); } }, api).recoverLocal();
+    await deliver(s.worker({ async fetchBase() {}, async uploadBranch() { throw new Error('must not upload'); } }, api));
     const saved = s.journal();
     assert.match(saved.artifacts[s.task.id]!.error!, /no stopped implementation process/);
     assert.equal(saved.artifacts[s.task.id]!.failures, 1);

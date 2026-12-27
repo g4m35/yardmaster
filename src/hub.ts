@@ -41,7 +41,7 @@ import { allowsDashboardRpc, dashboardCookie, dashboardOrigin, DashboardPairInpu
 import { CloudRelayClient, SLEPT_MS } from './relay-client.ts';
 import { CHANNEL_HEADER, MachineGateway } from './machine-gateway.ts';
 import { MachineName, pendingFor, Shown } from './machines.ts';
-import { machineIn } from './placement.ts';
+import { comesOverRelay, machineIn } from './placement.ts';
 import { authorizeMachineRpc, authorizeSessionUpload } from './agent-access.ts';
 import { agentMethods, type UploadedHandoff } from './agent-methods.ts';
 import { hubKey } from './hub-identity.ts';
@@ -123,6 +123,8 @@ export class Hub {
   private readonly httpMethods: Methods;
   /** The HTTP table for paired workers: the same methods, with events that only the owner may read left out. */
   private readonly workerMethods: Methods;
+  /** The same for those that come through the relay. */
+  private readonly relayMethods: Methods;
   /** For agents on joined computers, before src/agent-methods.ts binds it to the computer that asks. */
   private readonly joinedMethods: Methods;
   readonly client: Client;
@@ -176,7 +178,8 @@ export class Hub {
     // Merge checks get a slot of their own: a long combined test run must not hold up every finished task's checks.
     this.integrator = new Integrator(this.coord, new Semaphore(1), (t) => {
       this.noticeSleep();
-      return this.transfers.awaited(taskClaim(t.id, t.generation, machineIn(t.assignee ?? '') ?? ''), t.ready_at ?? 0);
+      const reachable = comesOverRelay(this.coord, t) ? this.cloudRelay.reachableSince() : 0;
+      return this.transfers.awaited(taskClaim(t.id, t.generation, machineIn(t.assignee ?? '') ?? ''), Math.max(t.ready_at ?? 0, reachable));
     });
     this.supervisor = new Supervisor(this.coord);
     const cleanup = createCleanupSession(this.coord);
@@ -222,8 +225,10 @@ export class Hub {
     };
     this.methods = buildMethods(this.coord, hooks);
     this.httpMethods = buildMethods(this.coord, { ...hooks, externalWorker: true });
-    this.joinedMethods = buildMethods(this.coord, { ...hooks, externalWorker: true, oneProject: true });
-    this.workerMethods = { ...this.joinedMethods, 'events.since': workerEventsSince(this.coord) };
+    const joined = { ...hooks, externalWorker: true, oneProject: true }, ownEvents = { 'events.since': workerEventsSince(this.coord) };
+    this.joinedMethods = buildMethods(this.coord, joined);
+    this.workerMethods = { ...this.joinedMethods, ...ownEvents };
+    this.relayMethods = { ...buildMethods(this.coord, { ...joined, overRelay: true }), ...ownEvents };
     this.machines = new MachineGateway({
       key: hubKey, version: VERSION, authenticate: (token) => this.pairing.authenticate(token),
       local: (path, init) => fetch(this.url + path, init),
@@ -709,7 +714,8 @@ export class Hub {
             this.coord.event(worker.projectId, null, 'info', 'machine.left', `${this.coord.getMachine(worker.machineId)?.name ?? worker.machineId} left this hub.`);
             return json(res, 200, { ok: true, result: null });
           }
-          const table = !worker ? this.httpMethods : authorizeMachineRpc(this.coord, worker, method, params) === 'agents' ? this.methodsFor(worker) : this.workerMethods;
+          const table = !worker ? this.httpMethods : authorizeMachineRpc(this.coord, worker, method, params) === 'agents' ? this.methodsFor(worker)
+            : req.headers[CHANNEL_HEADER] === undefined ? this.workerMethods : this.relayMethods;
           const result = await this.whileWanted(res, (gone) => dispatch(table, method, params, gone));
           if (device && !this.dashboardSessions.active(device.deviceId)) return this.dashboardSessionRequired(res);
           return json(res, 200, { ok: true, result: result ?? null });

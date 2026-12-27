@@ -81,6 +81,8 @@ export interface HubHooks {
   };
   /** For joined computers, whose access is to one project: reasons that would tell about others are left out. */
   oneProject?: boolean;
+  /** For requests that a joined computer sent through the relay. */
+  overRelay?: boolean;
   /** Ends open connections that use a revoked credential. */
   credentialRevoked?: (credentialId: string) => void;
 }
@@ -595,7 +597,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
     }),
     'task.update': method(z.object({ id: TaskId, patch: z.record(z.string(), z.unknown()), owner: Owner.optional() }), (p) => tx(coord.db, () => {
       const owner = p.owner ?? { assignee: '' }, updated = coord.updateTaskIfOwner(p.id, owner, p.patch as TaskPatch);
-      if (p.patch.status === 'ready') noteReady(coord, p.id, owner, hooks.oneProject === true);
+      if (p.patch.status === 'ready') noteReady(coord, p.id, owner, !hooks.oneProject ? null : hooks.overRelay ? 'relay' : 'direct');
       return updated;
     })),
     // Explicit administrative writes never masquerade as a worker claim.

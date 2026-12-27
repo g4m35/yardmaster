@@ -42,7 +42,7 @@ const SOON_MS = 500;
 interface Serving extends ServedProject {
   /** The hub said there is work, or a place became free. Taken when a look for work starts, so a later word is not lost. */
   told: boolean;
-  /** There was work this computer could not take: it is short of space or memory, or the hub did not answer. */
+  /** There was work this computer could not take: finished work goes first, it is short of space or memory, or the hub did not answer. */
   waits: boolean;
   looking: boolean;
 }
@@ -164,7 +164,7 @@ export class WorkerHost {
     }
   }
 
-  /** Delivers finished work first, which can take many minutes, and then takes new work. */
+  /** Starts to deliver finished work, which can take many minutes, or takes new work when there is none to deliver. */
   private async lookForWork(project: Serving): Promise<void> {
     if (project.looking) return;
     project.looking = true;
@@ -173,7 +173,7 @@ export class WorkerHost {
         const wanted = project.told || project.waits;
         project.told = false;
         // A hub that could not answer, or a computer without room, is tried again with the next report.
-        project.waits = await project.loop.tick().then(async () => wanted && Boolean((await project.loop.info()).holding), () => wanted);
+        project.waits = await project.loop.tick().then(async () => wanted && (project.loop.delivering || Boolean((await project.loop.info()).holding)), () => wanted);
       } while (project.told && !this.stopped);
     } finally { project.looking = false; }
     // The next report was planned before this was known. Never later than planned.

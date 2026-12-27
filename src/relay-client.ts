@@ -44,6 +44,8 @@ const RETRY_MAX_MS = 30_000;
 const REFUSED_RETRY_MS = 5 * 60_000;
 /** Relays from before event batches only pass on "something changed". */
 const CHANGE_EVERY_MS = 4_000;
+/** Joined computers find this hub again within moments of a shorter break, so it cost them nothing that counts. */
+const LONG_BREAK_MS = 60_000;
 
 const CHANNEL = /^[0-9a-f]{16}$/;
 const CHANNEL_BYTES = 8;
@@ -62,6 +64,9 @@ export class CloudRelayClient {
   private stopped = false;
   private connected = false;
   private lastConnectedAt: number | null = null;
+  private lostAt = 0;
+  /** When the last long break ended. */
+  private backAt = 0;
   private lastError: string | null = null;
   private refused = false;
   private retryMs = RETRY_MIN_MS;
@@ -121,6 +126,12 @@ export class CloudRelayClient {
     };
   }
 
+  /** Since when joined computers could reach this hub through the relay: from now on at best, while it is not connected. */
+  reachableSince(): number {
+    if (!this.cfg?.enabled) return 0;
+    return this.connected ? this.backAt : Date.now();
+  }
+
   /** Push active code lookup hashes (user-made code + active invites) to the relay immediately. */
   syncCodes(): void {
     if (this.connected) this.send({ type: 'codes', codeHashes: this.deps.sessions.activeLookupHashes() });
@@ -153,6 +164,7 @@ export class CloudRelayClient {
     if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
     if (this.changeTimer) { clearTimeout(this.changeTimer); this.changeTimer = null; }
     if (this.ticker) { clearInterval(this.ticker); this.ticker = null; }
+    if (this.connected) this.lostAt = Date.now();
     this.connected = false;
     this.batches = false;
     this.carriesMachines = false;
@@ -327,6 +339,7 @@ export class CloudRelayClient {
     if (msg.type === 'auth_ok') {
       this.connected = true;
       this.pingedAt = this.lastConnectedAt = Date.now();
+      if (this.lastConnectedAt - this.lostAt >= LONG_BREAK_MS) this.backAt = this.lastConnectedAt;
       this.lastError = null;
       this.refused = false;
       this.retryMs = RETRY_MIN_MS;

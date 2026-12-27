@@ -8,6 +8,7 @@ import { openDb } from '../src/db.ts';
 import { Coordinator } from '../src/coordinator.ts';
 import { buildMethods, localClient, type Client } from '../src/api.ts';
 import { WorkerJournal } from '../src/worker-journal.ts';
+import { HubUnreachable } from '../src/machine-channel.ts';
 import { WorkerLoop, type BranchTransport } from '../src/worker.ts';
 import { Semaphore } from '../src/runner.ts';
 import { Integrator } from '../src/integrator.ts';
@@ -15,7 +16,7 @@ import { loadConfig } from '../src/config.ts';
 import { groupAlive, processStartTime, terminateOwnedGroup } from '../src/proc.ts';
 import { recover } from '../src/janitor.ts';
 import { listHeld } from '../src/budgets.ts';
-import { sandbox, sh, until } from './helpers.ts';
+import { deliver, sandbox, sh, until } from './helpers.ts';
 
 async function fixture() {
   const box = sandbox({ review: { mode: 'never' }, worktree: { warmStart: 'off' }, cleanup: { auto: false, deleteMergedBranches: false } });
@@ -271,37 +272,54 @@ test('ready artifact is durable before ready RPC; transient upload retries acros
     const { head } = await readyArtifact(s);
     let calls = 0;
     const transport: BranchTransport = { async fetchBase() {}, async uploadBranch(task) { calls++; assert.equal(task.head_sha, head); if (calls === 1) throw new Error('temporary network failure'); return { head }; } };
-    await s.worker(transport).recoverLocal();
+    await deliver(s.worker(transport));
     assert.equal(s.coord.getTask(s.task.id)!.status, 'ready');
     await s.stopControllers();
     const saved = s.journal();
     await saved.acquire(s.client);
     assert.equal(saved.artifacts[s.task.id]!.failures, 1);
     saved.artifacts[s.task.id]!.retryAt = 0; saved.save(); saved.release();
-    await s.worker(transport).recoverLocal();
+    await deliver(s.worker(transport));
     assert.equal(calls, 2);
     assert.equal(s.journal().artifacts[s.task.id]!.uploaded, true);
     assert.equal(s.coord.runsFor(s.task.id).length, 1, 'upload must not launch another model attempt');
   } finally { await s.close(); }
 });
 
-test('uploads that a break left over go side by side, so that a long one holds up no other', async () => {
+test('an upload that a break stopped is tried again while a long one is still under way, and new work waits for both', { timeout: 40_000 }, async () => {
   const s = await fixture();
+  const long = Promise.withResolvers<void>();
   try {
     await readyArtifact(s);
     s.coord.addTasks(s.project.id, [{ title: 'Small unrelated work', prompt: '@mock write other.txt correct', agent: 'mock' }], 'test');
     const second = s.coord.claimNext({ machineId: 'm-worker', agents: ['mock'], repos: { [s.project.id]: s.repo }, runningByAgent: {}, activeTaskIds: [s.task.id] })!.task;
     await readyArtifact(s, second);
-    const uploaded = (id: string) => s.journal().artifacts[id]!.uploaded, long = Promise.withResolvers<void>();
-    const worker = s.worker({ async fetchBase() {}, async uploadBranch(task) { if (task.id === s.task.id) await long.promise; return { head: task.head_sha! }; } });
-    const recovering = worker.recoverLocal();
-    try {
-      await until(() => uploaded(second.id), Boolean, 10_000, 'the small one to arrive');
-      assert.equal(uploaded(s.task.id), false);
-    } finally { long.resolve(); await recovering; }
-    assert.equal(uploaded(s.task.id), true);
+    const uploaded = (id: string) => s.journal().artifacts[id]!.uploaded;
+    let breaks = 0, claims = 0, underWay = false;
+    const client = new Proxy(s.client, { get(target, key: keyof Client) {
+      if (key === 'worker.claim') return async () => { claims++; return null; };
+      if (key === 'task.get') return async (p: Parameters<Client['task.get']>[0]) => {
+        if (p.id === second.id && !breaks++) throw new HubUnreachable('The connection broke.');
+        return target[key](p);
+      };
+      return target[key];
+    } });
+    const worker = s.worker({ async fetchBase() {}, async uploadBranch(task) { if (task.id === s.task.id) { underWay = true; await long.promise; } return { head: task.head_sha! }; } }, client);
+    await worker.tick();
+    await until(() => underWay && breaks === 1, Boolean, 10_000, 'the long upload, and the break of the small one');
+    assert.equal(uploaded(second.id), false);
+    // As each report does.
+    await until(async () => { await worker.tick(); return uploaded(second.id); }, Boolean, 10_000, 'the small one to arrive');
+    await worker.tick();
+    assert.deepEqual([uploaded(s.task.id), worker.delivering, claims], [false, true, 0]);
+    assert.deepEqual(Object.values(s.journal().runs).map((run) => run.taskId), [s.task.id], 'the looks meanwhile left the long one alone');
+    long.resolve();
+    await until(() => uploaded(s.task.id), Boolean, 10_000, 'the long one to arrive');
     assert.deepEqual(s.journal().runs, {});
-  } finally { await s.close(); }
+    await until(() => worker.delivering, (sending) => !sending);
+    await worker.tick();
+    assert.equal(claims, 1);
+  } finally { long.resolve(); await s.close(); }
 });
 
 for (const known of [true, false]) test(`checked work the hub never heard of is ${known ? 'reported again and delivered' : 'given back when it cannot be reported again'}`, async () => {
@@ -314,7 +332,7 @@ for (const known of [true, false]) test(`checked work the hub never heard of is 
     if (!known) { const journal = s.journal(); await journal.acquire(s.client); delete journal.artifacts[s.task.id]!.ready; journal.save(); journal.release(); }
     let uploads = 0;
     const worker = s.worker({ async fetchBase() {}, async uploadBranch(task) { uploads++; assert.equal(task.status, 'ready'); return { head }; } });
-    await worker.recoverLocal();
+    await deliver(worker);
     assert.deepEqual([s.coord.getTask(s.task.id)!.status, uploads, worker.unfinished], known ? ['ready', 1, false] : ['verifying', 0, false]);
     const lease = s.coord.getTask(s.task.id)!.lease_until;
     await worker.heartbeat();
@@ -333,11 +351,11 @@ test('canceling during upload aborts within heartbeat while another claim still 
     let signal: AbortSignal | undefined;
     const worker = s.worker({ async fetchBase() {}, async uploadBranch(_task, _repo, _branch, _base, incoming) { signal = incoming; await new Promise((_resolve, reject) => incoming!.addEventListener('abort', () => reject(new Error('aborted')), { once: true })); return { head: '' }; } });
     worker.active.set(second.id, { task: claim, agent: 'mock', leaseUntil: Date.now() + 60_000 });
-    const recovering = worker.recoverLocal();
+    await worker.recoverLocal();
     await until(() => !!signal, Boolean);
     s.coord.control(s.task.id, 'cancel', 'test');
     await worker.heartbeat();
-    await recovering;
+    await until(() => worker.delivering, (sending) => !sending);
     assert.equal(signal!.aborted, true);
     assert.ok(s.coord.getTask(second.id)!.lease_until! > Date.now());
   } finally { await s.close(); }
@@ -370,7 +388,7 @@ test('upload retry budget is bounded and never invokes a new agent', async () =>
     for (let i = 0; i < 7; i++) {
       await s.stopControllers();
       const journal = s.journal(); await journal.acquire(s.client); journal.artifacts[s.task.id]!.retryAt = 0; journal.save(); journal.release();
-      await s.worker(transport).recoverLocal();
+      await deliver(s.worker(transport));
     }
     assert.equal(calls, 6);
     assert.equal(s.coord.getTask(s.task.id)!.status, 'needs_human');
@@ -387,7 +405,7 @@ test('replacement generation retires stale pending upload without blocking a lat
     const replacement = s.coord.claimNext({ machineId: 'm-worker', agents: ['mock'], repos: { [s.project.id]: s.repo }, runningByAgent: {} })!.task;
     assert.ok(replacement.generation > s.task.generation);
     let calls = 0;
-    await s.worker({ async fetchBase() {}, async uploadBranch() { calls++; throw new Error('must not upload canceled branch'); } }).recoverLocal();
+    await deliver(s.worker({ async fetchBase() {}, async uploadBranch() { calls++; throw new Error('must not upload canceled branch'); } }));
     assert.equal(calls, 0);
     assert.equal(s.journal().artifacts[s.task.id]!.retired, true);
   } finally { await s.close(); }

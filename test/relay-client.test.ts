@@ -100,6 +100,27 @@ test('a hub the relay refuses waits minutes before it asks again', (t) => {
   assert.equal(h.lines.length, 2);
 });
 
+test('only a long break counts as time in which joined computers could not reach this hub', (t) => {
+  const h = hub(t);
+  const back = () => { const n = h.lines.length; while (h.lines.length === n) h.pass(500); h.last().open(); h.last().say({ type: 'auth_ok' }); return Date.now(); };
+  h.pass(5_000);
+  assert.equal(h.client.reachableSince(), Date.now(), 'not connected yet');
+  const first = back();
+  h.pass(5_000);
+  assert.equal(h.client.reachableSince(), first);
+  h.last().drop(1006);
+  h.pass(500);
+  assert.equal(h.client.reachableSince(), Date.now());
+  back();
+  assert.equal(h.client.reachableSince(), first, 'a short break changes nothing');
+  h.last().drop(1006);
+  h.pass(90_000);
+  assert.equal(h.client.reachableSince(), Date.now());
+  const again = back();
+  h.pass(5_000);
+  assert.equal(h.client.reachableSince(), again);
+});
+
 test('a database that cannot be written for a moment neither refuses a paired device nor ends the hub', async (t) => {
   const h = hub(t);
   const line = h.last();
