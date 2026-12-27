@@ -15,7 +15,8 @@ import { useFeatures, useHub, useNow, usePortfolio, useStore } from './hub';
 import { TurnRow } from './TurnRow';
 import styles from './HomeView.module.css';
 
-const FINISHED = 5, HOLD = 5;
+/** Short lists are never folded: in a trial, people took what was folded away for done. */
+const FINISHED = 5, FOLD_OVER = 12;
 
 /**
  * Home answers three questions in order: what needs me, what is being worked on, what is finished. Every row that
@@ -37,7 +38,7 @@ export function HomeView({ items, lists, offline, onNew, onAddProject }: {
     return <EmptyState title="Add your first project" description="Choose the folder of something you are building. Coding agents can then work on it here."
       action={<Button onClick={onAddProject} disabled={offline}>Add a project</Button>} />;
   }
-  const shown = all ? items : items.slice(0, HOLD + 1 === items.length ? items.length : HOLD);
+  const shown = all ? items : items.slice(0, FOLD_OVER);
   const nameOf = (id: string | undefined) => board.projects.find((p) => p.id === id)?.name ?? null;
   const chatProject = (chat: PortfolioChat) => overview?.rows.find((r) => r.project.id === chat.projectId)?.project.name ?? null;
   const done = board.recentDone.slice(0, FINISHED);
@@ -53,7 +54,7 @@ export function HomeView({ items, lists, offline, onNew, onAddProject }: {
       ) : (
         <div className={styles.clear}>
           <p>{lists.working.length + running.length ? 'You can leave this page. It tells you when something needs you.' : 'Everything you asked for is finished.'}</p>
-          <Button onClick={onNew} disabled={offline || !board.projects.length} aria-haspopup="dialog">New task</Button>
+          <Button onClick={onNew} disabled={offline || !board.projects.length} aria-haspopup="dialog">Ask an agent</Button>
         </div>
       )}
       {lists.working.length + running.length + lists.queued.length > 0 && (
@@ -67,13 +68,16 @@ export function HomeView({ items, lists, offline, onNew, onAddProject }: {
       )}
       {done.length > 0 && (
         <Section id="finished" title="Finished">
-          <ul className={styles.list}>{done.map((task) => <DoneRow key={task.id} task={task} project={nameOf(task.projectId)} now={now} />)}</ul>
+          <ul className={styles.list}>{done.map((task) => <DoneRow key={task.id} task={task} project={nameOf(task.projectId)} now={now} waits={stillToSend(items, task)} />)}</ul>
           <Pace />
         </Section>
       )}
     </div>
   );
 }
+
+/** The hub lists what it can still send; a task it does not list needs nothing more. */
+export const stillToSend = (items: readonly TurnItem[], task: DoneTask) => items.some((item) => item.kind === 'deliver' && item.work.tasks.some((t) => t.id === task.id));
 
 export function Section({ id, title, count, children }: { id: string; title: string; count?: number; children: ReactNode }) {
   return (
@@ -132,14 +136,15 @@ function Queued({ board, first }: { board: Board; first: ActiveTask }) {
   );
 }
 
-export function DoneRow({ task, project, now }: { task: DoneTask; project: string | null; now: number }) {
+/** `waits`: finished, and still to be sent to the project. */
+export function DoneRow({ task, project, now, waits }: { task: DoneTask; project: string | null; now: number; waits: boolean }) {
   return (
     <li>
       <button type="button" className={styles.row} data-item={task.id} onClick={() => go({ view: 'overview', task: task.id, entry: null })}>
         <span className={styles.main}>
           <span className={styles.title}>{shortTitle(task.title)}</span>
           {task.summary && <span className={styles.text}>{task.summary}</span>}
-          <span className={styles.meta}>{[project, task.finishedAt ? agoWords(task.finishedAt, now) : null].filter(Boolean).join(' · ')}</span>
+          <span className={styles.meta}>{[project, task.finishedAt ? agoWords(task.finishedAt, now) : null, waits ? 'not in the project yet' : null].filter(Boolean).join(' · ')}</span>
         </span>
       </button>
     </li>

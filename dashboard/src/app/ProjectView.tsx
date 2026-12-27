@@ -8,7 +8,7 @@ import { go } from '@/lib/route';
 import type { TurnItem } from '@/lib/turn';
 import type { OverviewRow } from '../../../src/portfolio-types';
 import { useHub, useNow, usePortfolio, useStore } from './hub';
-import { ChatRow, DoneRow, Section, WorkingRow } from './HomeView';
+import { ChatRow, DoneRow, Section, stillToSend, WorkingRow } from './HomeView';
 import { ProjectWorkspace } from './ProjectWorkspace';
 import { TurnRow } from './TurnRow';
 import home from './HomeView.module.css';
@@ -63,7 +63,7 @@ export function ProjectView({ projectId, turn, lists, offline, onNewTask }: {
         </div>
         <div className={styles.actions}>
           {url && <a className={styles.site} href={url} target="_blank" rel="noreferrer noopener">Open the site<ArrowUpRight size={15} aria-hidden="true" /></a>}
-          {yard && <Button variant={needs.length ? 'secondary' : 'primary'} disabled={offline} onClick={() => onNewTask(yard)} aria-haspopup="dialog"><Plus size={16} aria-hidden="true" />Add a task</Button>}
+          {yard && <Button variant={needs.length ? 'secondary' : 'primary'} disabled={offline} onClick={() => onNewTask(yard)} aria-haspopup="dialog"><Plus size={16} aria-hidden="true" />Ask an agent</Button>}
         </div>
       </header>
       {needs.length > 0 && <Section id="turn" title="Your turn" count={needs.length}>
@@ -75,7 +75,7 @@ export function ProjectView({ projectId, turn, lists, offline, onNewTask }: {
           {talking.map((chat) => <ChatRow key={chat.id} chat={chat} project={null} now={now} />)}
         </ul>
       </Section>}
-      {done.length > 0 && <Section id="finished" title="Finished"><ul className={home.list}>{done.map((task) => <DoneRow key={task.id} task={task} project={null} now={now} />)}</ul></Section>}
+      {done.length > 0 && <Section id="finished" title="Finished"><ul className={home.list}>{done.map((task) => <DoneRow key={task.id} task={task} project={null} now={now} waits={stillToSend(turn, task)} />)}</ul></Section>}
       <section className={styles.technical}>
         <Button variant="secondary" aria-expanded={technical} onClick={() => setTechnical((v) => !v)}>{technical ? 'Hide technical details' : 'Technical details and settings'}</Button>
         {technical && <ProjectWorkspace projectId={projectId} offline={offline} embedded onNewTask={(id) => onNewTask(id)} />}

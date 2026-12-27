@@ -229,7 +229,7 @@ function WorkspaceBody({
           {project.yardProjectId ? (
             <Button size="sm" variant="primary" disabled={offline} onClick={() => onNewTask(project.yardProjectId!)}>
               <Plus size={15} aria-hidden="true" />
-              Add a task
+              Ask an agent
             </Button>
           ) : project.path ? (
             <Button size="sm" variant="secondary" loading={enableState.status === 'pending'} disabled={offline} onClick={enableAiTasks}>
@@ -410,7 +410,7 @@ function WorkspaceBody({
                     View all tasks
                   </Button>
                   <Button size="sm" variant="secondary" disabled={offline} onClick={() => onNewTask(project.yardProjectId!)}>
-                    <Plus size={14} aria-hidden="true" />Add a task
+                    <Plus size={14} aria-hidden="true" />Ask an agent
                   </Button>
                 </div>
               </div>

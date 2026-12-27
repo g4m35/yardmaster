@@ -119,7 +119,7 @@ function Shell() {
           </button>
           <Button variant="secondary" className={styles.newTask} onClick={() => newTask()} disabled={!canAdd} aria-haspopup="dialog" aria-keyshortcuts="N">
             <Plus size={16} aria-hidden="true" />
-            New task
+            Ask an agent
           </Button>
           <nav className={styles.places} aria-label="Pages">
             {PLACES.map((p) => <PlaceButton key={p.view} place={p} active={p === place} count={p.view === 'overview' ? waiting : 0} onClick={() => open(p.view)} />)}
@@ -170,7 +170,7 @@ function Shell() {
                         </div>
                       )}
                       {!paused && <PauseControl name={store.actionProject ? board.projects.find((p) => p.id === store.actionProject)?.name ?? 'this project' : 'every project'} projectId={store.actionProject} />}
-                      <Button variant={primaryNeed ? 'secondary' : 'primary'} onClick={() => newTask(store.actionProject ?? undefined)} disabled={offline} aria-haspopup="dialog"><Plus size={16} aria-hidden="true" />Add a task</Button>
+                      <Button variant={primaryNeed ? 'secondary' : 'primary'} onClick={() => newTask(store.actionProject ?? undefined)} disabled={offline} aria-haspopup="dialog"><Plus size={16} aria-hidden="true" />Ask an agent</Button>
                     </div>
                   )}
                 </header>
@@ -202,7 +202,7 @@ function Shell() {
         <nav className={styles.tabBar} aria-label="Pages">
           <PlaceButton place={PLACES[0]} active={place === PLACES[0]} count={waiting} onClick={() => open('overview')} />
           <PlaceButton place={PLACES[1]} active={place === PLACES[1]} count={0} onClick={() => open('projects')} />
-          <button type="button" className={styles.place} disabled={!canAdd} onClick={() => newTask()} aria-haspopup="dialog"><Plus size={20} aria-hidden="true" /><span>New task</span></button>
+          <button type="button" className={styles.place} disabled={!canAdd} onClick={() => newTask()} aria-haspopup="dialog"><Plus size={20} aria-hidden="true" /><span>Ask an agent</span></button>
           <PlaceButton place={PLACES[2]} active={place === PLACES[2]} count={0} onClick={() => open('settings')} />
         </nav>
       </div>

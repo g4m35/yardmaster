@@ -174,7 +174,7 @@ export function AddWork({ open, onOpenChange, projectId }: { open: boolean; onOp
 
   return (
     <Dialog open={open} onOpenChange={change}>
-      <DialogContent className={styles.dialog} title="New task"
+      <DialogContent className={styles.dialog} title="Ask an agent"
         {...(result.kind === 'queued' ? { 'aria-describedby': undefined } : { description: 'A coding agent works on this in its own copy of your code. It comes back to you when it is ready.' })}>
         {result.kind === 'queued' ? (
           <div className={styles.done}>
