@@ -488,3 +488,25 @@ test('Claude extra usage exhaustion is a provider quota response', () => {
   assert.deepEqual(usageLimit("You're out of extra usage · resets 4am (America/Chicago)", now),
     { reset: Date.UTC(2026, 11, 27, 10) });
 });
+
+test('setup edits are preserved if setup switched branches without moving HEAD', async () => {
+  const f = await fixture({ integration: { syncBase: false }, worktree: { warmStart: 'off', setup: ['node setup.mjs'] } });
+  const integrator = new Integrator(f.coord, f.verifySlots);
+  try {
+    writeFileSync(join(f.repo, 'setup.mjs'), `import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+execFileSync('git', ['switch', '-c', 'setup-switched']);
+writeFileSync('README.md', 'Preserve this edit');
+process.exitCode = 1;
+`);
+    sh(f.repo, 'git', ['add', 'setup.mjs']);
+    sh(f.repo, 'git', ['commit', '-qm', 'Fixture whose setup switches branches']);
+    const base = sh(f.repo, 'git', ['rev-parse', 'HEAD']);
+    assert.equal(await integrator.head(f.project.id), base);
+    const path = integrator.integrationPath(f.project, f.coord.configFor(f.project.id));
+    assert.equal(sh(path, 'git', ['branch', '--show-current']), 'setup-switched');
+    assert.equal(sh(path, 'git', ['rev-parse', 'HEAD']), base);
+    assert.equal(readFileSync(join(path, 'README.md'), 'utf8'), 'Preserve this edit');
+    assert.match(new Supervisor(f.coord).check().find(w => w.kind === 'integration_hold')?.message ?? '', /different branch/);
+  } finally { await integrator.stop(); f.coord.db.close(); }
+});

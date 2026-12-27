@@ -34,6 +34,11 @@ async function commitExists(cwd: string, sha: string): Promise<boolean> {
   return (await git(cwd, ['cat-file', '-e', `${sha}^{commit}`], { allowFail: true })).code === 0;
 }
 
+async function onIntegrationBranch(path: string, branch: string): Promise<boolean> {
+  const ref = await git(path, ['symbolic-ref', '-q', 'HEAD'], { allowFail: true });
+  return ref.code === 0 && ref.stdout.trim() === `refs/heads/${branch}`;
+}
+
 class IntegrationHeld extends Error {}
 class SetupFailed extends Error {}
 interface IntegrationProcess { phase: string; pid: number | null; startedAt: number | null }
@@ -199,6 +204,10 @@ export class Integrator {
     const created = !existsSync(path);
     if (created) await addWorktree(project.root, path, branch, branch);
     if (!isLinkedWorktreeOf(path, project.root)) throw new Error(`${path} exists but is not a Yardmaster worktree of ${project.root}; refusing to use it.`);
+    if (!(await onIntegrationBranch(path, branch))) {
+      this.holdCheckout(project, `The merge worktree at ${path} is on a different branch. Work is kept. Inspect it and return to ${branch} before merging again.`);
+      return null;
+    }
     const marker = this.coord.getMeta(`integrating:${project.id}`);
     if (!(await isClean(path))) {
       if (!marker) {
@@ -283,9 +292,10 @@ export class Integrator {
       const project = this.coord.getProject(projectId);
       if (!project || !this.coord.getMeta(`integrating:${projectId}`)) throw new Error('No interrupted integration marker exists.');
       if (this.coord.getMeta(`integration_process:${projectId}`) || !utilitiesStopped(this.coord.db, integrationUtilityKey(projectId))) throw new Error('Confirm owned process exit before adopting integration work.');
-      const path = this.integrationPath(project, this.coord.configFor(projectId));
-      if (!isLinkedWorktreeOf(path, project.root) || !(await isClean(path)) || await revParse(path, 'HEAD') !== expectedHead) throw new Error('Commit/resolve the inspected integration state and pass its exact current HEAD. Nothing was changed.');
       const config = this.coord.configFor(projectId);
+      const path = this.integrationPath(project, config);
+      if (!isLinkedWorktreeOf(path, project.root) || !(await onIntegrationBranch(path, config.integration.branch)) ||
+          !(await isClean(path)) || await revParse(path, 'HEAD') !== expectedHead) throw new Error('Commit/resolve the inspected integration state on the merge branch and pass its exact current HEAD. Nothing was changed.');
       if (serviceHold(this.coord.db, `integration:${projectId}`)) throw new Error('Resolve the pending provider request after inspecting its remote state before adopting integration.');
       const checked = await this.verifySlots.use(() => verifyArtifact(path, config.verify, config.verifyTimeoutMinutes, this.lifetime.signal, this.processGuard(project, 'verify', false), {
         envPass: config.env.checks.pass,
@@ -340,7 +350,8 @@ export class Integrator {
   }
 
   private async runSetup(project: Project, path: string, config: Config, command: string, expected?: string) {
-    if (expected && (await revParse(path, 'HEAD') !== expected || !(await isClean(path)))) {
+    const branch = config.integration.branch;
+    if (expected && (!(await onIntegrationBranch(path, branch)) || await revParse(path, 'HEAD') !== expected || !(await isClean(path)))) {
       throw new SetupFailed('The merge worktree changed before setup could run.');
     }
     const result = await runShell(command, { cwd: path, env: cleanEnv({ CI: '1' }, { pass: config.env.checks.pass }), timeoutMs: config.verifyTimeoutMinutes * 60_000, signal: this.lifetime.signal, onSpawn: this.processGuard(project, 'setup') });
@@ -348,6 +359,7 @@ export class Integrator {
     if (result.aborted) throw new IntegrationHeld('Setup stopped. Finished work is kept for the next merge attempt.');
     if (!expected) return result;
     const output = tail(result.stdout.trim(), 8, 900);
+    if (!(await onIntegrationBranch(path, branch))) throw new SetupFailed(`Setup switched the merge worktree to a different branch.\n${output}`.trimEnd());
     if (await revParse(path, 'HEAD') !== expected) throw new SetupFailed(`Setup changed the commit at HEAD.\n${output}`.trimEnd());
     const status = await git(path, ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=none']);
     const entries = status.stdout.split('\0').filter(Boolean);
@@ -409,7 +421,7 @@ export class Integrator {
       if (!(err instanceof SetupFailed)) throw err;
       failure = err;
     }
-    const changed = await revParse(path, 'HEAD') !== head || !(await isClean(path));
+    const changed = !(await onIntegrationBranch(path, config.integration.branch)) || await revParse(path, 'HEAD') !== head || !(await isClean(path));
     if (changed || failure) {
       this.holdSetup(project, failure?.message ?? '', changed);
       if (changed) this.coord.setMeta(`deps:${project.id}`, null);
@@ -608,7 +620,8 @@ export class Integrator {
   }
 
   private async preserveChangedVerification(project: Project, path: string, checkedHead: string | null, tasks: Task[], action = 'Verification', detail = ''): Promise<void> {
-    if (checkedHead && await revParse(path, 'HEAD') === checkedHead && await isClean(path)) return;
+    if (checkedHead && await revParse(path, 'HEAD') === checkedHead && await isClean(path) &&
+        await onIntegrationBranch(path, this.coord.configFor(project.id).integration.branch)) return;
     const note = `${action} changed the integration checkout at ${path}. Changes and commits are preserved. Inspect and commit the intended state, then use ym integration adopt ${project.id} --head <current SHA> --note "what you verified". Integration stays held until inspection. ${detail}`.trimEnd();
     for (const task of tasks) this.transition(task, ['merging'], { attention: note });
     this.coord.setMeta(`integration_checkout_hold:${project.id}`, note);
