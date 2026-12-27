@@ -1,0 +1,136 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { buildMethods, localClient } from '../src/api.ts';
+import { Coordinator } from '../src/coordinator.ts';
+import { openDb } from '../src/db.ts';
+import { runAttempt, Semaphore } from '../src/runner.ts';
+import { nextUsageHold, usageLimit } from '../src/usage-limits.ts';
+import { sandbox, sh } from './helpers.ts';
+
+async function fixture(config: Record<string, unknown> = {}) {
+  const box = sandbox({ review: { mode: 'never' }, worktree: { warmStart: 'off' }, ...config });
+  const coord = new Coordinator(openDb(join(box.home, 'engine.sqlite')));
+  const api = localClient(buildMethods(coord, { machineId: 'm' }));
+  const verifySlots = new Semaphore(1);
+  const project = await coord.registerProject(box.repo);
+  const request = { machineId: 'm', agents: ['mock'], repos: { [project.id]: box.repo }, runningByAgent: {} };
+  coord.heartbeatMachine('m', 'Test machine', { ...request, running: 0, maxParallel: 3, loadPerCpu: 0, freeMemMb: 0 }, true);
+  const run = async (claim = coord.claimNext(request)) => {
+    assert.ok(claim, 'expected a claim for the mock agent');
+    return runAttempt({ api, task: claim.task, project, machineId: 'm', agent: claim.route.agent, model: claim.route.model,
+      repoPath: box.repo, config: coord.configFor(project.id), startPoint: sh(box.repo, 'git', ['rev-parse', 'HEAD']), verifySlots });
+  };
+  return { ...box, coord, api, project, request, run, verifySlots };
+}
+
+test('a usage limit on a zero-tool resume parks that agent and keeps its session', async () => {
+  const old = process.env.YARDMASTER_MOCK_RESUMABLE;
+  process.env.YARDMASTER_MOCK_RESUMABLE = '1';
+  const f = await fixture({
+    agents: { mock: { resume: true }, claude: { enabled: true } },
+    routing: { cheap: ['mock', 'claude'], standard: ['mock', 'claude'], strong: ['mock', 'claude'] },
+  });
+  try {
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    const task = f.coord.addTasks(f.project.id, [{ title: 'Resumed task', agent: 'mock', files: ['one.txt'],
+      prompt: `@mock attempt 1 fail temporary network error\n@mock attempt 2 fail Usage limit reached. Resets at ${until}` }], 'test').created[0]!;
+    assert.equal((await f.run()).status, 'queued');
+    const session = f.coord.getTask(task.id)!.agent_session;
+    assert.ok(session);
+    assert.equal((await f.run()).status, 'queued');
+    assert.equal(f.coord.latestRun(task.id)?.resumed, true);
+    assert.equal(f.coord.getTask(task.id)!.agent_session, session, 'a quota response should keep the session');
+
+    const other = f.coord.addTasks(f.project.id, [{ title: 'Other pinned task', files: ['two.txt'], agent: 'mock' }], 'test').created[0]!;
+    assert.equal(f.coord.claimNext(f.request), null, 'the same machine must not start either pinned task');
+    const board = await f.api['board.status']({});
+    assert.deepEqual(board.machines[0]?.limited, [{ agent: 'mock', until: Date.parse(until) }]);
+    assert.match(board.active.find(t => t.id === other.id)?.waiting ?? '', /has reached its usage limit. This can start again/);
+    const flexible = f.coord.addTasks(f.project.id, [{ title: 'Flexible task', files: ['flexible.txt'] }], 'test').created[0]!;
+    const fallback = f.coord.claimNext({ ...f.request, agents: ['mock', 'claude'] });
+    assert.equal(fallback?.task.id, flexible.id);
+    assert.equal(fallback.route.agent, 'claude');
+    const claim = f.coord.claimNext({ ...f.request, machineId: 'another-machine' });
+    assert.equal(claim?.task.id, task.id, 'the prior machine cannot hold onto a task it cannot run');
+  } finally {
+    if (old === undefined) delete process.env.YARDMASTER_MOCK_RESUMABLE;
+    else process.env.YARDMASTER_MOCK_RESUMABLE = old;
+    f.coord.db.close();
+  }
+});
+
+test('reset times handle provider clocks, dated times, structured epochs and relative waits', () => {
+  const now = Date.UTC(2026, 11, 24, 20);
+  const nextHour = now + 3_600_000;
+  assert.deepEqual(usageLimit("You've hit your session limit (session resets 1pm (America/Los_Angeles))", now), { reset: nextHour });
+  assert.deepEqual(usageLimit("You've hit your usage limit. Try again at Dec 29th, 2026 3:13 PM.", now), { reset: new Date(2026, 11, 29, 15, 13).getTime() });
+  assert.deepEqual(usageLimit(JSON.stringify({ type: 'usage_limit_reached', resets_at: nextHour / 1000 }), now), { reset: nextHour });
+  assert.deepEqual(usageLimit('HTTP 429: Your quota will reset after 1h10m10s.', now), { reset: now + 4_210_000 });
+  assert.equal(usageLimit('HTTP 429: Your quota will reset after 0s.', now), null);
+
+  let hold = nextUsageHold(null, null, now);
+  assert.deepEqual(nextUsageHold(hold, null, now + 1000), hold, 'concurrent reports do not move the reset');
+  for (const minutes of [10, 20, 40, 60, 60]) {
+    const next = nextUsageHold(hold, null, hold.until);
+    assert.equal(next.until - hold.until, minutes * 60_000);
+    hold = next;
+  }
+});
+
+test('an unknown reset backs off by machine and stops retrying at the task attempt limit', async (t) => {
+  const f = await fixture({ retry: { backoffSeconds: 0, maxAttempts: 3 } });
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  try {
+    const task = f.coord.addTasks(f.project.id, [{ title: 'Quota exhausted', agent: 'mock', files: ['quota.txt'],
+      prompt: '@mock fail HTTP 429: quota exceeded' }], 'test').created[0]!;
+    for (const minutes of [5, 10, 20]) {
+      assert.equal((await f.run()).status, minutes === 20 ? 'needs_human' : 'queued');
+      assert.deepEqual(f.coord.limitedAgents('m'), [{ agent: 'mock', until: now + minutes * 60_000 }]);
+      assert.equal(f.coord.claimNext(f.request), null);
+      now += minutes * 60_000;
+    }
+    assert.equal(f.coord.getTask(task.id)!.attempts, 3);
+    assert.match(f.coord.getTask(task.id)!.attention ?? '', /gave no usable reset time/);
+    assert.equal(f.coord.claimNext(f.request), null);
+  } finally { f.coord.db.close(); }
+});
+
+for (const status of [429, 529]) test(`HTTP ${status} without quota wording retries briefly and leaves other claims open`, async () => {
+  const f = await fixture();
+  try {
+    const task = f.coord.addTasks(f.project.id, [{ title: 'Temporarily busy', agent: 'mock', files: ['busy.txt'],
+      prompt: `@mock fail HTTP ${status}: rate limit, try again at 4:00 PM` }], 'test').created[0]!;
+    assert.equal((await f.run()).status, 'queued');
+    assert.deepEqual(f.coord.limitedAgents('m'), []);
+    assert.ok(f.coord.getTask(task.id)!.not_before! - Date.now() > 0);
+    assert.ok(f.coord.getTask(task.id)!.not_before! - Date.now() <= 60_000);
+    const other = f.coord.addTasks(f.project.id, [{ title: 'Unrelated task', agent: 'mock', files: ['other.txt'] }], 'test').created[0]!;
+    assert.equal(f.coord.claimNext(f.request)?.task.id, other.id);
+  } finally { f.coord.db.close(); }
+});
+
+test('a claim already in preparation cannot launch after its agent is parked', async () => {
+  const f = await fixture();
+  try {
+    const limited = f.coord.addTasks(f.project.id, [{ title: 'Find the quota limit', agent: 'mock', files: ['quota.txt'],
+      prompt: "@mock fail You've hit your limit · resets 4pm (America/Los_Angeles)" }], 'test').created[0]!;
+    const preparing = f.coord.addTasks(f.project.id, [{ title: 'Preparing', agent: 'mock', files: ['prepared.txt'],
+      prompt: '@mock write prepared.txt should not run' }], 'test').created[0]!;
+    const reportingClaim = f.coord.claimNext(f.request);
+    const preparingClaim = f.coord.claimNext(f.request);
+    assert.equal(reportingClaim?.task.id, limited.id);
+    assert.equal(preparingClaim?.task.id, preparing.id);
+    assert.equal((await f.run(reportingClaim)).status, 'queued');
+    assert.equal(f.coord.getTask(limited.id)!.attempts, 0, 'the agent gave a reset time');
+    assert.equal((await f.run(preparingClaim)).status, 'queued');
+    assert.equal(f.coord.getTask(preparing.id)!.attempts, 0);
+    assert.equal(f.coord.latestRun(preparing.id)?.stop_reason, 'usage_hold');
+    assert.equal(existsSync(join(f.coord.getTask(preparing.id)!.worktree!, 'prepared.txt')), false);
+    const reopened = new Coordinator(openDb(join(f.home, 'engine.sqlite')));
+    try { assert.deepEqual(reopened.limitedAgents('m'), f.coord.limitedAgents('m')); }
+    finally { reopened.db.close(); }
+  } finally { f.coord.db.close(); }
+});

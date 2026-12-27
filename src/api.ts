@@ -274,6 +274,7 @@ function boardMachine(coord: Coordinator, m: Machine, access: MachineAccess | nu
   const onlyAgents = access !== null && access.may.includes('agents') && !access.may.includes('work');
   return { id: m.id, name: m.name, online: isOnline(m, now) || (onlyAgents && hasAgentsNow(m, now)), lastSeenAt: m.last_seen, isHub: m.is_hub, agents: m.info.agents, running: m.info.running, maxParallel: m.info.maxParallel, diskFreeGb: m.info.diskFreeGb ?? null, worktreesGb: m.info.worktreesGb ?? null, loadPerCpu: m.info.loadPerCpu, freeMemMb: m.info.freeMemMb,
     platform: m.info.platform ?? null, version: m.info.version ?? null, outdated: isOlder(m.info.version, VERSION), holding: m.info.holding ?? null,
+    limited: coord.limitedAgents(m.id, now),
     may: access?.may ?? null, elsewhere: !m.is_hub && mayGoElsewhere(coord, m.id),
     hasProject: m.is_hub || !projectId || (m.info.repos[projectId] !== undefined && (!access || access.projects.has(projectId))) };
 }

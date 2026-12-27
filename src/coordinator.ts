@@ -4,7 +4,7 @@ import type * as z from 'zod/v4';
 import { parseHandoff, type NativeHandoff } from './handoff.ts';
 import { serviceHold } from './service-holds.ts';
 import { tx, type Db } from './db.ts';
-import { loadConfig, routingFor, type Config, type Tier } from './config.ts';
+import { agentSettings, loadConfig, routingFor, type Config, type Tier } from './config.ts';
 import { findCycle } from './graph.ts';
 import { chooseAgent, inferTier, isSmallCheckedTask, type AgentStats, type RouteChoice } from './router.ts';
 import { applyPolicies } from './policies.ts';
@@ -34,6 +34,8 @@ import { writeFileSync } from 'node:fs';
 import { paths } from './paths.ts';
 import { controllerLastSeen } from './controller-activity.ts';
 import { LEASE_MS } from './worker-policy.ts';
+import { getAdapter } from './adapters/index.ts';
+import { nextUsageHold, readUsageStopReason, USAGE_HOLD, usageWaitMessage, type UsageHold } from './usage-limits.ts';
 import type { TerminateResult } from './proc.ts';
 import type { UsageSnapshot } from './usage.ts';
 import { utilitiesStopped, utilities, recordUtility, runUtilityKey, forgetStoppedUtilities, taskHasPendingUtilities, PENDING_UTILITY_SQL, hasUnregisteredUtilities, attestUtilitiesStopped } from './utility-records.ts';
@@ -952,8 +954,33 @@ export class Coordinator {
     return row?.kind ?? null;
   }
 
+  private usageHolds(machineId: string): Record<string, UsageHold> {
+    return this.memo(`usage-holds:${machineId}`, () => JSON.parse(this.getMeta(`agent_usage:${machineId}`) ?? '{}') as Record<string, UsageHold>);
+  }
+
+  limitedAgents(machineId: string, now = Date.now()): { agent: string; until: number }[] {
+    return Object.entries(this.usageHolds(machineId)).filter(([, hold]) => hold.until > now).map(([agent, { until }]) => ({ agent, until }));
+  }
+
+  private usageWait(task: Task, now: number): string | null {
+    const config = this.configFor(task.project_id);
+    const agents = (task.agent ? [task.agent] : routingFor(config, task.tier)).filter(a => agentSettings(config, a).enabled);
+    let first: { agent: string; hold: UsageHold } | null = null;
+    for (const machine of this.listMachines()) {
+      if (!isOnline(machine, now) || !fits(this, task.run_on, machine.id) || !machine.info.repos[task.project_id] ||
+          (task.feedback_sha && !machine.info.reviewFeedback)) continue;
+      for (const agent of agents) {
+        if (!machine.info.agents.includes(agent)) continue;
+        const hold = this.usageHolds(machine.id)[agent];
+        if (!hold || hold.until <= now) return null;
+        if (!first || hold.until < first.hold.until) first = { agent, hold };
+      }
+    }
+    return first ? usageWaitMessage(getAdapter(first.agent, config)?.label ?? first.agent, first.hold) : null;
+  }
+
   /** Why a queued task is not running yet, in plain language. Null means it can start now. */
-  blocker(task: Task, now = Date.now(), reservationHolder?: string, checkBudget = true): string | null {
+  blocker(task: Task, now = Date.now(), reservationHolder?: string, checkBudget = true, checkUsage = true): string | null {
     if (!validPatterns(task.scope, 200)) {
       this.warnLegacyScope(task);
       return 'Stored scope exceeds safe matching limits. Edit this task to at most 200 patterns of 1024 characters and 64 wildcards each.';
@@ -1008,7 +1035,7 @@ export class Coordinator {
         if (!canRunLocally) return describeBudgetHold(allowance);
       }
     }
-    return null;
+    return checkUsage && !reservationHolder && !task.native_handoff ? this.usageWait(task, now) : null;
   }
 
   /** Atomically hands the best runnable task to a machine. Safe to call concurrently from many processes. */
@@ -1019,6 +1046,8 @@ export class Coordinator {
   private claimNextInPass(req: ClaimRequest): Claim | null {
     return tx(this.db, () => {
       const now = Date.now();
+      const limited = new Set(this.limitedAgents(req.machineId, now).map(h => h.agent));
+      const installed = req.agents.filter(a => !limited.has(a));
       const queued = (this.db.prepare("SELECT * FROM tasks WHERE status = 'queued' AND assignee IS NULL ORDER BY priority DESC, created_at ASC").all() as Row[]).map(toTask);
       const paths = new Map<string, Map<string, number>>();
       const cp = (t: Task) => {
@@ -1037,20 +1066,21 @@ export class Coordinator {
         if (native && native.machineId !== req.machineId) continue;
         // Submitted work is only checked, which the hub does wherever it was written.
         if (!native && !fits(this, task.run_on, req.machineId)) continue;
-        if (req.activeTaskIds?.includes(task.id) || this.blocker(task, now, undefined, false)) continue;
+        if (req.activeTaskIds?.includes(task.id) || this.blocker(task, now, undefined, false, false)) continue;
         // Retries go back to the machine that has the task's worktree (and its partial work), while it is online.
         const prev = this.latestRun(task.id);
         if (prev && prev.machine_id !== req.machineId) {
           const home = this.getMachine(prev.machine_id);
           const cfg = this.configFor(task.project_id);
           const wanted = task.agent ? [task.agent] : routingFor(cfg, task.tier);
-          const homeCanRun = home && isOnline(home, now) && home.info.repos?.[task.project_id] && home.info.running < home.info.maxParallel && home.info.agents.some((a) => wanted.includes(a));
+          const homeCanRun = home && isOnline(home, now) && home.info.repos?.[task.project_id] && home.info.running < home.info.maxParallel &&
+            home.info.agents.some(a => wanted.includes(a) && agentSettings(cfg, a).enabled && (this.usageHolds(home.id)[a]?.until ?? 0) <= now);
           // Only wait for the home machine while it could actually take the retry; otherwise start fresh here.
           if (homeCanRun && (!task.feedback_sha || home?.info.reviewFeedback === true)) continue;
         }
         const cfg = this.configFor(task.project_id);
         const routeOptions = {
-          config: cfg, tier: task.tier, forced: task.agent, installed: req.agents,
+          config: cfg, tier: task.tier, forced: task.agent, installed,
           runningByAgent: req.runningByAgent, stats: this.agentStats(task.project_id),
         };
         let route = native ? { agent: 'native', model: null, reason: 'Verify the submitted native artifact without coding inference' } : chooseAgent(routeOptions);
@@ -1059,7 +1089,7 @@ export class Coordinator {
         const admit = (agent: string) => reserve(this.db, { phase: 'implement', projectId: task.project_id, taskId: task.id,
           taskCapUsd: task.budget_usd, dailyCapUsd: cfg.budget.dailyUsd, enforcement: enforcementFor(agent) });
         let admission = admit(route.agent);
-        if (!admission.ok && !native && req.agents.includes('local')) {
+        if (!admission.ok && !native && installed.includes('local')) {
           const fallback = chooseAgent({ ...routeOptions, installed: ['local'] });
           if (fallback) {
             route = { ...fallback, reason: 'Using local inference because the API budget has no allowance' };
@@ -1171,6 +1201,11 @@ export class Coordinator {
       const run = this.getRun(runId)!;
       const task = this.getTask(run.task_id)!;
       if (run.status !== 'running' || task.control) throw new Error('Run is no longer launchable.');
+      const hold = this.usageHolds(run.machine_id)[run.agent];
+      if (hold && hold.until > Date.now()) {
+        const label = getAdapter(run.agent, this.configFor(task.project_id))?.label ?? run.agent;
+        throw new Error(USAGE_HOLD + usageWaitMessage(label, hold));
+      }
       return requireHeld(this.db, runId);
     });
   }
@@ -1441,7 +1476,15 @@ export class Coordinator {
       else vals.push(v as string | number);
     }
     if (!sets.length) return;
+    const usage = validated.status === 'failed' && validated.ended_at != null ? readUsageStopReason(validated.stop_reason) : null;
+    const run = usage ? this.getRun(id) : null;
     this.db.prepare(`UPDATE runs SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
+    if (run?.role === 'implement' && run.ended_at === null && usage) {
+      const holds = this.usageHolds(run.machine_id);
+      const now = Date.now();
+      const hold = nextUsageHold(holds[run.agent] ?? null, usage[1] ? Number(usage[1]) : null, now);
+      this.setMeta(`agent_usage:${run.machine_id}`, JSON.stringify({ ...holds, [run.agent]: hold }));
+    }
     // Every way a run ends (its worker, exit confirmation, recovery, an owner's attestation) sets ended_at here, so
     // this is the one place that forgets the question its agent was asking.
     if (validated.ended_at != null) this.setMeta(askingKey(id), null);
