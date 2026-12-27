@@ -22,7 +22,7 @@ import type { TaskPatch } from './coordinator.ts';
 import { changedLineCount, formatIssues, runReview, shouldReview } from './review.ts';
 import { siblingWorktrees, warmStart } from './warmstart.ts';
 import { emptyUsage, UsageMeter, UsageReporter } from './usage.ts';
-import { USAGE_HOLD, usageLimit, usageStopReason } from './usage-limits.ts';
+import { USAGE_HOLD, usageLimit, usageStopReason, withoutUsageWarnings } from './usage-limits.ts';
 import { routeEffort, routedEffortOf } from './jev.ts';
 import { withProcessScope, UtilityProcessError, currentProcessScopeSignal, missingProgram } from './proc.ts';
 import { EffortPolicyError, launchEffort, launchIdentity } from './effort.ts';
@@ -833,9 +833,8 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   // An agent may report its error only as an event; empty parts must not stand in for a reason.
   const failureText = [stderrTail, resultOk === false ? resultText : '', errorText].filter((part) => part.trim()).join('\n');
   const failed = code !== 0 || resultOk === false;
-  const output = `${failureText}\n${lastText}`;
-  const limit = failed || (resultOk === null && errorText) ? usageLimit(output) : null;
-  const kind = failed ? adapter.classifyFailure?.(output) : null;
+  const limit = failed ? usageLimit(failureText) : null;
+  const kind = failed ? adapter.classifyFailure?.(withoutUsageWarnings(failureText)) : null;
   if (limit || (failed && (kind === 'rate_limit' || /\b529\b/.test(failureText)))) {
     const refund = limit?.reset != null;
     const message = limit ? `${adapter.label} has reached its usage limit.` : `${adapter.label} is temporarily busy.`;
@@ -846,11 +845,9 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
       return finishNeedsHuman(ctx, `${message} ${next} Check the agent on this machine, then retry the task.`);
     }
     const wait = limit ? null : Date.now() + Math.max(5, Math.min(60, config.retry.backoffSeconds * 3)) * 1000;
-    await event(ctx, 'warn', limit ? 'task.rate_limited' : 'task.agent_busy', limit
-      ? `${message} Yardmaster will wait for it to be available or use another eligible coding agent.`
-      : `${message} Yardmaster will try again shortly.`);
-    await requeueAfterLimit(ctx, refund, wait);
-    return { status: 'queued', message };
+    await event(ctx, 'warn', limit ? 'task.rate_limited' : 'task.agent_busy', limit ? message : `${message} Yardmaster will try again shortly.`);
+    const next = await requeueAfterLimit(ctx, refund, wait);
+    return { status: next.status, message: next.attention ?? message };
   }
   releaseAgent?.();
   if (failed && resumeId && toolCalls === 0) {
@@ -1150,7 +1147,7 @@ async function event(ctx: RunContext, level: 'info' | 'warn' | 'error' | 'succes
 }
 
 async function requeueAfterLimit(ctx: RunContext, refund: boolean, notBefore: number | null) {
-  await update(ctx, { status: 'queued', attempts: ctx.task.attempts - Number(refund), not_before: notBefore, assignee: null, machine_id: null, lease_until: null });
+  return update(ctx, { status: 'queued', attempts: ctx.task.attempts - Number(refund), not_before: notBefore, assignee: null, machine_id: null, lease_until: null });
 }
 
 async function finishNeedsHuman(ctx: RunContext, message: string, runId?: string, totals: TaskPatch = {}): Promise<RunOutcome> {

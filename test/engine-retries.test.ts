@@ -211,3 +211,76 @@ if (process.cwd().endsWith('/_integration')) {
     assert.equal(readFileSync(checks, 'utf8'), 'check\n');
   } finally { await integrator.stop(); f.coord.db.close(); }
 });
+
+test('a successful Codex turn with a metadata warning keeps its work', async () => {
+  const f = await fixture({ agents: { codex: { enabled: true } } });
+  try {
+    const command = join(f.root, 'fake-codex');
+    writeFileSync(command, `#!${process.execPath}
+const fs = require('node:fs');
+process.stdin.resume();
+process.stdin.once('end', () => {
+  fs.writeFileSync('banner.txt', 'Banner');
+  for (const event of [
+    { type: 'error', message: 'Could not read optional metadata' },
+    { type: 'item.completed', item: { type: 'agent_message', text: 'Added a banner that shows when the usage limit is reached.' } },
+    { type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 10 } },
+  ]) console.log(JSON.stringify(event));
+});
+`, { mode: 0o755 });
+    writeFileSync(join(f.repo, 'yardmaster.json'), JSON.stringify({ verify: ['node check.mjs'], agents: { codex: { command } } }));
+    sh(f.repo, 'git', ['add', 'yardmaster.json']);
+    sh(f.repo, 'git', ['commit', '-qm', 'Use local Codex fixture']);
+    const task = f.coord.addTasks(f.project.id, [{ title: 'Add the banner', agent: 'codex', files: ['banner.txt'] }], 'test').created[0]!;
+    assert.equal((await f.run(f.coord.claimNext({ ...f.request, agents: ['codex'] }))).status, 'ready');
+    assert.deepEqual(f.coord.limitedAgents('m'), []);
+    assert.equal(f.coord.latestRun(task.id)?.status, 'succeeded');
+  } finally { f.coord.db.close(); }
+});
+
+test('quota warnings are ignored and explicit holds stay between one minute and eight days', () => {
+  const now = Date.UTC(2026, 11, 24, 20);
+  assert.equal(usageLimit('Approaching usage limit · resets at 7pm\nCould not load metadata', now), null);
+  const past = now - 3_600_000;
+  const far = now + 30 * 86_400_000;
+  assert.equal(nextUsageHold(null, past, now).until, now + 60_000);
+  assert.equal(nextUsageHold(null, far, now).until, now + 8 * 86_400_000);
+  assert.equal(nextUsageHold(null, now + 1000, now).until, now + 60_000);
+});
+
+test('repeated short quota resets stop refunding and need the owner', async (t) => {
+  const f = await fixture();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  try {
+    const task = f.coord.addTasks(f.project.id, [{ title: 'Repeated quota limit', files: ['quota.txt'], agent: 'mock',
+      prompt: '@mock fail Quota exceeded. Please retry in 1s' }], 'test').created[0]!;
+    for (let i = 0; i < 4; i++) {
+      const result = await f.run();
+      if (i === 3) assert.equal(result.status, 'needs_human');
+      else assert.equal(result.status, 'queued');
+      now += 60_001;
+    }
+    assert.match(f.coord.getTask(task.id)!.attention ?? '', /usage limit.*automatic retries/i);
+  } finally { f.coord.db.close(); }
+});
+
+for (const action of ['retry', 'prioritize'] as const) test(`owner ${action} clears the active hold only where the task can run`, async () => {
+  const f = await fixture();
+  try {
+    const task = f.coord.addTasks(f.project.id, [{ title: 'Run on this machine', files: ['quota.txt'], agent: 'mock', on: 'm',
+      prompt: '@mock fail Quota exceeded. Please retry in 1h' }], 'test').created[0]!;
+    assert.equal((await f.run()).status, 'queued');
+    const hold = f.coord.getMeta('agent_usage:m');
+    assert.ok(hold);
+    f.coord.setMeta('agent_usage:other', hold);
+    f.coord.heartbeatMachine('other', 'Other machine', { ...f.request, running: 0, maxParallel: 3, loadPerCpu: 0, freeMemMb: 0 });
+    await f.api['task.control']({ id: task.id, action, by: 'session:fixture' });
+    assert.equal(f.coord.getMeta('agent_usage:m'), hold, 'agent steering cannot lift the hold');
+    await f.api['task.control']({ id: task.id, action });
+    assert.deepEqual(f.coord.limitedAgents('m'), []);
+    assert.equal(f.coord.getMeta('agent_usage:other'), hold);
+    assert.equal((await f.run()).status, 'queued');
+    assert.equal(f.coord.claimNext(f.request), null, 'a new quota response parks the agent again');
+  } finally { f.coord.db.close(); }
+});
