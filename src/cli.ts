@@ -390,7 +390,7 @@ function taskLine(t: { id: string; title: string; status: string; label: string;
   const color = STATUS_COLOR[t.status] ?? ((s: string) => s);
   const who = t.assignee?.startsWith('session:') ? t.assignee.slice(8) : t.agent ?? '';
   const detail = t.waiting ?? t.lastActivity ?? '';
-  return `  ${color(t.label.padEnd(14))} ${bold(t.id)} ${printable(clip(t.title, 50))}${who ? dim(` · ${who}`) : ''}${t.cost ? dim(` · ${formatUsd(t.cost)}`) : ''}${detail ? `\n${' '.repeat(17)}${dim(printable(clip(detail, 100)))}` : ''}`;
+  return `  ${color(t.label.padEnd(14))} ${bold(t.id)} ${printable(clip(t.title, 50))}${who ? dim(` · ${who}`) : ''}${t.cost ? dim(` · ${formatUsd(t.cost)}`) : ''}${detail ? `\n${' '.repeat(17)}${dim(printable(clip(detail, t.waiting ? 220 : 100)))}` : ''}`;
 }
 
 async function cmdStatus(a: Args) {

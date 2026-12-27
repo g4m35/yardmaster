@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Coordinator } from './coordinator.ts';
 import type { TaskPatch } from './coordinator.ts';
-import { isJoined, nameOf, strandedOn } from './placement.ts';
+import { isJoined, nameOf, noteAway, strandedOn } from './placement.ts';
 import { tx } from './db.ts';
 import { addWorktree, branchExists, conflictedFiles, git, isAncestor, isClean, isLinkedWorktreeOf, removeWorktree, revParse } from './git.ts';
 import { rememberChecked } from './ci/verified.ts';
@@ -47,6 +47,7 @@ export class Integrator {
   private readonly coord: Coordinator;
   private readonly verifySlots: Semaphore;
   private readonly awaited: (task: Task) => boolean;
+  private readonly shutOut: (task: Task) => boolean;
   private readonly transferSlots = new Semaphore(2);
   private readonly imports = new KeyedMutex();
   private readonly lock = new KeyedMutex();
@@ -85,9 +86,13 @@ export class Integrator {
     });
   }
 
-  /** `awaited`: whether finished work that is not here yet may still arrive. Without a hub around this, nothing does. */
-  constructor(coord: Coordinator, verifySlots: Semaphore, awaited: (task: Task) => boolean = () => false) {
+  /**
+   * `awaited`: whether finished work that is not here yet may still arrive. Without a hub around this, nothing does.
+   * `shutOut`: whether it cannot come until the owner turns remote access on.
+   */
+  constructor(coord: Coordinator, verifySlots: Semaphore, awaited: (task: Task) => boolean = () => false, shutOut: (task: Task) => boolean = () => false) {
     this.awaited = awaited;
+    this.shutOut = shutOut;
     this.coord = coord;
     this.verifySlots = verifySlots;
   }
@@ -335,9 +340,10 @@ export class Integrator {
     for (const t of this.coord.listTasks(project.id, ['ready'])) {
       const commit = `${project.id} ${t.head_sha}`;
       if (this.arrived.has(commit)) continue;
-      if (t.head_sha && await commitExists(project.root, t.head_sha)) { this.arrived.add(commit); continue; }
+      if (t.head_sha && await commitExists(project.root, t.head_sha)) { this.arrived.add(commit); noteAway(this.coord, t, false); continue; }
       const stranded = strandedOn(this.coord, t);
       if (!stranded) {
+        if (this.current(t, ['ready'])) noteAway(this.coord, t, this.shutOut(t));
         // Work from another machine may still be uploading; only complain if it never arrives.
         if (!this.awaited(t)) this.transition(t, ['ready'], { status: 'needs_human', attention: `Its verified commit never arrived on the hub machine. Check that the worker on ${t.machine_id ? nameOf(this.coord, t.machine_id) : 'the other machine'} is online, then retry.` });
         continue;

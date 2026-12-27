@@ -322,6 +322,27 @@ test('an upload that a break stopped is tried again while a long one is still un
   } finally { long.resolve(); await s.close(); }
 });
 
+test('a look for new work that found no room or failed is owed until the hub was asked', async () => {
+  const s = await fixture();
+  try {
+    let room = false, broken = true, claims = 0;
+    const client = new Proxy(s.client, { get(target, key: keyof Client) {
+      if (key === 'worker.claim') return async () => { claims++; if (broken) throw new HubUnreachable('The connection broke.'); return null; };
+      return target[key];
+    } });
+    const worker = s.worker(noopTransport, client);
+    Object.assign(worker, { sampleMemory: async () => ({ availableMb: 64_000, pressure: room ? 'normal' : 'critical', sampledAt: Date.now() }) });
+    await worker.tick();
+    assert.deepEqual([claims, worker.owesLook], [0, true], 'no room');
+    room = true;
+    await assert.rejects(worker.tick(), /The connection broke/);
+    assert.deepEqual([claims, worker.owesLook], [1, true], 'no answer');
+    broken = false;
+    await worker.tick();
+    assert.deepEqual([claims, worker.owesLook], [2, false]);
+  } finally { await s.close(); }
+});
+
 for (const known of [true, false]) test(`checked work the hub never heard of is ${known ? 'reported again and delivered' : 'given back when it cannot be reported again'}`, async () => {
   const s = await fixture();
   try {

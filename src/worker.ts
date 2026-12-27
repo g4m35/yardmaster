@@ -311,7 +311,7 @@ export class WorkerLoop {
 
   /** Whether finished work that an earlier try left here is on its way now. */
   get delivering(): boolean { return [...this.uploading.keys()].some((id) => !this.active.has(id)); }
-  /** The last look for work ended without asking for any, because finished work goes first. */
+  /** The last look for work ended without asking for any: finished work goes first, there was no room, or it failed. */
   owesLook = false;
 
   /**
@@ -407,23 +407,28 @@ export class WorkerLoop {
     try {
       while (this.lookAgain && !this.stopped) {
         this.lookAgain = false;
-        await this.prepare();
-        await this.recoverLocal();
-        // Finished work goes first, so that it cannot pile up here. The next look after it went is for new work.
-        this.owesLook = this.delivering;
-        if (this.owesLook) continue;
-        const release = await this.slots.gate.acquire();
-        try { await this.claimWork(); } finally { release(); }
+        let asked = false;
+        try {
+          await this.prepare();
+          await this.recoverLocal();
+          // Finished work goes first, so that it cannot pile up here. The next look after it went is for new work.
+          if (this.delivering) continue;
+          const release = await this.slots.gate.acquire();
+          try { asked = await this.claimWork(); } finally { release(); }
+        } finally { this.owesLook = !asked; }
       }
     } finally { this.claiming = null; }
   }
 
-  private async claimWork(): Promise<void> {
+  /** Whether it asked the hub for work. */
+  private async claimWork(): Promise<boolean> {
+    let asked = false;
     while (!this.stopped && (await this.hasCapacity())) {
       const runningByAgent = this.slots.byAgent();
       const askedAt = Date.now();
       const claim = await this.client['worker.claim']({ machineId: this.machineId, agents: this.agents(), repos: this.repos(), runningByAgent, reviewFeedback: true,
         activeTaskIds: [...new Set([...this.active.keys(), ...this.held, ...Object.values(this.journal?.artifacts ?? {}).filter(a => !a.uploaded && !a.retired && a.failures < 6).map(a => a.taskId)])] });
+      asked = true;
       if (!claim) break;
       if (this.stopped) {
         // A shutdown may have happened while the hub was handing us this claim, before an active entry existed.
@@ -435,6 +440,7 @@ export class WorkerLoop {
       }
       this.launch(claim, askedAt + LEASE_MS);
     }
+    return asked;
   }
 
   private launch(claim: NonNullable<Awaited<ReturnType<Client['worker.claim']>>>, leaseUntil: number): void {

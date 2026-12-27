@@ -99,7 +99,9 @@ export function dayAndClock(ts: number, now: number): string {
   return day === 'today' ? clock(ts) : day + ' ' + clock(ts);
 }
 
-export function phaseOf(t: { status: TaskStatus; phase?: string | null; needsApproval?: boolean; attention?: string | null }): string {
+export function phaseOf(t: { status: TaskStatus; phase?: string | null; needsApproval?: boolean; attention?: string | null; waiting?: string | null }): string {
+  // Finished work waits for one thing only: remote access, which its computer needs to send it.
+  if (t.status === 'ready' && t.waiting) return 'Waiting for remote access';
   if (t.status === 'ready') return t.needsApproval || t.attention ? 'Ready to approve' : 'Merging soon';
   // A phase describes live work; a stopped or finished task keeps its last one only as history.
   if (t.status !== 'running' && t.status !== 'verifying') return '';

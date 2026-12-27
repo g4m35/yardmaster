@@ -163,12 +163,17 @@ export class TransferStore {
   /** Some of the work for this claim arrived, all of it was looked at, or its sender was told to wait for a place. */
   cameNearer(claim: string, now = Date.now()): void { this.progress.set(claim, now); }
 
+  /** All of the work for this claim arrived and is being taken. */
+  taking(claim: string): boolean {
+    return [...this.kept.values()].some((t) => t.active && t.purpose.startsWith(`${claim} `) && arrivedOf(t) === t.size);
+  }
+
   /**
    * Whether finished work that is not here yet may still come: all of it arrived and is being taken, or it is not long
    * since it was ready or came nearer. Senders start again after this hub did or woke up, so the time starts again too.
    */
   awaited(claim: string, readyAt: number, now = Date.now()): boolean {
-    if ([...this.kept.values()].some((t) => t.active && t.purpose.startsWith(`${claim} `) && arrivedOf(t) === t.size)) return true;
+    if (this.taking(claim)) return true;
     return now - Math.max(readyAt, this.startedAt, this.progress.get(claim) ?? 0) < this.limits.missingMs;
   }
 

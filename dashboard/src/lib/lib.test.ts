@@ -38,6 +38,8 @@ describe('plain words for a row', () => {
     expect(phaseOf({ status: 'verifying', phase: 'review_wait' })).toBe('In review');
     expect(phaseOf({ status: 'ready', needsApproval: true })).toBe('Ready to approve');
     expect(phaseOf({ status: 'needs_human', phase: 'agent' })).toBe('');
+    expect(phaseOf({ status: 'ready' })).toBe('Merging soon');
+    expect(phaseOf({ status: 'ready', waiting: 'Remote access is off.' })).toBe('Waiting for remote access');
   });
   test('elapsed time keeps counting from the start', () => {
     expect(elapsed(now - 30_000, now)).toBe('under 1m');

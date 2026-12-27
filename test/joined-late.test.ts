@@ -6,6 +6,7 @@ import type { Server } from 'node:http';
 import type { Socket } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { disableCloudConfig, ensureCloudConfig } from '../src/cloud-config.ts';
 import { fleetClient, joinFleet } from '../src/fleet-client.ts';
 import type { HubOptions } from '../src/hub.ts';
 import { paths } from '../src/paths.ts';
@@ -13,6 +14,7 @@ import { placeWait } from '../src/placement.ts';
 import type { CloudRelayClient } from '../src/relay-client.ts';
 import { sendBundle } from '../src/transport.ts';
 import { joinedWorld, keptFiles, MB, mock, nextHub, type World } from './joined-harness.ts';
+import { RELAY_ORIGIN } from './relay-harness.ts';
 import { settleTasks, sh, until } from './helpers.ts';
 
 /** Finished work that takes long to reach the hub, or cannot reach it any more. */
@@ -223,6 +225,39 @@ test('the time in which the hub had no relay does not count against work that ca
   assert.equal(await late.send(), late.head);
   assert.equal((await settleTasks(w.coord, [late.id], w.root, 20_000))[0]!.status, 'done');
   assert.equal((await until(gone.now, (task) => task.status !== 'ready', 10_000, 'the report')).attention, never, 'the time counts again');
+});
+
+test('while remote access is off, finished work that needs it says so wherever its task is shown', { timeout: 60_000 }, async (t) => {
+  const missingMs = 3_000, w = await finishing(t, { transfers: { missingMs } }, { relay: true }), { client } = w.hub;
+  const { cloudRelay } = w.hub as unknown as { cloudRelay: CloudRelayClient };
+  const work = w.task('held'), approval = w.task('approval');
+  w.coord.db.prepare('UPDATE tasks SET needs_approval = 1 WHERE id = ?').run(approval.id);
+  for (const one of [work, approval]) await one.ready();
+  const waiting = async () => (await client['task.get']({ id: work.id })).waiting;
+  const step = async () => (await client['features.list']({ project: w.project.id })).features.find((f) => f.id === `task:${work.id}`)!.pieces[0]!.step;
+  const said = () => w.coord.eventsSince(0, null, 100, work.id).filter((e) => e.kind === 'task.work_away').map((e) => e.message);
+  await delay(500);
+  assert.deepEqual([await waiting(), await step(), said()], [null, 'Merging soon', []]);
+
+  disableCloudConfig();
+  await client['cloud.reload']({});
+  const why = 'Remote access is off, so the finished work is still on box. It comes when remote access is on again: run ym cloud setup on the hub computer. Or cancel this task.';
+  assert.equal(await until(waiting, Boolean, 5_000, 'the reason'), why);
+  await delay(missingMs + 500);
+  const board = await client['board.status']({ projectId: w.project.id });
+  assert.deepEqual([work.now().status, board.active.find((one) => one.id === work.id)!.waiting, await step()], ['ready', why, 'Waiting for remote access']);
+  assert.equal(board.attention.find((one) => one.id === approval.id)!.why, `Waiting for your approval to merge. ${why}`);
+  assert.deepEqual(said(), [`"Fill held" waits. ${why}`], 'once in its activity');
+
+  // As after more than a minute.
+  Object.assign(cloudRelay, { lostAt: Date.now() - 5 * 60_000 });
+  ensureCloudConfig(RELAY_ORIGIN);
+  await client['cloud.reload']({});
+  await until(waiting, (reason) => reason === null, 5_000, 'the reason to go');
+  assert.deepEqual([await step(), said().length], ['Merging soon', 2], 'open pages hear of it');
+  await until(async () => (await client['cloud.status']({})).machines, Boolean, 10_000, 'the hub to return');
+  assert.equal(await work.send(), work.head);
+  assert.equal((await settleTasks(w.coord, [work.id], w.root, 20_000))[0]!.status, 'done');
 });
 
 test('work that waits for approval is called missing too, and only when it did not come', { timeout: 40_000 }, async (t) => {

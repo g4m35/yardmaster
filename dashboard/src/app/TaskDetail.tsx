@@ -54,7 +54,7 @@ function Loaded({ data, error, need }: { data: TaskDetail; error: string | null;
   const shownFor = useRef(t.id);
   if (shownFor.current !== t.id) { shownFor.current = t.id; setPanel(chosenPanel(t.id) ?? defaultPanel(t)); }
   const run = [...data.runs].reverse().find((r) => r.role !== 'review') ?? data.runs.at(-1);
-  const phase = phaseOf({ ...t, phase: run?.phase });
+  const phase = phaseOf({ ...t, phase: run?.phase, waiting: data.waiting });
   const project = board?.projects.find((p) => p.id === t.project_id)?.name;
   const live = t.status === 'running' || t.status === 'verifying';
   const touched = run?.touched ?? [];
@@ -73,6 +73,7 @@ function Loaded({ data, error, need }: { data: TaskDetail; error: string | null;
       {shortTitle(t.title) !== t.title.replace(/\s+/g, ' ').trim() && <p className={styles.fullTitle}>{t.title}</p>}
       <p className={styles.crumb}>{[project, t.id].filter(Boolean).join(' / ')}</p>
       {error && <Alert tone="warning" title="This task could not refresh">{error} Showing what it reported last.</Alert>}
+      {t.status === 'ready' && data.waiting && <Alert tone="warning" title={phase}>{data.waiting}</Alert>}
       <Decision data={data} need={need} onRead={() => choose('change')} />
       <Tabs value={panel} onValueChange={choose}>
         <TabsList aria-label="Task sections">

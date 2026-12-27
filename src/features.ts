@@ -9,6 +9,7 @@ import type { Supervisor } from './supervisor.ts';
 import { attentionKind, attentionReason, needsApproval, waitsOnOwner, type AttentionKind } from './attention.ts';
 import { DeviceEvidenceSchema, type DeviceEvidence } from './device-evidence.ts';
 import { yardHome } from './paths.ts';
+import { workAway } from './placement.ts';
 import { reportWithCosts } from './report.ts';
 import { clip, taskTitle } from './text.ts';
 import { tx } from './transaction.ts';
@@ -69,10 +70,10 @@ interface TaskRow {
   race_group: string | null; retry_note: string | null; pending_rebase: number; conflict_rounds: number;
   feedback_sha: string | null; review_rounds: number; attention: string | null; last_error: string | null; error_fp: string | null;
   attention_since: number | null; landed_at: number | null; created_at: number; updated_at: number;
-  finished_at: number | null; ready_at: number | null; cost_usd: number; place_pending: number;
+  finished_at: number | null; ready_at: number | null; cost_usd: number; place_pending: number; generation: number;
 }
 const TASK_FIELDS = `id, project_id, feature_id, title, status, attempts, race_group, retry_note, pending_rebase, conflict_rounds,
-  feedback_sha, review_rounds, attention, last_error, error_fp, attention_since, landed_at, created_at, updated_at, finished_at, ready_at, cost_usd, place_pending`;
+  feedback_sha, review_rounds, attention, last_error, error_fp, attention_since, landed_at, created_at, updated_at, finished_at, ready_at, cost_usd, place_pending, generation`;
 
 interface FeatureRecord { id: string; project_id: string; name: string; name_key: string; outcome: string | null; updated_at: number }
 
@@ -364,14 +365,15 @@ function waitStart(t: TaskRow): number {
   return t.attention_since ?? (t.status === 'ready' ? t.ready_at : t.status === 'failed' ? t.finished_at : null) ?? t.updated_at;
 }
 
-function stepOf(t: TaskRow, phase: string | null): string | null {
+function stepOf(t: TaskRow, phase: string | null, away: boolean): string | null {
+  if (away) return 'Waiting for remote access';
   if (t.status === 'ready') return needsApproval(t) ? 'Waiting for your approval' : 'Merging soon';
   // A phase describes live work; a stopped or finished task keeps its last one only as history.
   if (t.status !== 'running' && t.status !== 'verifying') return null;
   return STEP[(phase ?? '').split(':')[0] ?? ''] ?? null;
 }
 
-function pieceOf(copies: TaskRow[], phases: Map<string, string | null>): Piece {
+function pieceOf(copies: TaskRow[], { phases, away }: Pick<Context, 'phases' | 'away'>): Piece {
   const staged = copies.map(t => ({
     t, stage: pieceStage({ status: t.status, phase: phases.get(t.id) ?? null, attempts: t.attempts, needsApproval: needsApproval(t), reworked: isReworked(t) }),
   }));
@@ -390,7 +392,7 @@ function pieceOf(copies: TaskRow[], phases: Map<string, string | null>): Piece {
     task: t, stage: chosen.stage, cost: copies.reduce((n, c) => n + c.cost_usd, 0), wait,
     waitingSince: wait ? waitStart(t) : null,
     why: wait && wait !== 'approval' ? reason.question ?? reason.why : null,
-    step: stepOf(t, phases.get(t.id) ?? null), reworked: isReworked(t), needsApproval: needsApproval(t),
+    step: stepOf(t, phases.get(t.id) ?? null, away(t)), reworked: isReworked(t), needsApproval: needsApproval(t),
   };
 }
 
@@ -427,6 +429,8 @@ interface Summary {
 interface Context {
   phases: Map<string, string | null>;
   slow: Map<string, 'slow_progress' | 'queue_stall'>;
+  /** Its finished work cannot come here until remote access is on again. */
+  away: (t: TaskRow) => boolean;
   paused: (projectId: string) => boolean;
   projectNames: Map<string, string>;
 }
@@ -496,7 +500,7 @@ function summarize(unit: Unit, ctx: Context): Summary | null {
     // A finished copy always stands for its piece; the most recently changed one when a race finished twice.
     const done = copies.filter(t => t.status === 'done');
     if (done.length) { finished.push({ copies, task: done.reduce((a, b) => (b.updated_at > a.updated_at ? b : a)) }); continue; }
-    const piece = pieceOf(copies, ctx.phases);
+    const piece = pieceOf(copies, ctx);
     (piece.stage === 'dropped' ? dropped : current).push(piece);
   }
   const stage = featureStage([...current.map(p => p.stage), ...(finished.length ? ['finished' as const] : [])]);
@@ -504,7 +508,7 @@ function summarize(unit: Unit, ctx: Context): Summary | null {
   const isFinished = stage === 'finished';
   const { flags, why, needsYou, stopped } = flagsOf(unit, current, isFinished, ctx);
   finished.sort((a, b) => endedAt(b.task) - endedAt(a.task) || b.task.created_at - a.task.created_at);
-  const recent = finished.slice(0, FINISHED_SHOWN).map(f => pieceOf(f.copies, ctx.phases));
+  const recent = finished.slice(0, FINISHED_SHOWN).map(f => pieceOf(f.copies, ctx));
   const shown = [...current, ...recent, ...dropped.sort((a, b) => endedAt(b.task) - endedAt(a.task)).slice(0, FINISHED_SHOWN)].sort(byCreated);
   const counted = [...current.map(p => p.task), ...finished.map(f => f.task)];
   const waiting = current.flatMap(p => p.waitingSince === null ? [] : [p.waitingSince]);
@@ -600,6 +604,7 @@ function summarizeAll(coord: Coordinator, tasks: TaskRow[], opts: { supervisor?:
   const ctx: Context = {
     phases: latestPhases(coord, tasks.filter(t => PHASED.includes(t.status)).map(t => t.id)),
     slow,
+    away: (t) => workAway(coord, t) !== null,
     paused: (projectId) => coord.pausedState(projectId).paused,
     projectNames: new Map(coord.listProjects().map(p => [p.id, p.name])),
   };

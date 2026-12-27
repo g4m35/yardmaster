@@ -175,12 +175,13 @@ export class Hub {
     const cfg = loadConfig();
     this.privateDashboardOrigin = dashboardOrigin(opts.dashboardOrigin ?? cfg.hub.dashboardOrigin);
     const verifySlots = new Semaphore(verifySlotsFor(cfg));
+    const claimOf = (t: Task) => taskClaim(t.id, t.generation, machineIn(t.assignee ?? '') ?? '');
     // Merge checks get a slot of their own: a long combined test run must not hold up every finished task's checks.
     this.integrator = new Integrator(this.coord, new Semaphore(1), (t) => {
       this.noticeSleep();
       const reachable = comesOverRelay(this.coord, t) ? this.cloudRelay.reachableSince() : 0;
-      return this.transfers.awaited(taskClaim(t.id, t.generation, machineIn(t.assignee ?? '') ?? ''), Math.max(t.ready_at ?? 0, reachable));
-    });
+      return this.transfers.awaited(claimOf(t), Math.max(t.ready_at ?? 0, reachable));
+    }, (t) => comesOverRelay(this.coord, t) && !this.cloudRelay.status().enabled && !this.transfers.taking(claimOf(t)));
     this.supervisor = new Supervisor(this.coord);
     const cleanup = createCleanupSession(this.coord);
     this.portfolio = new Portfolio(this.coord);

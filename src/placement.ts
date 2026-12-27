@@ -46,7 +46,7 @@ const readyByKey = (taskId: string) => `ready_by:${taskId}`;
 export const noteReady = (coord: Coordinator, taskId: string, claim: { generation?: number; assignee: string }, way: 'relay' | 'direct' | null): void =>
   coord.setMeta(readyByKey(taskId), way && `${claim.generation} ${claim.assignee} ${way}`);
 
-function readyBy(coord: Coordinator, t: Task): { machine: string; way: string } | null {
+function readyBy(coord: Coordinator, t: Pick<Task, 'id' | 'generation'>): { machine: string; way: string } | null {
   const [generation, assignee = '', way = ''] = (coord.getMeta(readyByKey(t.id)) ?? '').split(' ');
   const machine = Number(generation) === t.generation ? machineIn(assignee) : null;
   return machine === null ? null : { machine, way };
@@ -54,6 +54,21 @@ function readyBy(coord: Coordinator, t: Task): { machine: string; way: string } 
 
 /** Whether the computer that finished this task reaches the hub only through the relay. */
 export const comesOverRelay = (coord: Coordinator, t: Task): boolean => readyBy(coord, t)?.way === 'relay';
+
+const awayKey = (taskId: string) => `work_away:${taskId}`;
+
+/** Why finished work does not come for now, or null. It is not called missing, because its computer still has it and can send it. */
+export function workAway(coord: Coordinator, t: Pick<Task, 'id' | 'generation' | 'status'>): string | null {
+  if (t.status !== 'ready' || coord.getMeta(awayKey(t.id)) !== String(t.generation)) return null;
+  return `Remote access is off, so the finished work is still on ${nameOf(coord, readyBy(coord, t)?.machine ?? 'its computer')}. It comes when remote access is on again: run ym cloud setup on the hub computer. Or cancel this task.`;
+}
+
+/** Remembers whether finished work waits for remote access. Each change is one line in the activity, which also refreshes open pages. */
+export function noteAway(coord: Coordinator, t: Task, away: boolean): void {
+  if (away === (coord.getMeta(awayKey(t.id)) === String(t.generation))) return;
+  coord.setMeta(awayKey(t.id), away ? String(t.generation) : null);
+  coord.event(t.project_id, t.id, away ? 'warn' : 'info', 'task.work_away', away ? `"${t.title}" waits. ${workAway(coord, t)}` : `The finished work of "${t.title}" no longer waits for remote access.`);
+}
 
 /** The computer whose access for tasks ended after it finished this one, so that it cannot send the work any more. */
 export function strandedOn(coord: Coordinator, t: Task): string | null {

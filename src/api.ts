@@ -33,7 +33,7 @@ import { coupling, filesIn } from './imports.ts';
 import { joinLink } from './join-link.ts';
 import { PairingStore } from './pairing.ts';
 import { MACHINE_USES, savedUses, type MachineUse } from './machine-uses.ts';
-import { fits, mayGoElsewhere, noteReady, placeWait, PLATFORMS, setElsewhere, shortName, wordsReach } from './placement.ts';
+import { fits, mayGoElsewhere, noteReady, placeWait, PLATFORMS, setElsewhere, shortName, wordsReach, workAway } from './placement.ts';
 import { buildRegistry } from './registry.ts';
 import { literalPattern, normalizePattern, scopesOverlap } from './scope.ts';
 import { tx } from './transaction.ts';
@@ -130,7 +130,8 @@ function attentionItems(coord: Coordinator, tasks: Task[]) {
     .filter(waitsOnOwner)
     .map((t) => {
       const { why, question } = attentionReason(t);
-      return { id: t.id, projectId: t.project_id, title: t.title, status: t.status, native: Boolean(t.native_handoff), headSha: t.head_sha, why, kind: attentionKind(t), question };
+      const away = workAway(coord, t);
+      return { id: t.id, projectId: t.project_id, title: t.title, status: t.status, native: Boolean(t.native_handoff), headSha: t.head_sha, why: away ? `${why}. ${away}` : why, kind: attentionKind(t), question };
     });
 }
 
@@ -197,7 +198,7 @@ function boardTask(coord: Coordinator, t: Task, now: number, machines?: Machine[
     needsApproval: needsApproval(t),
     lastActivity: t.status === 'running' ? run?.last_activity ?? null : null,
     asking: t.status === 'running' ? runAsking(coord, run) : null,
-    waiting: t.status === 'queued' ? machines ? queueWaiting(coord, t, now, machines, oneProject) : coord.blocker(t, now) : null,
+    waiting: t.status === 'queued' ? machines ? queueWaiting(coord, t, now, machines, oneProject) : coord.blocker(t, now) : workAway(coord, t),
     runOn: t.run_on,
     scope: t.scope,
     featureId: t.feature_id ?? null,
@@ -532,7 +533,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       return {
         task,
         label: STATUS_LABEL[task.status],
-        waiting: task.status === 'queued' ? queueWaiting(coord, task, Date.now(), coord.listMachines(), hooks.oneProject) : null,
+        waiting: task.status === 'queued' ? queueWaiting(coord, task, Date.now(), coord.listMachines(), hooks.oneProject) : workAway(coord, task),
         deps: coord.depsOf(task.id).map((d) => ({ id: d.id, title: d.title, status: d.status })),
         dependents: coord.dependentsOf(task.id).map((d) => ({ id: d.id, title: d.title, status: d.status })),
         runs: coord.runsFor(task.id),
@@ -698,7 +699,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
         const tasks = p.ids.map((id) => coord.getTask(id));
         if ((p.until === 'any' ? tasks.some(settled) : tasks.every(settled)) || Date.now() >= deadline) {
           const machines = coord.listMachines(), now = Date.now();
-          return tasks.map((t, i) => (t ? { id: t.id, title: t.title, status: t.status, label: STATUS_LABEL[t.status], summary: clip(t.summary, 400), attention: t.attention, waiting: t.status === 'queued' ? queueWaiting(coord, t, now, machines, hooks.oneProject) : null, asksPlace: asksPlace(t) } : { id: p.ids[i]!, status: 'missing' as const }));
+          return tasks.map((t, i) => (t ? { id: t.id, title: t.title, status: t.status, label: STATUS_LABEL[t.status], summary: clip(t.summary, 400), attention: t.attention, waiting: t.status === 'queued' ? queueWaiting(coord, t, now, machines, hooks.oneProject) : workAway(coord, t), asksPlace: asksPlace(t) } : { id: p.ids[i]!, status: 'missing' as const }));
         }
         await new Promise((r) => setTimeout(r, 1000));
         gone?.throwIfAborted();

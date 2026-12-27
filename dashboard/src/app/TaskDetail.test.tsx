@@ -49,6 +49,21 @@ describe('a task in view', () => {
     });
   });
 
+  test('finished work that waits for remote access says so in the list and at the top of the task, until it does not', async () => {
+    const waiting = 'Remote access is off, so the finished work is still on box.';
+    let away = true;
+    const { store, panel } = await openTask((m) => m === 'task.get' ? detail('t-one', { status: 'ready', ready_at: now }, { waiting: away ? waiting : null })
+      : m === 'board.status' ? board({ active: [{ id: 't-one', title: 'Exact t-one', status: 'ready', readyAt: now, waiting: away ? waiting : null }] }) : undefined);
+    expect(await within(panel).findByText(waiting)).toBeTruthy();
+    expect(screen.getAllByText(waiting).length).toBe(2);
+    expect(screen.getByText('Ready to merge · Waiting for remote access')).toBeTruthy();
+    expect(screen.queryByText(/Merging soon/)).toBeNull();
+    away = false;
+    await act(async () => { await store.refresh(); await settle(); });
+    expect((await screen.findAllByText(/Merging soon/)).length).toBeGreaterThan(0);
+    await waitFor(() => expect(screen.queryByText(waiting)).toBeNull());
+  });
+
   test('opens on what its state calls for, and keeps the chosen panel and focus across live updates', async () => {
     const { hub, store, panel } = await openTask((m) => m === 'task.get' ? checking() : m === 'task.logs' ? `16:24 tool Bash cd "${wt}"; npm test\n16:25 edit Write ${wt}/src/a.ts` : undefined);
     expect(await within(panel).findByRole('heading', { name: 'Exact fixture task' })).toBeTruthy();

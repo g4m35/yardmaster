@@ -166,6 +166,7 @@ function WorkingRow({ task: t }: { task: ActiveTask }) {
             {who ? <span>{who}{t.model ? ' · ' + t.model : ''}</span> : null}
           </span>
           {activity && <span className={styles.activity}>{clip(activity, 140)}</span>}
+          {t.waiting && <span className={styles.activity}>{t.waiting}</span>}
         </span>
         <span className={styles.rowSide}>
           <span className={styles.num}>{time}</span>
