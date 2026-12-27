@@ -95,7 +95,7 @@ test('source proof markers survive OS temporary-directory cleanup', async t => {
   assert.ok(proof?.startsWith(box.home + '/'), `proof must live under Yardmaster state, got ${proof}`);
 });
 
-test('healthy source monitors avoid minute-by-minute deep scans and share a ten-minute guard', async t => {
+test('healthy monitors avoid minute-by-minute deep scans; after ten minutes the source and then one copy at a time are looked at', async t => {
   const box = fixture(); const log = join(box.root, 'find-count');
   command(join(box.root, 'bin'), 'find', `import {appendFileSync} from 'node:fs';import {spawnSync} from 'node:child_process';appendFileSync(${JSON.stringify(log)}, 'x');const r=spawnSync('/usr/bin/find',process.argv.slice(2),{stdio:'inherit'});process.exit(r.status??1);`);
   const previousPath = process.env.PATH; process.env.PATH = join(box.root, 'bin') + ':' + previousPath;
@@ -105,8 +105,10 @@ test('healthy source monitors avoid minute-by-minute deep scans and share a ten-
   let time = now; t.mock.method(Date, 'now', () => time);
   for (let minute = 1; minute < 10; minute++) { time = now + minute * 60_000; invalidateSize(box.root); await worktreeBytes(box.root, ['node_modules']); }
   assert.equal(fs.readFileSync(log, 'utf8').length, initial);
-  time = now + 600_001; invalidateSize(box.root); await worktreeBytes(box.root, ['node_modules']);
-  assert.equal(fs.readFileSync(log, 'utf8').length, initial + 1);
+  for (const scans of [2, 3, 3]) {
+    time = Math.max(time, now + 540_001) + 60_000; invalidateSize(box.root); await worktreeBytes(box.root, ['node_modules']);
+    assert.equal(fs.readFileSync(log, 'utf8').length, initial + scans);
+  }
 });
 
 test('source notifications at exactly the proof ctime boundary reject the exemption', async t => {

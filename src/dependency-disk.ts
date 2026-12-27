@@ -27,7 +27,11 @@ interface Clone {
   source: Source;
   shared: boolean;
   copiedAt: bigint;
+  marker: string;
+  checkedAt: number;
 }
+/** How long a change that no file notification reported can stay unnoticed before files are looked at again. */
+const RECHECK_MS = 10 * 60_000;
 const clones = new Map<string, Clone>();
 const sources = new Map<string, Source>();
 const acquisitions = new Map<string, Promise<Source>>();
@@ -119,13 +123,8 @@ function acquireSource(path: string): Promise<Source> {
   return pending.then(source => { source.users++; return source; });
 }
 
-async function createSource(path: string): Promise<Source> {
-  const current = await stamp(path);
-  const previous = sources.get(path);
-  if (previous && previous.stamp === current && await verifySource(previous)) {
-    await previous.ready; return previous;
-  }
-  previous?.invalidate();
+/** An empty file whose times `find` compares others with. */
+async function createProof(): Promise<{ marker: string; cleanup(): void }> {
   const state = join(yardHome(), 'clone-proofs');
   await mkdir(state, { recursive: true });
   await sweepProofs(state);
@@ -134,12 +133,22 @@ async function createSource(path: string): Promise<Source> {
   proofs.add(proof);
   const marker = join(proof, 'started');
   await writeFile(marker, '');
+  return { marker, cleanup: () => { void rm(proof, { recursive: true, force: true }).then(() => proofs.delete(proof), () => {}); } };
+}
+
+async function createSource(path: string): Promise<Source> {
+  const current = await stamp(path);
+  const previous = sources.get(path);
+  if (previous && previous.stamp === current && await verifySource(previous)) {
+    await previous.ready; return previous;
+  }
+  previous?.invalidate();
+  const { marker, cleanup } = await createProof();
   const since = (await lstat(marker, { bigint: true })).mtimeNs;
   // find is strict; move its reference before this tick so equal-ctime writes are included too.
   const before = Number(since / 1000n - 1n) / 1e6;
   await utimes(marker, before, before);
   if ((await lstat(marker, { bigint: true })).mtimeNs >= since) throw new Error('Cannot establish an inclusive source clock');
-  const cleanup = () => { void rm(proof, { recursive: true, force: true }).then(() => proofs.delete(proof), () => {}); };
   const source: Source = { path, stamp: current, id: ++sourceEpoch, dirty: false, uncertain: false, users: 0, marker, checkedAt: 0,
     ready: Promise.resolve(), stop: () => {}, invalidate: (at, uncertain = false) => {
       if (source.dirty) return;
@@ -192,12 +201,33 @@ async function clock(parent: string): Promise<bigint> {
   } finally { await rm(marker, { recursive: true, force: true }); }
 }
 
+/**
+ * macOS drops file notifications while many files are written, without a word. A copy whose files changed since then
+ * would count as shared for good.
+ */
+async function recheckClone(path: string, record: Clone): Promise<void> {
+  record.checkedAt = Date.now();
+  try {
+    const result = await run('find', [path, '-cnewer', record.marker, '-print0', '-quit'], { timeoutMs: 30_000 });
+    if (result.code !== 0 || result.stdout) discard(path, record);
+  } catch (err) {
+    discard(path, record);
+    if (err instanceof UtilityProcessError) throw err;
+  }
+}
+
 async function recordDependencyClone(path: string, source: Source, copiedAt: bigint): Promise<void> {
   let record: Clone | null = null;
   try {
-    record = { stamp: await stamp(path), dirty: false, stop: () => {}, source, shared: true, copiedAt };
+    const { marker, cleanup } = await createProof();
+    record = { stamp: '', dirty: false, stop: cleanup, source, shared: true, copiedAt, marker, checkedAt: Date.now() };
+    // Rounded up, because find compares strictly and only changes after the copy count.
+    const at = Number(copiedAt / 1000n + 2n) / 1e6;
+    await utimes(marker, at, at);
+    record.stamp = await stamp(path);
     const clone = record;
-    record.stop = await monitor(path, copiedAt, () => discard(path, clone));
+    const stop = await monitor(path, copiedAt, () => discard(path, clone));
+    record.stop = () => { stop(); cleanup(); };
     if (!await verifySource(source) || record.stamp !== await stamp(path)) discard(path, record);
     if (!record.dirty) clones.set(path, record);
   } catch (err) {
@@ -235,7 +265,11 @@ export async function worktreeBytes(root: string, shareDirs: string[]): Promise<
   const cached = totals.get(key);
   if (!cached || cached.revision !== diskSizeRevision() || Date.now() - cached.at >= 60_000) {
     const relevant = new Set([...clones].filter(([path]) => path.startsWith(root + '/')).map(([, record]) => record.source));
-    for (const source of relevant) if (Date.now() - source.checkedAt >= 10 * 60_000) await verifySource(source);
+    for (const source of relevant) if (Date.now() - source.checkedAt >= RECHECK_MS) await verifySource(source);
+    // One copy at a time: each look reads the details of every file in it.
+    const [due] = [...clones].filter(([path, record]) => path.startsWith(root + '/') && Date.now() - record.checkedAt >= RECHECK_MS)
+      .sort(([, a], [, b]) => a.checkedAt - b.checkedAt);
+    if (due) await recheckClone(...due);
   }
   const started = revision;
   const exempt = new Set<string>();
