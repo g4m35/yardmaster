@@ -195,7 +195,8 @@ function Happened({ data, active }: { data: TaskDetail; active: boolean }) {
       finally { inFlight = false; }
     };
     void read();
-    const timer = setInterval(read, 2000);
+    // A paired device spends its relay's daily allowance with every read.
+    const timer = setInterval(read, store.mode === 'device' ? 4000 : 2000);
     return () => { stopped = true; clearInterval(timer); };
   }, [store, t.id, t.worktree, active]);
   const history = (data.events ?? []).slice(-12).reverse();

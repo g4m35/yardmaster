@@ -1,7 +1,7 @@
 import { spawn, execFile, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
-import { basename, delimiter, join } from 'node:path';
+import { basename, delimiter, isAbsolute, join } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
@@ -36,6 +36,14 @@ function cloudAuth(agent: string, name: string, env: NodeJS.ProcessEnv): boolean
   if (agent !== 'claude') return false;
   if (env.CLAUDE_CODE_USE_BEDROCK && /^AWS_/.test(name)) return true;
   return !!env.CLAUDE_CODE_USE_VERTEX && ['GOOGLE_APPLICATION_CREDENTIALS', 'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION'].includes(name);
+}
+
+/** Names of the variables set in `env` that sign these agents in, so a hub that lacks them can say which. */
+export function signInVariables(agents: readonly string[], env: NodeJS.ProcessEnv = process.env): string[] {
+  const switches = agents.includes('claude') ? ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX'] : [];
+  const codex = agents.includes('codex') ? ['CODEX_API_KEY'] : [];
+  return Object.keys(env).filter((name) => env[name] && ([...switches, ...codex].includes(name) ||
+    agents.some((agent) => AGENT_AUTH[agent]?.includes(name) || cloudAuth(agent, name, env)))).sort();
 }
 
 function secretEnv(name: string, value: string): boolean {
@@ -119,7 +127,9 @@ async function runUnscoped(cmd: string, args: string[], opts: RunOptions = {}): 
 
 function runWithInput(cmd: string, args: string[], opts: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; input?: string }): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? cleanEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? cleanEnv(), stdio: ['pipe', 'pipe', 'pipe'], timeout: opts.timeoutMs });
+    // A program may exit without reading its input. Its exit code says what happened, not the broken pipe.
+    child.stdin.on('error', () => undefined);
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     let stdout = '';
@@ -837,6 +847,26 @@ export async function processStartTime(pid: number): Promise<number | null> {
   if (!s) return null;
   const t = Date.parse(s);
   return Number.isNaN(t) ? null : t;
+}
+
+/** Shell words that are not programs, so their absence from PATH says nothing. */
+const SHELL_WORDS = new Set(['cd', 'test', 'export', 'set', 'unset', 'source', 'eval', 'exec', 'command', 'type', 'ulimit', 'umask', 'wait', 'trap', 'if', 'for', 'while', 'until', 'case', 'time',
+  'true', 'false', 'echo', 'printf', 'read', 'shift', 'exit', 'return', 'function', 'select', 'let', 'local', 'declare', 'alias',
+  'pushd', 'popd', 'dirs', 'shopt', 'hash', 'builtin', 'jobs', 'kill', 'times']);
+
+/**
+ * The program a shell command starts with, when it is certain that this machine cannot find it. Null whenever there is
+ * doubt: a path, a shell word, a quoted or computed name, a command that sets its own PATH, or anything after which the
+ * whole command can still pass (`||`, `;`, a pipe, `&`, a subshell).
+ */
+export function missingProgram(command: string): string | null {
+  if (/[|;()\n`]/.test(command) || /&/.test(command.replaceAll('&&', ''))) return null;
+  const words = command.trim().split(/\s+/);
+  while (/^[A-Za-z_]\w*=[^'"`$\\]*$/.test(words[0] ?? '')) if (words.shift()!.startsWith('PATH=')) return null;
+  const name = words[0] ?? '';
+  // A relative PATH entry depends on the folder the command runs in, which is not this process's.
+  if ((process.env.PATH ?? '').split(delimiter).some(dir => !isAbsolute(dir))) return null;
+  return /^[A-Za-z0-9][\w.+-]*$/.test(name) && !SHELL_WORDS.has(name) && !which(name) ? name : null;
 }
 
 export function which(cmd: string): string | null {

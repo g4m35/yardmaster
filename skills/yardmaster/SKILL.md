@@ -5,47 +5,48 @@ description: Run work in parallel across several coding agents without collision
 
 # Working with Yardmaster
 
-Yardmaster runs background agents (Claude Code, Codex, Cursor, OpenCode, Gemini) in their own git worktrees,
-checks their work with the repo's tests, has a second model review risky changes, and merges results onto
-`yardmaster/integration`. It never touches the user's branch.
+Yardmaster runs background agents in their own copies of the repo, runs the repo's checks, reviews risky changes and
+collects finished work on `yardmaster/integration`. It never touches the user's branch.
 
-## When to fan out
-Split work when the parts touch different files and can be checked independently (a feature plus its docs,
-several endpoints, a refactor per package). Keep it in this session when the parts change the same few files
-or each step depends on seeing the last one.
+If the `yard_` tools are missing, run the same ones from the shell: `ym call yard_status`, or
+`ym call yard_add_tasks -` with the JSON on stdin. `ym call` lists them.
 
-## How to fan out well
-1. Call `yard_add_tasks` once with all tasks. For each task give:
-   - `title`: short, and `prompt`: self-contained (the background agent does not see this conversation),
-   - `files`: the files or globs it will change. This is what prevents collisions; be specific,
-   - `after`: keys of tasks it truly needs first (use `key` to reference tasks in the same call),
-   - `tier`: `cheap` for docs and small edits, `strong` for tricky or risky logic, otherwise leave it out,
-   - `feature`: what a person will be able to do once the work is finished, in plain words the user would use
-     (for example "Renters can pay a deposit"). Tasks that build the same thing share the same feature name,
-   - `outcome`: one sentence on what the user will see when it is finished. Write both for a non-technical
-     reader; never use words like PR, CI, merge or refactor in them.
-2. Call `yard_wait` with the returned ids instead of polling `yard_status`.
-3. Report back with what merged and anything listed as needing the user.
+## The loop
+1. **Split.** Use it when parts touch different files and can be checked alone. Do the work here when the parts share
+   a few files or each step needs the last one. Call `yard_add_tasks` once with all tasks.
+2. **Keep one part** for yourself and do it while the others run.
+3. **Wait.** `yard_wait` returns when any task finishes. Call it again with the ids it lists. Do not poll `yard_status`.
+4. **Handle problems.** Read `yard_task`, then `yard_control` `redirect` with a note, once. If it fails again, ask the user.
+5. **Review** what came back against the request.
+6. **Tell the user** what changed in plain words, and **ask** before you run `ym land`. Until then nothing is in their
+   branch. `approve` also needs their yes.
+7. **Record** what would have saved time with `yard_learn`: a build step, a convention, a trap.
 
-## While editing yourself
-- Files you edit are reserved for you automatically when hooks are installed. Without hooks, call
-  `yard_claim_files` before editing shared files and `yard_release_files` when done.
-- If an edit is blocked because another agent holds the file, work on something else or ask the user.
-- `yard_who` tells you who is changing a path. `yard_send` leaves a short note for another task or session.
+## A good task
+```json
+{"title": "Add CSV export", "files": ["src/reports/**"], "tier": "standard",
+ "prompt": "Add GET /reports.csv in src/reports/routes.ts. Same columns as the table. Add tests.",
+ "feature": "Owners can download reports", "outcome": "A download button on the reports page."}
+```
+- `prompt`: everything needed. The other agent cannot see this chat.
+- `files`: what it will change. This prevents collisions, so be specific.
+- `after`: tasks it needs first, by id or `key`.
+- `feature` and `outcome`: plain words for a non-technical reader. Tasks for the same thing share a feature name.
 
-## Make the next agent better
-When you learn something about this repo that would have saved time (a required build step, a convention, a
-trap), record it with `yard_learn` and the files it applies to. Future agents get it in their briefing.
+| Field | Choose |
+|---|---|
+| `tier` | `cheap` for docs and small edits, `strong` for risky logic, else leave out |
+| `review` | `always` for security, payments or data |
+| `bestOf` | `2` to race two agents on a hard bug |
+| `agent` | only if the user asks for one |
 
-## Steering
-`yard_control` with `redirect` and a `note` restarts a background agent with new guidance and keeps its work.
-`retry`, `cancel`, `stop`, `approve` and `prioritize` do what they say.
+## Files
+Files you edit are reserved for you when hooks are installed. Without hooks, `yard_claim_files` first and
+`yard_release_files` after. If a file is held, do something else or ask. `yard_who` says who has it, `yard_send` leaves a note.
 
 ## Pushing and CI
-Every push to a pull request runs the repo's whole CI suite, and on private repos that costs the user money.
-- Don't push to find out whether something works. Run the checks locally, fix, then push once when the change is done.
-- If the repo has the Yardmaster push gate, `git push` runs the checks first and stops a failing push; fix what it
-  reports rather than retrying. It skips trees that already passed, so re-pushing the same files is free.
-- If a push is held because CI is still running or the month's CI allowance is used up, stop and tell the user.
-  Don't bypass it (`YM_CI_SKIP`, `YM_CI_FORCE`, `--no-verify`) unless they ask you to.
-- For work Yardmaster merged, `ym ci ship` pushes the whole batch as one pull request instead of one per task.
+A push to a pull request can cost the user CI money.
+- Run checks locally and push once, when the change is done. If the push gate stops a push, fix what it reports.
+- If it is held for the CI allowance, stop and tell the user. Never bypass it (`YM_CI_SKIP`, `YM_CI_FORCE`,
+  `--no-verify`) unless they ask.
+- `ym ci ship` sends all finished work as one pull request.

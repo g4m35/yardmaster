@@ -74,7 +74,7 @@ export class SummaryReads {
   }
 }
 
-const keyOf = (id: string, head: string | null | undefined) => `${id}\0${head ?? ''}`;
+const keyOf = (id: string, head: string | null | undefined) => `${id} ${head ?? ''}`;
 
 const reads = new WeakMap<HubStore, SummaryReads>();
 

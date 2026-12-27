@@ -114,7 +114,10 @@ test('dashboard queue is paged with stable ties and immediate routing reasons', 
   assert.equal(next.next, null);
   assert.deepEqual([...first.active, ...next.items].map(t => t.id), tasks.map(t => t.id).sort());
   assert.match(first.active[0]!.waiting!, /No worker online/);
-  assert.equal((await client['board.status']({ projectId: s.project.id })).active.length, 23);
+  // `ym status` reads the whole board, which must give the same reason.
+  const whole = (await client['board.status']({ projectId: s.project.id })).active;
+  assert.equal(whole.length, 23);
+  assert.match(whole[0]!.waiting!, /No worker online/);
 });
 
 test('line feedback requeues only the artifact waiting for approval and fences stale approval', async () => {

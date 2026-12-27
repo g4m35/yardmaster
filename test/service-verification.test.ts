@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { sandbox, sh } from './helpers.ts';
@@ -311,4 +312,39 @@ test('a receipt is not written into a folder swapped in meanwhile, and a failed 
   assert.throws(() => swapped.finish(during(() => { renameSync(swapped.directory, `${swapped.directory}-moved`); symlinkSync(outside, swapped.directory); })), /receipt folder was replaced/);
   assert.deepEqual(readdirSync(outside), ['result.json']);
   assert.equal(readFileSync(join(outside, 'result.json'), 'utf8'), 'mine');
+});
+
+test('a folder put at the receipt, or taken away again, in the middle of a write does not cost the run its receipt', () => {
+  sandbox();
+  const receipt = serviceReceipt(randomUUID(), {});
+  const rename = fs.renameSync;
+  // What the running command can do between the writer's check and its rename, made to happen exactly then.
+  const during = (applies: (from: string, to: string) => boolean, act: () => void) => {
+    let done = false;
+    fs.renameSync = (from, to) => { if (!done && applies(String(from), String(to))) { done = true; act(); } rename(from, to); };
+    syncBuiltinESMExports();
+    try { receipt.spawned({ pid: 1, startedAt: 1 }); } finally { fs.renameSync = rename; syncBuiltinESMExports(); }
+    assert.equal(done, true);
+    assert.equal(JSON.parse(readFileSync(receipt.file, 'utf8')).process.pid, 1);
+  };
+  const toFolder = () => { fs.rmSync(receipt.file, { recursive: true, force: true }); mkdirSync(receipt.file); };
+  during((_from, to) => to === receipt.file, toFolder);
+  toFolder();
+  during(from => from === receipt.file, () => fs.rmSync(receipt.file, { recursive: true }));
+  assert.equal(readdirSync(receipt.directory).some(name => name.endsWith('.tmp')), false);
+});
+
+test('a write tried again never follows a folder swapped for a link', () => {
+  const s = sandbox(), outside = join(s.home, 'outside');
+  mkdirSync(join(outside, 'result.json'), { recursive: true });
+  const receipt = serviceReceipt(randomUUID(), {}), rename = fs.renameSync;
+  let swapped = false;
+  fs.renameSync = (from, to) => {
+    if (!swapped && to === receipt.file) { swapped = true; rename(receipt.directory, `${receipt.directory}-moved`); symlinkSync(outside, receipt.directory); }
+    rename(from, to);
+  };
+  syncBuiltinESMExports();
+  try { assert.throws(() => receipt.spawned({ pid: 1, startedAt: 1 }), /receipt folder was replaced/); }
+  finally { fs.renameSync = rename; syncBuiltinESMExports(); }
+  assert.deepEqual(readdirSync(outside), ['result.json']);
 });

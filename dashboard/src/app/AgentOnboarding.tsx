@@ -7,22 +7,13 @@ import { CodeBlock } from '@/components/arc/code-block/code-block';
 import { CopyButton } from '@/components/arc/copy-button/copy-button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/arc/tabs/tabs';
 import { plural } from '@/lib/format';
+import { AGENTS_MD, INSTALL_CLI, QUICK_CLI, agentPrompt } from '../../../src/onboarding-text';
 import type { ConnectActionResult, OnboardingAgentId, OnboardingSnapshot } from '../../../src/onboarding-types';
 import { useHub, useStore } from './hub';
 import styles from './AgentOnboarding.module.css';
 
 type Mode = 'prompt' | 'connect' | 'code';
 type CodeFormat = 'mcp' | 'repo' | 'agents_md' | 'cli';
-type PromptTarget = 'any' | 'claude' | 'codex' | 'cursor' | 'gemini' | 't3';
-
-const PROMPT_TARGETS: { id: PromptTarget; label: string }[] = [
-  { id: 'any', label: 'Any agent' },
-  { id: 'claude', label: 'Claude Code' },
-  { id: 'codex', label: 'Codex' },
-  { id: 'cursor', label: 'Cursor' },
-  { id: 'gemini', label: 'Gemini CLI' },
-  { id: 't3', label: 'T3 Code' },
-];
 
 const FALLBACK_SNAPSHOT: OnboardingSnapshot = {
   version: '',
@@ -68,42 +59,15 @@ const FALLBACK_SNAPSHOT: OnboardingSnapshot = {
     },
   ],
   snippets: {
-    agentPrompt: [
-      'Set up Yardmaster (ym) for this repository and connect my coding agents:',
-      '1. Check `ym --version`. If missing, install it with: curl -fsSL https://raw.githubusercontent.com/g4m35/yardmaster/main/install.sh | sh',
-      '2. Ensure the local hub is running: `ym hub status || ym hub start`',
-      '3. Register this repository so AI tasks can run in isolated worktrees: `ym init`',
-      '4. Connect my installed coding agents (MCP tools, skill, and file-lock hooks): `ym connect all`',
-      '5. Run `ym doctor` and report back which agents are ready and whether any step failed.',
-    ].join('\n'),
-    quickCli: 'ym init && ym connect all && ym doctor',
-    installCli: 'curl -fsSL https://raw.githubusercontent.com/g4m35/yardmaster/main/install.sh | sh',
+    agentPrompt: agentPrompt(),
+    quickCli: QUICK_CLI,
+    installCli: INSTALL_CLI,
     mcpJson: JSON.stringify({ mcpServers: { yardmaster: { command: 'ym', args: ['mcp'] } } }, null, 2),
     repoConfigJson: JSON.stringify({ preset: 'balanced', verify: ['npm test'], integration: { requireApproval: true } }, null, 2),
-    agentsMd: [
-      '## Yardmaster multi-agent coordination',
-      '- Use `yard_add_tasks` to fan out independent work across isolated worktrees (always pass specific `files` globs so agents never collide).',
-      '- Call `yard_wait` on returned task ids instead of polling `yard_status`.',
-      '- Before editing shared files directly, reserve them with `yard_claim_files` (automatic when Yardmaster hooks are installed).',
-      '- Save repo gotchas and required build steps with `yard_learn` so future tasks inherit them.',
-    ].join('\n'),
+    agentsMd: AGENTS_MD,
     ciWorkflow: '# Run local checks once per tree before every git push:\nym ci init\n\n# Check CI gate health:\nym ci status',
   },
 };
-
-function tailoredPrompt(basePrompt: string, target: PromptTarget): string {
-  if (target === 'any') return basePrompt;
-  if (target === 't3') {
-    return basePrompt.replace(
-      '4. Connect my installed coding agents (MCP tools, skill, and file-lock hooks): `ym connect all`',
-      '4. Connect Claude Code and Codex so T3 Code picks up Yardmaster MCP tools, skill, and file-lock hooks: `ym connect claude,codex`',
-    );
-  }
-  return basePrompt.replace(
-    '4. Connect my installed coding agents (MCP tools, skill, and file-lock hooks): `ym connect all`',
-    `4. Connect ${target} with Yardmaster MCP tools, skill, and hooks: \`ym connect ${target}\``,
-  );
-}
 
 export function AgentOnboarding({ offline, onAddProject }: { offline: boolean; onAddProject?: () => void }) {
   const store = useStore();
@@ -111,7 +75,6 @@ export function AgentOnboarding({ offline, onAddProject }: { offline: boolean; o
   const [snapshot, setSnapshot] = useState<OnboardingSnapshot | null>(null);
   const [liveRpc, setLiveRpc] = useState(false);
   const [mode, setMode] = useState<Mode>('prompt');
-  const [promptTarget, setPromptTarget] = useState<PromptTarget>('any');
   const [codeFormat, setCodeFormat] = useState<CodeFormat>('mcp');
   const [codeClient, setCodeClient] = useState<OnboardingAgentId>('cursor');
   const [busyTarget, setBusyTarget] = useState<string | null>(null);
@@ -263,7 +226,7 @@ export function AgentOnboarding({ offline, onAddProject }: { offline: boolean; o
           >
             {connectFeedback.error ? connectFeedback.error : (
               <>
-                Restart open agent sessions to load the updated MCP tools and hooks.
+                Restart open agent sessions to load the tools. In Codex, type /hooks and approve Yardmaster.
                 <span className={styles.resultList} role="list">
                   {connectFeedback.results.map((r) => (
                     <span key={`${r.agent}:${r.detail}`} role="listitem" className={styles.resultItem}>
@@ -291,26 +254,9 @@ export function AgentOnboarding({ offline, onAddProject }: { offline: boolean; o
 
           <TabsContent value="prompt" className={styles.tabBody}>
             <p className={styles.note}>
-              Paste this prompt into your coding agent. It checks the CLI, starts the hub, registers the repo, wires MCP tools and hooks, and verifies with <code>ym doctor</code>.
+              Paste this into any coding agent, in the folder of your project. It installs Yardmaster, connects the agents on this computer, and tells you what is left to do.
             </p>
-            <div className={styles.pills} role="group" aria-label="Target coding agent">
-              {PROMPT_TARGETS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  className={styles.pill}
-                  aria-pressed={promptTarget === t.id}
-                  onClick={() => setPromptTarget(t.id)}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-            <CodeBlock
-              code={tailoredPrompt(data.snippets.agentPrompt, promptTarget)}
-              filename={`Setup prompt (${PROMPT_TARGETS.find((t) => t.id === promptTarget)?.label ?? 'Any agent'})`}
-              language="markdown"
-            />
+            <CodeBlock code={data.snippets.agentPrompt} filename="Setup prompt" language="markdown" />
             {onAddProject && data.projectsCount === 0 && (
               <div className={styles.inlineActionRow}>
                 <span>Want to register a folder from the dashboard right now?</span>
@@ -457,7 +403,7 @@ export function AgentOnboarding({ offline, onAddProject }: { offline: boolean; o
             {codeFormat === 'cli' && (
               <>
                 <CodeBlock
-                  code={`# 1. Install Yardmaster CLI\n${data.snippets.installCli}\n\n# 2. Initialize repo & connect all agents\n${data.snippets.quickCli}`}
+                  code={`# 1. Install Yardmaster CLI\n${data.snippets.installCli}\n\n# 2. Set up this computer and the project you are in\n${data.snippets.quickCli}`}
                   filename="Terminal"
                   language="bash"
                 />

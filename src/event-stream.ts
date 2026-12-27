@@ -12,6 +12,58 @@ interface Client {
   close(): void;
 }
 
+type EventRow = Omit<YardEvent, 'data'> & { data: string | null };
+
+/** What a page behind the relay is sent: enough to update the feed and the running tasks without another request. */
+export interface RelayBatch {
+  events: Omit<YardEvent, 'data'>[];
+  activity: { id: string; text: string }[];
+  refresh: boolean;
+}
+
+const REFRESH_EVERY_MS = 30_000;
+const RELAY_EVENTS = 100;
+
+/**
+ * The hub's changes since the last batch, for pages behind the relay. An agent's latest activity is not an event, so it
+ * is compared with what was sent before; machine and session records change without either, so a refresh is due every
+ * 30 seconds, as on the hub's own stream.
+ */
+export class RelayFeed {
+  private last = 0;
+  private refreshedAt = 0;
+  private sent = new Map<string, string>();
+  private readonly events: StatementSync;
+  private readonly latest: StatementSync;
+  private readonly working: StatementSync;
+
+  constructor(db: Db) {
+    this.events = db.prepare(`SELECT id, project_id, task_id, level, kind, message, ts FROM events WHERE id > ? ORDER BY id ASC LIMIT ${RELAY_EVENTS}`);
+    this.latest = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM events');
+    // The same run the board shows: a task's latest one that writes code.
+    this.working = db.prepare(`SELECT t.id AS id, (SELECT r.last_activity FROM runs r WHERE r.task_id = t.id AND r.role = 'implement'
+      ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1) AS text FROM tasks t WHERE t.status = 'running'`);
+  }
+
+  /** Starts at the present: a page reads its own history when it opens. */
+  start(): void {
+    this.last = Number(this.latest.get()!.id);
+    this.sent.clear();
+    this.refreshedAt = Date.now();
+  }
+
+  next(): RelayBatch | null {
+    const events = this.events.all(this.last) as unknown as RelayBatch['events'];
+    if (events.length) this.last = events[events.length - 1]!.id;
+    const working = new Map((this.working.all() as { id: string; text: string | null }[]).flatMap(({ id, text }) => text ? [[id, text] as const] : []));
+    const activity = [...working].filter(([id, text]) => this.sent.get(id) !== text).map(([id, text]) => ({ id, text }));
+    this.sent = working;
+    const refresh = Date.now() - this.refreshedAt >= REFRESH_EVERY_MS;
+    if (refresh) this.refreshedAt = Date.now();
+    return events.length || activity.length || refresh ? { events, activity, refresh } : null;
+  }
+}
+
 export class EventStream {
   private readonly clients = new Set<Client>();
   private timer: NodeJS.Timeout | null = null;
@@ -59,14 +111,14 @@ export class EventStream {
       group.push(client); groups.set(client.last, group);
     }
     for (const [after, clients] of [...groups].sort(([a], [b]) => b - a)) {
-      const rows = this.events.all(after) as unknown as (Omit<YardEvent, 'data'> & { data: string | null })[];
+      const rows = this.events.all(after) as unknown as EventRow[];
       const events = rows.map(row => ({ ...row, data: row.data ? JSON.parse(row.data) : null }));
       const batch = events.length ? `data: ${JSON.stringify(events)}\n\n` : ': keepalive\n\n';
       for (const client of clients) {
         if (events.length) client.last = events[events.length - 1]!.id;
         let frame = batch;
         // Machine/session records and time-based freshness can change without durable events.
-        if (Date.now() - client.refreshedAt >= 30_000) {
+        if (Date.now() - client.refreshedAt >= REFRESH_EVERY_MS) {
           frame += 'event: refresh\ndata: {}\n\n';
           client.refreshedAt = Date.now();
         }

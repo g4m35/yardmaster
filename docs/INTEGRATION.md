@@ -29,11 +29,11 @@ are different things, and the costs are well documented:
 | **Hooks** (`ym connect`; `--no-hooks` to skip) | Session-start briefing (board + the repo's most useful lessons, re-sent after compaction). Before each prompt: only what changed on the board, and nothing if nothing did. After each edit: the file is reserved for this session automatically. Before each edit: blocked only if another agent holds the file. | Zero tool calls. A few hundred tokens at session start; usually nothing per prompt. |
 | **Skill** (`skills/yardmaster/SKILL.md`, installed by `ym connect`) | Teaches when to fan out, how to write good task briefs with file scopes, and when to record lessons. | ~60 tokens until the agent needs it. |
 | **MCP** (`ym mcp`) | Explicit actions: queue tasks with scopes and order, wait (long-poll, not polling), reserve files, steer and learn. 13 coarse tools with short text replies. For clients that load every definition, `YARDMASTER_MCP_PROFILE=minimal` exposes one `yard` tool instead. | One round trip per action; outputs are a few lines. |
-| **CLI** (`ym ... --json`) | For agents that script (code mode, Bash): `ym add`, `ym status --json`, `ym show <id> --json`. | One shell call. |
+| **CLI** (`ym ... --json`) | For agents that script (code mode, Bash): `ym add`, `ym status --json`, `ym show <id> --json`. `ym call <tool>` runs the MCP tools themselves, for a session that has not loaded them yet or an agent Yardmaster cannot connect. | One shell call. |
 
 Design rules that keep the MCP layer cheap:
 - **Coarse tools.** `yard_add_tasks` takes a whole plan at once instead of one call per task; `yard_wait` blocks
-  until tasks settle instead of the agent polling.
+  until a task finishes instead of the agent polling, and names the ids still to wait for.
 - **Text, not JSON dumps.** Replies are a few plain lines; full detail is one `yard_task` call away.
 - **Read-only annotations** on status/who/task/inbox/wait so clients can auto-approve them.
 - **Identity without setup.** Background agents identify as their task (via `YARDMASTER_TASK_ID`). Each interactive
@@ -49,7 +49,7 @@ that speak ACP as background workers) is a natural plugin.
 
 ## Native session identity
 
-A working directory is not proof that two clients are the same session. Every hook uses its server-returned canonical project/machine-scoped ID; each MCP connection has an independent identity by default. If one interactive client should share reservations between its hooks and MCP tools, launch it with a unique `YARDMASTER_SESSION` inherited by both. If the client filters MCP environment variables, explicitly forward that value in its MCP configuration. Do not reuse it across independently editing clients. Release a conflicting MCP reservation before a hook edit when those identities are intentionally separate. Existing matching legacy registration IDs keep their locks and task claims.
+A working directory is not proof that two clients are the same session. Every hook uses its server-returned canonical project/machine-scoped ID; each MCP connection has an independent identity by default. Claude Code is the exception: it gives its hooks, shell commands and MCP servers one session id (`CLAUDE_CODE_SESSION_ID`), so they share one identity. The id counts for tools only when the connected client says it is Claude Code, and for a hook only when it equals the hook's own session id, because other clients started from a Claude Code shell inherit it. After `/clear` the MCP server keeps the earlier id; the block message then says how to release what it holds. If another interactive client should share reservations between its hooks and MCP tools, launch it with a unique `YARDMASTER_SESSION` inherited by both. If the client filters MCP environment variables, explicitly forward that value in its MCP configuration. Do not reuse it across independently editing clients. Release a conflicting MCP reservation before a hook edit when those identities are intentionally separate. Existing matching legacy registration IDs keep their locks and task claims.
 
 ## Subprocess environment configuration
 

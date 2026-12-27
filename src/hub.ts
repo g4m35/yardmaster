@@ -29,7 +29,8 @@ import { notify } from './notify.ts';
 import { shortId } from './text.ts';
 import type { YardEvent } from './types.ts';
 import { BUILD, VERSION } from './version.ts';
-import { EventStream } from './event-stream.ts';
+import { EventStream, RelayFeed } from './event-stream.ts';
+import { serviceWorkerSource } from './service-worker.ts';
 import { submitSessionHandoff } from './handoff.ts';
 import { PairingStore, authorizeWorkerRpc, authorizeWorkerBaseBundle, authorizeWorkerUpload, type WorkerIdentity } from './pairing.ts';
 import { Portfolio } from './portfolio/service.ts';
@@ -154,6 +155,7 @@ export class Hub {
     this.cloudRelay = new CloudRelayClient({
       sessions: this.dashboardSessions,
       methods: this.httpMethods,
+      feed: new RelayFeed(this.coord.db),
       onLog: (level, message) => this.coord.event(null, null, level, 'cloud.relay', message),
     });
     this.client = localClient(this.methods);
@@ -589,8 +591,11 @@ export class Hub {
     const identity = () => this.dashboardSessions.authenticate(dashboardToken(req), origin);
     if (path === '/api/dashboard/session') {
       if (req.method === 'GET') {
-        const device = identity();
-        return device ? json(res, 200, { ok: true, result: device }) : this.dashboardSessionRequired(res);
+        const token = dashboardToken(req);
+        const session = this.dashboardSessions.renew(token, origin);
+        if (!session) return this.dashboardSessionRequired(res);
+        if (session.maxAge !== null) res.setHeader('set-cookie', dashboardCookie(token, session.maxAge));
+        return json(res, 200, { ok: true, result: session.identity });
       }
       if (req.method === 'DELETE') {
         const device = identity();
@@ -671,36 +676,7 @@ export class Hub {
     res.end(svg);
   }
 
-  /**
-   * Minimal offline app-shell Service Worker. Only static shell assets (/, /manifest.webmanifest, /icon.svg) are cached
-   * so the PWA boots cleanly when offline; /api/* requests NEVER touch the SW cache so authenticated data stays strictly
-   * inside device-scoped client storage and is wiped on sign-out or revocation.
-   */
   private serveServiceWorker(res: ServerResponse) {
-    const sw = [
-      `const CACHE = 'yardmaster-shell-${VERSION}';`,
-      `const SHELL = ['/', '/manifest.webmanifest', '/icon.svg'];`,
-      `self.addEventListener('install', (event) => {`,
-      `  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));`,
-      `});`,
-      `self.addEventListener('activate', (event) => {`,
-      `  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith('yardmaster-shell-') && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));`,
-      `});`,
-      `self.addEventListener('fetch', (event) => {`,
-      `  const req = event.request;`,
-      `  if (req.method !== 'GET') return;`,
-      `  const url = new URL(req.url);`,
-      `  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;`,
-      `  if (req.mode === 'navigate' && (url.pathname === '/' || url.pathname === '/index.html')) {`,
-      `    event.respondWith(fetch(req).then((r) => { if (r.ok && (r.headers.get('content-type') || '').includes('text/html')) { const copy = r.clone(); void caches.open(CACHE).then((c) => c.put('/', copy)); } return r; }).catch(() => caches.match('/')));`,
-      `    return;`,
-      `  }`,
-      `  if (SHELL.includes(url.pathname)) {`,
-      `    event.respondWith(fetch(req).then((r) => { if (r.ok) { const copy = r.clone(); void caches.open(CACHE).then((c) => c.put(url.pathname, copy)); } return r; }).catch(() => caches.match(url.pathname)));`,
-      `  }`,
-      `});`,
-      '',
-    ].join('\n');
     res.writeHead(200, {
       'content-type': 'application/javascript; charset=utf-8',
       'cache-control': 'no-cache',
@@ -709,7 +685,7 @@ export class Hub {
       'service-worker-allowed': '/',
       'referrer-policy': 'no-referrer',
     });
-    res.end(sw);
+    res.end(serviceWorkerSource(VERSION));
   }
 
   private async sendBaseBundle(res: ServerResponse, projectId: string, have: string | null, guard: () => void = () => {}, workerId?: string) {

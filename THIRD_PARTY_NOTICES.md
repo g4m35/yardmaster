@@ -18,6 +18,7 @@ Only free, MIT-licensed Arc UI items are used. No Arc Pro source is in this repo
 - Floating UI (@floating-ui/*). Copyright (c) 2021-present Floating UI contributors
 - aria-hidden, get-nonce, react-remove-scroll, react-remove-scroll-bar, react-style-singleton, use-callback-ref, use-sidecar. Copyright (c) 2017 Anton Korzunov
 - detect-node-es. Copyright (c) 2017 Ilya Kantor
+- qr, which draws pairing codes in the terminal. It is part of the command line, not the dashboard. Copyright (c) 2023 Paul Miller
 
 Each of the above is licensed as follows:
 

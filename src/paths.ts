@@ -5,9 +5,12 @@ import { randomBytes } from 'node:crypto';
 
 const privateHomes = new Set<string>();
 
+/** Where Yardmaster's home is, without creating it. */
+export const yardHomePath = () => process.env.YARDMASTER_HOME ?? join(homedir(), '.yardmaster');
+
 /** Yardmaster's home holds prompts, agent output and the hub token: private to its owner (0700). */
 export function yardHome(): string {
-  const home = process.env.YARDMASTER_HOME ?? join(homedir(), '.yardmaster');
+  const home = yardHomePath();
   if (!privateHomes.has(home)) {
     const created = mkdirSync(home, { recursive: true, mode: 0o700 });
     // Tighten a folder this user owns; leave one owned by someone else (or on a read-only disk) as it is.

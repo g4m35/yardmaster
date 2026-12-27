@@ -113,7 +113,7 @@ test('a stalled first read can time out and be retried', async () => {
     deadline.abort();
     expect(await screen.findByText('Could not read the overview')).toBeTruthy();
     stalled = false;
-    await userEvent.click(screen.getByRole('button', { name: 'Read snapshot' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Read snapshot' }));
     expect(await screen.findByRole('heading', { name: 'Ship the release' })).toBeTruthy();
   } finally {
     timeout.mockRestore();

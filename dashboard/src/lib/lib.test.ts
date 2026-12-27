@@ -243,6 +243,7 @@ describe('pointer focus on tabs', () => {
     // Read through a variable: Vite rewrites a literal new URL(path, import.meta.url) into a served address.
     const read = (file: string) => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
     expect(read('../styles/app.css')).toMatch(/:root\[data-input="pointer"\] \[role="tab"\]:focus-visible \{ outline: none !important; \}/);
+    expect(read('../app/AgentOnboarding.module.css'), 'commands do not widen the page on a phone').toMatch(/\.panel > \* \{ min-width: 0; \}/);
     expect(read('../main.tsx')).toMatch(/trackInputModality\(\);/);
   });
 });

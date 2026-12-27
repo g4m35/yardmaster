@@ -1,3 +1,5 @@
+// First: it takes a pairing code out of the address before anything else can read it.
+import { pairLink } from '@/lib/pair-link';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@/components/arc/foundation.css';
@@ -19,6 +21,7 @@ const local = location.hostname === 'localhost' || location.hostname === '[::1]'
 if (local) {
   const fromHash = new URLSearchParams(location.hash.slice(1)).get('token');
   if (fromHash) localStorage.setItem('ym-token', fromHash);
+  pairLink.forget();
 } else {
   localStorage.removeItem('ym-token');
 }

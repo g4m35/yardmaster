@@ -27,11 +27,12 @@ for (const failure of ['result', 'stderr']) test(`failed planner ${failure} stay
   const coord = new Coordinator(openDb(join(box.home, 'privacy.sqlite')));
   const sentinel = 'PRIVATE-PLANNER-OUTPUT-SENTINEL';
   const agent = `privacy-${failure}-fixture`;
-  const script = `console.log(JSON.stringify({type:'usage',costUsd:.3,tokensIn:30,tokensOut:3,cumulative:false})); ${failure === 'result'
+  // Its input closes once its identity is recorded. A fixture that leaves sooner can be gone before `ps` sees it.
+  const script = `process.stdin.resume().on('end', () => { console.log(JSON.stringify({type:'usage',costUsd:.3,tokensIn:30,tokensOut:3,cumulative:false})); ${failure === 'result'
     ? `console.log(JSON.stringify({type:'result',ok:false,text:${JSON.stringify(sentinel)}}));`
-    : `console.error(${JSON.stringify(sentinel)}); process.exitCode=1;`}`;
+    : `console.error(${JSON.stringify(sentinel)}); process.exitCode=1;`} });`;
   registerAdapter({ name: agent, label: 'Privacy fixture', binary: process.execPath,
-    build: () => ({ command: process.execPath, args: ['-e', script] }), parse: line => [JSON.parse(line)] });
+    build: () => ({ command: process.execPath, args: ['-e', script], stdin: '' }), parse: line => [JSON.parse(line)] });
   const client = clientFor(coord);
   let restored = false;
   const outage = new Proxy(client, { get(target, key: keyof Client) {

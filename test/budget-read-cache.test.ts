@@ -201,6 +201,8 @@ test('nested board reads update budget display within a pass after coordinator a
   try {
     const coord = new Coordinator(db), project = await coord.registerProject(box.repo);
     const tasks = coord.addTasks(project.id, ['a', 'b', 'c'].map(name => ({ title: `Display ${name}`, agent: 'mock', files: [`${name}/**`] })), 'test', { force: true }).created;
+    // A machine that can take the work, so the only reason to wait here is the budget.
+    coord.heartbeatMachine('m', 'fixture', { agents: ['mock'], repos: { [project.id]: box.repo } } as never, true);
     const waiting = (id: string) => boardSummary(coord, project.id).active.find(task => task.id === id)!.waiting;
     coord.pass(() => {
       assert.equal(waiting(tasks[2]!.id), null);

@@ -77,6 +77,7 @@ test('a database from before features upgrades in place, and waiting work keeps 
   const path = join(box.root, 'old.db');
   let db = openDb(path);
   db.exec(`DROP TABLE portfolio_renewals; DROP TABLE portfolio_projects;
+    DROP TABLE dashboard_devices; DROP TABLE dashboard_invitations;
     DROP TABLE features;
     DROP INDEX tasks_feature; DROP INDEX tasks_created;
     ALTER TABLE tasks DROP COLUMN feature_id;

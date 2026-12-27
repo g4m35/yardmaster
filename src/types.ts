@@ -10,6 +10,11 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const ACTIVE_STATUSES: TaskStatus[] = ['running', 'verifying', 'ready', 'merging'];
 export const TERMINAL_STATUSES: TaskStatus[] = ['done', 'failed', 'canceled'];
 
+/** Whether waiting longer for a task is pointless: it ended, is gone, or needs a person. */
+export function isSettled(t: { status: TaskStatus | 'missing'; attention?: string | null }): boolean {
+  return t.status === 'missing' || t.status === 'needs_human' || TERMINAL_STATUSES.includes(t.status) || (t.status === 'ready' && !!t.attention);
+}
+
 /** Plain-language labels for the dashboard and CLI, so non-technical users never see raw states. */
 export const STATUS_LABEL: Record<TaskStatus, string> = {
   queued: 'Waiting',

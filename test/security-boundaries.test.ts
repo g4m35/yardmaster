@@ -514,7 +514,7 @@ test('MCP startup sends only the selected explicit credential and honors private
   writeFileSync(preload, `import { writeFileSync } from 'node:fs';
 globalThis.fetch = async (url, init) => { writeFileSync(${JSON.stringify(capture)}, JSON.stringify({url:String(url),authorization:init.headers.authorization,redirect:init.redirect})); return Response.json({ok:true,result:'session-fixture'}); };`);
   const cli = join(import.meta.dirname, '../src/cli.ts');
-  const env = { ...process.env, YARDMASTER_HOME: box.home, YARDMASTER_TOKEN: '', YARDMASTER_HUB: '', YARDMASTER_TASK_ID: '', YARDMASTER_PROJECT_ID: '' };
+  const env = { ...process.env, YARDMASTER_HOME: box.home, YARDMASTER_TOKEN: '', YARDMASTER_HUB: '', YARDMASTER_TASK_ID: '', YARDMASTER_PROJECT_ID: '', CLAUDE_CODE_SESSION_ID: '' };
   const run = (args: string[], extra: NodeJS.ProcessEnv = {}) => execFileSync(process.execPath, ['--import', preload, cli, 'mcp', ...args], {
     cwd: box.repo, env: { ...env, ...extra }, encoding: 'utf8', input: '', timeout: 10000, stdio: ['pipe', 'pipe', 'pipe'],
   });

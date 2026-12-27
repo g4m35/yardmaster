@@ -372,8 +372,8 @@ test('the MCP server lets an interactive agent queue, wait for, and coordinate w
   assert.ok(otherSession.message!.includes(session.id), otherSession.message);
 
   textOf(await mcp.callTool({ name: 'yard_release_files', arguments: {} }));
-  const both = textOf(await mcp.callTool({ name: 'yard_wait', arguments: { ids, timeoutSec: 30 } }));
-  assert.equal((both.match(/\[Done\]/g) ?? []).length, 2, both);
+  const second = textOf(await mcp.callTool({ name: 'yard_wait', arguments: { ids: [ids[1]], timeoutSec: 30 } }));
+  assert.match(second, /\[Done\]/);
 
   const sent = textOf(await mcp.callTool({ name: 'yard_send', arguments: { to: '*', body: 'API client uses GET only for now' } }));
   assert.equal(sent, 'Sent.');

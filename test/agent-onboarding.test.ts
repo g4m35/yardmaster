@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildMethods, localClient } from '../src/api.ts';
 import { cursorMcpDeeplink, inspectAgents } from '../src/connect.ts';
+import { agentPrompt } from '../src/onboarding-text.ts';
 import { Coordinator } from '../src/coordinator.ts';
 import { openDb } from '../src/db.ts';
 import { sandbox } from './helpers.ts';
@@ -25,7 +26,7 @@ test('inspectAgents detects MCP config, hooks, skill, and generates Cursor deep 
   assert.ok(cursor);
   assert.equal(cursor.mcpConfigured, true);
   assert.ok(cursor.cursorDeeplink?.startsWith('cursor://anysphere.cursor-deeplink/mcp/install?name=yardmaster&config='));
-  assert.ok(inspected.snippets.agentPrompt.includes('ym connect all'));
+  assert.equal(inspected.snippets.agentPrompt, agentPrompt());
   assert.ok(inspected.snippets.repoConfigJson.includes('"verify"'));
   assert.ok(inspected.snippets.agentsMd.includes('yard_add_tasks'));
 

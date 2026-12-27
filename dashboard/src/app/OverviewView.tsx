@@ -411,7 +411,7 @@ export function OverviewView({
               {stats.healthy} / {stats.totalConnected}
             </span>
             <span className={styles.statDetail}>
-              {unconnectedRows.length ? `${unconnectedRows.length} unconnected` : 'All connected'}
+              {unconnectedRows.length ? `${unconnectedRows.length} unconnected` : stats.healthy === stats.totalConnected ? 'All connected' : `${stats.totalConnected - stats.healthy} to look at`}
             </span>
           </button>
         </li>
