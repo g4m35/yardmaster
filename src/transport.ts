@@ -1,7 +1,6 @@
 import { createReadStream, rmSync, statSync, type ReadStream } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { renewed, tokenOf, type Access } from './fleet-client.ts';
 import { hubFetch } from './hub-fetch.ts';
@@ -298,6 +297,23 @@ interface UploadAnswer { ok: boolean; error?: string; code?: string; result?: { 
 interface Answered { status: number; body: UploadAnswer; retryAfter: string | null }
 const answered = async (res: Response): Promise<Answered> => ({ status: res.status, retryAfter: res.headers.get('retry-after'), body: (await res.json()) as UploadAnswer });
 
+/**
+ * A file as the body of a request, read part by part. Readable.toWeb of Node 22 throws where nothing can catch it when
+ * the request ends while the file is still being read, and that would end the whole worker.
+ */
+function partsOf(source: ReadStream, moved: () => void, done: () => void): ReadableStream<Uint8Array> {
+  const parts = source[Symbol.asyncIterator]() as AsyncIterator<Uint8Array>;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const part = await parts.next();
+      if (part.done) { done(); controller.close(); return; }
+      moved();
+      controller.enqueue(part.value);
+    },
+    cancel() { source.destroy(); },
+  });
+}
+
 /** Sends a file from this byte on, and hears what the hub made of the whole. */
 async function sendFrom(hub: HubAddress, path: string, file: string, from: number, signal: AbortSignal, { answerMs, stallMs }: TransferPatience, allSent: () => void): Promise<Answered> {
   const stall = new Stall(signal, stallMs), left = statSync(file).size - from, sources: ReadStream[] = [];
@@ -307,9 +323,8 @@ async function sendFrom(hub: HubAddress, path: string, file: string, from: numbe
       if (!left) { over(); return { method: 'POST', signal: stall.signal }; }
       const source = createReadStream(file, { start: from });
       sources.push(source);
-      source.on('data', () => stall.within(stallMs));
-      source.once('end', over);
-      return { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'content-length': String(left) }, body: Readable.toWeb(source) as unknown as BodyInit, duplex: 'half', signal: stall.signal } as RequestInit;
+      const body = partsOf(source, () => stall.within(stallMs), over);
+      return { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'content-length': String(left) }, body: body as unknown as BodyInit, duplex: 'half', signal: stall.signal } as RequestInit;
     });
     return await answered(res);
   } finally {
