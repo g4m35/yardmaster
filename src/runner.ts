@@ -22,7 +22,7 @@ import type { TaskPatch } from './coordinator.ts';
 import { changedLineCount, formatIssues, runReview, shouldReview } from './review.ts';
 import { siblingWorktrees, warmStart } from './warmstart.ts';
 import { emptyUsage, UsageMeter, UsageReporter } from './usage.ts';
-import { USAGE_HOLD, usageLimit, usageStopReason, withoutUsageWarnings } from './usage-limits.ts';
+import { USAGE_HOLD, providerFailureText, usageLimit, usageStopReason } from './usage-limits.ts';
 import { routeEffort, routedEffortOf } from './jev.ts';
 import { withProcessScope, UtilityProcessError, currentProcessScopeSignal, missingProgram } from './proc.ts';
 import { EffortPolicyError, launchEffort, launchIdentity } from './effort.ts';
@@ -833,9 +833,14 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   // An agent may report its error only as an event; empty parts must not stand in for a reason.
   const failureText = [stderrTail, resultOk === false ? resultText : '', errorText].filter((part) => part.trim()).join('\n');
   const failed = code !== 0 || resultOk === false;
-  const limit = failed ? usageLimit(failureText) : null;
-  const kind = failed ? adapter.classifyFailure?.(withoutUsageWarnings(failureText)) : null;
-  if (limit || (failed && (kind === 'rate_limit' || /\b529\b/.test(failureText)))) {
+  const providerError = providerFailureText(failureText);
+  const kind = failed ? adapter.classifyFailure?.(providerError) : null;
+  if (kind === 'auth') {
+    await finishRun('failed');
+    return finishNeedsHuman(ctx, `${adapter.label} is not signed in on this machine. ${adapter.setupHint ?? ''} Then run ym retry ${task.id}.`, undefined, totals);
+  }
+  const limit = failed ? usageLimit(providerError) : null;
+  if (limit || kind === 'rate_limit') {
     const refund = limit?.reset != null;
     const message = limit ? `${adapter.label} has reached its usage limit.` : `${adapter.label} is temporarily busy.`;
     await finishRun('failed', limit ? usageStopReason(limit.reset) : 'overloaded');
@@ -859,7 +864,6 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   }
   if (failed) {
     await finishRun('failed');
-    if (kind === 'auth') return finishNeedsHuman(ctx, `${adapter.label} is not signed in on this machine. ${adapter.setupHint ?? ''} Then run ym retry ${task.id}.`, undefined, totals);
     if (code === 127 || /ENOENT|command not found/i.test(failureText)) return finishNeedsHuman(ctx, `${adapter.label} is not installed on this machine. ${adapter.setupHint ?? ''} Then run ym retry ${task.id}.`, undefined, totals);
     const reason = clip(tail(failureText || lastText, 12), 900).trim();
     return retryOrStop(ctx, totals, reason ? `The agent exited with an error: ${reason}` : 'The agent exited with an error and gave no reason. Its activity log shows what it did last.', errorFingerprint(failureText || lastText));

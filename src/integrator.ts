@@ -34,16 +34,12 @@ async function commitExists(cwd: string, sha: string): Promise<boolean> {
   return (await git(cwd, ['cat-file', '-e', `${sha}^{commit}`], { allowFail: true })).code === 0;
 }
 
+async function onBranch(path: string, branch: string): Promise<boolean> {
+  return (await git(path, ['symbolic-ref', '-q', 'HEAD'], { allowFail: true })).stdout.trim() === `refs/heads/${branch}`;
+}
+
 class IntegrationHeld extends Error {}
-class SetupFailed extends Error {}
 interface IntegrationProcess { phase: string; pid: number | null; startedAt: number | null }
-
-const setupRetryKey = (projectId: string) => `integration_setup_retry:${projectId}`;
-const taskSetupKey = (taskId: string) => `integration_setup_task:${taskId}`;
-const SETUP_RETRY_MS = 30_000;
-const MAX_SETUP_FAILURES = 3;
-
-interface TaskSetupRetry { head: string | null; failures: number; retryAt: number }
 
 /**
  * The merge queue. Finished work lands on an integration branch inside a worktree Yardmaster owns, so the
@@ -66,6 +62,7 @@ export class Integrator {
   private readonly arrived = new Set<string>();
   /** Tasks whose batch failed checks; they go through one at a time to find the culprit. */
   private readonly trainFailed = new Set<string>();
+  private readonly setupRetries = new Map<string, { head: string | null; count: number; retryAt: number }>();
   private readonly pending = new Set<Promise<unknown>>();
   private readonly lifetime = new AbortController();
 
@@ -87,6 +84,7 @@ export class Integrator {
       if (!this.current(task, statuses)) return false;
       this.coord.updateTask(task.id, patch);
       if (patch.status === 'done') {
+        this.setupRetries.delete(task.id);
         this.coord.setMeta(`integrating:${task.project_id}`, null);
         this.coord.setMeta(`integrating_result:${task.project_id}`, null);
       }
@@ -173,8 +171,7 @@ export class Integrator {
   }
 
   /** Must be called with the project lock held. Returns null when a person is working in the integration worktree. */
-  private async ensureLocked(project: Project, forMerge = false): Promise<{ path: string; head: string } | null> {
-    if (forMerge && this.setupWaiting(project.id)) return null;
+  private async ensureLocked(project: Project): Promise<{ path: string; head: string } | null> {
     const utilitiesReaped = await recoverUtilities(this.coord.db, integrationUtilityKey(project.id));
     const processReaped = await this.recoverProcess(project);
     if (!utilitiesReaped) {
@@ -199,6 +196,11 @@ export class Integrator {
     const created = !existsSync(path);
     if (created) await addWorktree(project.root, path, branch, branch);
     if (!isLinkedWorktreeOf(path, project.root)) throw new Error(`${path} exists but is not a Yardmaster worktree of ${project.root}; refusing to use it.`);
+    if (created) {
+      const failure = await this.prepareDeps(project, path, config, []);
+      if (failure) this.warnOnce(project, 'setup_failed', failure);
+    }
+    if (!(await onBranch(path, branch))) return null;
     const marker = this.coord.getMeta(`integrating:${project.id}`);
     if (!(await isClean(path))) {
       if (!marker) {
@@ -223,15 +225,6 @@ export class Integrator {
     this.coord.setMeta(`integrating:${project.id}`, null);
     this.coord.setMeta(`integrating_result:${project.id}`, null);
     if (config.integration.syncBase) await this.syncBase(project, path);
-    if (created) this.coord.setMeta(`deps:${project.id}`, null);
-    if (created || (forMerge && this.coord.getMeta(setupRetryKey(project.id)))) {
-      try {
-        await this.prepareUnchangedDeps(project, path, config);
-      } catch (err) {
-        if (!forMerge && err instanceof IntegrationHeld && this.coord.getMeta(setupRetryKey(project.id))) return null;
-        throw err;
-      }
-    }
     const head = (await revParse(path, 'HEAD'))!;
     this.lastGood.set(project.id, head);
     return { path, head };
@@ -309,125 +302,73 @@ export class Integrator {
    * not found" and good work gets sent back. Refreshed whenever its lockfiles change (a merged dependency update),
    * preferring the worktrees of the tasks being merged, which already installed the new dependencies.
    */
-  private async prepareDeps(project: Project, path: string, config: Config, prefer: string[]): Promise<void> {
+  private async prepareDeps(project: Project, path: string, config: Config, prefer: string[], expected?: string): Promise<string | void> {
     const key = `deps:${project.id}`;
     try {
       const hash = await dependencyHash(path, config.worktree.shareDirs);
-      // Old hashes could be written before setup ran. Trust a setup stamp only for the commands that passed.
       const stamp = hash !== null && config.worktree.setup.length ? JSON.stringify([hash, config.worktree.setup]) : hash;
       if (stamp !== null && stamp === this.coord.getMeta(key)) return;
       this.coord.setMeta(key, null);
       const r = await refreshDeps(project.root, path, config, null, [...prefer, ...siblingWorktrees(path)]);
-      for (const skipped of r?.skipped ?? []) this.coord.event(project.id, null, 'warn', 'integration.deps_skipped', skipped.why);
-      if (r?.stale && r.cloned.length) this.coord.event(project.id, null, 'warn', 'integration.deps_unverified', 'Dependencies were reused without tracked lockfiles; compatibility could not be verified. Add a worktree setup command such as "npm ci".');
+      if (!r) return;
+      for (const skipped of r.skipped) this.coord.event(project.id, null, 'warn', 'integration.deps_skipped', skipped.why);
+      if (r.stale && r.cloned.length) this.coord.event(project.id, null, 'warn', 'integration.deps_unverified', 'Dependencies were reused without tracked lockfiles; compatibility could not be verified. Add a worktree setup command such as "npm ci".');
       for (const command of config.worktree.setup) {
-        const runSetup = async () => {
-          const result = await runShell(command, { cwd: path, env: cleanEnv({ CI: '1' }, { pass: config.env.checks.pass }), timeoutMs: config.verifyTimeoutMinutes * 60_000, signal: this.lifetime.signal, onSpawn: this.processGuard(project, 'setup') });
-          this.processFinished(project, result.reaped);
-          if (result.aborted) throw new IntegrationHeld('Setup stopped. Finished work is kept for the next merge attempt.');
-          return result;
-        };
-        const first = await runSetup();
-        if (first.code === 0) continue;
-        const second = await runSetup();
-        if (second.code !== 0) {
-          throw new SetupFailed(`Setup command \`${command}\` failed twice in the merge worktree (exit ${second.code}).\n${tail(second.stdout.trim(), 8, 900)}`.trimEnd());
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const s = await runShell(command, { cwd: path, env: cleanEnv({ CI: '1' }, { pass: config.env.checks.pass }), timeoutMs: config.verifyTimeoutMinutes * 60_000, signal: this.lifetime.signal, onSpawn: this.processGuard(project, 'setup') });
+          this.processFinished(project, s.reaped);
+          if (s.aborted) throw new IntegrationHeld('Setup stopped. Finished work is kept.');
+          const output = tail(s.stdout.trim(), 8, 900);
+          if (expected && (await revParse(path, 'HEAD') !== expected || !await onBranch(path, config.integration.branch) || !await isClean(path))) {
+            return `Setup command \`${command}\` changed the merge worktree.\n${output}`.trimEnd();
+          }
+          if (s.code === 0) break;
+          if (attempt === 1) return `Setup command \`${command}\` failed twice (exit ${s.code}).\n${output}`.trimEnd();
         }
       }
       this.coord.setMeta(key, stamp);
-      if (r?.cloned.length) this.coord.event(project.id, null, 'info', 'integration.deps', `Merge worktree has ${r.cloned.map((c) => c.rel).join(', ')} (${(r.ms / 1000).toFixed(1)}s, no reinstall)`);
+      if (r.cloned.length) this.coord.event(project.id, null, 'info', 'integration.deps', `Merge worktree has ${r.cloned.map((c) => c.rel).join(', ')} (${(r.ms / 1000).toFixed(1)}s, no reinstall)`);
     } catch (err) {
-      if (err instanceof IntegrationHeld || err instanceof SetupFailed || err instanceof UtilityProcessError || this.coord.getMeta(`integration_process:${project.id}`)) throw err;
-      throw new SetupFailed(`Could not prepare dependencies for the merge worktree.\n${clip((err as Error).message, 900)}`);
+      if (err instanceof IntegrationHeld || err instanceof UtilityProcessError || this.coord.getMeta(`integration_process:${project.id}`)) throw err;
+      return `Could not prepare dependencies for the merge worktree.\n${clip((err as Error).message, 900)}`;
     }
   }
 
-  private setupWaiting(projectId: string): boolean {
-    return Number(this.coord.getMeta(setupRetryKey(projectId))) > Date.now();
-  }
-
-  private holdSetup(project: Project, message: string, changed: boolean): void {
-    const next = changed ? 'Setup changed the merge worktree. Inspect its files and commits before merging again.'
-      : 'Yardmaster will try again.';
-    const reason = `Merging for ${project.name} is on hold after setup ran without any task changes. Finished work is kept. ${next}\n${message}`.trimEnd();
-    tx(this.coord.db, () => {
-      this.coord.setMeta(setupRetryKey(project.id), String(Date.now() + SETUP_RETRY_MS));
-      this.coord.setMeta(`integration_setup_hold:${project.id}`, reason);
-    });
-    this.warnOnce(project, 'setup_failed', reason);
-  }
-
-  private taskSetupRetry(task: Task): TaskSetupRetry | null {
-    const saved = JSON.parse(this.coord.getMeta(taskSetupKey(task.id)) ?? 'null') as TaskSetupRetry | null;
-    return saved?.head === task.head_sha ? saved : null;
-  }
-
-  private async prepareUnchangedDeps(project: Project, path: string, config: Config): Promise<void> {
-    const head = await revParse(path, 'HEAD');
-    if (!head) throw new Error('The merge worktree has no starting commit.');
-    // A setup command can edit files or make a commit. Keep new tasks on the previous base until the checkout is inspected.
-    this.coord.setMeta(`integrating:${project.id}`, head);
-    let failure: SetupFailed | null = null;
-    try {
-      await this.prepareDeps(project, path, config, []);
-    } catch (err) {
-      if (!(err instanceof SetupFailed)) throw err;
-      failure = err;
-    }
-    const changed = await revParse(path, 'HEAD') !== head || !(await isClean(path));
-    if (changed || failure) {
-      this.holdSetup(project, failure?.message ?? '', changed);
-      if (changed) this.coord.setMeta(`deps:${project.id}`, null);
-      else this.coord.setMeta(`integrating:${project.id}`, null);
-      throw new IntegrationHeld(failure?.message ?? 'Setup changed the merge worktree.');
-    }
-    tx(this.coord.db, () => {
-      this.coord.setMeta(`integrating:${project.id}`, null);
-      this.coord.setMeta(setupRetryKey(project.id), null);
-      this.coord.setMeta(`integration_setup_hold:${project.id}`, null);
-    });
-    this.warned.delete(`${project.id}:setup_failed`);
-  }
-
-  private recordTaskSetupFailure(task: Task, message: string): void {
-    const failures = (this.taskSetupRetry(task)?.failures ?? 0) + 1;
-    const exhausted = failures >= MAX_SETUP_FAILURES;
-    const reason = exhausted
-      ? `Merging this change failed during setup three times. Setup passed without this change. Its saved work is kept.\n${message}`
-      : `Setup failed with this change. Yardmaster will try merging it again.\n${message}`;
-    tx(this.coord.db, () => {
-      if (exhausted && !this.transition(task, ['ready'], { status: 'needs_human', attention: reason, last_error: reason })) return;
-      if (!exhausted && !this.current(task, ['ready'])) return;
-      this.coord.setMeta(taskSetupKey(task.id), JSON.stringify({ head: task.head_sha, failures, retryAt: Date.now() + SETUP_RETRY_MS } satisfies TaskSetupRetry));
-      this.coord.event(task.project_id, task.id, 'warn', 'integration.setup_failed', reason);
-    });
+  private setupRetry(task: Task) {
+    const retry = this.setupRetries.get(task.id);
+    return retry?.head === task.head_sha ? retry : undefined;
   }
 
   private async prepareMergeDeps(project: Project, path: string, before: string, config: Config, tasks: Task[]): Promise<void> {
     const expected = this.coord.getMeta(`integrating_result:${project.id}`);
-    try {
-      await this.prepareDeps(project, path, config, tasks.flatMap(t => t.worktree ? [t.worktree] : []));
-    } catch (err) {
-      if (!(err instanceof SetupFailed)) throw err;
-      await this.preserveChangedVerification(project, path, expected, tasks, 'Setup');
-      await git(path, ['reset', '--hard', before]);
-      tx(this.coord.db, () => {
-        for (const task of tasks) this.transition(task, ['merging'], { status: 'ready' });
-        this.coord.setMeta(`integrating:${project.id}`, null);
-        this.coord.setMeta(`integrating_result:${project.id}`, null);
-      });
-      // A successful install at the same base distinguishes a task's changes from a project-wide failure.
-      await this.prepareUnchangedDeps(project, path, config);
-      if (tasks.length > 1) {
-        for (const task of tasks) this.trainFailed.add(task.id);
-        this.coord.event(project.id, null, 'warn', 'integration.train_setup_failed', `Setup failed for these changes together. Yardmaster will try merging them one at a time.\n${err.message}`);
-      } else {
-        this.recordTaskSetupFailure(tasks[0]!, err.message);
-      }
-      throw new IntegrationHeld(err.message);
+    const clean = !!expected && await isClean(path) && await onBranch(path, config.integration.branch) && await revParse(path, 'HEAD') === expected;
+    const failure = clean
+      ? await this.prepareDeps(project, path, config, tasks.flatMap(t => t.worktree ? [t.worktree] : []), expected)
+      : 'The merge worktree changed before setup ran.';
+    if (!failure) return;
+    const status = await git(path, ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all']);
+    const trackedOnly = status.stdout.split('\0').filter(Boolean).every(entry => /^[ MDT]{2} /.test(entry));
+    if (!clean || !trackedOnly || await revParse(path, 'HEAD') !== expected || !await onBranch(path, config.integration.branch)) {
+      const note = `Setup left the merge worktree on hold. Changes are kept at ${path}. Inspect the checkout before continuing.\n${failure}`;
+      for (const task of tasks) this.transition(task, ['merging'], { attention: note });
+      this.warnOnce(project, 'setup_failed', note);
+      throw new IntegrationHeld(note);
     }
-    if (config.worktree.setup.length) await this.preserveChangedVerification(project, path, expected, tasks, 'Setup');
-    for (const task of tasks) this.coord.setMeta(taskSetupKey(task.id), null);
+    await git(path, ['reset', '--hard', before]);
+    tx(this.coord.db, () => {
+      this.coord.setMeta(`integrating:${project.id}`, null);
+      this.coord.setMeta(`integrating_result:${project.id}`, null);
+      for (const task of tasks) {
+        if (tasks.length > 1) this.trainFailed.add(task.id);
+        const count = tasks.length === 1 ? (this.setupRetry(task)?.count ?? 0) + 1 : 0;
+        const attention = `Setup failed three times when this change was merged. That can also have a cause outside this change. Its work is saved.\n${failure}`;
+        if (this.transition(task, ['merging'], count >= 3 ? { status: 'needs_human', attention } : { status: 'ready' }) && count) {
+          this.setupRetries.set(task.id, { head: task.head_sha, count, retryAt: Date.now() + 60_000 });
+        }
+      }
+    });
+    this.coord.event(project.id, tasks.length === 1 ? tasks[0]!.id : null, 'warn', 'integration.setup_failed', failure);
+    throw new IntegrationHeld(failure);
   }
 
   /** Pulls new commits from the base branch (the user's own work) into the integration branch. */
@@ -475,8 +416,8 @@ export class Integrator {
     const project = this.coord.getProject(projectId);
     if (!project) return false;
     await this.reportMissing(project);
-    if (this.busy.has(projectId) || this.setupWaiting(projectId)) return false;
-    if (this.coord.getMeta(`integration_process:${project.id}`) || this.coord.getMeta(`integrating:${project.id}`)) {
+    if (this.busy.has(projectId)) return false;
+    if (this.coord.getMeta(`integration_process:${project.id}`)) {
       const recovered = await this.lock.run(project.id, () => this.owned(project.id, () => this.ensureLocked(project)));
       if (!recovered) return false;
     }
@@ -484,7 +425,7 @@ export class Integrator {
     const ready = this.coord
       .listTasks(projectId, ['ready'])
       .filter((t) => {
-        if ((this.taskSetupRetry(t)?.retryAt ?? 0) > Date.now()) return false;
+        if ((this.setupRetry(t)?.retryAt ?? 0) > Date.now()) return false;
         if (!hasVerification(verifyCommands(t, config), config.services)) {
           this.transition(t, ['ready'], { status: 'needs_human', attention: 'No verification commands are configured. Work is preserved; add verify commands and retry.' });
           return false;
@@ -538,9 +479,9 @@ export class Integrator {
     return true;
   }
 
-  private async preserveChangedVerification(project: Project, path: string, checkedHead: string | null, tasks: Task[], action = 'Verification'): Promise<void> {
+  private async preserveChangedVerification(project: Project, path: string, checkedHead: string | null, tasks: Task[]): Promise<void> {
     if (checkedHead && await revParse(path, 'HEAD') === checkedHead && await isClean(path)) return;
-    const note = `${action} changed the integration checkout at ${path}. Changes and commits are preserved. Inspect and commit the intended state, then use ym integration adopt ${project.id} --head <current SHA> --note "what you verified". Integration stays held until inspection.`;
+    const note = `Verification changed the integration checkout at ${path}. Changes and commits are preserved. Inspect and commit the intended state, then use ym integration adopt ${project.id} --head <current SHA> --note "what you verified". Integration stays held until inspection.`;
     for (const task of tasks) this.transition(task, ['merging'], { attention: note });
     this.warnOnce(project, 'verification_changed', note);
     throw new IntegrationHeld(note);
@@ -564,9 +505,10 @@ export class Integrator {
       this.coord.event(project.id, task.id, 'success', 'task.done', `"${task.title}" is done on branch ${task.branch}`);
       return;
     }
-    const ensured = await this.ensureLocked(project, true);
+    const ensured = await this.ensureLocked(project);
     if (!ensured) return;
     const { path, head: before } = ensured;
+    if ((this.setupRetry(task)?.retryAt ?? 0) > Date.now()) return;
     // Re-read under the lock: it may have been canceled while waiting.
     if (!this.transition(task, ['ready'], { status: 'merging' })) return;
     this.coord.setMeta(`integrating:${project.id}`, before);
@@ -586,12 +528,11 @@ export class Integrator {
     }
     // Quick per-task checks mean the full suite hasn't run on this change yet, so run it now.
     const combined = !task.base_sha || task.base_sha !== before || config.verifyQuick.length > 0 || config.services.verify.length > 0;
-    const retryingSetup = this.taskSetupRetry(task) !== null || this.trainFailed.has(task.id);
-    const mustCheck = combined || retryingSetup || await this.unproven(task, path, before);
+    const mustCheck = combined || (config.worktree.setup.length > 0 && this.coord.getMeta(`deps:${project.id}`) === null) || await this.unproven(task, path, before);
     this.coord.setMeta(`integrating_result:${project.id}`, await revParse(path, 'HEAD'));
     const commands = verifyCommands(task, config);
     if (mustCheck && hasVerification(commands, config.services)) {
-      this.coord.event(project.id, task.id, 'info', 'integration.reverify', combined || retryingSetup ? `Re-checking "${task.title}" combined with work merged since it started`
+      this.coord.event(project.id, task.id, 'info', 'integration.reverify', combined ? `Re-checking "${task.title}" combined with work merged since it started`
         : `Checking "${task.title}" on the hub computer before merging, because another computer had this task`);
       await this.prepareMergeDeps(project, path, before, config, [task]);
       const result = await this.verifySlots.use(() => verifyArtifact(path, commands, config.verifyTimeoutMinutes, this.lifetime.signal, this.processGuard(project, 'verify', false), {
@@ -645,10 +586,10 @@ export class Integrator {
    * verified against an older base, exactly the pile-up that makes merge queues slow with many agents.
    */
   private async integrateTrain(project: Project, train: Task[], config: Config): Promise<boolean> {
-    const ensured = await this.ensureLocked(project, true);
+    const ensured = await this.ensureLocked(project);
     if (!ensured) return true;
     const { path, head: before } = ensured;
-    const fresh = train.filter((t) => this.current(t, ['ready']));
+    const fresh = train.filter(t => this.current(t, ['ready']) && (this.setupRetry(t)?.retryAt ?? 0) <= Date.now());
     const needsCheck = await Promise.all(fresh.map(async (t) => t.base_sha !== before || config.verifyQuick.length > 0 || config.services.verify.length > 0 || await this.unproven(t, path, before)));
     if (fresh.length < 2 || needsCheck.filter(Boolean).length < 2 || !hasVerification(config.verify, config.services)) return false;
     this.coord.setMeta(`integrating:${project.id}`, before);
