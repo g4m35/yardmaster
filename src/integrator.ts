@@ -113,6 +113,13 @@ export class Integrator {
     this.coord.event(project.id, null, 'warn', `integration.${key}`, message);
   }
 
+  /** Leaves the merge worktree as it is. The reason stays visible until the worktree is in order again or adopted. */
+  private hold(project: Project, kind: string, message: string): never {
+    this.coord.setMeta(`integration_hold:${project.id}`, message);
+    this.warnOnce(project, kind, message);
+    throw new IntegrationHeld(message);
+  }
+
   private serviceHooks(project: Project, config: Config, tasks: Task[] = []) {
     return serviceVerificationHooks(config.services, { projectId: project.id, ...(tasks.length === 1 ? { taskId: tasks[0]!.id } : {}) },
       (level, kind, message, data) => {
@@ -197,8 +204,12 @@ export class Integrator {
     if (created) await addWorktree(project.root, path, branch, branch);
     if (!isLinkedWorktreeOf(path, project.root)) throw new Error(`${path} exists but is not a Yardmaster worktree of ${project.root}; refusing to use it.`);
     if (created) {
-      const failure = await this.prepareDeps(project, path, config, []);
-      if (failure) this.warnOnce(project, 'setup_failed', failure);
+      const at = (await revParse(path, 'HEAD'))!;
+      const failure = await this.prepareDeps(project, path, config, [], at);
+      if (failure) {
+        this.warnOnce(project, 'setup_failed', failure);
+        if (await this.onlySetupEdits(path, branch, at)) await git(path, ['reset', '--hard', at]);
+      }
     }
     if (!(await onBranch(path, branch))) {
       this.warnOnce(project, 'manual', `The integration worktree (${path}) is not on ${branch}. Merging is paused for ${project.name} until you switch it back.`);
@@ -223,10 +234,12 @@ export class Integrator {
         return null;
       }
       if (currentHead !== marker) await git(path, ['reset', '--hard', marker]);
-      for (const task of this.coord.listTasks(project.id, ['merging'])) this.coord.updateTask(task.id, { status: 'ready' });
+      for (const task of this.coord.listTasks(project.id, ['merging'])) this.coord.updateTask(task.id, { status: 'ready', attention: null });
     }
     this.coord.setMeta(`integrating:${project.id}`, null);
     this.coord.setMeta(`integrating_result:${project.id}`, null);
+    this.coord.setMeta(`integration_hold:${project.id}`, null);
+    for (const kind of ['manual', 'setup_failed', 'verification_changed']) this.warned.delete(`${project.id}:${kind}`);
     if (config.integration.syncBase) await this.syncBase(project, path);
     const head = (await revParse(path, 'HEAD'))!;
     this.lastGood.set(project.id, head);
@@ -242,6 +255,54 @@ export class Integrator {
     if (this.busy.has(projectId) && this.lastGood.has(projectId)) return this.lastGood.get(projectId)!;
     const r = await this.lock.run(projectId, () => this.owned(projectId, () => this.ensureLocked(project)));
     return r?.head ?? this.lastGood.get(projectId) ?? this.coord.getMeta(`integrating:${projectId}`) ?? revParse(project.root, cfg.integration.branch);
+  }
+
+  /**
+   * Makes sure that the checks passed on everything on the integration branch, before it goes to the owner's project.
+   * New commits of the base branch are merged into it without a check, and a person can commit there too.
+   */
+  async prove(projectId: string): Promise<void> {
+    const key = `integration_checked:${projectId}`;
+    const mine = !this.busy.has(projectId);
+    if (mine) this.busy.add(projectId);
+    try {
+      await this.lock.run(projectId, () => this.owned(projectId, async () => {
+        const project = this.coord.getProject(projectId);
+        if (!project) return;
+        const config = this.coord.configFor(projectId);
+        const known = this.coord.getMeta(key);
+        const ensured = await this.ensureLocked(project);
+        if (!ensured) {
+          if (known && known === await revParse(project.root, config.integration.branch)) return;
+          throw new IntegrationHeld(this.coord.getMeta(`integration_hold:${projectId}`) ?? `Merging is paused in ${project.name}, so nothing was sent. Its activity log says why.`);
+        }
+        const { path, head } = ensured;
+        if (known === head || await revParse(project.root, project.base_branch) === head) return;
+        this.coord.event(projectId, null, 'info', 'integration.reverify', `Checking the finished work together with the newest changes in ${project.name}`);
+        const failure = await this.prepareDeps(project, path, config, [], head);
+        if (failure) {
+          if (!(await this.onlySetupEdits(path, config.integration.branch, head))) this.hold(project, 'setup_failed', this.setupHoldNote(path, config, failure));
+          await git(path, ['reset', '--hard', head]);
+          throw new Error(`Setup failed on the finished work together with the newest changes in ${project.name}. Nothing was sent. ${failure}`);
+        }
+        if (hasVerification(config.verify, config.services)) {
+          const result = await this.verifySlots.use(() => verifyArtifact(path, config.verify, config.verifyTimeoutMinutes, this.lifetime.signal, this.processGuard(project, 'verify', false), {
+            envPass: config.env.checks.pass,
+            ...this.serviceHooks(project, config),
+            beforeSpawn: () => { this.processGuard(project, 'verify'); },
+            onExit: reaped => this.processFinished(project, reaped),
+          }), this.lifetime.signal);
+          this.processFinished(project, result.reaped);
+          if (!result.reaped) throw new IntegrationHeld('Verification process cleanup is unconfirmed. Integration work is preserved.');
+          if (await revParse(path, 'HEAD') !== head || !(await isClean(path))) {
+            this.hold(project, 'verification_changed', `The checks changed files in ${path}, so nothing was sent and merging waits. Commit or discard those changes there, and merging goes on by itself.`);
+          }
+          if (!result.ok) throw new Error(`The checks failed on the finished work together with the newest changes in ${project.name}. Nothing was sent. Ask a coding agent to fix this: ${tail(result.output, 12, 300)}`);
+          if (!config.services.verify.length) await rememberChecked(path, head, config.verify);
+        }
+        this.coord.setMeta(key, head);
+      }));
+    } finally { if (mine) this.busy.delete(projectId); }
   }
 
   /** Run something against the integration branch with the project lock held (used for base bundles). */
@@ -279,7 +340,7 @@ export class Integrator {
       if (!project || !this.coord.getMeta(`integrating:${projectId}`)) throw new Error('No interrupted integration marker exists.');
       if (this.coord.getMeta(`integration_process:${projectId}`) || !utilitiesStopped(this.coord.db, integrationUtilityKey(projectId))) throw new Error('Confirm owned process exit before adopting integration work.');
       const path = this.integrationPath(project, this.coord.configFor(projectId));
-      if (!isLinkedWorktreeOf(path, project.root) || !(await isClean(path)) || await revParse(path, 'HEAD') !== expectedHead) throw new Error('Commit/resolve the inspected integration state and pass its exact current HEAD. Nothing was changed.');
+      if (!isLinkedWorktreeOf(path, project.root) || !(await onBranch(path, this.coord.configFor(projectId).integration.branch)) || !(await isClean(path)) || await revParse(path, 'HEAD') !== expectedHead) throw new Error(`Commit/resolve the inspected integration state on ${this.coord.configFor(projectId).integration.branch} and pass its exact current HEAD. Nothing was changed.`);
       const config = this.coord.configFor(projectId);
       if (serviceHold(this.coord.db, `integration:${projectId}`)) throw new Error('Resolve the pending provider request after inspecting its remote state before adopting integration.');
       const checked = await this.verifySlots.use(() => verifyArtifact(path, config.verify, config.verifyTimeoutMinutes, this.lifetime.signal, this.processGuard(project, 'verify', false), {
@@ -293,7 +354,9 @@ export class Integrator {
       tx(this.coord.db, () => {
         this.coord.setMeta(`integrating:${projectId}`, null);
         this.coord.setMeta(`integrating_result:${projectId}`, null);
-        for (const task of this.coord.listTasks(projectId, ['merging'])) this.coord.updateTask(task.id, { status: 'ready' });
+        this.coord.setMeta(`integration_hold:${projectId}`, null);
+        this.coord.setMeta(`integration_checked:${projectId}`, expectedHead);
+        for (const task of this.coord.listTasks(projectId, ['merging'])) this.coord.updateTask(task.id, { status: 'ready', attention: null });
         this.coord.event(projectId, null, 'warn', 'integration.owner_adopted', `${by} adopted inspected integration commit ${expectedHead}: ${clip(note, 1000)}`);
       });
       this.lastGood.set(projectId, expectedHead);
@@ -342,6 +405,17 @@ export class Integrator {
     return retry?.head === task.head_sha ? retry : undefined;
   }
 
+  /** Setup changed nothing but tracked files of this commit, which Git can bring back. */
+  private async onlySetupEdits(path: string, branch: string, head: string | null): Promise<boolean> {
+    if (!head || await revParse(path, 'HEAD') !== head || !(await onBranch(path, branch))) return false;
+    const status = await git(path, ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all']);
+    return status.stdout.split('\0').filter(Boolean).every(entry => /^[ MDT]{2} /.test(entry));
+  }
+
+  private setupHoldNote(path: string, config: Config, failure: string): string {
+    return `Setup left files or commits of its own in ${path}, so merging waits. Nothing there was removed. Keep what you need, then put that folder back on ${config.integration.branch} without changes, and merging goes on by itself.\n${failure}`;
+  }
+
   private async prepareMergeDeps(project: Project, path: string, before: string, config: Config, tasks: Task[]): Promise<void> {
     const expected = this.coord.getMeta(`integrating_result:${project.id}`);
     const clean = !!expected && await isClean(path) && await onBranch(path, config.integration.branch) && await revParse(path, 'HEAD') === expected;
@@ -349,14 +423,7 @@ export class Integrator {
       ? await this.prepareDeps(project, path, config, tasks.flatMap(t => t.worktree ? [t.worktree] : []), expected)
       : 'The merge worktree changed before setup ran.';
     if (!failure) return;
-    const status = await git(path, ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all']);
-    const trackedOnly = status.stdout.split('\0').filter(Boolean).every(entry => /^[ MDT]{2} /.test(entry));
-    if (!clean || !trackedOnly || await revParse(path, 'HEAD') !== expected || !await onBranch(path, config.integration.branch)) {
-      const note = `Setup left the merge worktree on hold. Changes are kept at ${path}. Inspect the checkout before continuing.\n${failure}`;
-      for (const task of tasks) this.transition(task, ['merging'], { attention: note });
-      this.warnOnce(project, 'setup_failed', note);
-      throw new IntegrationHeld(note);
-    }
+    if (!clean || !(await this.onlySetupEdits(path, config.integration.branch, expected))) this.hold(project, 'setup_failed', this.setupHoldNote(path, config, failure));
     await git(path, ['reset', '--hard', before]);
     tx(this.coord.db, () => {
       this.coord.setMeta(`integrating:${project.id}`, null);
@@ -365,9 +432,9 @@ export class Integrator {
         if (tasks.length > 1) this.trainFailed.add(task.id);
         const count = tasks.length === 1 ? (this.setupRetry(task)?.count ?? 0) + 1 : 0;
         const attention = `Setup failed three times when this change was merged. That can also have a cause outside this change. Its work is saved.\n${failure}`;
-        if (this.transition(task, ['merging'], count >= 3 ? { status: 'needs_human', attention } : { status: 'ready' }) && count) {
-          this.setupRetries.set(task.id, { head: task.head_sha, count, retryAt: Date.now() + 60_000 });
-        }
+        if (!this.transition(task, ['merging'], count >= 3 ? { status: 'needs_human', attention } : { status: 'ready' })) continue;
+        if (count >= 3) this.setupRetries.delete(task.id);
+        else if (count) this.setupRetries.set(task.id, { head: task.head_sha, count, retryAt: Date.now() + 60_000 });
       }
     });
     this.coord.event(project.id, tasks.length === 1 ? tasks[0]!.id : null, 'warn', 'integration.setup_failed', failure);
@@ -420,7 +487,8 @@ export class Integrator {
     if (!project) return false;
     await this.reportMissing(project);
     if (this.busy.has(projectId)) return false;
-    if (this.coord.getMeta(`integration_process:${project.id}`)) {
+    // Also a merge that was left on hold: once its worktree is in order again, it goes on without other work to do.
+    if (this.coord.getMeta(`integration_process:${project.id}`) || this.coord.getMeta(`integrating:${project.id}`)) {
       const recovered = await this.lock.run(project.id, () => this.owned(project.id, () => this.ensureLocked(project)));
       if (!recovered) return false;
     }
@@ -486,8 +554,7 @@ export class Integrator {
     if (checkedHead && await revParse(path, 'HEAD') === checkedHead && await isClean(path)) return;
     const note = `Verification changed the integration checkout at ${path}. Changes and commits are preserved. Inspect and commit the intended state, then use ym integration adopt ${project.id} --head <current SHA> --note "what you verified". Integration stays held until inspection.`;
     for (const task of tasks) this.transition(task, ['merging'], { attention: note });
-    this.warnOnce(project, 'verification_changed', note);
-    throw new IntegrationHeld(note);
+    this.hold(project, 'verification_changed', note);
   }
 
   /**
@@ -531,12 +598,13 @@ export class Integrator {
     }
     // Quick per-task checks mean the full suite hasn't run on this change yet, so run it now.
     const combined = !task.base_sha || task.base_sha !== before || config.verifyQuick.length > 0 || config.services.verify.length > 0;
-    const mustCheck = combined || (config.worktree.setup.length > 0 && this.coord.getMeta(`deps:${project.id}`) === null) || await this.unproven(task, path, before);
+    const elsewhere = !combined && await this.unproven(task, path, before);
+    const mustCheck = combined || elsewhere || (config.worktree.setup.length > 0 && this.coord.getMeta(`deps:${project.id}`) === null);
     this.coord.setMeta(`integrating_result:${project.id}`, await revParse(path, 'HEAD'));
     const commands = verifyCommands(task, config);
     if (mustCheck && hasVerification(commands, config.services)) {
       this.coord.event(project.id, task.id, 'info', 'integration.reverify', combined ? `Re-checking "${task.title}" combined with work merged since it started`
-        : `Checking "${task.title}" on the hub computer before merging, because another computer had this task`);
+        : `Checking "${task.title}" on the hub computer before merging, because ${elsewhere ? 'another computer had this task' : 'the last setup there did not finish'}`);
       await this.prepareMergeDeps(project, path, before, config, [task]);
       const result = await this.verifySlots.use(() => verifyArtifact(path, commands, config.verifyTimeoutMinutes, this.lifetime.signal, this.processGuard(project, 'verify', false), {
         envPass: config.env.checks.pass,
@@ -578,6 +646,8 @@ export class Integrator {
       return;
     }
     this.coord.setMeta(`integrating:${project.id}`, null);
+    // A task with checks of its own says nothing about the rest of the branch.
+    if (!task.verify || this.coord.getMeta(`integration_checked:${project.id}`) === before) this.coord.setMeta(`integration_checked:${project.id}`, after);
     this.lastGood.set(project.id, after!);
     this.coord.event(project.id, task.id, 'success', 'task.done', `Merged "${task.title}" into ${config.integration.branch}`);
     await this.tidy(project, task, config, sha).catch(() => undefined);
@@ -652,6 +722,7 @@ export class Integrator {
       return false;
     }
     this.coord.setMeta(`integrating:${project.id}`, null);
+    this.coord.setMeta(`integration_checked:${project.id}`, after);
     this.lastGood.set(project.id, after);
     for (const t of merged) {
       this.coord.event(project.id, t.id, 'success', 'task.done', `Merged "${t.title}" into ${config.integration.branch} (batch of ${merged.length})`);

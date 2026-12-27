@@ -537,6 +537,7 @@ export class Coordinator {
         patch = { ...patch, approved, approved_sha: approved ? patch.head_sha : null, feedback_sha: null, feedback_started: false };
         if (required) patch.attention = approved ? null : 'Waiting for your approval to merge';
       }
+      if (patch.status === 'ready' && this.getMeta(`busy_retries:${id}`)) this.setMeta(`busy_retries:${id}`, null);
       patch = this.limitUsageRefund(task, patch);
       const updated = this.updateTask(id, patch);
       if (patch.status && !['running', 'verifying'].includes(patch.status)) {
@@ -551,7 +552,9 @@ export class Coordinator {
   private limitUsageRefund(task: Task, patch: TaskPatch): TaskPatch {
     if (patch.status !== 'queued' || patch.attempts !== task.attempts - 1) return patch;
     const run = this.latestRun(task.id);
-    if (!run || run.generation !== task.generation || run.status !== 'failed' || !readUsageStopReason(run.stop_reason)?.[1]) return patch;
+    if (!run || run.generation !== task.generation || run.status !== 'failed') return patch;
+    if (run.stop_reason === 'overloaded') return this.limitBusyRetries(task, run, patch);
+    if (!readUsageStopReason(run.stop_reason)?.[1]) return patch;
     // Keep this count independently of ordinary failures, which have their own retry rules.
     const key = `usage_refunds:${task.id}`;
     const refunds = Number(this.getMeta(key) ?? 0);
@@ -561,6 +564,21 @@ export class Coordinator {
     }
     const label = getAdapter(run.agent, this.configFor(task.project_id))?.label ?? run.agent;
     const reason = `${label} still has a usage limit after three automatic retries. Check the agent on this machine, then retry the task.`;
+    this.event(task.project_id, task.id, 'warn', 'task.needs_human', reason);
+    return { status: 'needs_human', lease_until: null, attention: reason, last_error: reason };
+  }
+
+  /** A busy provider is no fault of the task: tried again for over an hour, each time later, before the owner is asked. */
+  private limitBusyRetries(task: Task, run: Run, patch: TaskPatch): TaskPatch {
+    const key = `busy_retries:${task.id}`;
+    const tries = Number(this.getMeta(key) ?? 0);
+    if (tries < 8) {
+      this.setMeta(key, String(tries + 1));
+      return { ...patch, not_before: Date.now() + Math.min(15, 2 ** tries) * 60_000 };
+    }
+    const label = getAdapter(run.agent, this.configFor(task.project_id))?.label ?? run.agent;
+    const reason = `${label} was still too busy after more than an hour of trying. Its work is saved. Try again later.`;
+    this.setMeta(key, null);
     this.event(task.project_id, task.id, 'warn', 'task.needs_human', reason);
     return { status: 'needs_human', lease_until: null, attention: reason, last_error: reason };
   }
@@ -782,6 +800,7 @@ export class Coordinator {
         const next = this.retry(id, by, text, undefined, options.learn, options.askPlace);
         if (options.clearUsageHold && next.status === 'queued') {
           this.setMeta(`usage_refunds:${id}`, null);
+          this.setMeta(`busy_retries:${id}`, null);
           this.clearUsageHold(next, by);
         }
         return next;

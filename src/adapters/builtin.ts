@@ -345,6 +345,7 @@ export function commandAdapter(name: string, command: string): Adapter {
     parse(line) {
       return line.trim() ? [{ type: 'text', text: line }] : [];
     },
+    plainText: true,
     classifyFailure,
   };
 }

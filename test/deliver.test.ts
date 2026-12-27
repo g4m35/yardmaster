@@ -6,6 +6,8 @@ import { openDb } from '../src/db.ts';
 import { Coordinator } from '../src/coordinator.ts';
 import { buildMethods, localClient } from '../src/api.ts';
 import { Deliveries } from '../src/deliver.ts';
+import { Integrator } from '../src/integrator.ts';
+import { Semaphore } from '../src/runner.ts';
 import { allowsDashboardRpc } from '../src/dashboard-auth.ts';
 import type { GitHub } from '../src/ci/github.ts';
 import { sandbox, sh, tempDir } from './helpers.ts';
@@ -118,6 +120,35 @@ test('a merge that is not checked yet never goes out with the finished work', as
   }
   assert.ok(!existsSync(join(f.repo, 'dark.txt')));
   assert.equal(f.coord.getTask(task.id)!.landed_at, null);
+});
+
+for (const fits of [true, false]) test(`new changes of the owner are checked together with the finished work first, and ${fits ? 'then both go out' : 'nothing goes out when that fails'}`, async () => {
+  const f = await fixture();
+  const integrator = new Integrator(f.coord, new Semaphore(1));
+  try {
+    const task = f.finish('Dark mode', 'dark.txt');
+    if (!fits) writeFileSync(join(f.repo, 'check.mjs'), "import { existsSync } from 'node:fs';\nif (existsSync('dark.txt')) { console.error('dark mode breaks the new menu'); process.exit(1); }\n");
+    writeFileSync(join(f.repo, 'menu.txt'), 'new menu');
+    sh(f.repo, 'git', ['add', '-A']);
+    sh(f.repo, 'git', ['commit', '-qm', 'A new menu']);
+    const mine = sh(f.repo, 'git', ['rev-parse', 'main']);
+    await integrator.head(f.project.id);
+    assert.notEqual(sh(f.repo, 'git', ['rev-parse', 'yardmaster/integration']), mine, 'both are combined on the branch before anyone checked them');
+
+    const api = f.api(new Deliveries(f.coord, { github: noGitHub, answerWithinMs: 60_000, prove: (id) => integrator.prove(id), locked: (id, fn) => integrator.withLock(id, fn) }));
+    if (fits) {
+      assert.equal((await api['work.deliver']({ projectId: f.project.id })).state, 'delivered');
+      assert.ok(existsSync(join(f.repo, 'dark.txt')) && existsSync(join(f.repo, 'menu.txt')));
+      assert.equal(f.coord.getMeta(`integration_checked:${f.project.id}`), sh(f.repo, 'git', ['rev-parse', 'main']));
+    } else {
+      await assert.rejects(api['work.deliver']({ projectId: f.project.id }), /checks failed on the finished work together with the newest changes.*dark mode breaks the new menu/s);
+      assert.equal(sh(f.repo, 'git', ['rev-parse', 'main']), mine);
+      assert.equal(f.coord.getTask(task.id)!.landed_at, null);
+      assert.match((await api['work.finished']({}))[0]!.problem!, /Nothing was sent/);
+    }
+    const checks = f.coord.eventsSince(0, f.project.id, 100).filter((e) => e.kind === 'integration.reverify').length;
+    assert.equal(checks, 1);
+  } finally { await integrator.stop(); f.coord.db.close(); }
 });
 
 test('the merge queue goes on while finished work is sent, and only the checked commit is sent', async () => {

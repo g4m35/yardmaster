@@ -198,7 +198,7 @@ export class Hub {
       cleanPlan: (projectId) => cleanup.plan(projectId),
       cleanRun: (projectId, planId) => cleanup.run(projectId, planId),
       portfolio: this.portfolio,
-      deliveries: new Deliveries(this.coord, { locked: (projectId, fn) => this.integrator.withLock(projectId, fn) }),
+      deliveries: new Deliveries(this.coord, { prove: (projectId) => this.integrator.prove(projectId), locked: (projectId, fn) => this.integrator.withLock(projectId, fn) }),
       cloud: {
         status: () => this.cloudRelay.status(),
         reload: () => this.cloudRelay.reload(),

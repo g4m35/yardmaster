@@ -16,6 +16,9 @@
 ### Faster and cheaper
 - When a coding agent has used up its limit, Yardmaster stops starting it on that computer until the limit resets, and says when. Other agents take over work that allows them. A short overload is still tried again soon.
 - When setup fails in the merge copy, finished work waits and setup is tried again. Before, it went back to a coding agent as if its change were wrong.
+- Finished work is checked together with your own newest changes before it goes into your project. Before, that combination could go out without a check.
+- A busy provider no longer uses up a task's attempts. Yardmaster tries again for over an hour, each time a little later, and then asks you.
+- When merging is on hold, the reason stays on the dashboard until it is solved, also after a restart.
 
 ### Fixed
 - `ym ci ship` opens its pull request into `main` when the project starts its work from `origin/main`.

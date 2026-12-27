@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildMethods, localClient } from '../src/api.ts';
 import { Coordinator } from '../src/coordinator.ts';
 import { openDb } from '../src/db.ts';
 import { Integrator } from '../src/integrator.ts';
+import { recover } from '../src/janitor.ts';
 import { Supervisor } from '../src/supervisor.ts';
 import { runAttempt, Semaphore } from '../src/runner.ts';
 import { nextUsageHold, usageLimit } from '../src/usage-limits.ts';
@@ -109,8 +110,28 @@ for (const status of [429, 529]) test(`HTTP ${status} without quota wording retr
     assert.deepEqual(f.coord.limitedAgents('m'), []);
     assert.ok(f.coord.getTask(task.id)!.not_before! - Date.now() > 0);
     assert.ok(f.coord.getTask(task.id)!.not_before! - Date.now() <= 60_000);
+    assert.equal(f.coord.getTask(task.id)!.attempts, 0, 'a busy provider is no failed attempt');
     const other = f.coord.addTasks(f.project.id, [{ title: 'Unrelated task', agent: 'mock', files: ['other.txt'] }], 'test').created[0]!;
     assert.equal(f.coord.claimNext(f.request)?.task.id, other.id);
+  } finally { f.coord.db.close(); }
+});
+
+test('a provider that stays busy is tried for over an hour, each time later, and then needs the owner', async (t) => {
+  const f = await fixture({ retry: { backoffSeconds: 0, maxAttempts: 1 } });
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  try {
+    const task = f.coord.addTasks(f.project.id, [{ title: 'Overloaded', agent: 'mock', files: ['busy.txt'],
+      prompt: '@mock fail HTTP 529: overloaded' }], 'test').created[0]!;
+    for (const minutes of [1, 2, 4, 8, 15, 15, 15, 15]) {
+      assert.equal((await f.run()).status, 'queued');
+      assert.equal(f.coord.getTask(task.id)!.not_before, now + minutes * 60_000);
+      now += minutes * 60_000 + 1;
+    }
+    assert.equal((await f.run()).status, 'needs_human');
+    assert.match(f.coord.getTask(task.id)!.attention ?? '', /too busy after more than an hour/);
+    await f.api['task.control']({ id: task.id, action: 'retry' });
+    assert.equal((await f.run()).status, 'queued', 'the owner’s retry starts the count again');
   } finally { f.coord.db.close(); }
 });
 
@@ -353,6 +374,43 @@ test('setup failure splits a merge train without counting a single-task failure'
   } finally { await f.integrator.stop(); f.coord.db.close(); }
 });
 
+test('setup that rewrites a tracked file in a new merge worktree does not pause merging', async () => {
+  const f = await setupFixture(`if (!existsSync('repair.txt')) writeFileSync('README.md', 'rewritten by setup');`);
+  try {
+    const base = await f.integrator.head(f.project.id);
+    assert.ok(base);
+    assert.equal(sh(f.path, 'git', ['status', '--porcelain']), '');
+    assert.equal(f.coord.getMeta(f.key), null, 'a setup that failed has no stamp');
+    const repair = await f.addReady('repair.txt', 0);
+    assert.equal(await f.integrator.step(f.project.id), true);
+    assert.equal(f.coord.getTask(repair.id)!.status, 'done');
+  } finally { await f.integrator.stop(); f.coord.db.close(); }
+});
+
+for (const after of ['restart', 'cancel'] as const) test(`a setup hold stays visible after a ${after} and ends once its worktree is in order`, async () => {
+  const f = await setupFixture(`if (existsSync('package-lock.json')) { writeFileSync('left-behind.txt', 'by setup'); process.exitCode = 1; }`);
+  try {
+    const base = await f.integrator.head(f.project.id);
+    const task = await f.addReady('package-lock.json', 0);
+    assert.equal(await f.integrator.step(f.project.id), false);
+    const held = () => new Supervisor(f.coord).check().some(w => w.kind === 'integration_hold');
+    assert.ok(held());
+    if (after === 'restart') await recover(f.coord, 'm', new Set(), { startup: true });
+    else await f.api['task.control']({ id: task.id, action: 'cancel' });
+    assert.ok(held());
+    assert.equal(f.coord.getTask(task.id)!.attention, null, 'the task itself asks for nothing');
+    assert.equal(await f.integrator.step(f.project.id), false);
+    assert.ok(existsSync(join(f.path, 'left-behind.txt')));
+
+    rmSync(join(f.path, 'left-behind.txt'));
+    if (after === 'restart') f.coord.updateTask(task.id, { status: 'canceled' });
+    await f.integrator.step(f.project.id);
+    assert.equal(held(), false);
+    assert.equal(f.coord.getMeta(`integrating:${f.project.id}`), null);
+    assert.equal(sh(f.path, 'git', ['rev-parse', 'HEAD']), base);
+  } finally { await f.integrator.stop(); f.coord.db.close(); }
+});
+
 test('setup edits on a switched branch stay visible for inspection', async () => {
   const f = await setupFixture(`if (existsSync('package-lock.json')) {
     execFileSync('git', ['switch', '-c', 'setup-switched']);
@@ -367,6 +425,12 @@ test('setup edits on a switched branch stay visible for inspection', async () =>
     assert.equal(await f.integrator.head(f.project.id), base);
     assert.equal(sh(f.path, 'git', ['branch', '--show-current']), 'setup-switched');
     assert.equal(readFileSync(join(f.path, 'README.md'), 'utf8'), 'Preserve this edit');
-    assert.match(new Supervisor(f.coord).check().find(w => w.kind === 'integration_hold')?.message ?? '', /Setup left the merge worktree on hold/);
+    assert.match(new Supervisor(f.coord).check().find(w => w.kind === 'integration_hold')?.message ?? '', /Setup left files or commits of its own/);
+    sh(f.path, 'git', ['commit', '-qam', 'Commit on the wrong branch']);
+    await assert.rejects(f.integrator.adopt(f.project.id, sh(f.path, 'git', ['rev-parse', 'HEAD']), 'you', 'looked at the setup changes'), /on yardmaster\/integration/);
+    sh(f.path, 'git', ['switch', '-q', 'yardmaster/integration']);
+    await f.integrator.step(f.project.id);
+    assert.equal(new Supervisor(f.coord).check().some(w => w.kind === 'integration_hold'), false);
+    assert.equal(sh(f.path, 'git', ['rev-parse', 'HEAD']), base, 'the merge whose setup failed is undone');
   } finally { await f.integrator.stop(); f.coord.db.close(); }
 });

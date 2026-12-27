@@ -24,17 +24,21 @@ export class Deliveries {
   private readonly coord: Coordinator;
   private readonly github: () => Promise<GitHub>;
   private readonly answerWithin: number;
+  private readonly prove: ((projectId: string) => Promise<void>) | undefined;
   private readonly locked: <T>(projectId: string, fn: () => Promise<T>) => Promise<T>;
   private readonly sending = new Map<string, Sending>();
 
   constructor(coord: Coordinator, opts: {
     github?: () => Promise<GitHub>; answerWithinMs?: number;
+    /** Runs the checks on the branch when it holds commits that no check has seen. Throws when they fail. */
+    prove?: (projectId: string) => Promise<void>;
     /** Holds the merge queue still while the checked commit is read. Never held while it is sent, which can last. */
     locked?: <T>(projectId: string, fn: () => Promise<T>) => Promise<T>;
   } = {}) {
     this.coord = coord;
     this.github = opts.github ?? (() => githubClient());
     this.answerWithin = opts.answerWithinMs ?? ANSWER_WITHIN_MS;
+    this.prove = opts.prove;
     this.locked = opts.locked ?? ((_, fn) => fn());
   }
 
@@ -96,12 +100,15 @@ export class Deliveries {
    * The last commit whose checks passed, and which tasks it holds. An interrupted or held merge leaves an unchecked one on
    * the branch, so nothing goes out until that is settled.
    */
-  private checked(project: Project): Promise<{ commit: string | null; finishedBefore: number }> {
+  private async checked(project: Project): Promise<{ commit: string | null; finishedBefore: number }> {
+    await this.prove?.(project.id);
     return this.locked(project.id, async () => {
-      if (this.coord.getMeta(`integrating:${project.id}`) || this.coord.getMeta(`integration_process:${project.id}`)) {
+      const commit = await revParse(project.root, this.coord.configFor(project.id).integration.branch);
+      const known = !this.prove || commit === this.coord.getMeta(`integration_checked:${project.id}`) || commit === await revParse(project.root, project.base_branch);
+      if (!known || this.coord.getMeta(`integrating:${project.id}`) || this.coord.getMeta(`integration_process:${project.id}`)) {
         throw new Error(`Yardmaster is still checking another change in ${project.name}. Nothing was sent. Try again in a few minutes.`);
       }
-      return { commit: await revParse(project.root, this.coord.configFor(project.id).integration.branch), finishedBefore: Date.now() };
+      return { commit, finishedBefore: Date.now() };
     });
   }
 

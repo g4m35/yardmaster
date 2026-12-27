@@ -831,7 +831,8 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
 
   // ---- agent exited by itself ----
   // An agent may report its error only as an event; empty parts must not stand in for a reason.
-  const failureText = [stderrTail, resultOk === false ? resultText : '', errorText].filter((part) => part.trim()).join('\n');
+  // A plain command has no such event: its last line is the only reason it gives.
+  const failureText = [stderrTail, resultOk === false ? resultText : '', errorText, adapter.plainText && code !== 0 ? lastText : ''].filter((part) => part.trim()).join('\n');
   const failed = code !== 0 || resultOk === false;
   const providerError = providerFailureText(failureText);
   const kind = failed ? adapter.classifyFailure?.(providerError) : null;
@@ -841,16 +842,16 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   }
   const limit = failed ? usageLimit(providerError) : null;
   if (limit || kind === 'rate_limit') {
-    const refund = limit?.reset != null;
+    // The hub bounds both: how often a limit with a known end and how often a busy provider is tried again.
+    const refund = !limit || limit.reset !== null;
     const message = limit ? `${adapter.label} has reached its usage limit.` : `${adapter.label} is temporarily busy.`;
     await finishRun('failed', limit ? usageStopReason(limit.reset) : 'overloaded');
     releaseAgent?.();
     if (!refund && task.attempts >= task.max_attempts) {
-      const next = limit ? 'The agent gave no usable reset time.' : 'The agent was still busy after retrying.';
-      return finishNeedsHuman(ctx, `${message} ${next} Check the agent on this machine, then retry the task.`);
+      return finishNeedsHuman(ctx, `${message} The agent gave no usable reset time. Check the agent on this machine, then retry the task.`);
     }
     const wait = limit ? null : Date.now() + Math.max(5, Math.min(60, config.retry.backoffSeconds * 3)) * 1000;
-    await event(ctx, 'warn', limit ? 'task.rate_limited' : 'task.agent_busy', limit ? message : `${message} Yardmaster will try again shortly.`);
+    await event(ctx, 'warn', limit ? 'task.rate_limited' : 'task.agent_busy', limit ? message : `${message} Yardmaster will try again by itself.`);
     const next = await requeueAfterLimit(ctx, refund, wait);
     return { status: next.status, message: next.attention ?? message };
   }

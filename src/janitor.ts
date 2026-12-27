@@ -520,7 +520,7 @@ export async function recover(coord: Coordinator, machineId: string, activeTaskI
   }
   if (opts.startup) {
     // A merge in flight when the hub stopped: put it back in the queue; the integrator rolls the worktree back.
-    for (const t of coord.listTasks(null, ['merging'])) coord.updateTask(t.id, { status: 'ready' });
+    for (const t of coord.listTasks(null, ['merging'])) coord.updateTask(t.id, { status: 'ready', attention: null });
   }
   for (const t of coord.listTasks(null, ['running', 'verifying'])) {
     if (t.assignee?.startsWith('session:')) {

@@ -54,6 +54,8 @@ export interface Adapter {
   local?: boolean;
   /** Whether build() honors ctx.session.resume (so a retry continues the previous conversation). */
   resumable?: boolean;
+  /** Prints plain text, so an error is only in what it said last. */
+  plainText?: boolean;
   build(ctx: AdapterContext): LaunchSpec;
   parse(line: string): AgentEvent[];
   classifyFailure?(output: string): FailureClass;
