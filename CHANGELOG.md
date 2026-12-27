@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.0
 
 - Use plain, consistent wording across the dashboard, `ym help` (four groups, with `ym help all` for every command), stopped-work reasons, README, and [docs/WRITING.md](docs/WRITING.md).
 

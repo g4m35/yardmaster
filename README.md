@@ -18,7 +18,7 @@ Set up Yardmaster for me, so you can split big jobs across several coding agents
 4. From now on, use Yardmaster whenever a job has two or more parts that can be done separately.
 ```
 
-It installs `ym`, starts the hub, adds your project, and connects the coding agents on this computer. To look first without spending tokens, [install](#install) and run `ym demo`. Yardmaster is early software (0.13.0); see [Status](#status) for what is and is not tested.
+It installs `ym`, starts the hub, adds your project, and connects the coding agents on this computer. To look first without spending tokens, [install](#install) and run `ym demo`. Yardmaster is early software (0.14.0); see [Status](#status) for what is and is not tested.
 
 ## What you get
 
@@ -47,7 +47,7 @@ It installs `ym` to `~/.local/bin`, checks the download's SHA-256 checksum, and 
 npm install -g https://github.com/g4m35/yardmaster/releases/latest/download/yardmaster.tgz
 ```
 
-To pin a version, use that release's file, for example `npm install -g https://github.com/g4m35/yardmaster/releases/download/v0.13.0/yardmaster-0.13.0.tgz`. Each file has a `.sha256` checksum next to it on the release page.
+To pin a version, use that release's file, for example `npm install -g https://github.com/g4m35/yardmaster/releases/download/v0.14.0/yardmaster-0.14.0.tgz`. Each file has a `.sha256` checksum next to it on the release page.
 
 Yardmaster is not on the npm registry, so `npm install -g yardmaster` does not install it (and an unrelated package could take that name). To try a commit that isn't released yet, `npm install -g github:g4m35/yardmaster` builds from source on install, which is slower. See [docs/PUBLISHING.md](docs/PUBLISHING.md).
 
@@ -326,7 +326,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). For the research behind it (Ga
 
 ## Status
 
-Early (0.13.0). Tested end to end with deterministic agents and real git repositories, including the CI gate, guard, budget and audit against a mock GitHub API and real git pushes, policies, cross-model review rounds, lessons, critical-path ordering, races, merge trains, import-graph coupling, hooks, the minimal MCP profile, parallel scheduling, scopes, dependencies, loops, budgets, retries, conflicts, edit-time overlap, approval, cleanup safety, two-machine execution (simulated on one host over real HTTP), the MCP server, pause/redirect, supervisor warnings, disk holds and artifact trimming. JEV tests cover routing, fallback, manual effort, retry escalation, shutdown/cancellation and worker-local configuration with fake subprocesses. Earlier releases were smoke-tested with real Claude Code and Codex; this JEV integration has no measured task-level savings claim.
+Early (0.14.0). Tested end to end with deterministic agents and real git repositories, including the CI gate, guard, budget and audit against a mock GitHub API and real git pushes, policies, cross-model review rounds, lessons, critical-path ordering, races, merge trains, import-graph coupling, hooks, the minimal MCP profile, parallel scheduling, scopes, dependencies, loops, budgets, retries, conflicts, edit-time overlap, approval, cleanup safety, two-machine execution (simulated on one host over real HTTP), the MCP server, pause/redirect, supervisor warnings, disk holds and artifact trimming. JEV tests cover routing, fallback, manual effort, retry escalation, shutdown/cancellation and worker-local configuration with fake subprocesses. Earlier releases were smoke-tested with real Claude Code and Codex; this JEV integration has no measured task-level savings claim.
 
 Known gaps:
 
