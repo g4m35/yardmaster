@@ -40,9 +40,14 @@ export function useWaiting(key: string): boolean {
   return useSyncExternalStore((listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, () => waiting.has(key));
 }
 
+/** True while the page goes away: requests made then must outlive it. A page that navigates away is not hidden yet. */
+let leaving = false;
+export const isLeaving = () => leaving || (typeof document !== 'undefined' && document.hidden);
+
 export function runAllNow() { for (const key of [...waiting.keys()]) finish(key); }
 
 if (typeof document !== 'undefined') {
   document.addEventListener('visibilitychange', () => { if (document.hidden) runAllNow(); });
-  addEventListener('pagehide', runAllNow);
+  addEventListener('pagehide', () => { leaving = true; runAllNow(); });
+  addEventListener('pageshow', () => { leaving = false; });
 }

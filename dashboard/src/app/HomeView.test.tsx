@@ -61,16 +61,17 @@ describe('your turn', () => {
     expect(hub.sent('task.control')).toEqual([{ id: 't-ok', by: 'dashboard', action: 'approve', expectedCommit: head }]);
   });
 
-  test('leaving the page sends an approval that still waits, in a request that outlives the page', async () => {
+  test.each(['hidden', 'closed'])('leaving the page (%s) sends an approval that still waits, in a request that outlives the page', async (how) => {
     const hub = hubWith({ attention: [approval] });
     page();
     await userEvent.click(await screen.findByRole('button', { name: 'Approve' }));
-    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
-    document.dispatchEvent(new Event('visibilitychange'));
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(how === 'hidden');
+    if (how === 'hidden') document.dispatchEvent(new Event('visibilitychange')); else dispatchEvent(new Event('pagehide'));
     await waitFor(() => expect(hub.sent('task.control')).toHaveLength(1));
     const call = (hub.fetch.mock.calls as unknown as [string, RequestInit][]).find(([url]) => url.endsWith('task.control'))!;
     expect(call[1].keepalive).toBe(true);
     hidden.mockRestore();
+    dispatchEvent(new Event('pageshow'));
   });
 
   test('a question takes an answer, or leaves the choice to the agent with one press', async () => {

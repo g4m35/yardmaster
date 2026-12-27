@@ -1,3 +1,4 @@
+import { isLeaving } from './later';
 import {
   clearAllOfflineData, isIdempotentRetryable, isQueueableAction, makeQueueId, MAX_QUEUE, offlineScope, readLastDevice,
   readOfflineSnapshot, readQueuedActions, saveLastDevice, saveOfflineSnapshot, saveQueuedActions, type OfflineStorage, type QueuedAction,
@@ -162,7 +163,7 @@ export class HubStore {
         method: 'POST', headers: { 'content-type': 'application/json', ...this.authHeaders },
         body: JSON.stringify(params), credentials: 'same-origin', redirect: 'error', signal: requestSignal,
         // An action sent while the page closes still arrives (lib/later.ts).
-        keepalive: document.hidden,
+        keepalive: isLeaving(),
       });
     } catch (err) {
       if (session?.aborted) throw new HubError('This device session ended.');
