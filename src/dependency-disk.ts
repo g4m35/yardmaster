@@ -203,17 +203,13 @@ async function clock(parent: string): Promise<bigint> {
 
 /**
  * macOS drops file notifications while many files are written, without a word. A copy whose files changed since then
- * would count as shared for good.
+ * would count as shared for good. A look that fails or takes too long says nothing about the copy, so it is repeated
+ * later; a copy that is gone is noticed by its stamp.
  */
 async function recheckClone(path: string, record: Clone): Promise<void> {
   record.checkedAt = Date.now();
-  try {
-    const result = await run('find', [path, '-cnewer', record.marker, '-print0', '-quit'], { timeoutMs: 30_000 });
-    if (result.code !== 0 || result.stdout) discard(path, record);
-  } catch (err) {
-    discard(path, record);
-    if (err instanceof UtilityProcessError) throw err;
-  }
+  const result = await run('find', [path, '-cnewer', record.marker, '-print0', '-quit'], { timeoutMs: 30_000 });
+  if (result.stdout) discard(path, record);
 }
 
 async function recordDependencyClone(path: string, source: Source, copiedAt: bigint): Promise<void> {

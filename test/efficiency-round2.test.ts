@@ -109,7 +109,7 @@ test('disk accounting does not add an unbounded JavaScript walk through unrelate
   assert.equal(reads, 0);
 });
 
-test('losing a clone exemption invalidates an earlier empty-root measurement', async (t) => {
+for (const seen of ['by the folder itself', 'only at the next look'] as const) test(`losing a clone exemption, seen ${seen}, replaces an earlier empty-root measurement`, async (t) => {
   const box = sandbox();
   const root = join(box.root, 'worktrees'); mkdirSync(root);
   assert.ok(await worktreeBytes(root, ['node_modules']) < 128 * 1024);
@@ -122,8 +122,10 @@ test('losing a clone exemption invalidates an earlier empty-root measurement', a
   });
   assert.ok(await worktreeBytes(root, ['node_modules']) < 128 * 1024);
   writeFileSync(join(target, 'package'), Buffer.alloc(768 * 1024, 2));
-  lostNotification(t);
-  assert.ok(await worktreeBytes(root, ['node_modules']) >= 768 * 1024, 'the rewritten install counts at the next look at the latest');
+  if (seen === 'only at the next look') lostNotification(t);
+  // A new entry changes the folder's own stamp, so this needs no notification and the earlier size is still remembered.
+  else writeFileSync(join(target, 'added'), 'x');
+  assert.ok(await worktreeBytes(root, ['node_modules']) >= 768 * 1024);
 });
 
 test('Linux monitoring uses one watch per directory and shares the source monitor', { skip: process.platform !== 'linux' }, async () => {
