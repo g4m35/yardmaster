@@ -82,6 +82,5 @@ export function usageWaitMessage(label: string, hold: UsageHold): string {
   const today = time.toDateString() === new Date().toDateString();
   const when = today ? 'at ' + time.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
     : 'on ' + time.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-  const action = hold.streak === 0 ? 'This can start again' : 'Yardmaster will try again';
-  return `${label} has reached its usage limit. ${action} ${when}.`;
+  return `${label} has reached its usage limit. Yardmaster will try it again ${when}.`;
 }
