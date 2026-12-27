@@ -326,3 +326,27 @@ if (process.cwd().endsWith('/_integration') && (existsSync(${JSON.stringify(fail
     for (const task of [bad, good]) assert.equal(f.coord.runsFor(task.id).length, 1);
   } finally { await integrator.stop(); f.coord.db.close(); }
 });
+
+test('a setup command that commits on the merge base cannot move the starting point', async () => {
+  const f = await fixture({ integration: { syncBase: false }, worktree: { warmStart: 'off', setup: ['node setup.mjs'] } });
+  const integrator = new Integrator(f.coord, f.verifySlots);
+  try {
+    writeFileSync(join(f.repo, 'setup.mjs'), `import { execFileSync } from 'node:child_process';
+import { existsSync, writeFileSync } from 'node:fs';
+if (!existsSync('setup-commit.txt')) {
+  writeFileSync('setup-commit.txt', 'Keep for inspection');
+  execFileSync('git', ['add', 'setup-commit.txt']);
+  execFileSync('git', ['commit', '-qm', 'Commit created by setup']);
+}
+console.error('setup failed after committing');
+process.exitCode = 1;
+`);
+    sh(f.repo, 'git', ['add', 'setup.mjs']);
+    sh(f.repo, 'git', ['commit', '-qm', 'Fixture whose setup commits']);
+    const base = sh(f.repo, 'git', ['rev-parse', 'HEAD']);
+    assert.equal(await integrator.head(f.project.id), base);
+    assert.equal(await integrator.head(f.project.id), base, 'new tasks still start from the last known base');
+    assert.equal(sh(f.repo, 'git', ['show', 'yardmaster/integration:setup-commit.txt']), 'Keep for inspection');
+    assert.match(new Supervisor(f.coord).check().find(w => w.kind === 'integration_hold')?.message ?? '', /Inspect.*setup failed after committing/s);
+  } finally { await integrator.stop(); f.coord.db.close(); }
+});

@@ -199,17 +199,6 @@ export class Integrator {
     const created = !existsSync(path);
     if (created) await addWorktree(project.root, path, branch, branch);
     if (!isLinkedWorktreeOf(path, project.root)) throw new Error(`${path} exists but is not a Yardmaster worktree of ${project.root}; refusing to use it.`);
-    if (created) {
-      this.coord.setMeta(`deps:${project.id}`, null);
-      try {
-        await this.prepareDeps(project, path, config, []);
-      } catch (err) {
-        if (!(err instanceof SetupFailed)) throw err;
-        this.holdSetup(project, err.message);
-        if (forMerge) throw new IntegrationHeld(err.message);
-        return null;
-      }
-    }
     const marker = this.coord.getMeta(`integrating:${project.id}`);
     if (!(await isClean(path))) {
       if (!marker) {
@@ -234,7 +223,15 @@ export class Integrator {
     this.coord.setMeta(`integrating:${project.id}`, null);
     this.coord.setMeta(`integrating_result:${project.id}`, null);
     if (config.integration.syncBase) await this.syncBase(project, path);
-    if (forMerge && this.coord.getMeta(setupRetryKey(project.id))) await this.prepareUnchangedDeps(project, path, config);
+    if (created) this.coord.setMeta(`deps:${project.id}`, null);
+    if (created || (forMerge && this.coord.getMeta(setupRetryKey(project.id)))) {
+      try {
+        await this.prepareUnchangedDeps(project, path, config);
+      } catch (err) {
+        if (!forMerge && err instanceof IntegrationHeld && this.coord.getMeta(setupRetryKey(project.id))) return null;
+        throw err;
+      }
+    }
     const head = (await revParse(path, 'HEAD'))!;
     this.lastGood.set(project.id, head);
     return { path, head };
@@ -349,10 +346,14 @@ export class Integrator {
     return Number(this.coord.getMeta(setupRetryKey(projectId))) > Date.now();
   }
 
-  private holdSetup(project: Project, message: string): void {
-    const reason = `Merging for ${project.name} is on hold because setup failed without any task changes. Finished work is kept. Yardmaster will try again.\n${message}`;
-    this.coord.setMeta(setupRetryKey(project.id), String(Date.now() + SETUP_RETRY_MS));
-    this.coord.setMeta(`integration_setup_hold:${project.id}`, reason);
+  private holdSetup(project: Project, message: string, changed: boolean): void {
+    const next = changed ? 'Setup changed the merge worktree. Inspect its files and commits before merging again.'
+      : 'Yardmaster will try again.';
+    const reason = `Merging for ${project.name} is on hold after setup ran without any task changes. Finished work is kept. ${next}\n${message}`.trimEnd();
+    tx(this.coord.db, () => {
+      this.coord.setMeta(setupRetryKey(project.id), String(Date.now() + SETUP_RETRY_MS));
+      this.coord.setMeta(`integration_setup_hold:${project.id}`, reason);
+    });
     this.warnOnce(project, 'setup_failed', reason);
   }
 
@@ -363,18 +364,28 @@ export class Integrator {
 
   private async prepareUnchangedDeps(project: Project, path: string, config: Config): Promise<void> {
     const head = await revParse(path, 'HEAD');
+    if (!head) throw new Error('The merge worktree has no starting commit.');
+    // A setup command can edit files or make a commit. Keep new tasks on the previous base until the checkout is inspected.
+    this.coord.setMeta(`integrating:${project.id}`, head);
+    let failure: SetupFailed | null = null;
     try {
       await this.prepareDeps(project, path, config, []);
-      if (await revParse(path, 'HEAD') !== head || !(await isClean(path))) {
-        throw new SetupFailed('Setup changed the merge worktree. Inspect its files and commits before merging again.');
-      }
     } catch (err) {
       if (!(err instanceof SetupFailed)) throw err;
-      this.holdSetup(project, err.message);
-      throw new IntegrationHeld(err.message);
+      failure = err;
     }
-    this.coord.setMeta(setupRetryKey(project.id), null);
-    this.coord.setMeta(`integration_setup_hold:${project.id}`, null);
+    const changed = await revParse(path, 'HEAD') !== head || !(await isClean(path));
+    if (changed || failure) {
+      this.holdSetup(project, failure?.message ?? '', changed);
+      if (changed) this.coord.setMeta(`deps:${project.id}`, null);
+      else this.coord.setMeta(`integrating:${project.id}`, null);
+      throw new IntegrationHeld(failure?.message ?? 'Setup changed the merge worktree.');
+    }
+    tx(this.coord.db, () => {
+      this.coord.setMeta(`integrating:${project.id}`, null);
+      this.coord.setMeta(setupRetryKey(project.id), null);
+      this.coord.setMeta(`integration_setup_hold:${project.id}`, null);
+    });
     this.warned.delete(`${project.id}:setup_failed`);
   }
 
