@@ -1,12 +1,13 @@
 import { useRef, useSyncExternalStore } from 'react';
 
-export type View = 'overview' | 'projects' | 'work' | 'subscriptions' | 'connections' | 'system';
+export type View = 'overview' | 'projects' | 'work' | 'subscriptions' | 'connections' | 'system' | 'settings';
 /** `project` opens the full ProjectWorkspace on Projects (or legacy Overview links); `feature` is kept for legacy deep links. */
 export interface Route { view: View; task: string | null; entry: string | null; feature?: string | null; project?: string | null; invalidLink?: string | null }
 
-const VIEWS: readonly View[] = ['overview', 'projects', 'work', 'subscriptions', 'connections', 'system'];
+const VIEWS: readonly View[] = ['overview', 'projects', 'work', 'subscriptions', 'connections', 'system', 'settings'];
 const ALIASES: Record<string, View> = {
   features: 'overview',
+  home: 'overview',
   hub: 'system',
   activity: 'system',
   t3: 'system',

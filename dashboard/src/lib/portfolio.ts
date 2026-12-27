@@ -474,6 +474,10 @@ export const CHAT_STATE: Record<ChatState, { label: string; tone: BadgeTone }> =
 export const CHAT_APP: Record<ChatApp, string> = { codex: 'Codex', t3: 'T3 Code' };
 
 /** Chats for the home screen: working or waiting, the ones waiting first, then the newest, at most 12. */
+/** Chats where an agent is at work. One that waits for an answer is the owner's turn, not work in progress. */
+export const busyChats = (section: ChatSection | null): PortfolioChat[] =>
+  section?.state === 'ready' ? activeChats(section.chats).filter((chat) => chat.state === 'working') : [];
+
 export function activeChats(chats: readonly PortfolioChat[]): PortfolioChat[] {
   return chats.filter((c) => c.state === 'working' || c.state === 'needs_you')
     .map((c, i) => ({ c, i }))

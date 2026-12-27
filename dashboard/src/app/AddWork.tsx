@@ -32,31 +32,40 @@ const AGENT_LABELS: Record<string, string> = {
   opencode: 'OpenCode',
   local: 'Local model',
 };
-const TEMPLATES = [
-  { label: 'Fix failing tests', prompt: 'Investigate the failing tests, fix the root cause, and verify the test suite passes.' },
-  { label: 'Add tests', prompt: 'Add focused unit tests covering the core edge cases and verify they pass.' },
-  { label: 'Fix UI bug', prompt: 'Inspect the layout and styling bug, fix the CSS/component cleanly, and verify no regressions.' },
-  { label: 'Refactor', prompt: 'Clean up and simplify the implementation while keeping behavior identical and all checks green.' },
-];
 const SOON = 'now';
 const AUTO_AGENT = '__auto';
 const ANY_COMPUTER = '__any';
 const DRAFT = 'add:text';
+const DRAFT_PROOF = 'add:proof';
 const NO_FEATURE = '__none';
 const NEW_FEATURE = '__new';
 
-type Result = { kind: 'idle' } | { kind: 'pending' } | { kind: 'queued'; id: string; title: string; sent: Sent }
+type Result = { kind: 'idle' } | { kind: 'pending' } | { kind: 'queued'; id: string; title: string; sent: Sent; sentProof: Sent }
   | { kind: 'duplicate'; id?: string; title: string } | { kind: 'error'; message: string };
 
-/** A short form in a dialog. The result shows in place; nothing relies on a toast. */
-export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; onOpenChange: (open: boolean) => void; prefillPrompt?: string | null }) {
+const LAST_PROJECT = 'ym-last-task-project';
+const lastProject = () => { try { return localStorage.getItem(LAST_PROJECT) ?? ''; } catch { return ''; } };
+const rememberProject = (id: string) => { try { localStorage.setItem(LAST_PROJECT, id); } catch { /* Settings are a convenience; private windows may refuse them. */ } };
+/** More than this many projects no longer fit as buttons. */
+const PROJECT_BUTTONS = 8;
+
+/** The project a request names, when it names exactly one. */
+export function projectNamed<P extends { name: string }>(text: string, projects: readonly P[]): P | null {
+  const words = (value: string) => ` ${value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+  const said = words(text), named = projects.filter((p) => said.includes(words(p.name)));
+  return named.length === 1 ? named[0]! : null;
+}
+
+/**
+ * Two questions: what should be done, and how the owner will tell that it worked. Everything else has a good default
+ * behind "More choices". The result shows in place; nothing relies on a toast.
+ */
+export function AddWork({ open, onOpenChange, projectId }: { open: boolean; onOpenChange: (open: boolean) => void; projectId?: string }) {
   const store = useStore();
   const board = useHub((s) => s.board);
   const offline = useHub((s) => linkOf(s) === 'offline');
   const [text, setText] = useDraft(DRAFT);
-  useEffect(() => {
-    if (open && prefillPrompt) setText(prefillPrompt);
-  }, [open, prefillPrompt, setText]);
+  const [proof, setProof] = useDraft(DRAFT_PROOF);
   const [files, setFiles] = useState('');
   const [tier, setTier] = useState('auto');
   const [agent, setAgent] = useState(AUTO_AGENT);
@@ -75,8 +84,9 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
   const featureField = useRef<HTMLInputElement>(null);
   const viewButton = useRef<HTMLButtonElement>(null);
   const projects = board?.projects ?? [];
-  const fixed = store.actionProject;
-  const target = projects.find((p) => p.id === (fixed ?? project));
+  const fixed = projectId ?? store.actionProject;
+  // Chosen by hand first, then the one the request names, then the one used last.
+  const target = projects.find((p) => p.id === (fixed ?? project)) ?? projectNamed(text, projects) ?? projects.find((p) => p.id === lastProject());
   const paused = board && target ? !!pauseView(board, target.id) : false;
   const scope = store.scope;
 
@@ -111,7 +121,8 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
 
   // Text typed while the work was being queued is the start of the next request, so only what was queued is cleared.
   const reset = () => {
-    if (result.kind === 'queued') clearSent(result.sent);
+    if (result.kind === 'queued') { clearSent(result.sent); clearSent(result.sentProof); }
+    setProject('');
     setFiles('');
     setTier('auto');
     setAgent(AUTO_AGENT);
@@ -132,14 +143,14 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (offline || result.kind === 'pending') return;
-    const sent = takeDraft(DRAFT);
-    const request = sent.text.trim();
+    const sent = takeDraft(DRAFT), sentProof = takeDraft(DRAFT_PROOF);
+    const request = sent.text.trim(), worked = sentProof.text.trim();
     if (request.length < 3) { setProblem('request'); requestField.current?.focus(); return; }
     if (!target) { setProblem('project'); projectField.current?.focus(); return; }
     const feature = oldHub ? '' : (typesName ? featureName : chosenFeature === NO_FEATURE ? '' : chosenFeature).replace(/\s+/g, ' ').trim();
     if (feature && feature.length < 3) { setProblem('feature'); featureField.current?.focus(); return; }
     setProblem(null);
-    const task: Record<string, unknown> = { title: shortTitle(request.split('\n').find((line) => line.trim()) || request), prompt: request };
+    const task: Record<string, unknown> = { title: shortTitle(request.split('\n').find((line) => line.trim()) || request), prompt: worked ? `${request}\n\nIt is done when: ${worked}` : request };
     const paths = files.split(',').map((s) => s.trim()).filter(Boolean);
     if (paths.length) task.files = paths;
     if (tier !== 'auto') task.tier = tier;
@@ -153,7 +164,8 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
       const r = await store.act<{ created: { id: string; title: string }[]; duplicates: { existing: string; existingTitle: string }[] }>('task.add', { projectId: target.id, tasks: [task], createdBy: 'dashboard' });
       const created = r.created[0];
       const existing = r.duplicates[0];
-      if (created) setResult({ kind: 'queued', id: created.id, title: created.title, sent });
+      rememberProject(target.id);
+      if (created) setResult({ kind: 'queued', id: created.id, title: created.title, sent, sentProof });
       else setResult({ kind: 'duplicate', id: existing?.existing, title: existing?.existingTitle ?? request });
     } catch (e) {
       setResult({ kind: 'error', message: (e as Error).message });
@@ -162,11 +174,11 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
 
   return (
     <Dialog open={open} onOpenChange={change}>
-      <DialogContent className={styles.dialog} title="New AI task"
-        {...(result.kind === 'queued' ? { 'aria-describedby': undefined } : { description: 'A coding agent works in its own copy of your code. After your project’s checks, and your approval if the project requires it, the change joins your finished work. Your own branch changes only when you bring that work in.' })}>
+      <DialogContent className={styles.dialog} title="New task"
+        {...(result.kind === 'queued' ? { 'aria-describedby': undefined } : { description: 'A coding agent works on this in its own copy of your code. It comes back to you when it is ready.' })}>
         {result.kind === 'queued' ? (
           <div className={styles.done}>
-            <Alert className={styles.notice} tone="success" title="Task added">
+            <Alert className={styles.notice} tone="success" title={paused ? 'Task added' : 'Task started'}>
               {result.title}
               {paused && <span className={styles.receiptNote}>It will wait until the project resumes.</span>}
             </Alert>
@@ -192,51 +204,38 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
                 </button>
               </Alert>
             )}
-            <Textarea ref={requestField} label="What should the coding agent do?" value={text} rows={4} required autoFocus
+            <Textarea ref={requestField} label="What should be done?" value={text} rows={4} required autoFocus
               error={problem === 'request' ? 'Describe the change in a few words.' : undefined}
-              placeholder="Add a dark mode toggle to Settings and test that it remembers the choice."
+              placeholder="Add a dark mode switch to Settings."
               onChange={(e) => { setText(e.target.value); if (problem === 'request') setProblem(null); }} />
-            {!text.trim() && (
-              <div className={styles.templates} aria-label="Quick task starters">
-                {TEMPLATES.map((tpl) => (
-                  <button
-                    key={tpl.label}
-                    type="button"
-                    className={styles.templateChip}
-                    onClick={() => { setText(tpl.prompt); setProblem(null); requestField.current?.focus(); }}
-                  >
-                    {tpl.label}
-                  </button>
-                ))}
-              </div>
+            <Input label="How will you know it worked?" description="Optional. It helps the agent get it right the first time." value={proof} maxLength={400} autoComplete="off"
+              placeholder="Dark mode stays on after I reload." onChange={(e) => setProof(e.target.value)} />
+            {fixed && target && projects.length > 1 && <p className={styles.project}>Project <strong>{target.name}</strong></p>}
+            {!fixed && projects.length > PROJECT_BUTTONS && (
+              <Select ref={projectField} label="Project" placeholder="Choose a project" value={target?.id ?? ''}
+                onValueChange={(id) => { setProject(id); if (problem === 'project') setProblem(null); }}
+                options={projects.map((p) => ({ value: p.id, label: p.name }))} />
             )}
-            <div className={!fixed && projects.length > 1 && availableAgents.length > 0 ? styles.rowTwo : undefined}>
-              {fixed && target && <p className={styles.project}>Project <strong>{target.name}</strong></p>}
-              {!fixed && projects.length > 1 && (
-                <div className={styles.projectField}>
-                  <Select ref={projectField} label="Project" placeholder="Choose a project" value={target?.id ?? ''}
-                    onValueChange={(id) => { setProject(id); if (problem === 'project') setProblem(null); }}
-                    options={projects.map((p) => ({ value: p.id, label: p.name }))} />
-                  {problem === 'project' && <p className={styles.problem} role="alert">Choose the project for this task.</p>}
-                </div>
-              )}
-              {availableAgents.length > 0 && (
-                <Select
-                  label="Coding agent"
-                  value={agent}
-                  onValueChange={setAgent}
-                  options={[
-                    { value: AUTO_AGENT, label: `Auto (${availableAgents.map((a) => AGENT_LABELS[a] ?? a).join(', ')})` },
-                    ...availableAgents.map((a) => ({ value: a, label: AGENT_LABELS[a] ?? a })),
-                  ]}
-                />
-              )}
-            </div>
+            {!fixed && projects.length > 1 && projects.length <= PROJECT_BUTTONS && (
+              <fieldset className={styles.projects}>
+                <legend>Project</legend>
+                {projects.map((p, i) => (
+                  <button key={p.id} ref={i ? undefined : projectField} type="button" className={styles.projectButton} aria-pressed={target?.id === p.id}
+                    onClick={() => { setProject(p.id); if (problem === 'project') setProblem(null); }}>{p.name}</button>
+                ))}
+              </fieldset>
+            )}
+            {problem === 'project' && <p className={styles.problem} role="alert">Choose the project for this task.</p>}
             {/* Optional settings fold cleanly away so creating a task stays fast. */}
             <Accordion defaultOpen={-1} items={[{
-              title: 'Task options',
+              title: 'More choices',
               content: (
                 <div className={styles.options}>
+                  {availableAgents.length > 0 && (
+                    <Select label="Coding agent" value={agent} onValueChange={setAgent}
+                      options={[{ value: AUTO_AGENT, label: `Auto (${availableAgents.map((a) => AGENT_LABELS[a] ?? a).join(', ')})` },
+                        ...availableAgents.map((a) => ({ value: a, label: AGENT_LABELS[a] ?? a }))]} />
+                  )}
                   <Input label="Files it will change" description="Optional. Separate with commas, for example src/settings/**, README.md" value={files} autoComplete="off" spellCheck={false} onChange={(e) => setFiles(e.target.value)} />
                   <RadioGroup label="Speed and cost" name="tier" options={TIERS} value={tier} onValueChange={setTier} />
                   {computers.length > 1 && (
@@ -282,7 +281,7 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
               : paused && <p className={styles.note}>This project is paused. The task will wait until you resume it.</p>}
             <div className={styles.actions}>
               <DialogClose asChild><Button type="button" variant="secondary">Cancel</Button></DialogClose>
-              <Button type="submit" loading={result.kind === 'pending'} disabled={offline || !projects.length}>Add task</Button>
+              <Button type="submit" loading={result.kind === 'pending'} disabled={offline || !projects.length}>Start</Button>
             </div>
           </form>
         )}

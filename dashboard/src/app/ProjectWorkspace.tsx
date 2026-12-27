@@ -37,10 +37,13 @@ const time = (iso: string | null) => { const t = iso ? Date.parse(iso) : NaN; re
 export function ProjectWorkspace({
   projectId,
   offline,
+  embedded = false,
   onNewTask,
 }: {
   projectId: string;
   offline: boolean;
+  /** Under a page that already names the project and says how it is. */
+  embedded?: boolean;
   onNewTask: (yardProjectId: string, prompt?: string) => void;
 }) {
   const store = useStore();
@@ -110,6 +113,7 @@ export function ProjectWorkspace({
       error={mine.error}
       pending={mine.pending}
       offline={offline}
+      embedded={embedded}
       tab={tab}
       onTabChange={setTab}
       onRefresh={() => {
@@ -127,6 +131,7 @@ function WorkspaceBody({
   error,
   pending,
   offline,
+  embedded,
   tab,
   onTabChange,
   onRefresh,
@@ -137,6 +142,7 @@ function WorkspaceBody({
   error: string | null;
   pending: boolean;
   offline: boolean;
+  embedded: boolean;
   tab: ProjectTab;
   onTabChange: (tab: ProjectTab) => void;
   onRefresh: () => void;
@@ -200,8 +206,7 @@ function WorkspaceBody({
       <header className={styles.head}>
         <div className={styles.headCopy}>
           <div className={styles.titleRow}>
-            <h1 className={styles.title}>{project.name}</h1>
-            <HealthBadge health={detail.health} />
+            {embedded ? <h2 className={styles.sectionTitle}>Technical details</h2> : <><h1 className={styles.title}>{project.name}</h1><HealthBadge health={detail.health} /></>}
           </div>
           <div className={styles.metaRow}>
             {project.repo && REPO.test(project.repo) && (
@@ -224,7 +229,7 @@ function WorkspaceBody({
           {project.yardProjectId ? (
             <Button size="sm" variant="primary" disabled={offline} onClick={() => onNewTask(project.yardProjectId!)}>
               <Plus size={15} aria-hidden="true" />
-              New AI task
+              Add a task
             </Button>
           ) : project.path ? (
             <Button size="sm" variant="secondary" loading={enableState.status === 'pending'} disabled={offline} onClick={enableAiTasks}>
@@ -405,7 +410,7 @@ function WorkspaceBody({
                     View all tasks
                   </Button>
                   <Button size="sm" variant="secondary" disabled={offline} onClick={() => onNewTask(project.yardProjectId!)}>
-                    <Plus size={14} aria-hidden="true" />New AI task
+                    <Plus size={14} aria-hidden="true" />Add a task
                   </Button>
                 </div>
               </div>

@@ -49,9 +49,16 @@ export interface AttentionItem {
   kind?: AttentionKind;
   question?: string | null;
   featureId?: string | null;
+  /** The rest is missing from hubs before 0.15. */
+  since?: number | null;
+  summary?: string | null;
+  /** Open tasks that start only after this one. */
+  blocks?: number;
+  /** What was checked besides the agent's own word. Only for finished work. */
+  proof?: { checks: boolean; review: boolean } | null;
 }
 
-export interface DoneTask { id: string; title: string; summary?: string | null; cost?: number | null; finishedAt?: number | null; featureId?: string | null }
+export interface DoneTask { id: string; projectId?: string; landedAt?: number | null; title: string; summary?: string | null; cost?: number | null; finishedAt?: number | null; featureId?: string | null }
 export interface CanceledTask { id: string; title: string; cost?: number | null; finishedAt?: number | null; featureId?: string | null }
 
 export interface Machine {
