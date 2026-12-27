@@ -48,6 +48,7 @@ import { DeviceEvidenceSchema, bindingProblem, deviceEvidence, recordDeviceEvide
 import { listLeases, queuePosition } from './leases.ts';
 import { QUESTION } from './watchdog.ts';
 import { inspectTaskPullRequest } from './task-pull-request.ts';
+import { hasVerification } from './verification.ts';
 import { parsePatch } from './unified-diff.ts';
 import { attentionKind, attentionReason, needsApproval, waitsOnOwner } from './attention.ts';
 import { AssignSchema, DigestSchema, LandedSchema, ListSchema, RenameSchema, ScorecardSchema, ScreenshotSchema, assignFeature, featureDigest, featureScorecard, featureScreenshot, listFeatures, recordLanded, renameFeature } from './features.ts';
@@ -128,13 +129,25 @@ export function activityLogPath(runId: string): string {
 
 export type { AttentionKind } from './attention.ts';
 
+/**
+ * What was checked besides the agent's own word: the project's checks ran on this exact version, and another agent
+ * reviewed it. A page can say "not checked" instead of letting finished work look proven.
+ */
+function proofOf(coord: Coordinator, t: Task): { checks: boolean; review: boolean } {
+  const config = coord.configFor(t.project_id);
+  const review = coord.runsFor(t.id).filter((r) => r.role === 'review' && r.verdict && r.verdict_sha === t.head_sha).at(-1);
+  return { checks: hasVerification([...config.verify, ...(t.verify ?? [])], config.services),
+    review: !!review && (JSON.parse(review.verdict!) as { verdict?: string }).verdict === 'approve' };
+}
+
 function attentionItems(coord: Coordinator, tasks: Task[]) {
   return tasks
     .filter(waitsOnOwner)
     .map((t) => {
       const { why, question } = attentionReason(t);
       const away = workAway(coord, t);
-      return { id: t.id, projectId: t.project_id, title: t.title, status: t.status, native: Boolean(t.native_handoff), headSha: t.head_sha, why: away ? `${why}. ${away}` : why, waiting: away, kind: attentionKind(t), question };
+      return { id: t.id, projectId: t.project_id, title: t.title, status: t.status, native: Boolean(t.native_handoff), headSha: t.head_sha, why: away ? `${why}. ${away}` : why, waiting: away, kind: attentionKind(t), question,
+        since: t.attention_since ?? t.ready_at ?? t.finished_at, summary: clip(t.summary, 400) || null, blocks: coord.dependentsOf(t.id).filter((d) => !TERMINAL_STATUSES.includes(d.status)).length, proof: t.status === 'ready' ? proofOf(coord, t) : null };
     });
 }
 
@@ -307,7 +320,7 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
     counts,
     active: queue ? [...active, ...queue.items] : active,
     attention: attentionItems(coord, tasks),
-    recentDone: coord.recentlyFinished(projectId, 'done', 8).map((t) => ({ id: t.id, title: t.title, summary: clip(t.summary, 160), cost: t.cost_usd, finishedAt: t.finished_at })),
+    recentDone: coord.recentlyFinished(projectId, 'done', 8).map((t) => ({ id: t.id, title: t.title, summary: clip(t.summary, 160), cost: t.cost_usd, finishedAt: t.finished_at, projectId: t.project_id, landedAt: t.landed_at })),
     // Its own field, so pages from before 0.9.10 never show a canceled task as finished work.
     recentCanceled: coord.recentlyFinished(projectId, 'canceled', 8).map((t) => ({ id: t.id, title: t.title, cost: t.cost_usd, finishedAt: t.finished_at })),
     ...boardUsage(coord, now),
@@ -566,11 +579,13 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       return inspectTaskPullRequest(root, task.branch, p.commit);
     }),
     'task.requestChanges': method(z.object({ id: TaskId, commit: z.string().regex(/^[a-f0-9]{40,64}$/),
-      path: LiteralPath, line: z.number().int().positive().max(2147483647), note: z.string().trim().min(1).max(3000),
-    }), async p => {
+      path: LiteralPath.optional(), line: z.number().int().positive().max(2147483647).optional(), note: z.string().trim().min(1).max(3000),
+    }).refine((p) => (p.path === undefined) === (p.line === undefined), { message: 'Name the file and the line, or neither.', path: ['line'] }), async p => {
       const task = coord.getTask(p.id);
       const root = task && coord.getProject(task.project_id)?.root;
       if (!root || !task?.base_sha || task.head_sha !== p.commit) throw new Error('Open the latest change before requesting edits.');
+      // Most owners say what should be different, not where. A line is only for those who read the code.
+      if (p.path === undefined || p.line === undefined) return coord.requestChanges(p.id, 'dashboard', p.note, { commit: p.commit });
       const change = await artifactDiffs.read(root, task.base_sha, p.commit);
       const section = parsePatch(change.patch, change.files).sections.find(file => file.path === p.path);
       if (!section?.lines.some(line => line.kind === 'add' && line.number === p.line)) {

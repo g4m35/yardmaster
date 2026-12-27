@@ -117,6 +117,10 @@ const NATIVE_GUIDANCE_REFUSED = 'This task holds a native artifact. Make the cha
 /** Where the hub keeps what a run's worker reported as the question in its agent's latest message. */
 const askingKey = (runId: string) => `asking:${runId}`;
 
+/** The finished version that the owner wants changed, and the line it is about when they named one. */
+type ReviewedVersion = { commit: string } & ({ path: string; line: number } | { path?: undefined; line?: undefined });
+const placeOf = (review: ReviewedVersion) => review.path === undefined ? 'the finished change' : `${review.path}:${review.line}`;
+
 export class Coordinator {
   readonly db: Db;
   private readonly processHoldQuery: ReturnType<Db['prepare']>;
@@ -658,7 +662,7 @@ export class Coordinator {
    * Queues a stopped task again. With a note, the restart and the note are one transaction: both happen, or the call
    * fails and nothing changes. Without one, the last attempt's notes are kept for the next attempt, as before.
    */
-  private retry(id: string, by: string, note?: string, review?: { commit: string; path: string; line: number }, learn = true, askPlace = false): Task {
+  private retry(id: string, by: string, note?: string, review?: ReviewedVersion, learn = true, askPlace = false): Task {
     return tx(this.db, () => {
       const t = this.getTask(id);
       if (!t) throw new Error(`No task ${id}`);
@@ -677,7 +681,7 @@ export class Coordinator {
       }
       const native = parseHandoff(t.native_handoff);
       if (native) this.db.prepare('UPDATE tasks SET native_handoff = ? WHERE id = ?').run(JSON.stringify({ ...native, sha: null }), id);
-      if (note !== undefined) this.applyGuidance(t, by, review ? `On ${review.path}:${review.line} at ${review.commit}: ${note}` : note, learn && !review);
+      if (note !== undefined) this.applyGuidance(t, by, review ? `On ${placeOf(review)} at ${review.commit}: ${note}` : note, learn && !review);
       const fresh = this.updateTask(id, {
         status: 'queued', attention: null, not_before: null, same_error_count: 0, error_fp: null, control: null,
         assignee: null, machine_id: null, lease_until: null,
@@ -685,7 +689,7 @@ export class Coordinator {
         ...(review ? { ready_at: null, approved: false, approved_sha: null, feedback_sha: review.commit, feedback_started: false, needs_approval: true } : {}),
         ...(native ? { attention: 'Take this task again by id in your native client, then resubmit the intended commit.' } : {}),
       });
-      if (review) this.event(t.project_id, id, 'info', 'task.review_changes', `${by} requested changes on ${review.path}:${review.line}`, review);
+      if (review) this.event(t.project_id, id, 'info', 'task.review_changes', `${by} requested changes on ${placeOf(review)}`, review);
       else this.event(t.project_id, id, 'info', 'task.retry', `${by} asked to retry "${t.title}"${note !== undefined ? ` with a note: ${clip(note, 160)}` : ''}`);
       if (!askPlace) return fresh;
       this.db.prepare('UPDATE tasks SET place_pending = 1 WHERE id = ?').run(id);
@@ -693,7 +697,7 @@ export class Coordinator {
     });
   }
 
-  requestChanges(id: string, by: string, note: string, review: { commit: string; path: string; line: number }): Task {
+  requestChanges(id: string, by: string, note: string, review: ReviewedVersion): Task {
     return this.retry(id, by, note, review);
   }
 

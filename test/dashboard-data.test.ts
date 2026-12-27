@@ -354,3 +354,33 @@ test('an agent that exits with an error reports the error it gave, not an empty 
   assert.match(final.last_error!, /The agent exited with an error: cannot connect to the database/);
   assert.match(final.attention!, /cannot connect to the database/);
 });
+
+test('a change is asked for in plain words, without naming a line of code', async () => {
+  const s = await startHub({}, { autostart: false });
+  const task = s.add([{ title: 'Review this change', agent: 'mock' }])[0]!, head = sh(s.repo, 'git', ['rev-parse', 'HEAD']);
+  s.coord.updateTask(task.id, { status: 'ready', attention: 'Waiting for approval', base_sha: head, head_sha: head, needs_approval: true });
+  const client = localClient(buildMethods(s.coord, { machineId: 'm-hub' }));
+  await assert.rejects(client['task.requestChanges']({ id: task.id, commit: head, path: 'README.md', note: 'Half a place.' }), /Name the file and the line, or neither/);
+  const revised = await client['task.requestChanges']({ id: task.id, commit: head, note: 'Show it only below 3.' });
+  assert.deepEqual([revised.status, revised.feedback_sha, revised.needs_approval], ['queued', head, true]);
+  assert.equal(revised.retry_note, `dashboard says: On the finished change at ${head}: Show it only below 3.`);
+});
+
+test('the board says what was checked on finished work, how long it waits and what it holds up', async () => {
+  const s = await startHub({}, { autostart: false });
+  const [first] = s.add([{ title: 'First', agent: 'mock' }]);
+  s.add([{ title: 'Second', agent: 'mock', after: [first!.id] }]);
+  const head = 'a'.repeat(40), client = localClient(buildMethods(s.coord, { machineId: 'm-hub' }));
+  s.coord.updateTask(first!.id, { status: 'ready', attention: 'Waiting for approval', head_sha: head, summary: 'Stock shows on every page.' });
+  const item = async () => (await client['board.status']({ projectId: null })).attention[0]!;
+  const seen = await item();
+  assert.deepEqual([seen.proof, seen.blocks, seen.summary], [{ checks: true, review: false }, 1, 'Stock shows on every page.']);
+  assert.ok(seen.since! <= Date.now());
+  const review = (id: string, sha: string) => s.coord.db.prepare("INSERT INTO runs (id, task_id, attempt, machine_id, agent, status, started_at, role, generation, verdict, verdict_sha) VALUES (?, ?, 1, 'm-hub', 'mock', 'succeeded', ?, 'review', 1, ?, ?)").run(id, first!.id, Date.now(), JSON.stringify({ verdict: 'approve' }), sha);
+  review('r-old', 'b'.repeat(40));
+  assert.equal((await item()).proof!.review, false, 'a review of an earlier version proves nothing about this one');
+  review('r-now', head);
+  assert.equal((await item()).proof!.review, true);
+  s.coord.updateTask(first!.id, { status: 'failed' });
+  assert.equal((await item()).proof, null);
+});
