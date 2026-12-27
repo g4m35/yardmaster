@@ -49,7 +49,7 @@ test('a usage limit on a zero-tool resume parks that agent and keeps its session
     assert.equal(f.coord.claimNext(f.request), null, 'the same machine must not start either pinned task');
     const board = await f.api['board.status']({});
     assert.deepEqual(board.machines[0]?.limited, [{ agent: 'mock', until: Date.parse(until) }]);
-    assert.match(board.active.find(t => t.id === other.id)?.waiting ?? '', /has reached its usage limit. This can start again/);
+    assert.match(board.active.find(t => t.id === other.id)?.waiting ?? '', /has reached its usage limit. Yardmaster will try it again/);
     const flexible = f.coord.addTasks(f.project.id, [{ title: 'Flexible task', files: ['flexible.txt'] }], 'test').created[0]!;
     const fallback = f.coord.claimNext({ ...f.request, agents: ['mock', 'claude'] });
     assert.equal(fallback?.task.id, flexible.id);
