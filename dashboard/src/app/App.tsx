@@ -214,10 +214,11 @@ function Shell() {
 function PlaceButton({ place, active, count, onClick }: { place: (typeof PLACES)[number]; active: boolean; count: number; onClick: () => void }) {
   const Icon = place.icon;
   return (
-    <button type="button" className={styles.place} data-active={active || undefined} aria-current={active ? 'page' : undefined} onClick={onClick}>
+    <button type="button" className={styles.place} data-active={active || undefined} aria-current={active ? 'page' : undefined}
+      aria-label={count ? `${place.name}, ${count} ${count === 1 ? 'needs' : 'need'} you` : undefined} onClick={onClick}>
       <Icon size={20} strokeWidth={1.75} aria-hidden="true" />
       <span>{place.name}</span>
-      {count > 0 && <span className={styles.badge}><span className="sr-only">, </span>{count}<span className="sr-only"> need you</span></span>}
+      {count > 0 && <span className={styles.badge}>{count}</span>}
     </button>
   );
 }
