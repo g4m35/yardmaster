@@ -47,6 +47,7 @@
 - `ym doctor` starts with what is ready and what to fix. Policies, cost coverage and routes moved to `ym doctor --details`. `--json` is unchanged.
 - `ym doctor` compares free disk space with your own limit (`disk.minFreeGb`), and says on a computer whose access ended how to join again.
 - On the System page, a remote CI host that is the hub's own computer is no longer listed a second time as offline.
+- Disk use could stay too low on a busy Mac, because macOS can drop the notice that a task's copy of the dependencies changed. Copies are now also looked at again after ten minutes.
 - A feature opened from a link shows its pieces instead of loading without end.
 
 ### Upgrade notes
