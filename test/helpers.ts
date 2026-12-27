@@ -19,7 +19,8 @@ export function sh(cwd: string, cmd: string, args: string[]): string {
 const created: string[] = [];
 process.on('exit', () => {
   if (process.env.YM_KEEP_TMP) return;
-  for (const d of created) rmSync(d, { recursive: true, force: true });
+  // Git may still tidy up a repository in the background, which would fail a file whose tests all passed.
+  for (const d of created) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 export function tempDir(prefix: string): string {
