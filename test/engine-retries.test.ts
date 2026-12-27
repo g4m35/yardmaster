@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildMethods, localClient } from '../src/api.ts';
 import { Coordinator } from '../src/coordinator.ts';
 import { openDb } from '../src/db.ts';
 import { Integrator } from '../src/integrator.ts';
+import { Supervisor } from '../src/supervisor.ts';
 import { runAttempt, Semaphore } from '../src/runner.ts';
 import { nextUsageHold, usageLimit } from '../src/usage-limits.ts';
 import { sandbox, sh } from './helpers.ts';
@@ -136,14 +137,10 @@ test('a claim already in preparation cannot launch after its agent is parked', a
   } finally { f.coord.db.close(); }
 });
 
-for (const { recoverImmediately, trainSize } of [
-  { recoverImmediately: false, trainSize: 1 },
-  { recoverImmediately: false, trainSize: 2 },
-  { recoverImmediately: true, trainSize: 1 },
-]) test(`integration setup retries ${recoverImmediately ? 'within the pass' : 'and holds work for a later pass'} (train size ${trainSize})`, async (t) => {
+for (const recoverImmediately of [false, true]) test(`integration setup retries ${recoverImmediately ? 'within the pass' : 'and holds work for a later pass'}`, async (t) => {
   const f = await fixture({
     verifyQuick: ['node -e "process.exit(0)"'],
-    integration: { syncBase: false, trainSize },
+    integration: { syncBase: false, trainSize: 1 },
     worktree: { warmStart: 'off', setup: ['node setup.mjs'] },
   });
   const integrator = new Integrator(f.coord, f.verifySlots);
@@ -179,11 +176,6 @@ if (process.cwd().endsWith('/_integration')) {
     assert.equal((await f.run()).status, 'ready');
     const artifact = f.coord.getTask(task.id)!.head_sha;
     const tasks = [task.id];
-    if (trainSize === 2) {
-      tasks.push(f.coord.addTasks(f.project.id, [{ title: 'Prepare another artifact', agent: 'mock',
-        prompt: '@mock write other.txt accepted', files: ['other.txt'] }], 'test').created[0]!.id);
-      assert.equal((await f.run()).status, 'ready');
-    }
 
     const progressed = await integrator.step(f.project.id);
     if (!recoverImmediately) {
@@ -191,14 +183,14 @@ if (process.cwd().endsWith('/_integration')) {
       assert.equal(progressed, false);
       assert.match(f.coord.eventsSince(0, f.project.id, 100).find(e => e.kind === 'integration.setup_failed')?.message ?? '', /Setup.*mirror temporarily unavailable/s);
       assert.equal(f.coord.getTask(task.id)!.head_sha, artifact);
-      assert.equal(f.coord.getMeta(key), null, 'the failed install must not be cached');
+      assert.equal(f.coord.getMeta(key), baseHash, 'only the successful setup on the unchanged base may be cached');
       assert.equal(await integrator.head(f.project.id), base);
       assert.equal(existsSync(checks), false, 'combined checks must wait for setup');
       assert.equal(readFileSync(log, 'utf8'), 'attempt\nattempt\n');
       writeFileSync(recovered, '');
       assert.equal(await integrator.step(f.project.id), false, 'a busy hub must not spin on setup');
-      const retryAt = Number(f.coord.getMeta(`integration_setup_retry:${f.project.id}`));
-      t.mock.method(Date, 'now', () => retryAt + 1);
+      const afterWait = Date.now() + 31_000;
+      t.mock.method(Date, 'now', () => afterWait);
       assert.equal(await integrator.step(f.project.id), true);
     }
     for (const id of tasks) {
@@ -283,4 +275,54 @@ for (const action of ['retry', 'prioritize'] as const) test(`owner ${action} cle
     assert.equal((await f.run()).status, 'queued');
     assert.equal(f.coord.claimNext(f.request), null, 'a new quota response parks the agent again');
   } finally { f.coord.db.close(); }
+});
+
+for (const baseBroken of [false, true]) test(`setup failure ${baseBroken ? 'on the base holds the project visibly' : 'in one artifact lets the good task merge'}`, async (t) => {
+  const f = await fixture({ verifyQuick: ['node -e "process.exit(0)"'], integration: { syncBase: false, trainSize: 2 },
+    worktree: { warmStart: 'off', setup: ['node setup.mjs'] } });
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const integrator = new Integrator(f.coord, f.verifySlots);
+  const supervisor = new Supervisor(f.coord);
+  try {
+    const failBase = join(f.root, 'fail-base');
+    writeFileSync(join(f.repo, 'setup.mjs'), `import { existsSync } from 'node:fs';
+if (process.cwd().endsWith('/_integration') && (existsSync(${JSON.stringify(failBase)}) || existsSync('package-lock.json'))) {
+  console.error('dependency fixture unavailable');
+  process.exit(1);
+}
+`);
+    sh(f.repo, 'git', ['add', 'setup.mjs']);
+    sh(f.repo, 'git', ['commit', '-qm', 'Add setup fixture']);
+    assert.ok(await integrator.head(f.project.id));
+    const bad = f.coord.addTasks(f.project.id, [{ title: 'Change the dependency lock', files: ['package-lock.json'], agent: 'mock',
+      prompt: '@mock write package-lock.json bad' }], 'test').created[0]!;
+    const good = f.coord.addTasks(f.project.id, [{ title: 'Save unrelated work', files: ['good.txt'], agent: 'mock',
+      prompt: '@mock write good.txt accepted' }], 'test').created[0]!;
+    for (const task of [bad, good]) {
+      const claim = f.coord.claimNext(f.request);
+      assert.equal(claim?.task.id, task.id);
+      assert.equal((await f.run(claim)).status, 'ready');
+    }
+    if (baseBroken) writeFileSync(failBase, '');
+    const passes = baseBroken ? 1 : 5;
+    for (let i = 0; i < passes; i++) {
+      await integrator.step(f.project.id);
+      now += 31_000;
+    }
+    if (baseBroken) {
+      assert.equal(f.coord.getTask(bad.id)!.status, 'ready');
+      assert.equal(f.coord.getTask(good.id)!.status, 'ready');
+      assert.match(supervisor.check().find(w => w.kind === 'integration_hold')?.message ?? '', /dependency fixture unavailable/);
+      rmSync(failBase);
+      await integrator.step(f.project.id);
+      assert.equal(supervisor.check().some(w => w.kind === 'integration_hold'), false, 'the warning clears when setup on the base recovers');
+    } else {
+      assert.equal(f.coord.getTask(good.id)!.status, 'done');
+      assert.equal(f.coord.getTask(bad.id)!.status, 'needs_human');
+      assert.match(f.coord.getTask(bad.id)!.attention ?? '', /dependency fixture unavailable/);
+      assert.ok(f.coord.getTask(bad.id)!.head_sha);
+    }
+    for (const task of [bad, good]) assert.equal(f.coord.runsFor(task.id).length, 1);
+  } finally { await integrator.stop(); f.coord.db.close(); }
 });
