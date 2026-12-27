@@ -81,9 +81,13 @@ export class Deliveries {
     try { return await Promise.race([job.done, later]); } finally { clearTimeout(timer); }
   }
 
-  /** Waits for everything still being sent (shutdown and tests). */
-  async settled(): Promise<void> {
-    await Promise.allSettled([...this.sending.values()].map((job) => job.done));
+  /** Waits for everything still being sent, or for so long. */
+  async settled(atMost?: number): Promise<void> {
+    const all = Promise.allSettled([...this.sending.values()].map((job) => job.done));
+    if (atMost === undefined) { await all; return; }
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([all, new Promise((resolve) => { timer = setTimeout(resolve, atMost); })]);
+    clearTimeout(timer);
   }
 
   private start(project: Project): Sending {

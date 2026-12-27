@@ -80,6 +80,8 @@ const REQUEST_IDLE_MS = 60_000;
 const REQUEST_WITHIN_MS = 10 * 60_000;
 /** Answers that are ready get this long to leave when the hub stops. */
 const LAST_ANSWERS_MS = 1_000;
+/** How long a stop waits for finished work that is being sent. A slow connection may not hold it up for longer. */
+const SENDING_ENDS_WITHIN_MS = 15_000;
 
 /** Work that another computer sends, and what has to be true for it to be taken. */
 interface Upload {
@@ -163,6 +165,7 @@ export class Hub {
   private readonly opts: HubOptions;
   url = '';
   readonly portfolio: Portfolio;
+  private readonly deliveries: Deliveries;
 
   constructor(opts: HubOptions = {}) {
     this.opts = opts;
@@ -186,6 +189,7 @@ export class Hub {
     this.supervisor = new Supervisor(this.coord);
     const cleanup = createCleanupSession(this.coord);
     this.portfolio = new Portfolio(this.coord);
+    this.deliveries = new Deliveries(this.coord, { prove: (projectId) => this.integrator.prove(projectId), locked: (projectId, fn) => this.integrator.withLock(projectId, fn) });
     const hooks: HubHooks = {
       machineId: this.machineId,
       captureNative: (params) => this.capture(params.taskId, () => submitSessionHandoff(this.coord, this.machineId, params, this.captureAbort.signal)),
@@ -198,7 +202,7 @@ export class Hub {
       cleanPlan: (projectId) => cleanup.plan(projectId),
       cleanRun: (projectId, planId) => cleanup.run(projectId, planId),
       portfolio: this.portfolio,
-      deliveries: new Deliveries(this.coord, { prove: (projectId) => this.integrator.prove(projectId), locked: (projectId, fn) => this.integrator.withLock(projectId, fn) }),
+      deliveries: this.deliveries,
       cloud: {
         status: () => this.cloudRelay.status(),
         reload: () => this.cloudRelay.reload(),
@@ -566,7 +570,7 @@ export class Hub {
     if (this.kickTimer) clearTimeout(this.kickTimer);
     if (this.reviewTimer) clearTimeout(this.reviewTimer);
     this.worker.stopAll('shutdown', 'Yardmaster is shutting down');
-    await Promise.all([this.worker.drain(), this.integrator.stop(), Promise.allSettled([...this.nativeCaptures.values()]), Promise.allSettled([...this.background])]);
+    await Promise.all([this.worker.drain(), this.integrator.stop(), Promise.allSettled([...this.nativeCaptures.values()]), Promise.allSettled([...this.background]), this.deliveries.settled(SENDING_ENDS_WITHIN_MS)]);
     await this.transfers.close();
     await this.closeServer();
     this.releaseLock();

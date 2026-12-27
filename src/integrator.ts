@@ -55,7 +55,8 @@ export class Integrator {
   private readonly transferSlots = new Semaphore(2);
   private readonly imports = new KeyedMutex();
   private readonly lock = new KeyedMutex();
-  private readonly busy = new Set<string>();
+  /** How many operations hold a project's merges. A Send can wait for a merge, and each ends on its own. */
+  private readonly busy = new Map<string, number>();
   private readonly lastGood = new Map<string, string>();
   private readonly warned = new Map<string, string>();
   /** Finished commits that were seen here, so that a task which waits for approval is not looked up again and again. */
@@ -70,6 +71,16 @@ export class Integrator {
   async stop(): Promise<void> {
     this.lifetime.abort();
     await Promise.allSettled([...this.pending]);
+  }
+
+  /** Until the returned function is called, new work starts from the last good commit instead of waiting for the lock. */
+  private occupy(projectId: string): () => void {
+    this.busy.set(projectId, (this.busy.get(projectId) ?? 0) + 1);
+    return () => {
+      const left = (this.busy.get(projectId) ?? 1) - 1;
+      if (left) this.busy.set(projectId, left);
+      else this.busy.delete(projectId);
+    };
   }
 
   private current(task: Task, statuses: Task['status'][]): boolean {
@@ -261,10 +272,16 @@ export class Integrator {
    * Makes sure that the checks passed on everything on the integration branch, before it goes to the owner's project.
    * New commits of the base branch are merged into it without a check, and a person can commit there too.
    */
-  async prove(projectId: string): Promise<void> {
+  prove(projectId: string): Promise<void> {
+    const operation = this.proveOnce(projectId);
+    this.pending.add(operation);
+    void operation.finally(() => this.pending.delete(operation)).catch(() => undefined);
+    return operation;
+  }
+
+  private async proveOnce(projectId: string): Promise<void> {
     const key = `integration_checked:${projectId}`;
-    const mine = !this.busy.has(projectId);
-    if (mine) this.busy.add(projectId);
+    const release = this.occupy(projectId);
     try {
       await this.lock.run(projectId, () => this.owned(projectId, async () => {
         const project = this.coord.getProject(projectId);
@@ -279,10 +296,18 @@ export class Integrator {
         const { path, head } = ensured;
         if (known === head || await revParse(project.root, project.base_branch) === head) return;
         this.coord.event(projectId, null, 'info', 'integration.reverify', `Checking the finished work together with the newest changes in ${project.name}`);
+        // The marks of a merge, for the same care: whatever setup or a check leaves behind is kept until someone looked.
+        this.coord.setMeta(`integrating:${projectId}`, head);
+        this.coord.setMeta(`integrating_result:${projectId}`, head);
+        const settle = () => {
+          this.coord.setMeta(`integrating:${projectId}`, null);
+          this.coord.setMeta(`integrating_result:${projectId}`, null);
+        };
         const failure = await this.prepareDeps(project, path, config, [], head);
         if (failure) {
-          if (!(await this.onlySetupEdits(path, config.integration.branch, head))) this.hold(project, 'setup_failed', this.setupHoldNote(path, config, failure));
+          if (!(await this.onlySetupEdits(path, config.integration.branch, head))) this.hold(project, 'setup_failed', this.setupHoldNote(project, path, config, failure));
           await git(path, ['reset', '--hard', head]);
+          settle();
           throw new Error(`Setup failed on the finished work together with the newest changes in ${project.name}. Nothing was sent. ${failure}`);
         }
         if (hasVerification(config.verify, config.services)) {
@@ -294,15 +319,16 @@ export class Integrator {
           }), this.lifetime.signal);
           this.processFinished(project, result.reaped);
           if (!result.reaped) throw new IntegrationHeld('Verification process cleanup is unconfirmed. Integration work is preserved.');
-          if (await revParse(path, 'HEAD') !== head || !(await isClean(path))) {
-            this.hold(project, 'verification_changed', `The checks changed files in ${path}, so nothing was sent and merging waits. Commit or discard those changes there, and merging goes on by itself.`);
-          }
+          await this.preserveChangedVerification(project, path, head, []);
+          if (this.lifetime.signal.aborted) throw new IntegrationHeld('Yardmaster stopped before the checks ended. Nothing was sent. Send it again.');
+          settle();
           if (!result.ok) throw new Error(`The checks failed on the finished work together with the newest changes in ${project.name}. Nothing was sent. Ask a coding agent to fix this: ${tail(result.output, 12, 300)}`);
           if (!config.services.verify.length) await rememberChecked(path, head, config.verify);
         }
+        settle();
         this.coord.setMeta(key, head);
       }));
-    } finally { if (mine) this.busy.delete(projectId); }
+    } finally { release(); }
   }
 
   /** Run something against the integration branch with the project lock held (used for base bundles). */
@@ -412,8 +438,8 @@ export class Integrator {
     return status.stdout.split('\0').filter(Boolean).every(entry => /^[ MDT]{2} /.test(entry));
   }
 
-  private setupHoldNote(path: string, config: Config, failure: string): string {
-    return `Setup left files or commits of its own in ${path}, so merging waits. Nothing there was removed. Keep what you need, then put that folder back on ${config.integration.branch} without changes, and merging goes on by itself.\n${failure}`;
+  private setupHoldNote(project: Project, path: string, config: Config, failure: string): string {
+    return `Setup left files or commits of its own in ${path}, so merging waits. Nothing there was removed. Keep what you need, then put that folder back on ${config.integration.branch} without changes, and merging goes on by itself. To keep commits made there instead, use ym integration adopt ${project.id} --head <current SHA> --note "what you verified".\n${failure}`;
   }
 
   private async prepareMergeDeps(project: Project, path: string, before: string, config: Config, tasks: Task[]): Promise<void> {
@@ -423,7 +449,7 @@ export class Integrator {
       ? await this.prepareDeps(project, path, config, tasks.flatMap(t => t.worktree ? [t.worktree] : []), expected)
       : 'The merge worktree changed before setup ran.';
     if (!failure) return;
-    if (!clean || !(await this.onlySetupEdits(path, config.integration.branch, expected))) this.hold(project, 'setup_failed', this.setupHoldNote(path, config, failure));
+    if (!clean || !(await this.onlySetupEdits(path, config.integration.branch, expected))) this.hold(project, 'setup_failed', this.setupHoldNote(project, path, config, failure));
     await git(path, ['reset', '--hard', before]);
     tx(this.coord.db, () => {
       this.coord.setMeta(`integrating:${project.id}`, null);
@@ -521,7 +547,7 @@ export class Integrator {
         train.push(t);
       }
       if (train.length >= 2) {
-        this.busy.add(projectId);
+        const release = this.occupy(projectId);
         try {
           const ok = await this.lock.run(projectId, () => this.owned(projectId, () => this.integrateTrain(project, train, config)));
           if (ok) return true;
@@ -531,12 +557,12 @@ export class Integrator {
           this.coord.event(projectId, null, 'warn', 'integration.train_error', `Batch merge failed (${clip((err as Error).message, 200)}); merging one at a time.`);
           for (const t of train) this.trainFailed.add(t.id);
         } finally {
-          this.busy.delete(projectId);
+          release();
         }
       }
     }
     this.coord.cancelRaceRivals(task);
-    this.busy.add(projectId);
+    const release = this.occupy(projectId);
     try {
       await this.lock.run(projectId, () => this.owned(projectId, () => this.integrate(project, task!, config)));
     } catch (err) {
@@ -545,7 +571,7 @@ export class Integrator {
       this.transition(task, ['ready', 'merging'], { status: 'needs_human', attention: `Merging failed unexpectedly: ${clip((err as Error).message, 400)}` });
       this.coord.event(projectId, task.id, 'error', 'integration.error', `Could not merge "${task.title}": ${(err as Error).message}`);
     } finally {
-      this.busy.delete(projectId);
+      release();
     }
     return true;
   }

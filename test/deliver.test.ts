@@ -8,9 +8,10 @@ import { buildMethods, localClient } from '../src/api.ts';
 import { Deliveries } from '../src/deliver.ts';
 import { Integrator } from '../src/integrator.ts';
 import { Semaphore } from '../src/runner.ts';
+import { Supervisor } from '../src/supervisor.ts';
 import { allowsDashboardRpc } from '../src/dashboard-auth.ts';
 import type { GitHub } from '../src/ci/github.ts';
-import { sandbox, sh, tempDir } from './helpers.ts';
+import { sandbox, sh, tempDir, until } from './helpers.ts';
 
 const noGitHub = async () => ({ authenticated: false }) as unknown as GitHub;
 
@@ -148,6 +149,61 @@ for (const fits of [true, false]) test(`new changes of the owner are checked tog
     }
     const checks = f.coord.eventsSince(0, f.project.id, 100).filter((e) => e.kind === 'integration.reverify').length;
     assert.equal(checks, 1);
+  } finally { await integrator.stop(); f.coord.db.close(); }
+});
+
+test('while the checks run before sending, new work still starts and a stop waits for them', async () => {
+  const f = await fixture();
+  const integrator = new Integrator(f.coord, new Semaphore(1));
+  try {
+    f.finish('Dark mode', 'dark.txt');
+    writeFileSync(join(f.repo, 'check.mjs'), "setTimeout(() => {}, 60_000);\n");
+    sh(f.repo, 'git', ['commit', '-qam', 'Slow checks']);
+    const head = await integrator.head(f.project.id);
+    let ended = false;
+    const sending = integrator.prove(f.project.id).then(() => 'sent', (err: Error) => err.message).finally(() => { ended = true; });
+    await until(() => f.coord.getMeta(`integration_process:${f.project.id}`) ?? '', (process) => /"pid":\d/.test(process), 20_000, 'the checks to run');
+    const asked = Date.now();
+    assert.equal(await integrator.head(f.project.id), head);
+    assert.ok(Date.now() - asked < 1000, 'a new claim does not wait for the checks');
+    await integrator.stop();
+    assert.ok(ended, 'the stop waited until the checks were gone');
+    assert.match(await sending, /stopped before the checks ended/i);
+    assert.equal(f.coord.getMeta(`integration_process:${f.project.id}`), null);
+  } finally { await integrator.stop(); f.coord.db.close(); }
+});
+
+test('a Send that waits for a merge keeps new work from waiting for its checks after that merge fails', async () => {
+  const f = await fixture();
+  const integrator = new Integrator(f.coord, new Semaphore(1));
+  const release = (integrator as unknown as { occupy(id: string): () => void }).occupy.bind(integrator);
+  const busy = (integrator as unknown as { busy: Map<string, number> }).busy;
+  const merge = release(f.project.id), send = release(f.project.id);
+  merge();
+  assert.ok(busy.has(f.project.id), 'the end of one leaves the other in place');
+  send();
+  assert.equal(busy.size, 0);
+  f.coord.db.close();
+});
+
+for (const left of ['a new file', 'a commit'] as const) test(`checks before sending that leave ${left} hold merging until that is settled`, async () => {
+  const f = await fixture();
+  const integrator = new Integrator(f.coord, new Semaphore(1));
+  try {
+    f.finish('Dark mode', 'dark.txt');
+    writeFileSync(join(f.repo, 'check.mjs'), "import { writeFileSync } from 'node:fs';\nimport { execFileSync } from 'node:child_process';\nwriteFileSync('report.txt', 'by the checks');\n" +
+      (left === 'a commit' ? "execFileSync('git', ['add', 'report.txt']); execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-qm', 'by the checks']);\n" : ''));
+    sh(f.repo, 'git', ['commit', '-qam', 'Checks that write']);
+    await assert.rejects(integrator.prove(f.project.id), /changed the integration checkout/);
+    const held = () => new Supervisor(f.coord).check().some((w) => w.kind === 'integration_hold');
+    const path = integrator.integrationPath(f.project, f.coord.configFor(f.project.id));
+    assert.ok(held());
+    await integrator.step(f.project.id);
+    assert.ok(held() && existsSync(join(path, 'report.txt')), 'nothing was removed or taken over');
+    if (left === 'a new file') rmSync(join(path, 'report.txt'));
+    else sh(path, 'git', ['reset', '-q', '--hard', 'HEAD~1']);
+    await integrator.step(f.project.id);
+    assert.equal(held(), false);
   } finally { await integrator.stop(); f.coord.db.close(); }
 });
 
