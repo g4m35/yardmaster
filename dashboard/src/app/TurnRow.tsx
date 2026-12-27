@@ -200,12 +200,10 @@ function DeliverRow({ item, first, offline, named }: { item: Extract<TurnItem, {
   const send = () => void run(async () => {
     try { setResult(await store.act<DeliverResult>('work.deliver', { projectId: work.projectId })); featuresOf(store).acted(); } finally { readFinishedAgain(); }
   });
-  const url = safeLink(result?.url);
   return (
     <Layout item={item} named={named} error={state.status === 'error' && state.error === work.problem ? undefined : state}
       notes={<p className={styles.notes}>{result?.state === 'sending' ? 'Still sending. You can leave this page.' : github ? 'Opens one pull request on GitHub. Nothing goes live yet.' : 'Updates your project folder on your main computer.'}</p>}
-      action={url ? <a className={styles.link} href={url} target="_blank" rel="noreferrer noopener">Open on GitHub</a>
-        : <Button variant={first && state.status !== 'done' ? 'primary' : 'secondary'} disabled={offline || state.status === 'done'} loading={state.status === 'pending'} onClick={send} data-item={item.id}>
+      action={<Button variant={first && state.status !== 'done' ? 'primary' : 'secondary'} disabled={offline || state.status === 'done'} loading={state.status === 'pending'} onClick={send} data-item={item.id}>
           {state.status === 'done' ? (result?.state === 'sending' ? 'Sending' : result?.state === 'nothing' ? 'Nothing to send' : 'Sent') : work.problem ? 'Try again' : github ? 'Send to GitHub' : 'Add to project'}
         </Button>} />
   );

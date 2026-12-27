@@ -50,7 +50,8 @@ export function useShortcuts(o: { lists: WorkLists | null; route: Route; openAdd
         return;
       }
       if (key === 'j' || key === 'k') {
-        const items = itemsInOrder();
+        // With a task open only tasks can take its place; Home's list holds other things too.
+        const items = itemsInOrder().filter((node) => !route.task || node.getAttribute('data-item')!.startsWith('t-'));
         if (!items.length) return;
         event.preventDefault();
         const current = (document.activeElement as HTMLElement | null)?.closest?.('[data-item]')?.getAttribute('data-item') ?? route.task;

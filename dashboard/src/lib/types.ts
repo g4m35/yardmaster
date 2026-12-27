@@ -58,7 +58,7 @@ export interface AttentionItem {
   proof?: { checks: boolean; review: boolean } | null;
 }
 
-export interface DoneTask { id: string; projectId?: string; landedAt?: number | null; title: string; summary?: string | null; cost?: number | null; finishedAt?: number | null; featureId?: string | null }
+export interface DoneTask { id: string; projectId?: string; landedAt?: number | null; /** The pull request it went out with. */ sentUrl?: string | null; title: string; summary?: string | null; cost?: number | null; finishedAt?: number | null; featureId?: string | null }
 export interface CanceledTask { id: string; title: string; cost?: number | null; finishedAt?: number | null; featureId?: string | null }
 
 export interface Machine {

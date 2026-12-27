@@ -51,7 +51,7 @@ import { inspectTaskPullRequest } from './task-pull-request.ts';
 import { hasVerification } from './verification.ts';
 import { parsePatch } from './unified-diff.ts';
 import { attentionKind, attentionReason, needsApproval, waitsOnOwner } from './attention.ts';
-import { AssignSchema, DigestSchema, LandedSchema, ListSchema, RenameSchema, ScorecardSchema, ScreenshotSchema, assignFeature, featureDigest, featureScorecard, featureScreenshot, listFeatures, recordLanded, renameFeature } from './features.ts';
+import { AssignSchema, DigestSchema, LandedSchema, ListSchema, RenameSchema, ScorecardSchema, ScreenshotSchema, assignFeature, featureDigest, featureScorecard, featureScreenshot, listFeatures, recordLanded, renameFeature, sentUrl } from './features.ts';
 
 /**
  * The single API surface. The hub serves it over HTTP, the CLI and MCP server call it locally or
@@ -321,7 +321,7 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
     counts,
     active: queue ? [...active, ...queue.items] : active,
     attention: attentionItems(coord, tasks),
-    recentDone: coord.recentlyFinished(projectId, 'done', 8).map((t) => ({ id: t.id, title: t.title, summary: clip(t.summary, 160), cost: t.cost_usd, finishedAt: t.finished_at, projectId: t.project_id, landedAt: t.landed_at })),
+    recentDone: coord.recentlyFinished(projectId, 'done', 8).map((t) => ({ id: t.id, title: t.title, summary: clip(t.summary, 160), cost: t.cost_usd, finishedAt: t.finished_at, projectId: t.project_id, landedAt: t.landed_at, sentUrl: sentUrl(coord, t) })),
     // Its own field, so pages from before 0.9.10 never show a canceled task as finished work.
     recentCanceled: coord.recentlyFinished(projectId, 'canceled', 8).map((t) => ({ id: t.id, title: t.title, cost: t.cost_usd, finishedAt: t.finished_at })),
     ...boardUsage(coord, now),

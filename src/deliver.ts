@@ -111,7 +111,7 @@ export class Deliveries {
     if (!commit || !(await this.ahead(project, commit))) return nothing;
     if (await this.way(project) === 'pull_request') {
       const sent = await ship({ root: project.root, config: this.coord.configFor(project.id), gh: await this.github(), remote: 'origin', base: this.base(project), commit });
-      const { landed } = recordLanded(this.coord, { projectId: project.id, finishedBefore }, 'sent to GitHub in one pull request');
+      const { landed } = recordLanded(this.coord, { projectId: project.id, finishedBefore }, 'sent to GitHub in one pull request', sent.url);
       return { state: 'delivered', way: 'pull_request', count: landed, url: sent.url };
     }
     const moved = await land(project.root, this.target(project), commit);

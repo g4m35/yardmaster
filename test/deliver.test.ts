@@ -73,6 +73,7 @@ test('a project on GitHub gets one pull request, into main also when its work st
   assert.equal(sh(hub.bare, 'git', ['rev-parse', 'yardmaster/integration']), sh(f.repo, 'git', ['rev-parse', 'yardmaster/integration']));
   assert.ok(!existsSync(join(f.repo, 'receipt.txt')), 'the owner’s own copy is left alone');
   assert.ok(f.coord.getTask(task.id)!.landed_at);
+  assert.equal((await api['board.status']({ projectId: null })).recentDone[0]!.sentUrl, 'https://github.com/example/shop/pull/7');
   assert.match(f.coord.eventsSince(0, null, 100).find((e) => e.kind === 'feature.landed')!.message, /1 finished piece is sent to GitHub in one pull request/);
 });
 

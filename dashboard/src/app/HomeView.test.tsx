@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { board, chat, chatSection, fakeHub, now, overview, overviewRow, pid, portfolioAnswers, project, settle } from '@/test/fixtures';
+import { board, chat, chatSection, detail, fakeHub, now, overview, overviewRow, pid, portfolioAnswers, project, settle } from '@/test/fixtures';
 import { renderApp } from '@/test/render';
 import { runAllNow, UNDO_MS } from '@/lib/later';
 import type { Board } from '@/lib/types';
@@ -144,12 +144,14 @@ describe('finished work', () => {
 
   test('is sent to its project from the page, and until then its row says it is not there yet', async () => {
     const hub = hubWith({ recentDone: [done] }, { 'work.finished': [waiting], 'work.deliver': { state: 'delivered', way: 'pull_request', count: 1, url: 'https://github.com/example/shop/pull/7' } });
-    page();
+    const { store } = page();
     const row = await rowOf('1 finished change can go to GitHub');
     expect(screen.getByText(/not in the project yet/)).toBeTruthy();
     await userEvent.click(within(row).getByRole('button', { name: 'Send to GitHub' }));
     expect(hub.sent('work.deliver')).toEqual([{ projectId: 'p-one' }]);
-    expect((await screen.findByRole('link', { name: 'Open on GitHub' })).getAttribute('href')).toBe('https://github.com/example/shop/pull/7');
+    hub.set({ recentDone: [{ ...done, landedAt: now, sentUrl: 'https://github.com/example/shop/pull/7' }] });
+    await act(async () => { await store.refresh(); await settle(); });
+    expect(screen.getByRole('link', { name: 'Open on GitHub: Dark mode' }).getAttribute('href')).toBe('https://github.com/example/shop/pull/7');
   });
 
   test('sending that takes long shows as work, and comes back with the reason when it fails', async () => {
@@ -176,6 +178,17 @@ describe('finished work', () => {
     await act(async () => { await store.refresh(); await settle(); });
     expect(hub.sent('work.finished')).toHaveLength(1);
   });
+});
+
+test('with a task open, J goes to the next task and not to another kind of row', async () => {
+  const waiting: FinishedWork = { projectId: 'p-one', name: 'Fixture', way: 'branch', branch: 'main', count: 1, tasks: [{ id: 't-1', title: 'Dark mode' }], sending: false, problem: null };
+  hubWith({ attention: [approval, failure] }, { 'work.finished': [waiting], 'task.get': detail('t-ok'), 'task.logs': '', 'task.diff': null });
+  location.hash = '#/overview/task/t-ok';
+  page();
+  await screen.findByRole('dialog');
+  await waitFor(() => expect(document.querySelector('[data-item="deliver:p-one"]')).toBeTruthy());
+  (document.activeElement as HTMLElement | null)?.blur();
+  for (let i = 0; i < 4; i++) { fireEvent.keyDown(document.body, { key: 'j' }); expect(location.hash).toMatch(/^#\/overview\/task\/t-/); }
 });
 
 test('with nothing to do Home says so, and what is being worked on keeps counting', async () => {

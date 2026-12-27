@@ -13,7 +13,7 @@ import { workAway } from './placement.ts';
 import { reportWithCosts } from './report.ts';
 import { clip, taskTitle } from './text.ts';
 import { tx } from './transaction.ts';
-import type { TaskStatus } from './types.ts';
+import type { TaskStatus, Task } from './types.ts';
 import {
   FEATURE_FLAGS, FEATURE_NAME_MAX, FEATURE_OUTCOME_MAX, featureNameKey, featureStage, pieceStage,
   type Digest, type DigestItem, type FeatureFlag, type FeatureList, type FeaturePiece, type FeatureRow, type FeatureScreenshot,
@@ -819,16 +819,26 @@ export function assignFeature(coord: Coordinator, p: z.infer<typeof AssignSchema
   });
 }
 
+interface SentWork { at: number; url: string }
+const sentKey = (projectId: string) => `work_sent:${projectId}`;
+/** The pull request a finished task went out with, while it is the project's latest. */
+export function sentUrl(coord: Coordinator, task: Pick<Task, 'project_id' | 'landed_at'>): string | null {
+  const raw = task.landed_at ? coord.getMeta(sentKey(task.project_id)) : null;
+  const sent = raw ? JSON.parse(raw) as SentWork : null;
+  return sent?.at === task.landed_at ? sent!.url : null;
+}
+
 /**
  * `ym land` moved the owner's branch: every finished piece of the project that finished before the move is now in it.
  * `finishedBefore` is taken before the branch moved, so work that finished during the move is not claimed.
  */
-export function recordLanded(coord: Coordinator, p: z.infer<typeof LandedSchema>, where = 'now in your own branch'): { landed: number } {
+export function recordLanded(coord: Coordinator, p: z.infer<typeof LandedSchema>, where = 'now in your own branch', url: string | null = null): { landed: number } {
   if (!coord.getProject(p.projectId)) throw new Error(`Unknown project ${p.projectId}`);
   const now = Date.now();
   const r = coord.db.prepare("UPDATE tasks SET landed_at = ? WHERE project_id = ? AND status = 'done' AND landed_at IS NULL AND finished_at <= ?")
     .run(now, p.projectId, p.finishedBefore ?? now);
   const landed = Number(r.changes);
+  if (landed) coord.setMeta(sentKey(p.projectId), url && JSON.stringify({ at: now, url } satisfies SentWork));
   if (landed) coord.event(p.projectId, null, 'success', 'feature.landed', `${landed} finished piece${landed === 1 ? ' is' : 's are'} ${where}`, { landed });
   return { landed };
 }

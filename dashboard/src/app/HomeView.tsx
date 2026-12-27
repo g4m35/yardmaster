@@ -146,8 +146,9 @@ function Queued({ board, first }: { board: Board; first: ActiveTask }) {
 
 /** `waits`: finished, and still to be sent to the project. */
 export function DoneRow({ task, project, now, waits }: { task: DoneTask; project: string | null; now: number; waits: boolean }) {
+  const url = safeLink(task.sentUrl);
   return (
-    <li>
+    <li className={url ? styles.withLink : undefined}>
       <button type="button" className={styles.row} data-item={task.id} onClick={() => go({ view: 'overview', task: task.id, entry: null })}>
         <span className={styles.main}>
           <span className={styles.title}>{shortTitle(task.title)}</span>
@@ -155,6 +156,7 @@ export function DoneRow({ task, project, now, waits }: { task: DoneTask; project
           <span className={styles.meta}>{[project, task.finishedAt ? agoWords(task.finishedAt, now) : null, waits ? 'not in the project yet' : null].filter(Boolean).join(' · ')}</span>
         </span>
       </button>
+      {url && <a className={styles.link} href={url} target="_blank" rel="noreferrer noopener" aria-label={`Open on GitHub: ${shortTitle(task.title)}`}>Open on GitHub</a>}
     </li>
   );
 }
