@@ -64,7 +64,7 @@ export class Supervisor {
         this.raise({ key, kind: 'integration_hold', projectId: project.id, taskId: null, message: `Merging for ${project.name} is on hold until an earlier process is confirmed stopped. Your work is still there. Restart the hub to check automatically. If it stays on hold, check the running processes and run ym recover --confirm-stopped ${project.id} --note "how you checked".` }, now);
       }
 
-      const setupHold = this.coord.getMeta(`integration_setup_hold:${project.id}`);
+      const setupHold = this.coord.getMeta(`integration_checkout_hold:${project.id}`) ?? this.coord.getMeta(`integration_setup_hold:${project.id}`);
       if (setupHold) {
         const key = `integration-setup:${project.id}`;
         keep(key);
