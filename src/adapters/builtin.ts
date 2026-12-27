@@ -4,7 +4,14 @@ import { existsSync } from 'node:fs';
 import { inSea } from '../assets.ts';
 import { DEFAULT_EFFORT, resolveEffort, withEffort } from '../effort.ts';
 import { localModelFor } from '../local-models.ts';
+import { authenticationFailure, temporaryProviderFailure } from '../usage-limits.ts';
 import { type Adapter, type AgentEvent, WRITE_TOOL, arr, commonFailure, num, obj, safeJson, str } from './types.ts';
+
+const classifyFailure: NonNullable<Adapter['classifyFailure']> = output => {
+  if (authenticationFailure(output)) return 'auth';
+  if (temporaryProviderFailure(output)) return 'rate_limit';
+  return commonFailure(output) === 'context' ? 'context' : null;
+};
 
 const toolEvent = (name: string, input: unknown): AgentEvent => ({ type: 'tool', name, input, write: WRITE_TOOL.test(name) });
 /** Cache-write tokens only when the CLI reported them: absent means unknown, never zero. */
@@ -116,7 +123,7 @@ export const claude: Adapter = {
     }
     return out;
   },
-  classifyFailure: commonFailure,
+  classifyFailure,
 };
 
 export const codex: Adapter = {
@@ -172,7 +179,7 @@ export const codex: Adapter = {
         return [];
     }
   },
-  classifyFailure: commonFailure,
+  classifyFailure,
 };
 
 export const opencode: Adapter = {
@@ -212,7 +219,7 @@ export const opencode: Adapter = {
     if (j.type === 'error') return [{ type: 'error', text: str(obj(j.error).message) || str(j.error) }];
     return [];
   },
-  classifyFailure: commonFailure,
+  classifyFailure,
 };
 
 export const cursor: Adapter = {
@@ -251,7 +258,7 @@ export const cursor: Adapter = {
     if (j.type === 'result') return [{ type: 'result', ok: j.is_error !== true, text: str(j.result) }];
     return [];
   },
-  classifyFailure: commonFailure,
+  classifyFailure,
 };
 
 export const gemini: Adapter = {
@@ -283,7 +290,7 @@ export const gemini: Adapter = {
     if (j.type === 'error') return [{ type: 'error', text: str(j.message) }];
     return [];
   },
-  classifyFailure: commonFailure,
+  classifyFailure,
 };
 
 /** The mock agent is part of Yardmaster itself: a tiny entry file from npm, a hidden subcommand in the binary. */
@@ -317,7 +324,7 @@ export const mock: Adapter = {
     if (!j || typeof j.type !== 'string') return [];
     return [j as unknown as AgentEvent];
   },
-  classifyFailure: commonFailure,
+  classifyFailure,
 };
 
 /** Wraps any CLI that prints plain text. `{prompt}` in the command is replaced, otherwise the prompt goes to stdin. */
@@ -338,7 +345,7 @@ export function commandAdapter(name: string, command: string): Adapter {
     parse(line) {
       return line.trim() ? [{ type: 'text', text: line }] : [];
     },
-    classifyFailure: commonFailure,
+    classifyFailure,
   };
 }
 
@@ -361,7 +368,7 @@ export const local: Adapter = {
     const event = safeJson(line);
     return event && typeof event.type === 'string' ? [event as AgentEvent] : [];
   },
-  classifyFailure: commonFailure,
+  classifyFailure,
 };
 
 export const BUILTIN_ADAPTERS: Adapter[] = [claude, codex, opencode, cursor, gemini, mock, local];

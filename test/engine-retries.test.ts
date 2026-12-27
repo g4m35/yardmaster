@@ -350,3 +350,36 @@ process.exitCode = 1;
     assert.match(new Supervisor(f.coord).check().find(w => w.kind === 'integration_hold')?.message ?? '', /Inspect.*setup failed after committing/s);
   } finally { await integrator.stop(); f.coord.db.close(); }
 });
+
+for (const [failure, auth] of [
+  ['Disk quota exceeded', false],
+  ['EDQUOT: storage quota exceeded', false],
+  ['GitHub API rate limit exceeded', false],
+  ['npm error registry returned 429: quota exceeded', false],
+  ['401 unauthorized. Check your quota and billing', true],
+  ['Quota exceeded. Please retry in 1h. 401 unauthorized.', true],
+] as const) test(`non-provider limit evidence: ${failure}`, async () => {
+  const f = await fixture();
+  try {
+    const task = f.coord.addTasks(f.project.id, [{ title: 'Run fixture', files: ['quota.txt'], agent: 'mock',
+      prompt: `@mock fail ${failure}` }], 'test').created[0]!;
+    assert.equal((await f.run()).status, auth ? 'needs_human' : 'queued');
+    assert.deepEqual(f.coord.limitedAgents('m'), []);
+    assert.notEqual(f.coord.latestRun(task.id)?.stop_reason, 'overloaded');
+    if (auth) assert.match(f.coord.getTask(task.id)!.attention ?? '', /not signed in/);
+  } finally { f.coord.db.close(); }
+});
+
+test('Claude dated weekly reset keeps its day, year and time zone', () => {
+  const now = Date.UTC(2026, 11, 27, 18);
+  assert.deepEqual(usageLimit("You've hit your weekly limit · resets Dec 30 at 5pm (America/Los_Angeles)", now),
+    { reset: Date.UTC(2026, 11, 31, 1) });
+  assert.deepEqual(usageLimit("You've hit your weekly limit · resets Jan 2 at 5pm (America/Los_Angeles)", now),
+    { reset: Date.UTC(2027, 0, 3, 1) });
+});
+
+test('Claude extra usage exhaustion is a provider quota response', () => {
+  const now = Date.UTC(2026, 11, 27, 7);
+  assert.deepEqual(usageLimit("You're out of extra usage · resets 4am (America/Chicago)", now),
+    { reset: Date.UTC(2026, 11, 27, 10) });
+});
