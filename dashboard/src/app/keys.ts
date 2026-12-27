@@ -35,7 +35,7 @@ export function useShortcuts(o: { lists: WorkLists | null; route: Route; openAdd
       const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
       if (key === 'n') { event.preventDefault(); openAdd(); return; }
       if (key === '?') { event.preventDefault(); openHelp(); return; }
-      if ((key === 'j' || key === 'k') && (route.view === 'projects' || route.view === 'overview')) {
+      if ((key === 'j' || key === 'k') && route.view === 'projects' && !route.project) {
         if (route.entry || route.task) return;
         const rows = rowsInOrder('data-project');
         if (!rows.length) return;

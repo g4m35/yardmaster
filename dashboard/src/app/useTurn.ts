@@ -9,7 +9,7 @@ import { useHub, usePortfolio, useStore } from './hub';
 const SENDING_MS = 5000, HOUR = 3600_000;
 
 /** The one list of what waits on the owner. Null until the hub answered once, so no count flashes that then changes. */
-export function useTurn(lists: WorkLists | null, offline: boolean): TurnItem[] | null {
+export function useTurn(lists: WorkLists | null, offline: boolean): { items: TurnItem[] | null; sending: FinishedWork[] } {
   const store = useStore();
   const board = useHub((s) => s.board);
   const overview = usePortfolio((s) => s.overview);
@@ -27,11 +27,17 @@ export function useTurn(lists: WorkLists | null, offline: boolean): TurnItem[] |
   }, [store, offline, overview]);
   // A chat's error ages out after a day, so a step of an hour is close enough.
   const hour = Math.floor(Date.now() / HOUR) * HOUR;
-  return useMemo(() => {
+  const items = useMemo(() => {
     if (!board || !lists || (!overview && !overviewError && !oldHub && !offline)) return null;
     return turnItems({ board, needs: lists.needs, overview, chats: chats?.state === 'ready' ? chats.chats : [], uptime, finished, now: hour });
   }, [board, lists, overview, overviewError, oldHub, offline, chats, uptime, finished, hour]);
+  const sending = useMemo(() => finished.filter((work) => work.sending), [finished]);
+  return { items, sending };
 }
+
+const listeners = new Set<() => void>();
+/** Something was sent, or tried: the list says how it went, also when nothing else on the board changed. */
+export function readFinishedAgain() { for (const listener of listeners) listener(); }
 
 /** Finished work that is not in its project yet: read when the finished list changes, and while something is being sent. */
 function useFinished(offline: boolean): FinishedWork[] {
@@ -40,17 +46,23 @@ function useFinished(offline: boolean): FinishedWork[] {
   const [known, setKnown] = useState(true);
   const version = useHub((s) => s.board?.recentDone.map((t) => `${t.id}:${t.landedAt ?? ''}`).join() ?? null);
   const sending = finished.some((work) => work.sending);
+  const [asked, setAsked] = useState(0);
+  useEffect(() => {
+    const again = () => setAsked((n) => n + 1);
+    listeners.add(again);
+    return () => { listeners.delete(again); };
+  }, []);
   useEffect(() => {
     if (offline || !known || version === null) return;
     let live = true;
     const read = () => store.rpc<FinishedWork[]>('work.finished').then(
       (list) => { if (live) setFinished(Array.isArray(list) ? list : []); },
-      // An older hub does not know this call. A lost connection is told by the band at the top.
-      (err: unknown) => { if (live && err instanceof HubError && !err.network) setKnown(false); },
+      // Only a hub that does not know the call is not asked again.
+      (err: unknown) => { if (live && err instanceof HubError && /^Unknown method/.test(err.message)) setKnown(false); },
     );
     void read();
     const timer = sending ? setInterval(read, SENDING_MS) : null;
     return () => { live = false; if (timer) clearInterval(timer); };
-  }, [store, offline, known, version, sending]);
+  }, [store, offline, known, version, sending, asked]);
   return finished;
 }

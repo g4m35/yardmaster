@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { board, chat, chatSection, fakeHub, now, overview, overviewRow, pid, portfolioAnswers, project, settle } from '@/test/fixtures';
 import { renderApp } from '@/test/render';
@@ -74,6 +74,20 @@ describe('your turn', () => {
     dispatchEvent(new Event('pageshow'));
   });
 
+  test('the keyboard reaches everything: J to the row, A twice to approve, and Undo has the focus', async () => {
+    const hub = hubWith({ attention: [approval] });
+    page();
+    await screen.findByRole('button', { name: 'Approve' });
+    const press = (key: string) => fireEvent.keyDown(document.activeElement ?? document.body, { key });
+    press('j');
+    expect(document.activeElement?.textContent).toBe('Approve');
+    press('a');
+    expect(await screen.findByText('Press A again, or Enter, to approve.')).toBeTruthy();
+    expect(hub.sent('task.control')).toEqual([]);
+    press('a');
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Undo'));
+  });
+
   test('a question takes an answer, or leaves the choice to the agent with one press', async () => {
     const hub = hubWith({ attention: [question] });
     page();
@@ -137,6 +151,22 @@ describe('finished work', () => {
     expect(hub.sent('work.deliver')).toEqual([{ projectId: 'p-one' }]);
     expect((await screen.findByRole('link', { name: 'Open on GitHub' })).getAttribute('href')).toBe('https://github.com/example/shop/pull/7');
   });
+
+  test('sending that takes long shows as work, and comes back with the reason when it fails', async () => {
+    let list: unknown = [waiting];
+    const hub = hubWith({ recentDone: [done] }, { 'work.deliver': { state: 'sending', way: null, count: 0, url: null } });
+    const answer = hub.fetch.getMockImplementation()!;
+    hub.fetch.mockImplementation(async (url: string, init?: object) => url.endsWith('work.finished') ? { status: 200, ok: true, json: async () => ({ ok: true, result: list }) } as never : answer(url, init));
+    page();
+    const row = await rowOf('1 finished change can go to GitHub');
+    list = [{ ...waiting, sending: true }];
+    await userEvent.click(within(row).getByRole('button', { name: 'Send to GitHub' }));
+    expect(await screen.findByText('Sending 1 finished change to GitHub')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Send to GitHub' })).toBeNull();
+    list = [{ ...waiting, problem: 'GitHub refused the push.' }];
+    expect(await screen.findByText('GitHub refused the push.', undefined, { timeout: 7000 })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  }, 12_000);
 
   test('an older hub that cannot send it shows the page without it, and is asked once', async () => {
     const hub = hubWith({ recentDone: [done] }, { 'work.finished': { hubError: 'Unknown method work.finished' } });

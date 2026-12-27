@@ -42,7 +42,7 @@ export interface TurnInput {
 const CUSTOMERS = 5, DEADLINE = 3, BLOCKED = 1, DONE = 0.5;
 /** What it takes the owner: a press, or a moment of thought. */
 const TAP = 1, THINK = 2;
-const CHAT_ERROR_MS = 24 * 3600_000, SSL_SOON_DAYS = 14, SSL_URGENT_DAYS = 2;
+const CHAT_ERROR_MS = 24 * 3600_000, FIXED_MS = 24 * 3600_000, SSL_SOON_DAYS = 14, SSL_URGENT_DAYS = 2;
 
 /** Requests start with these words, so a fix that is already being made is recognized and not offered twice. */
 export const fixTitle = (what: string, project: string) => `Fix ${what} of ${project}`;
@@ -70,7 +70,15 @@ export function turnItems(input: TurnInput): TurnItem[] {
     });
   }
   const busy = new Set([...board.active, ...board.attention].map((t) => shortTitle(t.title)));
-  for (const item of projectItems(input)) if (item.kind !== 'fix' || !busy.has(item.request.split('\n')[0]!)) items.push(item);
+  // A finished fix takes effect only with the next release. Until then another one would be paid for twice.
+  const fixed = new Set([...input.finished.flatMap((w) => w.tasks), ...board.recentDone.filter((t) => now - (t.finishedAt ?? 0) < FIXED_MS)].map((t) => shortTitle(t.title)));
+  for (const item of projectItems(input)) {
+    const request = item.kind === 'fix' ? item.request.split('\n')[0]! : '';
+    if (busy.has(request)) continue;
+    if (item.kind !== 'fix' || !fixed.has(request)) { items.push(item); continue; }
+    const { yardProjectId: _yard, request: _request, ...rest } = item;
+    items.push({ ...rest, kind: 'open', url: null, view: null, text: 'An agent finished a fix. It takes effect once it is in the project and released.', score: DONE / THINK });
+  }
   for (const chat of input.chats) {
     if (chat.state !== 'needs_you' && !(chat.state === 'error' && chat.updatedAt !== null && now - chat.updatedAt < CHAT_ERROR_MS)) continue;
     const project = input.overview?.rows.find((r) => r.project.id === chat.projectId)?.project.name ?? null;
@@ -114,9 +122,9 @@ function projectItems({ overview, uptime }: TurnInput): TurnItem[] {
     const release = row.deployment.state === 'ready' ? row.deployment.latestProduction : null;
     const name = row.project.name;
     if (release?.state === 'failed') {
-      items.push(solve(row, row.project.id, name, { what: 'the failed release', title: `The latest release of ${name} failed`, text: 'The site still shows the version before it.', detail: `The latest ${release.environment || 'production'} deployment failed${release.title ? ` ("${release.title}")` : ''}.`, urgent: false, cost: 2, since: release.createdAt, url: release.url }));
+      items.push(solve(row, row.project.id, name, { what: 'the failed release', title: `The latest release of ${name} failed`, text: 'The site still shows the version before it.', detail: `The latest ${release.environment || 'production'} deployment failed.`, urgent: false, cost: 2, since: release.createdAt, url: release.url }));
     } else if (row.build.state === 'ready' && row.build.tone === 'bad') {
-      items.push(solve(row, row.project.id, name, { what: 'the failing checks', title: `The checks of ${name} fail`, text: 'New versions cannot go out until they pass.', detail: `The ${row.build.runTitle ?? 'CI'} workflow fails on ${row.build.branch}.`, urgent: false, cost: 1.5, since: null, url: row.build.url ?? null }));
+      items.push(solve(row, row.project.id, name, { what: 'the failing checks', title: `The checks of ${name} fail`, text: 'New versions cannot go out until they pass.', detail: `The ${nameOnly(row.build.runTitle) || 'CI'} workflow fails on ${nameOnly(row.build.branch)}.`, urgent: false, cost: 1.5, since: null, url: row.build.url ?? null }));
     } else if (homeHealth(row, null).health === 'needs_you' && !isOwnWork(row)) {
       if (row.nextRenewal && row.nextRenewal.dueInDays < 0) items.push(bill(row.nextRenewal, name));
       else if (!row.chats?.needsYou) items.push({ kind: 'open', id: `project:${row.project.id}`, url: null, portfolioId: row.project.id, view: null, project: name, title: `${name} needs a look`, text: row.why, since: null, urgent: false, score: BLOCKED / THINK });
@@ -128,12 +136,26 @@ function projectItems({ overview, uptime }: TurnInput): TurnItem[] {
 /** Older hubs do not say apart that only the project's own tasks need the owner; those have their own lines here. */
 const isOwnWork = (row: OverviewRow) => !row.withoutFeatures && /features? (?:is|are) waiting for you/.test(row.why);
 
+/** Names from GitHub go into an agent's request: only what a name needs, so that none can carry instructions. */
+const nameOnly = (text: string | null | undefined) => (text ?? '').replace(/[^\p{L}\p{N} ._/-]+/gu, ' ').trim().slice(0, 60);
+
 function solve(row: OverviewRow | undefined, portfolioId: string, project: string, p: { what: string; title: string; text: string; detail: string; urgent: boolean; cost: number; since: number | null; url: string | null }): TurnItem {
   const common = { id: `project:${portfolioId}:${p.what}`, project, title: p.title, text: p.text, since: p.since, urgent: p.urgent, score: p.cost / TAP };
   const yard = row?.project.yardProjectId;
   if (!yard) return { kind: 'open', url: p.url, portfolioId, view: null, ...common };
   const request = `${fixTitle(p.what, project)}\n\n${p.detail} Find the cause, fix it in the code and check that it works.${p.url ? ` Details: ${p.url}` : ''} If the cause is outside this code, such as an account, a bill or a setting, change nothing and say what the owner has to do.`;
   return { kind: 'fix', yardProjectId: yard, portfolioId, request, ...common };
+}
+
+/** Whether a row belongs to this project. By id: a project can have another name in Projects than in its folder. */
+export function isOfProject(item: TurnItem, row: OverviewRow, board: Board): boolean {
+  const { id, name, yardProjectId } = row.project;
+  switch (item.kind) {
+    case 'fix': return item.portfolioId === id;
+    case 'deliver': return item.work.projectId === yardProjectId;
+    case 'task': return !!yardProjectId && [...board.attention, ...board.active].some((t) => t.id === item.need.id && t.projectId === yardProjectId);
+    case 'open': return item.portfolioId ? item.portfolioId === id : item.project === name;
+  }
 }
 
 /** Why it is worth doing now, in words instead of a score. */

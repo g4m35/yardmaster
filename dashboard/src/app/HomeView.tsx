@@ -10,6 +10,7 @@ import { busyChats, CHAT_APP, CHAT_LINK_SCHEMES, safeLink } from '@/lib/portfoli
 import { go } from '@/lib/route';
 import type { TurnItem } from '@/lib/turn';
 import type { ActiveTask, Board, DoneTask } from '@/lib/types';
+import type { FinishedWork } from '../../../src/deliver-types';
 import type { PortfolioChat } from '../../../src/portfolio-types';
 import { useFeatures, useHub, useNow, usePortfolio, useStore } from './hub';
 import { TurnRow } from './TurnRow';
@@ -22,8 +23,8 @@ const FINISHED = 5, FOLD_OVER = 12;
  * Home answers three questions in order: what needs me, what is being worked on, what is finished. Every row that
  * needs the owner has one button that solves it; everything else about it is one press away.
  */
-export function HomeView({ items, lists, offline, onNew, onAddProject }: {
-  items: TurnItem[] | null; lists: WorkLists | null; offline: boolean; onNew: () => void; onAddProject: () => void;
+export function HomeView({ items, sending, lists, offline, onNew, onAddProject }: {
+  items: TurnItem[] | null; sending: readonly FinishedWork[]; lists: WorkLists | null; offline: boolean; onNew: () => void; onAddProject: () => void;
 }) {
   const store = useStore();
   const board = useHub((s) => s.board);
@@ -57,9 +58,15 @@ export function HomeView({ items, lists, offline, onNew, onAddProject }: {
           <Button onClick={onNew} disabled={offline || !board.projects.length} aria-haspopup="dialog">Ask an agent</Button>
         </div>
       )}
-      {lists.working.length + running.length + lists.queued.length > 0 && (
-        <Section id="working" title="Being worked on" count={lists.working.length + running.length}>
+      {lists.working.length + running.length + lists.queued.length + sending.length > 0 && (
+        <Section id="working" title="Being worked on" count={lists.working.length + running.length + sending.length}>
           <ul className={styles.list}>
+            {sending.map((work) => (
+              <li key={work.projectId} className={styles.row}><span className={styles.main}>
+                <span className={styles.title}>Sending {plural(work.count, 'finished change', 'finished changes')} {work.way === 'pull_request' ? 'to GitHub' : `into ${work.name}`}</span>
+                <span className={styles.meta}>{work.name} · You can leave this page</span>
+              </span></li>
+            ))}
             {lists.working.map((task) => <WorkingRow key={task.id} task={task} project={nameOf(task.projectId)} now={now} />)}
             {running.map((chat) => <ChatRow key={`${chat.app}:${chat.id}`} chat={chat} project={chatProject(chat)} now={now} />)}
           </ul>

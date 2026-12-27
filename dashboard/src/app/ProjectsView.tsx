@@ -6,7 +6,7 @@ import { EmptyState } from '@/components/arc/empty-state/empty-state';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import type { WorkLists } from '@/lib/derive';
 import { busyChats, orderRows, portfolioOf } from '@/lib/portfolio';
-import type { TurnItem } from '@/lib/turn';
+import { isOfProject, type TurnItem } from '@/lib/turn';
 import type { OverviewRow } from '../../../src/portfolio-types';
 import { useHub, usePortfolio, useStore, useTapSize } from './hub';
 import { openProject } from './ProjectParts';
@@ -26,14 +26,14 @@ export function ProjectsView({ turn, lists, offline, onAdd }: { turn: TurnItem[]
   const chats = usePortfolio((s) => s.chats);
   const tap = useTapSize();
   const rows = useMemo(() => {
-    if (!overview) return null;
+    if (!overview || !board) return null;
     const talking = busyChats(chats);
     return orderRows(overview.rows).map((row) => ({
       row,
-      needs: (turn ?? []).filter((item) => item.project === row.project.name).length,
+      needs: (turn ?? []).filter((item) => isOfProject(item, row, board)).length,
       working: (lists?.working ?? []).filter((t) => !!row.project.yardProjectId && t.projectId === row.project.yardProjectId).length + talking.filter((c) => c.projectId === row.project.id).length,
     })).sort((a, b) => Number(b.needs > 0) - Number(a.needs > 0) || Number(b.working > 0) - Number(a.working > 0));
-  }, [overview, turn, lists, chats]);
+  }, [overview, board, turn, lists, chats]);
 
   if (oldHub) return <Alert tone="info" title="Update Yardmaster on the hub to see projects">Your hub runs an older Yardmaster that cannot list projects. Home still works as before.</Alert>;
   // While the hub is not answering, the band at the top of the page says so once; a second notice here would repeat it.

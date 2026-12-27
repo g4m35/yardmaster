@@ -83,7 +83,7 @@ function Shell() {
   const lists = useMemo(() => (board ? workLists(board) : null), [board]);
   const paused = useMemo(() => (board ? pauseView(board, store.actionProject) : null), [board, store, choice]);
   const primaryNeed = lists?.needs.find(hasNeedAction)?.id;
-  const turn = useTurn(lists, offline);
+  const { items: turn, sending } = useTurn(lists, offline);
   const rows = useMemo(() => (overview ? orderRows(overview.rows) : []), [overview]);
   const projectNames = useMemo(() => rows.map((r) => ({ id: r.project.id, name: r.project.name })), [rows]);
   const waiting = turn?.length ?? 0;
@@ -176,7 +176,7 @@ function Shell() {
                   )}
                 </header>
               )}
-              {route.view === 'overview' && <HomeView items={turn} lists={lists} offline={offline} onNew={() => newTask()} onAddProject={newProject} />}
+              {route.view === 'overview' && <HomeView items={turn} sending={sending} lists={lists} offline={offline} onNew={() => newTask()} onAddProject={newProject} />}
               {onWork && <WorkView lists={lists} paused={paused} primaryNeed={primaryNeed} />}
               {route.view === 'projects' && (projectPage
                 ? <ProjectView key={projectPage} projectId={projectPage} turn={turn} lists={lists} offline={offline} onNewTask={newTask} />

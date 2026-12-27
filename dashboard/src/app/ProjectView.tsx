@@ -5,7 +5,7 @@ import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import type { WorkLists } from '@/lib/derive';
 import { busyChats, portfolioOf, safeLink } from '@/lib/portfolio';
 import { go } from '@/lib/route';
-import type { TurnItem } from '@/lib/turn';
+import { isOfProject, type TurnItem } from '@/lib/turn';
 import type { OverviewRow } from '../../../src/portfolio-types';
 import { useAction } from './action';
 import { useHub, useNow, usePortfolio, useStore } from './hub';
@@ -47,8 +47,7 @@ export function ProjectView({ projectId, turn, lists, offline, onNewTask }: {
     return overview && !row ? <ProjectWorkspace projectId={projectId} offline={offline} onNewTask={(id) => onNewTask(id)} /> : <Skeleton lines={3} label="Loading the project" />;
   }
   const yard = row.project.yardProjectId, name = row.project.name;
-  const needs = turn.filter((item) => item.kind === 'fix' ? item.portfolioId === projectId : item.kind === 'deliver' ? item.work.projectId === yard
-    : item.kind === 'task' ? !!yard && board.attention.some((a) => a.id === item.need.id && a.projectId === yard) : item.portfolioId === projectId || (!item.portfolioId && item.project === name));
+  const needs = turn.filter((item) => isOfProject(item, row, board));
   const working = lists.working.filter((t) => !!yard && t.projectId === yard);
   const talking = busyChats(chats).filter((c) => c.projectId === projectId);
   const done = board.recentDone.filter((t) => !!yard && t.projectId === yard);

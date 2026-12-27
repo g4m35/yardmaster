@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowUpFromLine, CircleAlert, CircleCheck, CircleHelp, CircleX, CreditCard, Ellipsis, MessageCircle, TriangleAlert, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/arc/button/button';
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/components/arc/popover/popover';
@@ -18,6 +18,9 @@ import { useAction, type ActionState } from './action';
 import { useHub, useStore } from './hub';
 import { openProject } from './ProjectParts';
 import { CancelTask } from './NeedRow';
+import { readFinishedAgain } from './useTurn';
+import { focusAfterRemoval } from './focus';
+import { useArmed } from './approve';
 import styles from './TurnRow.module.css';
 
 export const YOU_DECIDE = 'Decide this yourself. Choose the simplest option that is easy to change later, and say in your summary what you chose and why.';
@@ -51,8 +54,14 @@ function Layout({ item, named = true, notes, action, more, children, error }: {
   item: TurnItem; named?: boolean; notes?: React.ReactNode; action: React.ReactNode; more?: React.ReactNode; children?: React.ReactNode; error?: ActionState;
 }) {
   const { icon: Icon, tone } = signOf(item);
+  const row = useRef<HTMLLIElement>(null), used = useRef(false);
+  // Once its work is done the row leaves; focus goes on to the next one instead of the top of the page (NeedRow does the same).
+  useLayoutEffect(() => {
+    const node = row.current;
+    return () => { const active = document.activeElement; if (node?.contains(active) || (node && used.current && (!active || active === document.body))) focusAfterRemoval(node); };
+  }, []);
   return (
-    <li className={styles.row}>
+    <li ref={row} className={styles.row} onClick={() => { used.current = true; }} {...(item.kind === 'task' && item.need.kind === 'approval' ? { 'data-approve-for': item.need.id } : {})}>
       <Icon size={19} strokeWidth={1.85} aria-hidden="true" className={styles.sign} data-tone={tone} />
       <div className={styles.copy}>
         {named && item.project && <p className={styles.project}>{item.project}</p>}
@@ -109,6 +118,7 @@ function TaskRow({ item, first, offline, now, named }: { item: Extract<TurnItem,
   const [asking, setAsking] = useState<Asking | null>(null);
   const [state, run] = useAction();
   const adding = useWaiting(need.id);
+  const armed = useArmed(need.id);
   const control = (params: Record<string, unknown>) => run(async () => {
     await store.act('task.control', { id: need.id, by: 'dashboard', ...params });
     if (params.action === 'retry') featuresOf(store).retried(need.id);
@@ -123,15 +133,15 @@ function TaskRow({ item, first, offline, now, named }: { item: Extract<TurnItem,
   const button = (label: string, done: string, onClick: () => void) => (
     <Button variant={off ? 'secondary' : primary} disabled={off} loading={busy} onClick={onClick} data-item={need.id}>{state.status === 'done' ? done : label}</Button>
   );
-  const action = adding ? <span className={styles.undo} role="status">Approved <Button variant="secondary" onClick={() => undo(need.id)}>Undo</Button></span>
+  const action = adding ? <Undo id={need.id} />
     : !hasNeedAction(need) ? <Button variant="secondary" onClick={open} data-item={need.id}>Open</Button>
     : answers ? (asking || state.status === 'done' ? null : <Button variant={primary} disabled={offline} onClick={() => setAsking('answer')} data-item={need.id}>Answer</Button>)
-    : need.kind === 'approval' ? button('Approve', 'Approved', add)
+    : need.kind === 'approval' ? <Button variant={off ? 'secondary' : primary} disabled={off} loading={busy} onClick={add} data-item={need.id} data-approve={need.id} aria-keyshortcuts="A">{state.status === 'done' ? 'Approved' : 'Approve'}</Button>
     : need.kind === 'place' ? button('Let it run there', 'Allowed', () => void control({ action: 'approve', place: true }))
     : need.kind === 'scope' ? <Button variant={primary} onClick={() => { choosePanel(need.id, 'change'); open(); }} data-item={need.id}>Look at it</Button>
     : button('Try again', 'Trying again', () => void control({ action: 'retry' }));
   return (
-    <Layout item={item} named={named} error={state} notes={<Proof row={row} now={now} />} action={state.status === 'done' && answers ? <span className={styles.undo} role="status">Answer sent</span> : action}
+    <Layout item={item} named={named} error={state} notes={<><Proof row={row} now={now} />{armed && <p className={styles.notes} role="status">Press A again, or Enter, to approve.</p>}</>} action={state.status === 'done' && answers ? <span className={styles.undo} role="status">Answer sent</span> : action}
       more={!adding && !asking && <More about={shortTitle(need.title)}>
         <MenuItem onClick={open}>See the details</MenuItem>
         {need.kind === 'approval' && need.headSha && !need.native && <MenuItem onClick={() => setAsking('change')}>Ask for a change</MenuItem>}
@@ -147,6 +157,13 @@ function TaskRow({ item, first, offline, now, named }: { item: Extract<TurnItem,
         }} />}
     </Layout>
   );
+}
+
+/** Takes the focus of the button it replaces, so it can be reached in time with a keyboard too. */
+function Undo({ id }: { id: string }) {
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (!document.activeElement || document.activeElement === document.body) button.current?.focus({ preventScroll: true }); }, []);
+  return <span className={styles.undo} role="status">Approved <Button ref={button} variant="secondary" onClick={() => undo(id)}>Undo</Button></span>;
 }
 
 /** One box for words to the agent. For a question, the owner may also leave the choice to it. */
@@ -180,7 +197,9 @@ function DeliverRow({ item, first, offline, named }: { item: Extract<TurnItem, {
   const [state, run] = useAction();
   const [result, setResult] = useState<DeliverResult | null>(null);
   const { work } = item, github = work.way === 'pull_request';
-  const send = () => void run(async () => { setResult(await store.act<DeliverResult>('work.deliver', { projectId: work.projectId })); featuresOf(store).acted(); });
+  const send = () => void run(async () => {
+    try { setResult(await store.act<DeliverResult>('work.deliver', { projectId: work.projectId })); featuresOf(store).acted(); } finally { readFinishedAgain(); }
+  });
   const url = safeLink(result?.url);
   return (
     <Layout item={item} named={named} error={state.status === 'error' && state.error === work.problem ? undefined : state}
