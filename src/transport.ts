@@ -7,7 +7,7 @@ import { renewed, tokenOf, type Access } from './fleet-client.ts';
 import { hubFetch } from './hub-fetch.ts';
 import { git, revParse } from './git.ts';
 import { paths } from './paths.ts';
-import { HubRefused, HubUnreachable } from './machine-channel.ts';
+import { HubBusy, HubRefused, HubUnreachable } from './machine-channel.ts';
 import { shortId } from './text.ts';
 import { sha256Of } from './transfers.ts';
 import { currentProcessScopeSignal, withProcessScope } from './proc.ts';
@@ -127,7 +127,7 @@ class Attempts {
       this.busySince = from;
       this.say(`Your hub is busy with other ${this.what}s. This ${this.what} waits for its turn.`);
     }
-    if (from - this.busySince >= this.patience.answerMs) throw new Error(`Your hub was busy with other ${this.what}s for too long. Try again later.`);
+    if (from - this.busySince >= this.patience.answerMs) throw new HubBusy(`Your hub was busy with other ${this.what}s for too long. Try again later.`);
     await delay(bundleRetryDelay(retryAfter, this.refusals++), undefined, { signal: this.signal });
     // Waiting for a place says nothing about the connection.
     if (this.stuckSince !== null) this.stuckSince += Date.now() - from;

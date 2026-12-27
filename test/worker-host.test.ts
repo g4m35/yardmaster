@@ -10,7 +10,7 @@ import { WorkerHost, type WorkerHostOptions } from '../src/worker-host.ts';
 function project(name: string) {
   const seen = { beats: 0, ticks: 0, drained: false, holding: null as string | null, onBeat: async () => undefined as void, onTick: async () => undefined as void };
   const loop = {
-    active: new Map(), beatSec: undefined, onWork: null, unfinished: false, delivering: false,
+    active: new Map(), beatSec: undefined, onWork: null, unfinished: false, owesLook: false,
     heartbeat: async () => { seen.beats++; await seen.onBeat(); },
     tick: async () => { seen.ticks++; await seen.onTick(); },
     tidyLocal: async () => undefined, info: async () => ({ holding: seen.holding }), stopAll: () => undefined,
@@ -52,15 +52,35 @@ test('reports go on, and stop requests are heard, while a finished result takes 
 test('new work that waited for finished work to go is taken once that went', async (t) => {
   const only = project('only');
   const w = start(t, [only]);
-  only.stub.delivering = true;
+  only.stub.owesLook = true;
   w.hub.onConnected({ version: '1' });
   await w.pass(30);
   const { ticks } = only.seen;
   assert.ok(ticks >= 2, `${ticks} looks`);
-  only.stub.delivering = false;
+  only.seen.onTick = async () => { only.stub.owesLook = false; };
   (only.stub.onWork as unknown as (what: string) => void)('ended');
   await w.pass(1);
   assert.equal(only.seen.ticks, ticks + 1, 'at once, not with the next report');
+  await w.pass(100);
+  assert.equal(only.seen.ticks, ticks + 1);
+});
+
+test('a place that became free while finished work was sent again is filled once that went', async (t) => {
+  const only = project('only');
+  const w = start(t, [only]);
+  const ended = () => (only.stub.onWork as unknown as (what: string) => void)('ended');
+  w.hub.onConnected({ version: '1' });
+  await w.settle();
+  // Nobody said there is new work. The looks are for the finished work alone, and end without asking for more.
+  only.stub.unfinished = true;
+  only.seen.onTick = async () => { only.stub.owesLook = only.stub.unfinished; };
+  ended();
+  await w.pass(1);
+  const { ticks } = only.seen;
+  only.stub.unfinished = false;
+  ended();
+  await w.pass(1);
+  assert.deepEqual([only.seen.ticks, only.stub.owesLook], [ticks + 1, false]);
   await w.pass(100);
   assert.equal(only.seen.ticks, ticks + 1);
 });

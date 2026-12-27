@@ -18,6 +18,8 @@ export class HubUnreachable extends Error {
 const unsent = (err: unknown): unknown => (err instanceof HubUnreachable ? new HubUnreachable(err.message, false, err.away) : err);
 /** The hub or the relay refused in a way that trying again does not change. */
 export class HubRefused extends Error {}
+/** The hub answered all along, but had no place for this transfer. Nothing is wrong with what was to be sent. */
+export class HubBusy extends Error {}
 
 const DAMAGED = 'The connection to your hub was damaged on the way. Trying again.';
 const HUB_AWAY = 'Your hub computer is offline. Wake it up or start Yardmaster there, then try again.';

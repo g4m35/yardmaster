@@ -8,7 +8,7 @@ import { openDb } from '../src/db.ts';
 import { Coordinator } from '../src/coordinator.ts';
 import { buildMethods, localClient, type Client } from '../src/api.ts';
 import { WorkerJournal } from '../src/worker-journal.ts';
-import { HubUnreachable } from '../src/machine-channel.ts';
+import { HubBusy, HubUnreachable } from '../src/machine-channel.ts';
 import { WorkerLoop, type BranchTransport } from '../src/worker.ts';
 import { Semaphore } from '../src/runner.ts';
 import { Integrator } from '../src/integrator.ts';
@@ -311,14 +311,14 @@ test('an upload that a break stopped is tried again while a long one is still un
     // As each report does.
     await until(async () => { await worker.tick(); return uploaded(second.id); }, Boolean, 10_000, 'the small one to arrive');
     await worker.tick();
-    assert.deepEqual([uploaded(s.task.id), worker.delivering, claims], [false, true, 0]);
+    assert.deepEqual([uploaded(s.task.id), worker.delivering, worker.owesLook, claims], [false, true, true, 0]);
     assert.deepEqual(Object.values(s.journal().runs).map((run) => run.taskId), [s.task.id], 'the looks meanwhile left the long one alone');
     long.resolve();
     await until(() => uploaded(s.task.id), Boolean, 10_000, 'the long one to arrive');
     assert.deepEqual(s.journal().runs, {});
     await until(() => worker.delivering, (sending) => !sending);
     await worker.tick();
-    assert.equal(claims, 1);
+    assert.deepEqual([claims, worker.owesLook], [1, false]);
   } finally { long.resolve(); await s.close(); }
 });
 
@@ -393,6 +393,20 @@ test('upload retry budget is bounded and never invokes a new agent', async () =>
     assert.equal(calls, 6);
     assert.equal(s.coord.getTask(s.task.id)!.status, 'needs_human');
     assert.equal(s.coord.runsFor(s.task.id).length, 1, 'upload must not launch another model attempt');
+  } finally { await s.close(); }
+});
+
+test('waiting in vain for a place on the hub uses up no tries', async () => {
+  const s = await fixture();
+  try {
+    const { head } = await readyArtifact(s);
+    let calls = 0;
+    const worker = s.worker({ async fetchBase() {}, async uploadBranch() { if (++calls < 8) throw new HubBusy('Your hub was busy.'); return { head }; } });
+    for (let i = 0; i < 7; i++) await deliver(worker);
+    const { failures, uploaded, error } = s.journal().artifacts[s.task.id]!;
+    assert.deepEqual([calls, failures, uploaded, error], [7, 0, false, 'Your hub was busy.']);
+    await deliver(worker);
+    assert.deepEqual([s.journal().artifacts[s.task.id]!.uploaded, s.coord.getTask(s.task.id)!.status], [true, 'ready']);
   } finally { await s.close(); }
 });
 

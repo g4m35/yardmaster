@@ -4,7 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { HubUnreachable } from '../src/machine-channel.ts';
+import { HubBusy, HubUnreachable } from '../src/machine-channel.ts';
 import { fetchFromHub, sendBundle, type TransferPatience } from '../src/transport.ts';
 import { sandbox, sh, tempDir } from './helpers.ts';
 
@@ -90,7 +90,7 @@ test('an upload waits for a place on the hub as long as that takes, but not fore
   assert.equal(up.seen.posts, 4);
   assert.deepEqual(up.said, ['The connection to your hub broke. The upload starts again.', WAITS], 'one break and one wait, each said once');
   const never = uploads(t, MB, Array.from({ length: 50 }, full));
-  await assert.rejects(never.send({ answerMs: 1_000 }), /Your hub was busy with other uploads for too long/);
+  await assert.rejects(never.send({ answerMs: 1_000 }), (err) => err instanceof HubBusy && /^Your hub was busy with other uploads for too long/.test(err.message));
 });
 
 test('an upload that moved may wait for a place as long as before', { timeout: 30_000 }, async (t) => {

@@ -126,9 +126,11 @@ export class CloudRelayClient {
     };
   }
 
-  /** Since when joined computers could reach this hub through the relay: from now on at best, while it is not connected. */
+  /**
+   * Since when joined computers could reach this hub through the relay: from now on at best, while it is not connected or
+   * remote access is off.
+   */
   reachableSince(): number {
-    if (!this.cfg?.enabled) return 0;
     return this.connected ? this.backAt : Date.now();
   }
 

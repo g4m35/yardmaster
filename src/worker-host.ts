@@ -42,7 +42,7 @@ const SOON_MS = 500;
 interface Serving extends ServedProject {
   /** The hub said there is work, or a place became free. Taken when a look for work starts, so a later word is not lost. */
   told: boolean;
-  /** There was work this computer could not take: finished work goes first, it is short of space or memory, or the hub did not answer. */
+  /** There was work this computer could not take: it is short of space or memory, or the hub did not answer. */
   waits: boolean;
   looking: boolean;
 }
@@ -132,7 +132,7 @@ export class WorkerHost {
     });
   }
 
-  private get working(): boolean { return this.projects.some(({ loop, told, waits }) => told || waits || loop.unfinished); }
+  private get working(): boolean { return this.projects.some(({ loop, told, waits }) => told || waits || loop.owesLook || loop.unfinished); }
 
   /** Only reports. Everything that can take long runs beside it, because the claims on running tasks live from reports. */
   private async beat(): Promise<void> {
@@ -159,7 +159,7 @@ export class WorkerHost {
     if (tidy) this.tidiedAt = now;
     for (const project of this.projects) {
       if (anyway) project.told = true;
-      if (project.told || project.waits || project.loop.unfinished) void this.lookForWork(project).then(() => (tidy ? project.loop.tidyLocal() : undefined)).catch(() => undefined);
+      if (project.told || project.waits || project.loop.owesLook || project.loop.unfinished) void this.lookForWork(project).then(() => (tidy ? project.loop.tidyLocal() : undefined)).catch(() => undefined);
       else if (tidy) void project.loop.tidyLocal().catch(() => undefined);
     }
   }
@@ -170,14 +170,14 @@ export class WorkerHost {
     project.looking = true;
     try {
       do {
-        const wanted = project.told || project.waits;
+        const wanted = project.told || project.waits || project.loop.owesLook;
         project.told = false;
         // A hub that could not answer, or a computer without room, is tried again with the next report.
-        project.waits = await project.loop.tick().then(async () => wanted && (project.loop.delivering || Boolean((await project.loop.info()).holding)), () => wanted);
+        project.waits = await project.loop.tick().then(async () => wanted && Boolean((await project.loop.info()).holding), () => wanted);
       } while (project.told && !this.stopped);
     } finally { project.looking = false; }
     // The next report was planned before this was known. Never later than planned.
-    if (project.waits && this.dueAt > Date.now() + WORKING_BEAT_MS) this.schedule(WORKING_BEAT_MS);
+    if ((project.waits || project.loop.owesLook) && this.dueAt > Date.now() + WORKING_BEAT_MS) this.schedule(WORKING_BEAT_MS);
   }
 
   private end(ended: Serving[]): void {

@@ -1,7 +1,7 @@
 import { cpus, hostname, loadavg, platform } from 'node:os';
 import type { Client } from './api.ts';
 import { agentSettings, deepMerge, resolveConfig, type Config, worktreeRootOf } from './config.ts';
-import { HubUnreachable } from './machine-channel.ts';
+import { HubBusy, HubUnreachable } from './machine-channel.ts';
 import { patientClient } from './patience.ts';
 import { LEASE_MS } from './worker-policy.ts';
 import { runAttempt, Semaphore, type Pace, type StopReason } from './runner.ts';
@@ -311,6 +311,8 @@ export class WorkerLoop {
 
   /** Whether finished work that an earlier try left here is on its way now. */
   get delivering(): boolean { return [...this.uploading.keys()].some((id) => !this.active.has(id)); }
+  /** The last look for work ended without asking for any, because finished work goes first. */
+  owesLook = false;
 
   /**
    * Recovery precedes admission and is shared by overlapping timer calls. It starts the uploads that are due and does not
@@ -376,9 +378,9 @@ export class WorkerLoop {
       artifact.uploaded = true; delete artifact.error; this.journal.save();
     } catch (err) {
       if (abort.signal.aborted || this.stopped) return;
-      if (err instanceof HubUnreachable) {
-        // A hub that sleeps says nothing about this work, so waiting for it does not use up the tries. The next look for
-        // work comes only once the hub answers again.
+      if (err instanceof HubUnreachable || err instanceof HubBusy) {
+        // A hub that sleeps or has no place says nothing about this work, so waiting for it does not use up the tries. The
+        // next look for work comes only once the hub answers again, and each wait for a place lasts minutes.
         artifact.retryAt = 0; artifact.error = err.message; this.journal.save();
         return;
       }
@@ -408,7 +410,8 @@ export class WorkerLoop {
         await this.prepare();
         await this.recoverLocal();
         // Finished work goes first, so that it cannot pile up here. The next look after it went is for new work.
-        if (this.delivering) continue;
+        this.owesLook = this.delivering;
+        if (this.owesLook) continue;
         const release = await this.slots.gate.acquire();
         try { await this.claimWork(); } finally { release(); }
       }
