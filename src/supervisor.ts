@@ -64,13 +64,11 @@ export class Supervisor {
         this.raise({ key, kind: 'integration_hold', projectId: project.id, taskId: null, message: `Merging for ${project.name} is on hold until an earlier process is confirmed stopped. Your work is still there. Restart the hub to check automatically. If it stays on hold, check the running processes and run ym recover --confirm-stopped ${project.id} --note "how you checked".` }, now);
       }
 
-      const setupHold = this.coord.getMeta(`integration_checkout_hold:${project.id}`) ?? this.coord.getMeta(`integration_setup_hold:${project.id}`);
-      if (setupHold) {
+      const setup = this.coord.listTasks(project.id, ['merging']).find(t => t.attention?.startsWith('Setup left the merge worktree on hold.'));
+      if (setup?.attention) {
         const key = `integration-setup:${project.id}`;
         keep(key);
-        const current = this.warnings.get(key);
-        if (current) this.warnings.set(key, { ...current, message: setupHold });
-        else this.raise({ key, kind: 'integration_hold', projectId: project.id, taskId: null, message: setupHold }, now);
+        this.raise({ key, kind: 'integration_hold', projectId: project.id, taskId: setup.id, message: setup.attention }, now);
       }
 
       // Running agents that are burning time and money without touching any files.

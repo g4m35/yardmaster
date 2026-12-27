@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildMethods, localClient } from '../src/api.ts';
 import { Coordinator } from '../src/coordinator.ts';
@@ -137,73 +137,6 @@ test('a claim already in preparation cannot launch after its agent is parked', a
   } finally { f.coord.db.close(); }
 });
 
-for (const recoverImmediately of [false, true]) test(`integration setup retries ${recoverImmediately ? 'within the pass' : 'and holds work for a later pass'}`, async (t) => {
-  const f = await fixture({
-    verifyQuick: ['node -e "process.exit(0)"'],
-    integration: { syncBase: false, trainSize: 1 },
-    worktree: { warmStart: 'off', setup: ['node setup.mjs'] },
-  });
-  const integrator = new Integrator(f.coord, f.verifySlots);
-  try {
-    const log = join(f.root, 'setup-attempts');
-    const recovered = join(f.root, 'recovered');
-    const checks = join(f.root, 'integration-checks');
-    writeFileSync(join(f.repo, 'setup.mjs'), `import {appendFileSync, existsSync, writeFileSync} from 'node:fs';
-if (process.cwd().endsWith('/_integration') && existsSync('package-lock.json')) {
-  const previous = existsSync(${JSON.stringify(log)});
-  appendFileSync(${JSON.stringify(log)}, 'attempt\\n');
-  if (!existsSync(${JSON.stringify(recovered)}) && !(${recoverImmediately} && previous)) {
-    console.error('mirror temporarily unavailable');
-    process.exit(1);
-  }
-  writeFileSync('.installed', 'ok');
-}
-`);
-    writeFileSync(join(f.repo, '.gitignore'), '.installed\n');
-    writeFileSync(join(f.repo, 'check.mjs'), `import {existsSync, appendFileSync} from 'node:fs';
-if (process.cwd().endsWith('/_integration')) {
-  appendFileSync(${JSON.stringify(checks)}, 'check\\n');
-  if (!existsSync('.installed')) process.exit(1);
-}
-`);
-    sh(f.repo, 'git', ['add', '-A']);
-    sh(f.repo, 'git', ['commit', '-qm', 'Set up integration-only dependency fixture']);
-    const base = await integrator.head(f.project.id);
-    const key = `deps:${f.project.id}`;
-    const baseHash = f.coord.getMeta(key);
-    const task = f.coord.addTasks(f.project.id, [{ title: 'Change the lockfile', agent: 'mock',
-      prompt: '@mock write package-lock.json {}', files: ['package-lock.json'] }], 'test').created[0]!;
-    assert.equal((await f.run()).status, 'ready');
-    const artifact = f.coord.getTask(task.id)!.head_sha;
-    const tasks = [task.id];
-
-    const progressed = await integrator.step(f.project.id);
-    if (!recoverImmediately) {
-      for (const id of tasks) assert.equal(f.coord.getTask(id)!.status, 'ready', 'setup failures must keep finished work ready');
-      assert.equal(progressed, false);
-      assert.match(f.coord.eventsSince(0, f.project.id, 100).find(e => e.kind === 'integration.setup_failed')?.message ?? '', /Setup.*mirror temporarily unavailable/s);
-      assert.equal(f.coord.getTask(task.id)!.head_sha, artifact);
-      assert.equal(f.coord.getMeta(key), baseHash, 'only the successful setup on the unchanged base may be cached');
-      assert.equal(await integrator.head(f.project.id), base);
-      assert.equal(existsSync(checks), false, 'combined checks must wait for setup');
-      assert.equal(readFileSync(log, 'utf8'), 'attempt\nattempt\n');
-      writeFileSync(recovered, '');
-      assert.equal(await integrator.step(f.project.id), false, 'a busy hub must not spin on setup');
-      const afterWait = Date.now() + 31_000;
-      t.mock.method(Date, 'now', () => afterWait);
-      assert.equal(await integrator.step(f.project.id), true);
-    }
-    for (const id of tasks) {
-      assert.equal(f.coord.getTask(id)!.status, 'done');
-      assert.equal(f.coord.getTask(id)!.attention, null);
-      assert.equal(f.coord.runsFor(id).length, 1);
-    }
-    assert.notEqual(f.coord.getMeta(key), baseHash);
-    assert.equal(readFileSync(log, 'utf8'), 'attempt\n'.repeat(recoverImmediately ? 2 : 3));
-    assert.equal(readFileSync(checks, 'utf8'), 'check\n');
-  } finally { await integrator.stop(); f.coord.db.close(); }
-});
-
 test('a successful Codex turn with a metadata warning keeps its work', async () => {
   const f = await fixture({ agents: { codex: { enabled: true } } });
   try {
@@ -277,185 +210,6 @@ for (const action of ['retry', 'prioritize'] as const) test(`owner ${action} cle
   } finally { f.coord.db.close(); }
 });
 
-for (const baseBroken of [false, true]) test(`setup failure ${baseBroken ? 'on the base holds the project visibly' : 'in one artifact lets the good task merge'}`, async (t) => {
-  const f = await fixture({ verifyQuick: ['node -e "process.exit(0)"'], integration: { syncBase: false, trainSize: 2 },
-    worktree: { warmStart: 'off', setup: ['node setup.mjs'] } });
-  let now = Date.now();
-  t.mock.method(Date, 'now', () => now);
-  const integrator = new Integrator(f.coord, f.verifySlots);
-  const supervisor = new Supervisor(f.coord);
-  try {
-    const failBase = join(f.root, 'fail-base');
-    writeFileSync(join(f.repo, 'setup.mjs'), `import { existsSync } from 'node:fs';
-if (process.cwd().endsWith('/_integration') && (existsSync(${JSON.stringify(failBase)}) || existsSync('package-lock.json'))) {
-  console.error('dependency fixture unavailable');
-  process.exit(1);
-}
-`);
-    sh(f.repo, 'git', ['add', 'setup.mjs']);
-    sh(f.repo, 'git', ['commit', '-qm', 'Add setup fixture']);
-    assert.ok(await integrator.head(f.project.id));
-    const bad = f.coord.addTasks(f.project.id, [{ title: 'Change the dependency lock', files: ['package-lock.json'], agent: 'mock',
-      prompt: '@mock write package-lock.json bad' }], 'test').created[0]!;
-    const good = f.coord.addTasks(f.project.id, [{ title: 'Save unrelated work', files: ['good.txt'], agent: 'mock',
-      prompt: '@mock write good.txt accepted' }], 'test').created[0]!;
-    for (const task of [bad, good]) {
-      const claim = f.coord.claimNext(f.request);
-      assert.equal(claim?.task.id, task.id);
-      assert.equal((await f.run(claim)).status, 'ready');
-    }
-    if (baseBroken) writeFileSync(failBase, '');
-    const passes = baseBroken ? 1 : 5;
-    for (let i = 0; i < passes; i++) {
-      await integrator.step(f.project.id);
-      now += 31_000;
-    }
-    if (baseBroken) {
-      assert.equal(f.coord.getTask(bad.id)!.status, 'ready');
-      assert.equal(f.coord.getTask(good.id)!.status, 'ready');
-      assert.match(supervisor.check().find(w => w.kind === 'integration_hold')?.message ?? '', /dependency fixture unavailable/);
-      rmSync(failBase);
-      await integrator.step(f.project.id);
-      assert.equal(supervisor.check().some(w => w.kind === 'integration_hold'), false, 'the warning clears when setup on the base recovers');
-    } else {
-      assert.equal(f.coord.getTask(good.id)!.status, 'done');
-      assert.equal(f.coord.getTask(bad.id)!.status, 'needs_human');
-      assert.match(f.coord.getTask(bad.id)!.attention ?? '', /dependency fixture unavailable/);
-      assert.ok(f.coord.getTask(bad.id)!.head_sha);
-    }
-    for (const task of [bad, good]) assert.equal(f.coord.runsFor(task.id).length, 1);
-  } finally { await integrator.stop(); f.coord.db.close(); }
-});
-
-test('a setup command that commits on the merge base cannot move the starting point', async () => {
-  const f = await fixture({ integration: { syncBase: false }, worktree: { warmStart: 'off', setup: ['node setup.mjs'] } });
-  const integrator = new Integrator(f.coord, f.verifySlots);
-  try {
-    writeFileSync(join(f.repo, 'setup.mjs'), `import { execFileSync } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
-if (!existsSync('setup-commit.txt')) {
-  writeFileSync('setup-commit.txt', 'Keep for inspection');
-  execFileSync('git', ['add', 'setup-commit.txt']);
-  execFileSync('git', ['commit', '-qm', 'Commit created by setup']);
-}
-console.error('setup failed after committing');
-process.exitCode = 1;
-`);
-    sh(f.repo, 'git', ['add', 'setup.mjs']);
-    sh(f.repo, 'git', ['commit', '-qm', 'Fixture whose setup commits']);
-    const base = sh(f.repo, 'git', ['rev-parse', 'HEAD']);
-    assert.equal(await integrator.head(f.project.id), base);
-    assert.equal(await integrator.head(f.project.id), base, 'new tasks still start from the last known base');
-    assert.equal(sh(f.repo, 'git', ['show', 'yardmaster/integration:setup-commit.txt']), 'Keep for inspection');
-    const supervisor = new Supervisor(f.coord);
-    assert.match(supervisor.check().find(w => w.kind === 'integration_hold')?.message ?? '', /Inspect.*setup failed after committing/s);
-    const inspected = sh(f.repo, 'git', ['rev-parse', 'yardmaster/integration']);
-    await integrator.adopt(f.project.id, inspected, 'you', 'Inspected the setup fixture commit');
-    assert.equal(supervisor.check().some(w => w.kind === 'integration_hold'), false);
-  } finally { await integrator.stop(); f.coord.db.close(); }
-});
-
-test('a ready repair can pass setup and checks while the merge base is held', async (t) => {
-  const f = await fixture({ integration: { syncBase: false, trainSize: 3 }, worktree: { warmStart: 'off', setup: ['node setup.mjs'] } });
-  const integrator = new Integrator(f.coord, f.verifySlots);
-  try {
-    let now = Date.now();
-    t.mock.method(Date, 'now', () => now);
-    const calls = join(f.root, 'setup-calls');
-    writeFileSync(join(f.repo, 'setup.mjs'), `import { appendFileSync, existsSync } from 'node:fs';
-if (process.cwd().endsWith('/_integration')) {
-  appendFileSync(${JSON.stringify(calls)}, ['other.txt', 'bad-repair.txt', 'repair.txt'].find(file => existsSync(file)) + '\\n');
-  if (!existsSync('repair.txt') && !existsSync('bad-repair.txt')) process.exitCode = 1;
-}
-`);
-    writeFileSync(join(f.repo, 'check.mjs'), `import { existsSync } from 'node:fs';
-if (process.cwd().endsWith('/_integration') && existsSync('bad-repair.txt')) process.exitCode = 1;
-`);
-    sh(f.repo, 'git', ['add', '-A']);
-    sh(f.repo, 'git', ['commit', '-qm', 'Fixture with broken base setup']);
-    assert.ok(await integrator.head(f.project.id));
-    const tasks = [];
-    for (const [priority, file] of [[3, 'other.txt'], [2, 'bad-repair.txt'], [1, 'repair.txt']] as const) {
-      tasks.push(f.coord.addTasks(f.project.id, [{ title: `Write ${file}`, priority, files: [file], agent: 'mock',
-        prompt: `@mock write ${file} fixture` }], 'test').created[0]!);
-      assert.equal((await f.run()).status, 'ready');
-    }
-
-    await integrator.step(f.project.id);
-    await integrator.step(f.project.id);
-    assert.equal(f.coord.getTask(tasks[0]!.id)!.status, 'ready');
-    assert.equal(f.coord.getTask(tasks[1]!.id)!.status, 'ready', 'a failed check during a repair probe does not consume another agent run');
-    assert.ok(f.coord.getMeta(`integration_setup_hold:${f.project.id}`));
-    now += 31_000;
-    await integrator.step(f.project.id);
-    assert.equal(f.coord.getTask(tasks[2]!.id)!.status, 'done', 'the repair can unblock the project');
-    assert.equal(f.coord.getMeta(`integration_setup_hold:${f.project.id}`), null);
-    assert.equal(readFileSync(calls, 'utf8'), 'undefined\nundefined\nother.txt\nother.txt\nbad-repair.txt\nundefined\nundefined\nrepair.txt\n');
-    assert.equal(f.coord.runsFor(tasks[1]!.id).length, 1);
-  } finally { await integrator.stop(); f.coord.db.close(); }
-});
-
-for (const baseRewrite of [false, true]) test(`setup tracked rewrite ${baseRewrite ? 'on the base produces a project warning' : 'on a merged task is reset and counted'}`, async () => {
-  const f = await fixture({ verifyQuick: ['node -e "process.exit(0)"'], integration: { syncBase: false },
-    worktree: { warmStart: 'off', setup: ['node setup.mjs'] } });
-  const integrator = new Integrator(f.coord, f.verifySlots);
-  try {
-    writeFileSync(join(f.repo, 'setup.mjs'), `import { existsSync, writeFileSync } from 'node:fs';
-if (process.cwd().endsWith('/_integration') && (${baseRewrite} || existsSync('package-lock.json'))) {
-  writeFileSync('README.md', 'Generated by setup');
-  console.error('setup altered the checkout');
-  process.exitCode = 1;
-}
-`);
-    sh(f.repo, 'git', ['add', 'setup.mjs']);
-    sh(f.repo, 'git', ['commit', '-qm', 'Fixture with setup edits']);
-    const head = await integrator.head(f.project.id);
-    const path = integrator.integrationPath(f.project, f.coord.configFor(f.project.id));
-    if (baseRewrite) {
-      assert.match(new Supervisor(f.coord).check().find(w => w.kind === 'integration_hold')?.message ?? '', /changed tracked files/s);
-    } else {
-      const task = f.coord.addTasks(f.project.id, [{ title: 'Change the lockfile', files: ['package-lock.json'], agent: 'mock',
-        prompt: '@mock write package-lock.json changed' }], 'test').created[0]!;
-      assert.equal((await f.run()).status, 'ready');
-      await integrator.step(f.project.id);
-      assert.equal(f.coord.getTask(task.id)!.status, 'ready');
-      assert.match(f.coord.eventsSince(0, f.project.id, 100).find(e => e.task_id === task.id && e.kind === 'integration.setup_failed')?.message ?? '', /changed tracked files.*setup altered the checkout/s);
-      assert.equal(f.coord.runsFor(task.id).length, 1);
-    }
-    assert.equal(sh(path, 'git', ['rev-parse', 'HEAD']), head);
-    assert.equal(sh(path, 'git', ['status', '--porcelain']), '');
-    assert.equal(readFileSync(join(path, 'README.md'), 'utf8'), readFileSync(join(f.repo, 'README.md'), 'utf8'));
-  } finally { await integrator.stop(); f.coord.db.close(); }
-});
-
-test('a base setup hold rechecks once and clears even when no tasks are ready', async (t) => {
-  const f = await fixture({ integration: { syncBase: false }, worktree: { warmStart: 'off', setup: ['node setup.mjs'] } });
-  const integrator = new Integrator(f.coord, f.verifySlots);
-  try {
-    const marker = join(f.root, 'outage');
-    const calls = join(f.root, 'setup-calls');
-    writeFileSync(marker, '');
-    writeFileSync(join(f.repo, 'setup.mjs'), `import { existsSync, appendFileSync } from 'node:fs';
-appendFileSync(${JSON.stringify(calls)}, 'setup\\n');
-if (existsSync(${JSON.stringify(marker)})) process.exitCode = 1;
-`);
-    sh(f.repo, 'git', ['add', 'setup.mjs']);
-    sh(f.repo, 'git', ['commit', '-qm', 'Fixture with temporary setup outage']);
-    await integrator.head(f.project.id);
-    const supervisor = new Supervisor(f.coord);
-    assert.equal(supervisor.check().some(w => w.kind === 'integration_hold'), true);
-    rmSync(marker);
-    await integrator.step(f.project.id);
-    assert.equal(readFileSync(calls, 'utf8'), 'setup\nsetup\n');
-    const later = Date.now() + 31_000;
-    t.mock.method(Date, 'now', () => later);
-    await integrator.step(f.project.id);
-    await integrator.step(f.project.id);
-    assert.equal(supervisor.check().some(w => w.kind === 'integration_hold'), false);
-    assert.equal(readFileSync(calls, 'utf8'), 'setup\nsetup\nsetup\n');
-  } finally { await integrator.stop(); f.coord.db.close(); }
-});
-
 for (const [failure, auth] of [
   ['Disk quota exceeded', false],
   ['EDQUOT: storage quota exceeded', false],
@@ -489,24 +243,130 @@ test('Claude extra usage exhaustion is a provider quota response', () => {
     { reset: Date.UTC(2026, 11, 27, 10) });
 });
 
-test('setup edits are preserved if setup switched branches without moving HEAD', async () => {
-  const f = await fixture({ integration: { syncBase: false }, worktree: { warmStart: 'off', setup: ['node setup.mjs'] } });
-  const integrator = new Integrator(f.coord, f.verifySlots);
-  try {
-    writeFileSync(join(f.repo, 'setup.mjs'), `import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
-execFileSync('git', ['switch', '-c', 'setup-switched']);
-writeFileSync('README.md', 'Preserve this edit');
-process.exitCode = 1;
+async function setupFixture(script: string, trainSize = 1) {
+  const f = await fixture({ verifyQuick: ['node -e "process.exit(0)"'], integration: { syncBase: false, trainSize },
+    worktree: { warmStart: 'off', setup: ['node setup.mjs'] } });
+  writeFileSync(join(f.repo, 'setup.mjs'), `import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+if (process.cwd().endsWith('/_integration')) {
+  ${script}
+}
 `);
-    sh(f.repo, 'git', ['add', 'setup.mjs']);
-    sh(f.repo, 'git', ['commit', '-qm', 'Fixture whose setup switches branches']);
-    const base = sh(f.repo, 'git', ['rev-parse', 'HEAD']);
-    assert.equal(await integrator.head(f.project.id), base);
-    const path = integrator.integrationPath(f.project, f.coord.configFor(f.project.id));
-    assert.equal(sh(path, 'git', ['branch', '--show-current']), 'setup-switched');
-    assert.equal(sh(path, 'git', ['rev-parse', 'HEAD']), base);
-    assert.equal(readFileSync(join(path, 'README.md'), 'utf8'), 'Preserve this edit');
-    assert.match(new Supervisor(f.coord).check().find(w => w.kind === 'integration_hold')?.message ?? '', /different branch/);
-  } finally { await integrator.stop(); f.coord.db.close(); }
+  sh(f.repo, 'git', ['add', 'setup.mjs']);
+  sh(f.repo, 'git', ['commit', '-qm', 'Install setup fixture']);
+  const integrator = new Integrator(f.coord, f.verifySlots);
+  const addReady = async (file: string, priority: number, lock?: string) => {
+    const files = lock ? [file, lock] : [file];
+    const task = f.coord.addTasks(f.project.id, [{ title: `Write ${file}`, files, priority, agent: 'mock',
+      prompt: files.map(path => `@mock write ${path} accepted`).join('\n') }], 'test').created[0]!;
+    const claim = f.coord.claimNext(f.request);
+    assert.equal(claim?.task.id, task.id);
+    assert.equal((await f.run(claim)).status, 'ready');
+    return f.coord.getTask(task.id)!;
+  };
+  return { ...f, integrator, addReady, key: `deps:${f.project.id}`, path: integrator.integrationPath(f.project, f.coord.configFor(f.project.id)) };
+}
+
+test('setup retries immediately and caches the stamp only after success', async () => {
+  const f = await setupFixture(`if (existsSync('package-lock.json')) {
+    if (!existsSync('setup-retry.log')) process.exitCode = 1;
+    appendFileSync('setup-retry.log', 'x');
+  }`);
+  try {
+    writeFileSync(join(f.repo, '.gitignore'), 'setup-retry.log\n');
+    sh(f.repo, 'git', ['add', '.gitignore']);
+    sh(f.repo, 'git', ['commit', '-qm', 'Ignore the setup counter']);
+    await f.integrator.head(f.project.id);
+    const oldStamp = f.coord.getMeta(f.key);
+    const task = await f.addReady('package-lock.json', 0);
+    assert.equal(await f.integrator.step(f.project.id), true);
+    assert.equal(f.coord.getTask(task.id)!.status, 'done');
+    assert.notEqual(f.coord.getMeta(f.key), oldStamp);
+    assert.match(f.coord.getMeta(f.key) ?? '', /node setup.mjs/);
+    assert.equal(readFileSync(join(f.path, 'setup-retry.log'), 'utf8'), 'xx');
+    assert.equal(f.coord.runsFor(task.id).length, 1);
+  } finally { await f.integrator.stop(); f.coord.db.close(); }
+});
+
+for (const rewrites of [false, true]) test(`a repair merges while another task ${rewrites ? 'rewrites the lockfile' : 'fails setup'}`, async (t) => {
+  const f = await setupFixture(`if (existsSync('package-lock.json')) {
+    console.error('setup output for this change');
+    ${rewrites ? "writeFileSync('package-lock.json', 'rewritten');" : 'process.exitCode = 1;'}
+  } else if (!existsSync('repair.txt')) {
+    console.error('base needs the repair');
+    process.exitCode = 1;
+  }`);
+  try {
+    const base = await f.integrator.head(f.project.id);
+    assert.equal(f.coord.getMeta(f.key), null, 'failed setup on the fresh checkout has no stamp');
+    assert.equal(f.coord.eventsSince(0, f.project.id, 100).filter(e => e.kind === 'integration.setup_failed').length, 1);
+    assert.equal(new Supervisor(f.coord).check().some(w => w.kind === 'integration_hold'), false);
+    const bad = await f.addReady('package-lock.json', 2);
+    const good = await f.addReady('repair.txt', 1);
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    assert.equal(await f.integrator.step(f.project.id), false);
+    assert.equal(f.coord.getTask(bad.id)!.status, 'ready');
+    assert.equal(f.coord.getTask(bad.id)!.head_sha, bad.head_sha);
+    assert.equal(f.coord.getMeta(f.key), null, 'failed setup after merging has no stamp');
+    assert.equal(sh(f.path, 'git', ['rev-parse', 'HEAD']), base);
+    assert.equal(sh(f.path, 'git', ['status', '--porcelain']), '');
+    assert.equal(await f.integrator.step(f.project.id), true);
+    assert.equal(f.coord.getTask(good.id)!.status, 'done');
+
+    now += 30_000;
+    assert.equal(await f.integrator.step(f.project.id), false);
+    assert.equal(f.coord.eventsSince(0, f.project.id, 100).filter(e => e.task_id === bad.id && e.kind === 'integration.setup_failed').length, 1);
+    now += 31_000;
+    await f.integrator.step(f.project.id);
+    assert.equal(f.coord.getTask(bad.id)!.status, 'ready');
+    now += 61_000;
+    await f.integrator.step(f.project.id);
+    const held = f.coord.getTask(bad.id)!;
+    assert.equal(held.status, 'needs_human');
+    assert.match(held.attention ?? '', /Setup failed three times when this change was merged\. That can also have a cause outside this change\. Its work is saved\..*setup output for this change/s);
+    assert.equal(held.head_sha, bad.head_sha);
+    assert.equal(sh(f.path, 'git', ['status', '--porcelain']), '');
+    assert.equal(sh(f.path, 'git', ['show', 'HEAD:repair.txt']), 'accepted');
+    assert.equal(f.coord.runsFor(bad.id).length, 1);
+    assert.equal(f.coord.runsFor(good.id).length, 1);
+  } finally { await f.integrator.stop(); f.coord.db.close(); }
+});
+
+test('setup failure splits a merge train without counting a single-task failure', async () => {
+  const f = await setupFixture(`if (existsSync('one.txt') && existsSync('two.txt')) {
+    console.error('the batch cannot install');
+    process.exitCode = 1;
+  }`, 2);
+  try {
+    await f.integrator.head(f.project.id);
+    const one = await f.addReady('one.txt', 2, 'package-lock.json');
+    const two = await f.addReady('two.txt', 1, 'yarn.lock');
+    assert.equal(await f.integrator.step(f.project.id), false);
+    assert.ok(f.coord.eventsSince(0, f.project.id, 100).some(e => e.kind === 'integration.train'));
+    assert.equal(f.coord.getTask(one.id)!.status, 'ready');
+    assert.equal(f.coord.getTask(two.id)!.status, 'ready');
+    assert.equal(await f.integrator.step(f.project.id), true);
+    assert.equal(f.coord.getTask(one.id)!.status, 'done', 'the train did not impose a sixty-second delay');
+    assert.equal(f.coord.getTask(two.id)!.status, 'ready');
+    assert.equal(f.coord.runsFor(one.id).length, 1);
+  } finally { await f.integrator.stop(); f.coord.db.close(); }
+});
+
+test('setup edits on a switched branch stay visible for inspection', async () => {
+  const f = await setupFixture(`if (existsSync('package-lock.json')) {
+    execFileSync('git', ['switch', '-c', 'setup-switched']);
+    writeFileSync('README.md', 'Preserve this edit');
+    process.exitCode = 1;
+  }`);
+  try {
+    const base = await f.integrator.head(f.project.id);
+    const task = await f.addReady('package-lock.json', 0);
+    assert.equal(await f.integrator.step(f.project.id), false);
+    assert.equal(f.coord.getTask(task.id)!.status, 'merging');
+    assert.equal(await f.integrator.head(f.project.id), base);
+    assert.equal(sh(f.path, 'git', ['branch', '--show-current']), 'setup-switched');
+    assert.equal(readFileSync(join(f.path, 'README.md'), 'utf8'), 'Preserve this edit');
+    assert.match(new Supervisor(f.coord).check().find(w => w.kind === 'integration_hold')?.message ?? '', /Setup left the merge worktree on hold/);
+  } finally { await f.integrator.stop(); f.coord.db.close(); }
 });
