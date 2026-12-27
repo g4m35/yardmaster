@@ -1,6 +1,6 @@
 # Projects
 
-The **Overview** and **Project Workspace** views give one unified place for every project you care about: whether its build passes, what is open on GitHub, how its last deployment went, live production HTTPS uptime and SSL expiry, its interactive **Stack Map**, which chats and AI tasks are working on it, and what subscriptions renew soon.
+**Home**, **Projects** and each project's page give one unified place for every project you care about: whether its build passes, what is open on GitHub, how its last deployment went, live production HTTPS uptime and SSL expiry, its interactive **Stack Map**, which chats and AI tasks are working on it, and what subscriptions renew soon.
 
 Everything is fetched by the hub. The dashboard only talks to the hub, over owner-only API calls (`portfolio.*`); paired worker machines are refused. Tokens stay on the hub and are never sent to the page or written to the log. Background sync is read-only; explicit owner-initiated actions on GitHub are limited to **Rerun failed jobs** (`portfolio.rerunWorkflow`) and confirmed **Squash & merge** on pull requests (`portfolio.mergePullRequest`).
 

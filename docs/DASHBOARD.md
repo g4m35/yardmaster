@@ -1,5 +1,31 @@
 # Dashboard
 
+## Three places, one list (0.15)
+
+**Why.** The owner called the 0.14 page "really hard to use, hard to navigate". On a practice hub with seven projects its home was 4,040 px tall on a phone, with 64 buttons. The same work was counted twice, once as a task and once as its project. An approval did not say what the change does. Finished work reached a project only through a command in a terminal, so nobody could finish anything from a phone. The owner's own hub had 15 projects, and not one task had ever been added.
+
+**Places.** Home, Projects and Settings, in the same order everywhere: a sidebar from 900 px, a bar under the thumb below that. "Ask an agent" is always beside them. All work (queue, warnings, pause) opens from Home; agents, bills, computers and history open from Settings.
+
+**Home** answers three questions in this order: what needs me, what is being worked on, what is finished.
+
+- **Your turn** (`dashboard/src/lib/turn.ts`) is the one list and the one count. The heading, the menu and the tab title show its length. Every row has what is going on at the left and **one** button that solves it at the right. Everything else is behind "More".
+- **Order.** Harm that is happening now is first (a site is down, a certificate ends within 2 days). The rest is sorted by what waiting costs, divided by what it takes the owner: customers 5, a deadline 3, a failed release 2, failing checks 1.5, a stopped agent 1 plus 1 for each task behind it, finished work 0.5. A thought counts as two presses. Equal rows: the one that waited longest. The weights are our judgment. The rule (cost of delay by job size) comes from queueing theory.
+- **Each thing once.** A project whose only need is its own tasks has no line of its own. A site that is down is not also a failed release. A fix that an agent is already making is not offered again (its task has the title from `fixTitle`).
+- **Nothing is folded away** up to 12 rows. In the first trial, people took a folded row for done.
+- **Fix it** starts the task at once. **You decide** answers a question with "choose the simplest option that is easy to change later, and say what you chose". **Ask for a change** sends finished work back in plain words; `task.requestChanges` needs no file and line any more.
+- **Proof.** An approval row says what was checked besides the agent's word: the project's checks, and a review of exactly this version (`proof` on `board.status`). With neither it says "Not checked by anything but the agent".
+- **Undo instead of "are you sure".** An approval waits 5 seconds in the page (`lib/later.ts`). Closing, reloading or hiding the page sends it at once, in a request that outlives the page. If the browser is killed in those seconds, nothing was approved and the row is still there.
+- **Finished work goes out from the page** (`work.finished`, `work.deliver`, `src/deliver.ts`): one pull request when the project is on GitHub and this computer is signed in, else the project's branch moves forward as with `ym land`. It is never forced, uncommitted files stay as they are, and a second press joins the first.
+- **Quiet, and provably alive.** The line under the heading says how much is being worked on, whether the page is live and when it last read.
+
+**A project's page** has the same three parts, with "Ask an agent" first. Code, releases, pull requests and settings are read and shown only when asked for.
+
+**Asking an agent** takes two answers: what should be done, and (optional) how you will know it worked. The second goes into the request as "It is done when: ...". The project is the one you name in the text, or the last one used. Agent, model size, files, computer and order are under "More choices".
+
+**Evidence.** `outputs/` is not in the repository, so in short: 18 products for running coding agents and 6 for running other work, 43 sources on supervising many workers, and a study of speed and cost against this code. What shaped the page most: approving code that one cannot judge protects nobody, so the page asks for as little of that as it can; 3 to 5 fixed places; a list instead of a start page; undo instead of confirmation; and never an agent's "done" as proof.
+
+**Trial.** Six everyday jobs, each done by a fresh AI user that got only the goal and a browser, on the 0.14 page and on this one, with practice data. What the hub received decided whether a job was done, not what the user said. These are not people, and the numbers are small: they find dead ends, they do not measure satisfaction. The dead ends they found in our first version are fixed (rows folded away, "New task" not read as "ask an agent", an approval lost by closing the page).
+
 ## Pull request checks and line feedback
 
 Open a saved change and choose **Check pull request**. The hub looks for an open
@@ -18,9 +44,9 @@ sends this feedback to the coding agent without posting a GitHub review.
 On upgrade, previously approved work that has not landed asks for approval
 again. New approvals apply to the commit shown in the dashboard.
 
-The dashboard serves one trusted owner from their personal hub. Open it with `ym dashboard`. Four design iterations are recorded here, newest first. Each later iteration replaced the layout of the one before it; earlier data and interaction contracts still hold unless a later section says otherwise.
+The dashboard serves one trusted owner from their personal hub. Open it with `ym dashboard`. The design iterations are recorded here, newest first. Each later iteration replaced the layout of the one before it; earlier data and interaction contracts still hold unless a later section says otherwise.
 
-## Features home and Projects
+## Features home and Projects (until 0.14)
 
 **Who it is for.** The owner is not a developer. They open the page to learn what is being built, how far along each thing is, and what needs them. Pull requests, checks and merges stay one press away for anyone who wants them; the home speaks in features and plain words.
 

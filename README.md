@@ -65,7 +65,7 @@ ym add "Add CSV export to the reports page with tests" --files "src/reports/**"
 ym dashboard            # live view in your browser
 ```
 
-The dashboard opens on **Overview**, where you see what needs you, what is running now, and the health of each project. See [docs/PROJECTS.md](docs/PROJECTS.md) for build, deployment, renewal, and remote machine views.
+The dashboard opens on **Home**: what needs you, with one button that solves each thing, then what is being worked on and what is finished. **Ask an agent** starts new work. See [docs/DASHBOARD.md](docs/DASHBOARD.md) and [docs/PROJECTS.md](docs/PROJECTS.md).
 
 `ym start` never asks a question and can be run again at any time. It installs the hub as a system service where the system allows it, and says so where it does not. `--agent claude,codex` limits which coding agents it connects; `--no-hooks`, `--no-service`, and `--no-project` skip a step; `--json` prints the result for a program. It lists every file it changed, and exits 1 only when something you asked for failed. It does not test whether your agents are signed in, and prints a command that checks one.
 
@@ -183,7 +183,7 @@ Let another laptop, desktop, server, or container run tasks for your hub and let
    ```
    It prints a prompt to paste into a coding agent on the other machine, and the same setup as one command.
 2. On the other machine, open its copy of the project and run that command (or paste the prompt into its coding agent). If that machine has no copy yet, add `--clone ~/code` to copy it from your hub.
-3. Run `ym machines` (or open **System** in the dashboard) to see every machine, what it may do, and why any machine is pausing work.
+3. Run `ym machines` (or open **Settings**, then **Computers, spending and history**) to see every machine, what it may do, and why any machine is pausing work.
 
 Keep the join link private: it works once, for 10 minutes, and whoever uses it first gets access. Everything a joined machine and your hub send through the relay is encrypted between them.
 

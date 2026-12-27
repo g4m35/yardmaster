@@ -11,7 +11,7 @@ Your hub (Yardmaster on your main computer) can work with any other computer you
    ym pair invite
    ```
 
-   It prints a prompt to paste into a coding agent on the other computer, and the same command to run yourself. In the dashboard on your hub computer, **System**, then **Create join link**, gives you both too.
+   It prints a prompt to paste into a coding agent on the other computer, and the same command to run yourself. In the dashboard on your hub computer, **Settings**, **Computers, spending and history**, then **Create join link**, gives you both too.
 3. On the other computer, go to its copy of the project and paste it. The command looks like this:
 
    ```sh
@@ -66,7 +66,7 @@ ym add "Run the load test" --on vps
 
 | Where | Command | What it does |
 |---|---|---|
-| Hub computer | `ym machines` | Lists each computer: system, version, agents, what it may do, and why it is not starting work. The dashboard shows the same under **System**. |
+| Hub computer | `ym machines` | Lists each computer: system, version, agents, what it may do, and why it is not starting work. The dashboard shows the same under **Settings**, **Computers, spending and history**. |
 | Hub computer | `ym pair list`, `ym pair revoke ID` | Lists access, and ends it for one project. An open connection closes at once. |
 | Joined computer | `ym worker status` | Says whether it takes tasks. |
 | Joined computer | `ym worker stop`, `ym start` | Stops taking tasks, and starts again. |

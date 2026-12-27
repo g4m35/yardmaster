@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Easier to use
+- Three places instead of six: **Home**, **Projects** and **Settings**. On a phone they are always at the bottom, with "Ask an agent" beside them.
+- Home is one list of what needs you, the most pressing first, each with one button that solves it: approve, answer, fix, try again, send. The rest is under "More". Nothing is listed or counted twice.
+- Get finished work into your project without a terminal. Yardmaster opens one pull request when the project is on GitHub, else it moves your branch forward like `ym land`. It never forces anything and leaves uncommitted files alone.
+- **Fix it** on a failed release, failing checks or a site that is down starts an agent with one press.
+- Ask for a change in plain words. You no longer need to name a file and a line.
+- A question from an agent can be answered with **You decide**. It then takes the simplest option that is easy to change, and says what it chose.
+- Approvals show what will be different, what was checked besides the agent's own word, how long they wait and what they hold up. You can undo an approval for 5 seconds.
+- Asking an agent takes two answers: what should be done, and how you will know it worked. The project is picked from your words.
+- A project chosen under All work no longer hides the other projects on the first page.
+
+### Faster and cheaper
+- When a coding agent has used up its limit, Yardmaster stops starting it on that computer until the limit resets, and says when. Other agents take over work that allows them. A short overload is still tried again soon.
+- When setup fails in the merge copy, finished work waits and setup is tried again. Before, it went back to a coding agent as if its change were wrong.
+
+### Fixed
+- `ym ci ship` opens its pull request into `main` when the project starts its work from `origin/main`.
+
 ## 0.14.0
 
 - Use plain, consistent wording across the dashboard, `ym help` (four groups, with `ym help all` for every command), stopped-work reasons, README, and [docs/WRITING.md](docs/WRITING.md).
