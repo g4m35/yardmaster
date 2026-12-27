@@ -22,6 +22,7 @@ import type { TaskPatch } from './coordinator.ts';
 import { changedLineCount, formatIssues, runReview, shouldReview } from './review.ts';
 import { siblingWorktrees, warmStart } from './warmstart.ts';
 import { emptyUsage, UsageMeter, UsageReporter } from './usage.ts';
+import { USAGE_HOLD, usageLimit, usageStopReason } from './usage-limits.ts';
 import { routeEffort, routedEffortOf } from './jev.ts';
 import { withProcessScope, UtilityProcessError, currentProcessScopeSignal, missingProgram } from './proc.ts';
 import { EffortPolicyError, launchEffort, launchIdentity } from './effort.ts';
@@ -499,8 +500,22 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   let resumeId = adapter.resumable && settings.resume && !freshWorktree && task.agent_session && task.session_agent === ctx.agent && task.session_at !== null && Date.now() - task.session_at < 60 * 60_000 ? task.agent_session : null;
   let pinned = !resumeId && adapter.resumable ? randomUUID() : null;
   let baseline = resumeId ? task.session_cost : 0;
-  const reservation = await api['run.update']({ runId, patch: {}, launch: true });
-  if (!reservation) throw new Error('Missing launch budget authorization.');
+  const authorizeLaunch = async () => {
+    try {
+      const reservation = await api['run.update']({ runId, patch: {}, launch: true });
+      if (!reservation) throw new Error('Missing launch budget authorization.');
+      return reservation;
+    } catch (err) {
+      const message = (err as Error).message;
+      if (!message.startsWith(USAGE_HOLD)) throw err;
+      await log.close();
+      await api['run.update']({ runId, patch: { status: 'stopped', phase: 'prepare', ended_at: Date.now(), stop_reason: 'usage_hold' } });
+      await requeueAfterLimit(ctx, true, null);
+      return null;
+    }
+  };
+  const reservation = await authorizeLaunch();
+  if (!reservation) return { status: 'queued', message: 'The coding agent is waiting for its usage limit to reset.' };
   const taskRemaining = reservation.amountUsd;
   phase('prepare');
   const effort = await routeEffort({ config: config.effortRouting, agent: ctx.agent, model: ctx.model, settings,
@@ -643,7 +658,7 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
       return;
     }
     if (ev.type === 'text') lastText = ev.text;
-    if (ev.type === 'error') errorText = ev.text;
+    if (ev.type === 'error') errorText = tail(errorText ? `${errorText}\n${ev.text}` : ev.text, 20, 8000);
     if (ev.type === 'result') {
       resultText = ev.text;
       resultOk = ev.ok;
@@ -674,13 +689,13 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   };
   const releaseAgent = await ctx.reserveAgent?.(ctx.agent, ctx.signal);
   if (releaseAgent) ctx.cleanup?.(releaseAgent);
-  await api['run.update']({ runId, patch: {}, launch: true });
-  await api['run.update']({ runId, patch: { phase: 'agent:spawning' } });
   const launchCheckoutProblem = await checkoutProblem();
   if (launchCheckoutProblem) {
     await api['run.update']({ runId, patch: { phase: 'prepare' } });
     return finishNeedsHuman(ctx, launchCheckoutProblem, runId);
   }
+  await api['run.update']({ runId, patch: { phase: 'agent:spawning' } });
+  if (!await authorizeLaunch()) return { status: 'queued', message: 'The coding agent is waiting for its usage limit to reset.' };
   attemptReaped = false;
   finalUsageRecorded = false;
   coding = startOwnedProcess(spec.command, spec.args, {
@@ -743,7 +758,6 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   const result = await coding.done.finally(async () => {
     clearInterval(ticker);
     await ticking;
-    releaseAgent?.();
     consume(decoder.end() + (buffered ? '\n' : ''));
     raw.end();
   });
@@ -785,6 +799,7 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   // ---- stopped by us ----
   const stopped = stop as { reason: StopReason; message: string } | null;
   if (stopped) {
+    releaseAgent?.();
     await finishRun('stopped', stopped.reason);
     switch (stopped.reason) {
       case 'canceled':
@@ -817,23 +832,37 @@ async function runAttemptInner(ctx: RunContext): Promise<RunOutcome> {
   // ---- agent exited by itself ----
   // An agent may report its error only as an event; empty parts must not stand in for a reason.
   const failureText = [stderrTail, resultOk === false ? resultText : '', errorText].filter((part) => part.trim()).join('\n');
-  if ((code !== 0 || resultOk === false) && resumeId && toolCalls === 0) {
+  const failed = code !== 0 || resultOk === false;
+  const output = `${failureText}\n${lastText}`;
+  const limit = failed || (resultOk === null && errorText) ? usageLimit(output) : null;
+  const kind = failed ? adapter.classifyFailure?.(output) : null;
+  if (limit || (failed && (kind === 'rate_limit' || /\b529\b/.test(failureText)))) {
+    const refund = limit?.reset != null;
+    const message = limit ? `${adapter.label} has reached its usage limit.` : `${adapter.label} is temporarily busy.`;
+    await finishRun('failed', limit ? usageStopReason(limit.reset) : 'overloaded');
+    releaseAgent?.();
+    if (!refund && task.attempts >= task.max_attempts) {
+      const next = limit ? 'The agent gave no usable reset time.' : 'The agent was still busy after retrying.';
+      return finishNeedsHuman(ctx, `${message} ${next} Check the agent on this machine, then retry the task.`);
+    }
+    const wait = limit ? null : Date.now() + Math.max(5, Math.min(60, config.retry.backoffSeconds * 3)) * 1000;
+    await event(ctx, 'warn', limit ? 'task.rate_limited' : 'task.agent_busy', limit
+      ? `${message} Yardmaster will wait for it to be available or use another eligible coding agent.`
+      : `${message} Yardmaster will try again shortly.`);
+    await requeueAfterLimit(ctx, refund, wait);
+    return { status: 'queued', message };
+  }
+  releaseAgent?.();
+  if (failed && resumeId && toolCalls === 0) {
     // The session couldn't be continued (expired, cleaned up, or the CLI refused): start fresh, without charging an attempt.
     await finishRun('failed', 'resume_failed');
     await event(ctx, 'info', 'task.resume_failed', `Couldn't continue the earlier ${adapter.label} session; starting a fresh one.`);
     await update(ctx, { status: 'queued', agent_session: null, attempts: Math.max(0, task.attempts - 1), assignee: null, machine_id: null, lease_until: null, not_before: null });
     return { status: 'queued', message: 'resume failed; retrying fresh' };
   }
-  if (code !== 0 || resultOk === false) {
+  if (failed) {
     await finishRun('failed');
-    const kind = adapter.classifyFailure?.(`${failureText}\n${lastText}`) ?? null;
     if (kind === 'auth') return finishNeedsHuman(ctx, `${adapter.label} is not signed in on this machine. ${adapter.setupHint ?? ''} Then run ym retry ${task.id}.`, undefined, totals);
-    if (kind === 'rate_limit') {
-      const wait = config.retry.backoffSeconds * 1000 * Math.max(1, task.attempts) * 3;
-      await event(ctx, 'warn', 'task.rate_limited', `${adapter.label} hit a usage limit. Trying again in ${Math.round(wait / 1000)}s.`);
-      await update(ctx, { status: 'queued', attempts: Math.max(0, task.attempts - 1), not_before: Date.now() + wait, assignee: null, machine_id: null, lease_until: null });
-      return { status: 'queued', message: 'rate limited' };
-    }
     if (code === 127 || /ENOENT|command not found/i.test(failureText)) return finishNeedsHuman(ctx, `${adapter.label} is not installed on this machine. ${adapter.setupHint ?? ''} Then run ym retry ${task.id}.`, undefined, totals);
     const reason = clip(tail(failureText || lastText, 12), 900).trim();
     return retryOrStop(ctx, totals, reason ? `The agent exited with an error: ${reason}` : 'The agent exited with an error and gave no reason. Its activity log shows what it did last.', errorFingerprint(failureText || lastText));
@@ -1118,6 +1147,10 @@ async function update(ctx: RunContext, patch: TaskPatch) {
 
 async function event(ctx: RunContext, level: 'info' | 'warn' | 'error' | 'success', kind: string, message: string, data?: unknown) {
   await ctx.api['task.event']({ projectId: ctx.task.project_id, taskId: ctx.task.id, level, kind, message, data, owner: claimOwner(ctx.task) }).catch(() => undefined);
+}
+
+async function requeueAfterLimit(ctx: RunContext, refund: boolean, notBefore: number | null) {
+  await update(ctx, { status: 'queued', attempts: ctx.task.attempts - Number(refund), not_before: notBefore, assignee: null, machine_id: null, lease_until: null });
 }
 
 async function finishNeedsHuman(ctx: RunContext, message: string, runId?: string, totals: TaskPatch = {}): Promise<RunOutcome> {
