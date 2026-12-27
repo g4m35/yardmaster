@@ -21,6 +21,8 @@ export interface JournalRun {
 export interface JournalArtifact {
   taskId: string; generation: number; assignee: string; repo: string; branch: string; base: string; head: string;
   uploaded: boolean; retired?: boolean; failures: number; retryAt: number; error?: string;
+  /** What tells the hub that this work passed its checks. Said again when the hub may not have heard it. */
+  ready?: Record<string, unknown>;
 }
 export interface JournalChannel { hub: string; projectIds: string[] }
 
@@ -130,6 +132,7 @@ export class WorkerJournal {
       };
       if (key === 'run.update') return async (p: Parameters<Client['run.update']>[0]) => {
         const record = this.runs[p.runId];
+        const launching = record !== undefined && typeof p.patch.phase === 'string' && p.patch.phase.endsWith(':spawning');
         if (record && ('pid' in p.patch || 'phase' in p.patch)) {
           if ('phase' in p.patch) record.phase = typeof p.patch.phase === 'string' ? p.patch.phase : null;
           if ('pid' in p.patch) {
@@ -140,14 +143,19 @@ export class WorkerJournal {
           if (record.pid === null && record.phase && !record.phase.endsWith(':spawning')) record.idlePhase = record.phase;
           this.save();
         }
-        return target[key](p);
+        try { return await target[key](p); }
+        catch (err) {
+          // Without this permission nothing is launched, so nothing is left to look for.
+          if (launching && record.pid === null) { record.phase = record.idlePhase ?? null; this.save(); }
+          throw err;
+        }
       };
       if (key === 'task.update') return async (p: Parameters<Client['task.update']>[0]) => {
         if (artifactContext) {
           if (typeof p.patch.branch === 'string') artifactContext.branch = p.patch.branch;
           if (typeof p.patch.base_sha === 'string') artifactContext.base = p.patch.base_sha;
           if (p.patch.status === 'ready' && typeof p.patch.head_sha === 'string' && p.owner?.generation && p.owner.assignee) {
-            this.artifacts[p.id] = { taskId: p.id, generation: p.owner.generation, assignee: p.owner.assignee, ...artifactContext, head: p.patch.head_sha, uploaded: false, failures: 0, retryAt: 0 };
+            this.artifacts[p.id] = { taskId: p.id, generation: p.owner.generation, assignee: p.owner.assignee, ...artifactContext, head: p.patch.head_sha, uploaded: false, failures: 0, retryAt: 0, ready: p.patch };
             this.save();
           }
         }
@@ -203,18 +211,29 @@ export class WorkerJournal {
       if (record.usage?.sequence === snapshot.sequence) { delete record.usage; this.save(); }
     }
     if (record.exit) {
-      if (!record.exit.process && !record.exit.noLaunchPhase) {
-        const detail = await client['task.get']({ id: record.taskId });
-        const run = detail.runs.find(r => r.id === record.runId && r.generation === record.owner.generation && r.machine_id === this.machineId);
-        const identity = record.pid !== null && record.startedAt !== null ? { pid: record.pid, startedAt: record.startedAt } : record.reapedProcess;
-        if (identity && run?.pid === identity.pid && run.proc_started === identity.startedAt) record.exit = { ...record.exit, process: identity };
-        else if (record.pid === null && record.idlePhase && run?.pid === null && run.phase === record.idlePhase) record.exit = { ...record.exit, noLaunchPhase: record.idlePhase };
-        this.save();
-      }
+      if (!record.exit.process && !record.exit.noLaunchPhase) await this.proveExit(client, record);
       await client['run.exit'](record.exit);
       // No await between checking and deleting: no newer snapshot can be discarded.
       if (!record.usage) { delete this.runs[record.runId]; this.save(); }
     }
+  }
+  /**
+   * Finds what the hub accepts as proof, which is what it last heard. That can be one step behind this record when the
+   * connection dropped: a process that has stopped since, or a launch that was announced and never happened. Everything
+   * recorded here has stopped by now, so the missing step is said again first.
+   */
+  private async proveExit(client: Client, record: JournalRun): Promise<void> {
+    const detail = await client['task.get']({ id: record.taskId });
+    const run = detail.runs.find(r => r.id === record.runId && r.generation === record.owner.generation && r.machine_id === this.machineId);
+    const identity = record.pid !== null && record.startedAt !== null ? { pid: record.pid, startedAt: record.startedAt } : record.reapedProcess;
+    if (identity && run?.pid === identity.pid && run.proc_started === identity.startedAt) record.exit = { ...record.exit!, process: identity };
+    else if (run?.pid === null && record.idlePhase) {
+      const behind = run.phase !== record.idlePhase && ['running', 'lost', 'cleanup_failed'].includes(run.status);
+      if (!behind && run.phase !== record.idlePhase) return;
+      if (behind) await client['run.update']({ runId: record.runId, owner: record.owner, patch: { phase: record.idlePhase, pid: null, proc_started: null } }).catch(() => undefined);
+      record.exit = { ...record.exit!, noLaunchPhase: record.idlePhase };
+    }
+    this.save();
   }
   /** Must finish before first claim. Unknown/recycled identities remain held and are never signaled. */
   async recover(client: Client, activeTaskIds = new Set<string>()): Promise<Set<string>> {
@@ -249,7 +268,8 @@ export class WorkerJournal {
           await client['run.update']({ runId: record.runId, owner: record.owner, patch: { status: 'cleanup_failed', stop_reason: record.recoveryError } }).catch(() => undefined);
           continue;
         }
-        record.exit = { runId: record.runId, taskId: record.taskId, owner: record.owner, reaped: true, ...(identity.startedAt !== null ? { process: { pid: identity.pid, startedAt: identity.startedAt } } : {}) };
+        if (identity.startedAt !== null) record.reapedProcess = { pid: identity.pid, startedAt: identity.startedAt };
+        record.exit = { runId: record.runId, taskId: record.taskId, owner: record.owner, reaped: true };
         record.pid = null; record.startedAt = null; record.phase = null;
       }
       // An owner attestation clears the hub hold, never a local recorded identity.
@@ -258,8 +278,8 @@ export class WorkerJournal {
         record.phase = null;
         record.exit = { runId: record.runId, taskId: record.taskId, owner: record.owner, reaped: true };
       }
-      record.exit ??= { runId: record.runId, taskId: record.taskId, owner: record.owner, reaped: true,
-        ...(record.phase && !record.phase.endsWith(':spawning') ? { noLaunchPhase: record.phase } : {}) };
+      // The proof is looked up again each time: one that did not match before must not hold the work forever.
+      record.exit = { runId: record.runId, taskId: record.taskId, owner: record.owner, reaped: true };
       this.save();
       if (utilitiesHeld) { held.add(record.taskId); continue; }
       try { await this.replayRun(client, record); } catch { held.add(record.taskId); }

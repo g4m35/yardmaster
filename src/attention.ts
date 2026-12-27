@@ -5,20 +5,22 @@ import type { Task } from './types.ts';
  * can never disagree about what is waiting and why.
  */
 
-/** What the owner is being asked to do. Clients choose the main action from this instead of parsing the sentence. */
-export type AttentionKind = 'approval' | 'question' | 'stuck' | 'scope' | 'failure' | 'other';
+/** What the owner is being asked to do: 'place' is whether a task from a joined computer may run on another one. Clients choose the main action from this instead of parsing the sentence. */
+export type AttentionKind = 'approval' | 'question' | 'stuck' | 'scope' | 'failure' | 'other' | 'place';
 
-export const ASKED = /^The agent stopped to ask a question: "([\s\S]*)"\. Answer it by adding details/;
-const STUCK = /^(?:The agent ran longer than the|The agent has been silent for)/;
+export const ASKED = /^The (?:coding )?agent stopped to ask a question: "([\s\S]*)"\. Answer it by adding details/;
+const STUCK = /^(?:The (?:coding )?agent ran longer than the|The (?:coding )?agent reached the [\d.]+-minute time limit|The (?:coding )?agent has been silent for|The (?:coding )?agent stopped responding for)/;
+const SCOPE_OUTSIDE = /Changed files outside its (?:declared scope|allowed list)/;
 
-type AttentionFacts = Pick<Task, 'status' | 'attention' | 'last_error' | 'error_fp'>;
+type AttentionFacts = Pick<Task, 'status' | 'attention' | 'last_error' | 'error_fp'> & { place_pending?: boolean | number };
 
 export function attentionKind(t: AttentionFacts): AttentionKind {
+  if (t.place_pending) return 'place';
   if (t.status === 'ready') return 'approval';
   const why = t.attention ?? t.last_error ?? '';
   if (ASKED.test(why)) return 'question';
   if (t.error_fp?.startsWith('stuck:') || STUCK.test(why)) return 'stuck';
-  if (/Changed files outside its declared scope/.test(t.last_error ?? '')) return 'scope';
+  if (SCOPE_OUTSIDE.test(t.last_error ?? '')) return 'scope';
   if (t.status === 'failed' || t.error_fp || t.last_error) return 'failure';
   return 'other';
 }

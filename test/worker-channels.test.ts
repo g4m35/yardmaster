@@ -17,7 +17,7 @@ import { loadConfig } from '../src/config.ts';
 import { httpTransport } from '../src/transport.ts';
 import { WorkerJournal, type JournalArtifact, type JournalRun } from '../src/worker-journal.ts';
 import { WorkerLoop } from '../src/worker.ts';
-import { sandbox, sh, until } from './helpers.ts';
+import { deliver, sandbox, sh, until } from './helpers.ts';
 
 const machineId = 'm-shared-worker';
 const hubUrl = 'http://fixture.local';
@@ -170,7 +170,7 @@ test('restarted project channels replay only their own accepted pending upload',
           return { head };
         },
       } });
-      workers.push(worker); await worker.recoverLocal();
+      workers.push(worker); await deliver(worker);
       assert.deepEqual(uploads, saved.slice(0, index + 1).map(value => value.claim.id));
       const snapshot = f.journal([project.id]);
       assert.equal(snapshot.artifacts[claim.id]!.uploaded, true);

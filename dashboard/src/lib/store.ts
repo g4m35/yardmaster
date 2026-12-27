@@ -148,13 +148,13 @@ export class HubStore {
       const { title, text } = remoteProblem(problem, hubComputer(this.state.board));
       return new HubError(`${title}. ${text}`, true, { problem, status });
     }
-    return new HubError(problem === 'unreachable' ? 'Cannot reach your hub. Check that it is running with ym doctor.'
-      : `The hub did not answer (HTTP ${status}). Retry, or check it with ym doctor.`, true, { problem, status });
+    return new HubError(problem === 'unreachable' ? 'Cannot reach your hub. Start it with ym hub start, or run ym doctor.'
+      : `Your hub did not answer (HTTP ${status}). Try again, or run ym doctor.`, true, { problem, status });
   }
 
   async rpc<T = unknown>(method: string, params: object = {}, signal?: AbortSignal): Promise<T> {
     const session = this.deviceRequests?.signal;
-    if (this.mode === 'device' && !session) throw new HubError('Pair this device to open the dashboard.');
+    if (this.mode === 'device' && !session) throw new HubError('Enter your code to open your dashboard.');
     const requestSignal = session && signal ? AbortSignal.any([session, signal]) : session ?? signal;
     let res: Response;
     try {
@@ -169,7 +169,7 @@ export class HubStore {
     if (session?.aborted) throw new HubError('This device session ended.');
     if (res.status === 401) {
       this.loseAuth();
-      throw new HubError(this.mode === 'device' ? 'Pair this device again.' : 'Owner access required. Open a fresh link from ym dashboard.');
+      throw new HubError(this.mode === 'device' ? 'You are signed out. Enter your code to open your dashboard again.' : 'This dashboard link expired. Run ym dashboard and open the new link.');
     }
     if (res.status >= 500) throw this.unreachable(await problemOf(res), res.status);
     if (!res.ok && res.status !== 403) throw new HubError(`The request failed (HTTP ${res.status}). Try again.`, false, { status: res.status });

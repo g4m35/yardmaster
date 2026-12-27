@@ -3,14 +3,18 @@ import { Accordion } from '@/components/arc/accordion/accordion';
 import { Alert } from '@/components/arc/alert/alert';
 import { Badge, type BadgeTone } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
+import { CodeBlock } from '@/components/arc/code-block/code-block';
 import { ConfirmMorph } from '@/components/arc/confirm-morph/confirm-morph';
 import { CopyButton } from '@/components/arc/copy-button/copy-button';
+import { RadioGroup } from '@/components/arc/radio-group/radio-group';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { Switch } from '@/components/arc/switch/switch';
-import { ago, clip, plural, shortTitle, tidyActivity, unknown, usd, when } from '@/lib/format';
+import { ago, agoWords, clip, plural, shortTitle, tidyActivity, unknown, usd, when } from '@/lib/format';
 import { go } from '@/lib/route';
 import { canStop, HubError, linkOf } from '@/lib/store';
-import type { Board, CleanItem, CleanPlan, Machine, RegistryEntry } from '@/lib/types';
+import type { Board, CleanItem, CleanPlan, Machine, MachineInvite, RegistryEntry } from '@/lib/types';
+import { describeUses, type MachineUse } from '../../../src/machine-uses';
+import { joinCommand, joinPrompt, UPDATE_JOINED } from '../../../src/onboarding-text';
 import { useAction } from './action';
 import { useHub, useNow, useStore } from './hub';
 import styles from './HubView.module.css';
@@ -164,41 +168,121 @@ function RemoteState({ cloud, offline, isLocal }: { cloud: CloudStatusView | nul
   return <Badge size="sm" dot={!offline} tone={tone}>{text}</Badge>;
 }
 
+const PLATFORMS: Record<string, string> = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' };
+
 function Machines({ machines }: { machines: Machine[] }) {
-  const offline = useHub((s) => linkOf(s) === 'offline');
-  if (!machines.length) {
-    return (
-      <Section id="machines-h" title="Machines">
-        <p className={styles.description}>No machine has reported in yet. Check the hub with ym doctor; start a configured worker to add another machine.</p>
-      </Section>
-    );
-  }
   return (
-    <Section id="machines-h" title="Machines">
-      <ul className={styles.group}>
-        {machines.map((m) => {
-          const low = m.diskFreeGb !== null && m.diskFreeGb !== undefined && m.diskFreeGb < 5;
-          const used = m.worktreesGb ?? 0;
-          // While the hub is unreachable, a machine's last state is history, not a reading.
-          const state = offline ? { tone: 'neutral' as BadgeTone, text: m.online ? 'Last reported online' : 'Last reported offline' } : m.online ? { tone: 'success' as BadgeTone, text: 'Online' } : { tone: 'neutral' as BadgeTone, text: 'Offline' };
-          return (
-            <li key={m.id ?? m.name} className={styles.item}>
-              <div className={styles.itemHead}>
-                <span className={styles.name}>{m.name}</span>
-                <Badge size="sm" dot={!offline} tone={state.tone}>{state.text}</Badge>
-                {m.online && !offline && <span className={styles.meta}>{m.running ? `${m.running} of ${m.maxParallel} busy` : 'Idle'}</span>}
-              </div>
-              <p className={styles.meta}>{m.agents.length ? `${m.agents.join(', ')} · ${plural(m.maxParallel, 'task', 'tasks')} at a time` : 'No coding agents found on this machine'}</p>
-              {m.diskFreeGb !== null && m.diskFreeGb !== undefined && (
-                <p className={styles.meta} data-low={low || undefined}>
-                  {m.diskFreeGb.toFixed(1)} GB free · worktrees use {used < 1 ? Math.round(used * 1000) + ' MB' : used.toFixed(1) + ' GB'}{low ? ' · new work is on hold until more space is free' : ''}
-                </p>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+    <Section id="machines-h" title="Machines" description="Computers that run tasks for this hub.">
+      {machines.length > 0
+        ? <ul className={styles.group}>{machines.map((m) => <MachineRow key={m.id ?? m.name} machine={m} />)}</ul>
+        : <p className={styles.description}>No machine has checked in yet. Run ym doctor on your hub computer.</p>}
+      <AddMachine />
     </Section>
+  );
+}
+
+function MachineRow({ machine: m }: { machine: Machine }) {
+  const onlyAgents = !!m.may && !m.may.includes('work');
+  const offline = useHub((s) => linkOf(s) === 'offline');
+  const now = useNow(30_000);
+  const low = m.diskFreeGb !== null && m.diskFreeGb !== undefined && m.diskFreeGb < 5;
+  const used = m.worktreesGb ?? 0;
+  const live = m.online && !offline;
+  // While the hub is unreachable, a machine's last state is history, not a reading.
+  const state: { tone: BadgeTone; text: string } = offline ? { tone: 'neutral', text: m.online ? 'Last reported online' : 'Last reported offline' }
+    : m.may?.length === 0 ? { tone: 'neutral', text: 'Access ended' }
+    : onlyAgents ? { tone: 'neutral', text: 'Runs no tasks' }
+    : !m.online ? { tone: 'neutral', text: 'Offline' }
+      : m.holding ? { tone: 'warning', text: 'Not starting work' } : { tone: 'success', text: 'Online' };
+  const about = [m.platform && (PLATFORMS[m.platform] ?? m.platform), m.version && `Yardmaster ${m.version}`].filter(Boolean).join(' · ');
+  return (
+    <li className={styles.item}>
+      <div className={styles.itemHead}>
+        <span className={styles.name}>{m.name}</span>
+        <Badge size="sm" dot={!offline} tone={state.tone}>{state.text}</Badge>
+        {live && !onlyAgents && <span className={styles.meta}>{m.running ? `${m.running} of ${m.maxParallel} busy` : 'Idle'}</span>}
+        {!m.online && !offline && m.lastSeenAt && <span className={styles.meta}>Last seen {agoWords(m.lastSeenAt, now)}</span>}
+      </div>
+      {about && <p className={styles.meta}>{about}</p>}
+      {!onlyAgents && <p className={styles.meta}>{m.agents.length ? `${m.agents.join(', ')} · ${plural(m.maxParallel, 'task', 'tasks')} at a time` : 'No coding agents found. Install one there, such as Claude Code or Codex, and sign in to it.'}</p>}
+      {!!m.may?.length && <p className={styles.meta}>May {describeUses(m.may)}.</p>}
+      {m.may?.includes('agents') && <Elsewhere machine={m} />}
+      {live && m.holding && <p className={styles.meta} data-low>New work waits: {m.holding}.</p>}
+      {m.diskFreeGb !== null && m.diskFreeGb !== undefined && (
+        <p className={styles.meta} data-low={(low && !m.holding) || undefined}>
+          {m.diskFreeGb.toFixed(1)} GB free · worktrees use {used < 1 ? Math.round(used * 1000) + ' MB' : used.toFixed(1) + ' GB'}{low && m.holding === undefined ? ' · new work is on hold until more space is free' : ''}
+        </p>
+      )}
+      {m.outdated && <Command text="Older than this hub. To update it, run this on that machine:" command={UPDATE_JOINED} label={`Copy update command for ${m.name}`} />}
+    </li>
+  );
+}
+
+/** Whether the owner is asked before work that an agent there adds runs on another computer. Changed only on the hub computer. */
+function Elsewhere({ machine: m }: { machine: Machine }) {
+  const store = useStore();
+  const offline = useHub((s) => linkOf(s) === 'offline');
+  const [set, run] = useAction();
+  if (store.mode === 'device') return <p className={styles.meta}>{m.elsewhere ? 'Tasks its agents add may run on your other computers.' : 'Tasks its agents add run there, or wait for you.'}</p>;
+  return (
+    <>
+      <Switch label="Let its agents use your other computers without asking you" checked={m.elsewhere === true} disabled={offline || set.status === 'pending'}
+        onCheckedChange={(allow) => { void run(() => store.act('machine.elsewhere', { machineId: m.id, allow })); }} />
+      {set.status === 'error' && <p className={styles.error} role="alert">{set.error}</p>}
+    </>
+  );
+}
+
+const USES: { value: string; label: string; description: string; may?: MachineUse[] }[] = [
+  { value: 'both', label: 'Both', description: 'Runs queued work, and its agents use Yardmaster' },
+  { value: 'work', label: 'Only run queued work', description: 'Its agents get no access', may: ['work'] },
+  { value: 'agents', label: 'Only let its agents use Yardmaster', description: 'It runs no queued tasks', may: ['agents'] },
+];
+
+/** Joining lets a computer run code for this hub, so only the hub computer's own page can start it. */
+function AddMachine() {
+  const store = useStore();
+  const offline = useHub((s) => linkOf(s) === 'offline');
+  const now = useNow(5_000);
+  const [invite, setInvite] = useState<MachineInvite | null>(null);
+  const [use, setUse] = useState('both');
+  const [create, runCreate] = useAction();
+  const expired = invite !== null && now >= invite.invitation.expiresAt;
+  const link = expired ? null : invite?.link;
+  return (
+    <div className={styles.card}>
+      <h3 className={styles.name}>Add a machine</h3>
+      <p className={styles.note}>
+        Let another laptop, desktop, server or cloud sandbox run tasks for this hub, and let the coding agents on it use Yardmaster. It connects through your relay, so nothing needs an open port or a VPN.
+      </p>
+      {store.mode === 'device'
+        ? <Command text="Only the hub computer can add machines. Run this there:" command="ym pair invite" label="Copy invite command" />
+        : (
+          <>
+            {link && invite && (
+              <div className={styles.cleanup}>
+                <p>Paste this into a coding agent on the other machine:</p>
+                <CodeBlock code={joinPrompt(link)} filename="Join prompt" language="text" />
+                <p>Or run this there yourself, in your copy of the project:</p>
+                <CodeBlock code={joinCommand(link)} filename="Run in a terminal" language="text" />
+                <p className={styles.note}>
+                  Keep the link private: whoever uses it first gets this access. It works once, until {new Date(invite.invitation.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}, and covers {invite.projects.map((p) => p.name).join(', ')}.{invite.invitation.may && ` That computer may ${describeUses(invite.invitation.may)}.`}
+                </p>
+              </div>
+            )}
+            {expired && <p className={styles.note} role="status">That link expired. Create a new one.</p>}
+            {invite?.linkProblem && <Alert tone="warning" title="No join link yet">{invite.linkProblem}</Alert>}
+            {create.status === 'error' && <p className={styles.error} role="alert">{create.error}</p>}
+            <RadioGroup label="What may that computer do?" name="machine-use" options={USES} value={use} onValueChange={setUse} />
+            <div className={styles.actions}>
+              <Button variant="secondary" disabled={offline} loading={create.status === 'pending'}
+                onClick={() => runCreate(async () => { const may = USES.find((u) => u.value === use)?.may; setInvite(await store.rpc<MachineInvite>('fleet.invite', may ? { may } : {})); })}>
+                {link ? 'Create another link' : 'Create join link'}
+              </Button>
+            </div>
+          </>
+        )}
+    </div>
   );
 }
 
@@ -225,15 +309,15 @@ function Connections() {
         </Alert>
       )}
       <div className={styles.connect}>
-        <p>Connect Claude Code, Codex and other clients from your repository:</p>
+        <p>Connect Claude Code, Codex, and other coding agents from your project folder:</p>
         <span className={styles.command}><code>ym connect all</code><CopyButton value="ym connect all" label="Copy command" iconOnly /></span>
         <Button size="sm" variant="secondary" onClick={() => go({ view: 'connections', project: null, task: null, entry: null, feature: null })}>
-          Open agent onboarding
+          Open setup guide
         </Button>
       </div>
       <Switch label="Include recent runs" checked={all} onCheckedChange={setAll} />
       {!registry && !registryError ? <Skeleton lines={3} label="Loading connections" />
-        : entries.length === 0 ? <p className={styles.description}>No connected agents reported. Run ym connect all in an initialized repository; an installed client alone does not report work.</p>
+        : entries.length === 0 ? <p className={styles.description}>No coding agents are connected yet. Run ym connect all in your project folder. Installing an agent does not connect it by itself.</p>
           : (
             <ul className={styles.group}>
               {entries.map((e) => <EntryRow key={e.id} entry={e} task={e.taskId ? names.get(e.taskId) ?? e.taskId : null} now={now} />)}
@@ -243,7 +327,7 @@ function Connections() {
         title: 'What this view can see',
         content: (
           <div className={styles.coverage}>
-            <p>Managed: Yardmaster run records. Observed: connected sessions. Stale: connection or ownership evidence is out of date. Unconnected: a machine reports an installed client without a connected session. A heartbeat does not prove a process is alive.</p>
+            <p>Managed: tasks started by Yardmaster. Observed: connected coding agent sessions. Stale: the last update is old. Unconnected: installed on a machine, but not connected to the hub. A recent check-in does not prove a process is still running.</p>
             <p>Unavailable signals: {(c.unknownSignals ?? []).join(', ') || 'none reported'}.{c.sessionsTruncated || c.machinesTruncated ? ' The inventory is truncated; this is not a complete list.' : ''} Recent run history is limited to {unknown(c.historyLimit)} records.</p>
           </div>
         ),
@@ -270,7 +354,7 @@ function EntryRow({ entry: e, task, now }: { entry: RegistryEntry; task: string 
       {e.lastActivity && <p className={styles.meta}>{clip(tidyActivity(e.lastActivity), 150)}</p>}
       {stop.status === 'error' && <p className={styles.error} role="alert">{stop.error}</p>}
       <div className={styles.actions}>
-        <Button size="sm" variant="secondary" aria-label={`Inspect ${unknown(e.agent)} on ${unknown(e.machineName || e.machineId)}`} onClick={() => go({ view: 'system', task: null, entry: e.id })}>Inspect</Button>
+        <Button size="sm" variant="secondary" aria-label={`Open ${unknown(e.agent)} on ${unknown(e.machineName || e.machineId)}`} onClick={() => go({ view: 'system', task: null, entry: e.id })}>Open</Button>
         {stoppable && <Button size="sm" variant="secondary" loading={stop.status === 'pending'} onClick={() => runStop(() => store.requestStop(e.taskId!))}>{stop.status === 'done' ? 'Stop requested' : 'Request stop'}</Button>}
       </div>
     </li>
@@ -396,7 +480,7 @@ function Cleanup() {
   const removeLabels = plan ? cleanItemLabels(plan.remove) : [];
   const keepLabels = plan ? cleanItemLabels(plan.keep) : [];
   return (
-    <Section id="clean-h" title="Cleanup" description="Finished worktrees, merged branches and expired reservations can be removed. Changed or unmerged work is kept when the hub cannot confirm it is safe to remove.">
+    <Section id="clean-h" title="Cleanup" description="Old copies of your code, merged branches, and expired reserved files can be removed. Copies with uncommitted changes and work that was never merged are always kept.">
       <div className={styles.cleanup}>
         {check.status === 'error' && <p className={styles.error} role="alert">{check.error}</p>}
         {runError && <p className={styles.error} role="alert">{runError}</p>}

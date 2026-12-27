@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert/strict';
@@ -15,7 +15,13 @@ import { Semaphore } from '../src/runner.ts';
 import type { Project } from '../src/types.ts';
 import { sandbox, sh, until, afterChanges } from './helpers.ts';
 
-for (const change of ['removed', 'replaced', 'rewritten'] as const) test(`clones retain one charged install when their source is ${change}`, async () => {
+/** macOS can lose the notification of a write while other programs write files, so go to the time of the next look. */
+function lostNotification(t: TestContext): void {
+  const now = Date.now.bind(Date);
+  t.mock.method(Date, 'now', () => now() + 10 * 60_000);
+}
+
+for (const change of ['removed', 'replaced', 'rewritten'] as const) test(`clones retain one charged install when their source is ${change}`, async (t) => {
   const box = sandbox();
   const root = join(box.root, 'worktrees');
   const source = join(root, 'a/node_modules');
@@ -36,6 +42,7 @@ for (const change of ['removed', 'replaced', 'rewritten'] as const) test(`clones
     mkdirSync(source); writeFileSync(join(source, 'replacement'), Buffer.alloc(512 * 1024, 2));
   }
   invalidateSize(root);
+  lostNotification(t);
   const expected = change === 'removed' ? 512 * 1024 : 1024 * 1024;
   const bytes = await until(() => worktreeBytes(root, ['node_modules']), bytes => bytes >= expected, 3000, 'a surviving clone to own the original blocks');
   assert.ok(bytes >= expected && bytes < expected + 256 * 1024, 'one unchanged orphan clone must own the old install, without charging every sibling');
@@ -102,7 +109,7 @@ test('disk accounting does not add an unbounded JavaScript walk through unrelate
   assert.equal(reads, 0);
 });
 
-test('losing a clone exemption invalidates an earlier empty-root measurement', async () => {
+test('losing a clone exemption invalidates an earlier empty-root measurement', async (t) => {
   const box = sandbox();
   const root = join(box.root, 'worktrees'); mkdirSync(root);
   assert.ok(await worktreeBytes(root, ['node_modules']) < 128 * 1024);
@@ -115,7 +122,8 @@ test('losing a clone exemption invalidates an earlier empty-root measurement', a
   });
   assert.ok(await worktreeBytes(root, ['node_modules']) < 128 * 1024);
   writeFileSync(join(target, 'package'), Buffer.alloc(768 * 1024, 2));
-  await until(() => worktreeBytes(root, ['node_modules']), bytes => bytes >= 768 * 1024, 3000, 'cached root size to include the rewritten install');
+  lostNotification(t);
+  assert.ok(await worktreeBytes(root, ['node_modules']) >= 768 * 1024, 'the rewritten install counts at the next look at the latest');
 });
 
 test('Linux monitoring uses one watch per directory and shares the source monitor', { skip: process.platform !== 'linux' }, async () => {

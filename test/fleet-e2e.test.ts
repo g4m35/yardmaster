@@ -18,7 +18,7 @@ import { groupAlive, processStartTime, terminateOwnedGroup } from '../src/proc.t
 import { listHeld } from '../src/budgets.ts';
 import type { Task } from '../src/types.ts';
 import type { Client } from '../src/api.ts';
-import { sandbox, sh, settleTasks, until } from './helpers.ts';
+import { deliver, sandbox, sh, settleTasks, until } from './helpers.ts';
 
 /** Real HTTP, auth, scheduler, verification, journals and Git; only model inference is mocked. */
 async function fleet() {
@@ -402,7 +402,7 @@ test('a paired worker reconnects and reuploads its durable verified branch witho
     artifact.retryAt = 0; journal.save(); journal.release();
     await connectWorker({ hub: f.url, machineId: a.machineId, projectIds: [f.project.id], token: a.token });
     const restarted = a.createWorker();
-    await restarted.recoverLocal();
+    await deliver(restarted);
     assert.equal(new WorkerJournal(a.machineId, a.journalChannel).artifacts[task.id]!.uploaded, true);
     assert.equal((await settleTasks(f.hub.coord, [task.id], f.root, 15_000))[0]!.status, 'done');
     assert.deepEqual(f.hub.coord.runsFor(task.id).map(run => run.id), before);

@@ -20,7 +20,17 @@ function command(cmd, args, cwd, env = {}) {
   if (result.status !== 0) throw new Error(`${cmd} ${args.join(' ')} failed: ${result.stderr || result.stdout}`);
   return result.stdout;
 }
-const pack = (cwd, destination) => JSON.parse(command('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', destination], cwd))[0];
+function pack(cwd, destination) {
+  const output = command('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', destination], cwd);
+  let packed;
+  try { packed = JSON.parse(output); } catch { /* told below */ }
+  // npm 11 prints a list, npm 12 an object keyed by package name.
+  const entries = Object.values(packed ?? {});
+  if (entries.length !== 1 || typeof entries[0]?.filename !== 'string' || !Array.isArray(entries[0].files)) {
+    throw new Error(`\`npm pack --json\` printed something this script does not know: ${output.slice(0, 500) || 'nothing'}`);
+  }
+  return entries[0];
+}
 try {
   const first = pack(process.cwd(), root);
   // `prepare` builds dist for `npm ci` and git installs, but a tarball ships dist already and npm never runs it there.
@@ -79,7 +89,7 @@ try {
   command(node, ['--input-type=module', '-e', "import assert from 'node:assert/strict';import {runService} from 'yardmaster/providers';import {ServicesConfigSchema} from 'yardmaster/provider-contract';import {verifyArtifact} from 'yardmaster/verification';assert.equal(typeof runService,'function');assert.equal(typeof verifyArtifact,'function');assert.deepEqual(ServicesConfigSchema.parse({}).verify,[]);"], install, env);
   const providers = JSON.parse(command(node, [cli, 'providers', 'list', '--json'], install, env));
   assert(providers.providers.some(provider => provider.name === 'browserbase' && provider.installed && !provider.enabled));
-  const doctor = command(node, [cli, 'doctor'], install, env);
+  const doctor = command(node, [cli, 'doctor', '--details'], install, env);
   assert.match(doctor, /Node.js 22.16\+/);
   assert.match(doctor, /Cost coverage:/);
   assert.deepEqual(JSON.parse(command(node, [cli, 'recover', '--json'], install, env)), { replayed: [], pending: [], skippedLive: [] });

@@ -9,7 +9,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileTail } from './file-tail.ts';
 import { checkLiveOverlap, type Coordinator, type TaskPatch } from './coordinator.ts';
-import { ACTIVE_STATUSES, isSettled, NewTaskSchema, STATUS_LABEL, TASK_STATUSES, TERMINAL_STATUSES, type Machine, type Task, type TaskStatus } from './types.ts';
+import { ACTIVE_STATUSES, asksPlace, isSettled, NewTaskSchema, STATUS_LABEL, TASK_STATUSES, TERMINAL_STATUSES, type Machine, type Task, type TaskStatus } from './types.ts';
+import { hasAgentsNow, isOlder, isOnline, MachineName, MachineReport, mergeInfo } from './machines.ts';
 import { paths } from './paths.ts';
 import { clip, formatUsd } from './text.ts';
 import { ArtifactDiffCache, changeSince, mainRepoRoot, revParse } from './git.ts';
@@ -24,14 +25,17 @@ import type { CloudStatus } from './cloud-config.ts';
 import { COST_PROVENANCES } from './usage.ts';
 import type { Supervisor } from './supervisor.ts';
 import { diskReport } from './janitor.ts';
-import { dayKey } from './budgets.ts';
+import { BudgetDenied, dayKey } from './budgets.ts';
 import type { UsageCoverage } from './features-types.ts';
 import { buildReport } from './report.ts';
 import { addLesson, creditLessons, lessonFromFix, lessonsFor, listLessons, markUsed, renderLessons } from './lessons.ts';
 import { coupling, filesIn } from './imports.ts';
+import { joinLink } from './join-link.ts';
 import { PairingStore } from './pairing.ts';
+import { MACHINE_USES, savedUses, type MachineUse } from './machine-uses.ts';
+import { fits, mayGoElsewhere, noteReady, placeWait, PLATFORMS, setElsewhere, shortName, wordsReach, workAway } from './placement.ts';
 import { buildRegistry } from './registry.ts';
-import { literalPattern, normalizePattern } from './scope.ts';
+import { literalPattern, normalizePattern, scopesOverlap } from './scope.ts';
 import { tx } from './transaction.ts';
 import { WORKER_ACTIVE_STATUSES, WORKER_FINALIZE_STATUSES } from './worker-policy.ts';
 import { recordUtility, runUtilityKey, utilitiesStopped, utilities, taskHasPendingUtilities } from './utility-records.ts';
@@ -72,7 +76,15 @@ export interface HubHooks {
     setAccessCode: (code: string) => { updatedAt: number };
     clearAccessCode: () => void;
     invite: (ttlMs?: number) => { id: string; code: string; expiresAt: number };
+    /** Where another computer can reach this hub, with the key it must find there, or why it cannot yet. */
+    joinAddress: () => { hub: string; hubKey: string } | { problem: string };
   };
+  /** For joined computers, whose access is to one project: reasons that would tell about others are left out. */
+  oneProject?: boolean;
+  /** For requests that a joined computer sent through the relay. */
+  overRelay?: boolean;
+  /** Ends open connections that use a revoked credential. */
+  credentialRevoked?: (credentialId: string) => void;
 }
 
 const Id = z.string().min(1);
@@ -85,15 +97,25 @@ const Generation = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const Owner = z.object({ generation: Generation.optional(), attempt: z.number().int().optional(), assignee: z.string(), statuses: z.array(z.enum(['running', 'verifying', 'ready'])).optional() });
 const StatusList = z.array(z.enum(TASK_STATUSES)).optional();
 
-function method<S extends z.ZodType, R>(schema: S, fn: (p: z.infer<S>) => R | Promise<R>) {
+/** `gone` tells a method that waits to end, with the reason: nobody waits for its answer any more, or the hub stops. */
+function method<S extends z.ZodType, R>(schema: S, fn: (p: z.infer<S>, gone?: AbortSignal) => R | Promise<R>) {
   return { schema, fn };
 }
 
 const EventsSinceSchema = z.object({ after: z.number().int().default(0), projectId: z.string().nullish(), taskId: z.string().nullish(), limit: z.number().int().max(1000).default(200) });
 
-/** What a paired worker reads for events.since: the same page without the owner-only Projects events. */
+/** What a paired worker reads for events.since: only events of its own project, and none that are for the owner. */
 export function workerEventsSince(coord: Coordinator) {
   return method(EventsSinceSchema, (p) => coord.eventsSince(p.after, p.projectId, p.limit, p.taskId, { ownerOnly: false }));
+}
+
+/** The amounts behind a refused budget, for the owner only. Written after the refused step was rolled back. */
+function withOwnerDetail<T>(coord: Coordinator, taskId: string, step: () => T): T {
+  try { return step(); } catch (err) {
+    const task = err instanceof BudgetDenied && err.ownerDetail ? coord.getTask(taskId) : null;
+    if (task) coord.event(task.project_id, task.id, 'warn', 'owner.budget', (err as BudgetDenied).ownerDetail!);
+    throw err;
+  }
 }
 
 export function activityLogPath(runId: string): string {
@@ -108,7 +130,8 @@ function attentionItems(coord: Coordinator, tasks: Task[]) {
     .filter(waitsOnOwner)
     .map((t) => {
       const { why, question } = attentionReason(t);
-      return { id: t.id, projectId: t.project_id, title: t.title, status: t.status, native: Boolean(t.native_handoff), headSha: t.head_sha, why, kind: attentionKind(t), question };
+      const away = workAway(coord, t);
+      return { id: t.id, projectId: t.project_id, title: t.title, status: t.status, native: Boolean(t.native_handoff), headSha: t.head_sha, why: away ? `${why}. ${away}` : why, waiting: away, kind: attentionKind(t), question };
     });
 }
 
@@ -144,21 +167,27 @@ function pausedProjects(coord: Coordinator) {
   });
 }
 
-function queueWaiting(coord: Coordinator, task: Task, now: number, machines: Machine[]): string | null {
-  const blocked = coord.blocker(task, now);
+function queueWaiting(coord: Coordinator, task: Task, now: number, machines: Machine[], oneProject = false): string | null {
+  const blocked = oneProject ? coord.blockerInProject(task, now) : coord.blocker(task, now);
   if (blocked || task.native_handoff) return blocked;
-  const online = machines.filter(m => now - m.last_seen < 60_000);
+  const place = placeWait(coord, task, machines, now);
+  if (place) return place;
+  const online = machines.filter(m => isOnline(m, now) && fits(coord, task.run_on, m.id));
   if (!online.length) return 'No worker online. Run ym doctor.';
   const routes = task.agent ? [task.agent] : routingFor(coord.configFor(task.project_id), task.tier);
   const eligible = online.filter(m => m.info.repos?.[task.project_id] && routes.some(a => m.info.agents.includes(a)));
   if (!eligible.length) {
     return 'No coding agent available for this project. Run ym doctor.';
   }
-  if (task.feedback_sha && !eligible.some(m => m.info.reviewFeedback === true)) return 'Waiting for an updated worker to handle review feedback.';
+  if (task.feedback_sha && !eligible.some(m => m.info.reviewFeedback === true)) {
+    return `Waiting for a newer Yardmaster on ${eligible.map(m => m.name).join(', ')}. Update it there to handle review feedback.`;
+  }
+  // Said only when no machine could take it, or it would explain a wait that is about something else.
+  if (eligible.every(m => m.info.holding)) return `${eligible[0]!.name} is not starting new work: ${eligible[0]!.info.holding}.`;
   return null;
 }
 
-function boardTask(coord: Coordinator, t: Task, now: number, machines?: Machine[]) {
+function boardTask(coord: Coordinator, t: Task, now: number, machines?: Machine[], oneProject = false) {
   const run = t.status === 'queued' && !t.attempts ? null : coord.latestRun(t.id);
   return {
     id: t.id, projectId: t.project_id, title: t.title, status: t.status, native: Boolean(t.native_handoff),
@@ -169,7 +198,8 @@ function boardTask(coord: Coordinator, t: Task, now: number, machines?: Machine[
     needsApproval: needsApproval(t),
     lastActivity: t.status === 'running' ? run?.last_activity ?? null : null,
     asking: t.status === 'running' ? runAsking(coord, run) : null,
-    waiting: t.status === 'queued' ? machines ? queueWaiting(coord, t, now, machines) : coord.blocker(t, now) : null,
+    waiting: t.status === 'queued' ? machines ? queueWaiting(coord, t, now, machines, oneProject) : coord.blocker(t, now) : workAway(coord, t),
+    runOn: t.run_on,
     scope: t.scope,
     featureId: t.feature_id ?? null,
   };
@@ -182,6 +212,10 @@ function boardQueue(coord: Coordinator, projectId: string | null, limit: number,
   const next = tasks.length > limit && last ? { createdAt: last.created_at, id: last.id } : null;
   const now = Date.now();
   return { items: tasks.slice(0, limit).map(t => boardTask(coord, t, now, machines)), next };
+}
+
+function projectSpend(coord: Coordinator, projectId: string, now: number): number {
+  return Number((coord.db.prepare('SELECT COALESCE(SUM(day_cost_micros), 0) AS micros FROM usage_ledger WHERE day = ? AND project_id = ?').get(dayKey(now), projectId) as { micros: number }).micros) / 1_000_000;
 }
 
 // Keep the total and breakdown on one ledger snapshot, including today's corrections to older runs.
@@ -220,11 +254,35 @@ function boardUsage(coord: Coordinator, now: number) {
   return { spentToday: micros / 1_000_000, usageToday };
 }
 
-export function boardSummary(coord: Coordinator, projectId?: string | null, supervisor?: Supervisor, queueLimit?: number) {
-  return coord.pass(() => boardSummaryInPass(coord, projectId, supervisor, queueLimit));
+interface MachineAccess { may: MachineUse[]; projects: Set<string> }
+
+/** What each joined computer's live access lets it do, and where. Nothing, once it ended. The hub and a computer with the owner's own token have no entry. */
+function machineAccess(coord: Coordinator, now: number): Map<string, MachineAccess> {
+  const found = new Map<string, MachineAccess>();
+  for (const row of coord.db.prepare('SELECT machine_id, project_id, may, revoked_at IS NULL AND expires_at > ? AS live FROM fleet_credentials').all(now) as { machine_id: string; project_id: string; may: string | null; live: number }[]) {
+    const access = found.get(row.machine_id) ?? { may: [], projects: new Set<string>() };
+    found.set(row.machine_id, access);
+    if (!row.live) continue;
+    const more = savedUses(row.may);
+    access.may = MACHINE_USES.filter(use => access.may.includes(use) || more.includes(use));
+    access.projects.add(row.project_id);
+  }
+  return found;
 }
 
-function boardSummaryInPass(coord: Coordinator, projectId?: string | null, supervisor?: Supervisor, queueLimit?: number) {
+function boardMachine(coord: Coordinator, m: Machine, access: MachineAccess | null, projectId: string | null, now: number) {
+  const onlyAgents = access !== null && access.may.includes('agents') && !access.may.includes('work');
+  return { id: m.id, name: m.name, online: isOnline(m, now) || (onlyAgents && hasAgentsNow(m, now)), lastSeenAt: m.last_seen, isHub: m.is_hub, agents: m.info.agents, running: m.info.running, maxParallel: m.info.maxParallel, diskFreeGb: m.info.diskFreeGb ?? null, worktreesGb: m.info.worktreesGb ?? null, loadPerCpu: m.info.loadPerCpu, freeMemMb: m.info.freeMemMb,
+    platform: m.info.platform ?? null, version: m.info.version ?? null, outdated: isOlder(m.info.version, VERSION), holding: m.info.holding ?? null,
+    may: access?.may ?? null, elsewhere: !m.is_hub && mayGoElsewhere(coord, m.id),
+    hasProject: m.is_hub || !projectId || (m.info.repos[projectId] !== undefined && (!access || access.projects.has(projectId))) };
+}
+
+export function boardSummary(coord: Coordinator, projectId?: string | null, supervisor?: Supervisor, queueLimit?: number, oneProject = false) {
+  return coord.pass(() => boardSummaryInPass(coord, projectId, supervisor, queueLimit, oneProject));
+}
+
+function boardSummaryInPass(coord: Coordinator, projectId?: string | null, supervisor?: Supervisor, queueLimit?: number, oneProject = false) {
   const scope = projectId ?? null;
   const tasks = [...(queueLimit
     ? coord.listTasks(scope, [...ACTIVE_STATUSES, 'needs_human'])
@@ -234,7 +292,8 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
   const now = Date.now();
   const machines = coord.listMachines();
   const active = tasks.filter(t => !TERMINAL_STATUSES.includes(t.status) && t.status !== 'needs_human')
-    .map(t => boardTask(coord, t, now, machines));
+    .map(t => boardTask(coord, t, now, machines, oneProject));
+  const access = machineAccess(coord, now);
   const queue = queueLimit ? boardQueue(coord, scope, queueLimit, null, machines) : null;
   const visibleQueue = new Set(queue?.items.map(t => t.id));
   const projects = coord.listProjects();
@@ -252,7 +311,7 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
     dailyBudget: budgetProject ? coord.configFor(budgetProject.id).budget.dailyUsd : null,
     dailyBudgetProject: budgetProject ? { id: budgetProject.id, name: budgetProject.name } : null,
     totalSpent: totals.spent,
-    machines: machines.map((m) => ({ id: m.id, name: m.name, online: now - m.last_seen < 60_000, isHub: m.is_hub, agents: m.info.agents, running: m.info.running, maxParallel: m.info.maxParallel, diskFreeGb: m.info.diskFreeGb ?? null, worktreesGb: m.info.worktreesGb ?? null, loadPerCpu: m.info.loadPerCpu, freeMemMb: m.info.freeMemMb })),
+    machines: machines.map((m) => boardMachine(coord, m, m.is_hub ? null : access.get(m.id) ?? null, scope, now)),
     paused: pausedNow(coord, projectId),
     pausedProjects: pausedProjects(coord).filter((p) => !projectId || p.id === projectId),
     warnings: (supervisor?.current(projectId) ?? []).filter(w => !queue || w.kind !== 'queue_stall' || visibleQueue.has(w.taskId ?? '')).map((w) => ({ taskId: w.taskId, message: w.message, since: w.since, kind: w.kind, detail: w.detail ?? null })),
@@ -261,13 +320,39 @@ function boardSummaryInPass(coord: Coordinator, projectId?: string | null, super
   };
 }
 
-/** Compact text form for agents: a few hundred tokens instead of a JSON dump. */
-export function boardText(coord: Coordinator, projectId?: string | null, supervisor?: Supervisor): string {
-  const b = boardSummary(coord, projectId, supervisor);
+const LISTED_MACHINES = 8;
+type BoardMachine = ReturnType<typeof boardSummary>['machines'][number];
+
+/** One line, so an agent can choose where a task runs. */
+function machinesLine(all: BoardMachine[], forMachine?: string): string | null {
+  const machines = all.filter(m => m.hasProject || m.id === forMachine);
+  if (!machines.length) return null;
+  const about = (m: BoardMachine) => {
+    const which = forMachine ? m.id === forMachine ? 'this computer' : m.isHub ? 'hub' : '' : m.isHub ? 'this hub' : '';
+    const what = [which, m.platform ? PLATFORMS[m.platform] ?? m.platform : ''].filter(Boolean).join(', ');
+    const load = `${m.running}/${m.maxParallel} busy${m.holding ? `, not starting work: ${clip(m.holding, 60)}` : ''}`;
+    const state = m.may && !m.may.includes('work') ? ['runs no tasks'] : !m.online ? [m.id === forMachine ? 'not taking tasks now' : 'away'] : [m.agents.join(', ') || 'no agents', load];
+    return `${clip(shortName(m), 40)} (${[what, ...state].filter(Boolean).join('; ')})`;
+  };
+  const shown = machines.sort((a, b) => Number(b.isHub) - Number(a.isHub) || Number(b.online) - Number(a.online)).slice(0, LISTED_MACHINES).map(about);
+  return `Machines: ${shown.join(', ')}${machines.length > LISTED_MACHINES ? ` and ${machines.length - LISTED_MACHINES} more` : ''}`;
+}
+
+/**
+ * Compact text form for agents: a few hundred tokens instead of a JSON dump. `forMachine` is the joined computer that
+ * asks. It may read one project, so nothing about the others is in it.
+ */
+export function boardText(coord: Coordinator, projectId?: string | null, supervisor?: Supervisor, opts: { forMachine?: string } = {}): string {
+  const scoped = opts.forMachine !== undefined && projectId ? projectId : null;
+  const b = boardSummary(coord, projectId, supervisor, undefined, scoped !== null);
   const lines: string[] = [];
   const counts = Object.entries(b.counts).map(([k, v]) => `${STATUS_LABEL[k as TaskStatus] ?? k}: ${v}`).join(', ');
-  lines.push(`Tasks: ${counts || 'none'}. Spent today: ${formatUsd(b.spentToday)}.${b.paused.paused ? ` PAUSED by ${b.paused.by}: no new work starts.` : ''}`);
-  for (const w of b.warnings) lines.push(`~ ${clip(w.message, 200)}`);
+  const spent = scoped ? `Spent today on this project: ${formatUsd(projectSpend(coord, scoped, Date.now()))}` : `Spent today: ${formatUsd(b.spentToday)}`;
+  lines.push(`Tasks: ${counts || 'none'}. ${spent}.${b.paused.paused ? ` PAUSED by ${b.paused.by}: no new work starts.` : ''}`);
+  const machines = machinesLine(b.machines, opts.forMachine);
+  if (machines) lines.push(machines);
+  const own = new Set(b.active.map(t => t.id));
+  for (const w of b.warnings) if (!scoped || own.has(w.taskId ?? '')) lines.push(`~ ${clip(w.message, 200)}`);
   for (const a of b.attention) lines.push(`! ${a.id} ${clip(a.title, 60)}: ${clip(a.why, 160)}`);
   for (const t of b.active) {
     const who = t.assignee?.startsWith('session:') ? t.assignee.slice(8) : t.agent ?? '';
@@ -286,6 +371,15 @@ function isToolSessionHere(coord: Coordinator, holder: string, caller: string, c
   const other = find(holder);
   if (!other?.cwd || other.name.startsWith('hook-') || other.machine_id !== find(caller)?.machine_id) return false;
   return `${cwd}/`.startsWith(`${other.cwd}/`) || `${other.cwd}/`.startsWith(`${cwd}/`);
+}
+
+/**
+ * The files of someone else's task, as a brief names them. A pattern is free text, and so is what a run says it
+ * touched. From a computer whose words do not reach this one, only the overlap with this task's own files is named.
+ */
+function filesToName(coord: Coordinator, task: Task, other: Task, scope: string[]): string[] {
+  if (!wordsReach(coord, other.origin_machine, task.machine_id)) return task.scope.filter((mine) => scopesOverlap([mine], scope).length);
+  return wordsReach(coord, coord.reporter(other), task.machine_id) ? scope : coord.effectiveScope(other);
 }
 
 export function buildMethods(coord: Coordinator, hooks: HubHooks) {
@@ -387,6 +481,8 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
     'local.status': method(z.strictObject({}), () => localModelStatus(loadConfig())),
     'local.configure': method(LocalConfigureSchema, async p => localModelStatus(await updateLocalModelConfig(p))),
     'fleet.identity': method(z.object({}), () => ({ kind: 'owner' } as { kind: 'owner' | 'worker'; machineId?: string; projectId?: string; expiresAt?: number })),
+    // The hub answers this for a joined computer, which can end only its own access (src/hub.ts).
+    'fleet.leave': method(z.object({}), (): null => { throw new Error('Only a joined computer can leave a hub.'); }),
     'integration.confirmStopped': method(z.object({ projectId: Id, by: z.string().default('you'), note: z.string().min(12).max(4000) }),
       (p) => coord.confirmIntegrationStopped(p.projectId, p.by, p.note)),
     'integration.adopt': method(z.object({ projectId: Id, head: z.string().regex(/^[a-f0-9]{40,64}$/), by: z.string().default('you'), note: z.string().min(12).max(4000) }), p => {
@@ -394,9 +490,26 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       return hooks.adoptIntegration(p.projectId, p.head, p.by, p.note);
     }),
     'registry.list': method(z.object({ projectId: Id.optional(), historyLimit: z.number().int().min(0).max(500).default(100) }), (p) => buildRegistry(coord.db, p)),
-    'fleet.invite': method(z.object({ projectId: Id, ttlMs: z.number().int().optional(), credentialTtlMs: z.number().int().optional() }), (p) => pairing.createInvitation(owner, p)),
+    // Owner-only: neither a paired device nor another machine may add computers that run code for this hub.
+    'fleet.invite': method(z.object({ projectId: Id.optional(), projectIds: z.array(Id).min(1).max(100).optional(), ttlMs: z.number().int().optional(), credentialTtlMs: z.number().int().optional(),
+      may: z.array(z.enum(['work', 'agents'])).min(1).optional() }), (p) => {
+      const projects = coord.listProjects();
+      const projectIds = p.projectIds ?? (p.projectId ? [p.projectId] : projects.map(project => project.id));
+      if (!projectIds.length) throw new Error('Add a project first: go to its folder on the hub computer and run ym start.');
+      const address = hooks.cloud?.joinAddress() ?? { problem: 'Start Yardmaster first: ym hub start' };
+      const made = pairing.createInvitation(owner, { projectIds, ttlMs: p.ttlMs, credentialTtlMs: p.credentialTtlMs, may: p.may });
+      return { ...made, projects: projects.filter(project => projectIds.includes(project.id)).map(project => ({ id: project.id, name: project.name })),
+        link: 'problem' in address ? null : joinLink({ ...address, code: made.code }), linkProblem: 'problem' in address ? address.problem : null };
+    }),
     'fleet.devices': method(z.object({}), () => ({ credentials: pairing.listCredentials(owner), invitations: pairing.listInvitations(owner) })),
-    'fleet.revoke': method(z.object({ id: Id, invitation: z.boolean().default(false) }), (p) => p.invitation ? pairing.revokeInvitation(owner, p.id) : pairing.revokeCredential(owner, p.id)),
+    'fleet.revoke': method(z.object({ id: Id, invitation: z.boolean().default(false) }), (p) => {
+      if (p.invitation) return pairing.revokeInvitation(owner, p.id);
+      const revoked = pairing.revokeCredential(owner, p.id);
+      if (revoked) hooks.credentialRevoked?.(p.id);
+      return revoked;
+    }),
+    // Owner-only: whether agents on a joined computer may have work done on the others without asking.
+    'machine.elsewhere': method(z.object({ machineId: Id, allow: z.boolean() }), (p) => setElsewhere(coord, p.machineId, p.allow)),
     'project.register': method(z.object({ cwd: z.string() }), (p) => coord.registerProject(p.cwd)),
     'project.resolve': method(z.object({ cwd: z.string().optional(), projectId: z.string().optional() }), (p) => resolveProject(p.cwd, p.projectId)),
     'project.list': method(z.object({}), () => coord.listProjects()),
@@ -420,11 +533,11 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       return {
         task,
         label: STATUS_LABEL[task.status],
-        waiting: task.status === 'queued' ? queueWaiting(coord, task, Date.now(), coord.listMachines()) : null,
+        waiting: task.status === 'queued' ? queueWaiting(coord, task, Date.now(), coord.listMachines(), hooks.oneProject) : workAway(coord, task),
         deps: coord.depsOf(task.id).map((d) => ({ id: d.id, title: d.title, status: d.status })),
         dependents: coord.dependentsOf(task.id).map((d) => ({ id: d.id, title: d.title, status: d.status })),
         runs: coord.runsFor(task.id),
-        events: coord.eventsSince(0, null, 40, task.id),
+        events: coord.eventsSince(0, null, 40, task.id, { ownerOnly: !hooks.oneProject }),
         devices: deviceEvidence(coord.db, { taskId: task.id, limit: 3 }),
       };
     }),
@@ -434,9 +547,11 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
     }),
     // A retry's note is optional, but a blank one is a mistake: it would restart the task without what the owner meant to say.
     'task.control': method(z.object({ id: Id, action: z.enum(['retry', 'cancel', 'stop', 'approve', 'prioritize', 'redirect', 'confirm-stopped']), by: z.string().default('you'), note: z.string().max(4000).optional(),
-      remote: z.boolean().optional(), expectedCommit: z.string().regex(/^[a-f0-9]{40,64}$/).optional() })
+      remote: z.boolean().optional(), expectedCommit: z.string().regex(/^[a-f0-9]{40,64}$/).optional(),
+      /** With approve: only agree to where the task runs, and never to merging it. */
+      place: z.boolean().optional() })
       .refine((p) => p.action !== 'retry' || p.note === undefined || p.note.trim() !== '', { message: 'Write the note, or leave it out to try the task again without one.', path: ['note'] }),
-    (p) => coord.control(p.id, p.action, p.by, p.note, { remote: p.remote, expectedCommit: p.expectedCommit })),
+    (p) => coord.control(p.id, p.action, p.by, p.note, { remote: p.remote, expectedCommit: p.expectedCommit, place: p.place })),
     'task.pullRequest': method(z.object({ id: TaskId, commit: z.string().regex(/^[a-f0-9]{40,64}$/) }), async p => {
       const task = coord.getTask(p.id);
       const root = task && coord.getProject(task.project_id)?.root;
@@ -481,9 +596,11 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       const file = activityLogPath(run.id);
       return fileTail(file, p.lines);
     }),
-    'task.update': method(z.object({ id: TaskId, patch: z.record(z.string(), z.unknown()), owner: Owner.optional() }), (p) =>
-      coord.updateTaskIfOwner(p.id, p.owner ?? { assignee: '' }, p.patch as TaskPatch),
-    ),
+    'task.update': method(z.object({ id: TaskId, patch: z.record(z.string(), z.unknown()), owner: Owner.optional() }), (p) => tx(coord.db, () => {
+      const owner = p.owner ?? { assignee: '' }, updated = coord.updateTaskIfOwner(p.id, owner, p.patch as TaskPatch);
+      if (p.patch.status === 'ready') noteReady(coord, p.id, owner, !hooks.oneProject ? null : hooks.overRelay ? 'relay' : 'direct');
+      return updated;
+    })),
     // Explicit administrative writes never masquerade as a worker claim.
     'task.adminUpdate': method(z.object({ id: TaskId, patch: z.record(z.string(), z.unknown()) }), (p) => coord.updateTask(p.id, p.patch as TaskPatch, { requestEdit: true })),
     // The owner's answer to "it changed files outside its scope": widen (or correct) what the task may touch.
@@ -528,12 +645,15 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       const cfg = coord.configFor(task.project_id);
       // A raced dependency is represented by whichever member won.
       const winner = (d: Task) => (d.race_group ? coord.raceMembers(d.race_group).find((x) => x.status === 'done') ?? d : d);
-      const others = coord.activeScopes(task.project_id, task.id).map(({ task: o, scope }) => ({ id: o.id, title: o.title, scope }));
+      const passes = (origin: string | null) => wordsReach(coord, origin, task.machine_id);
+      const titleOf = (t: Task) => (passes(t.origin_machine) ? t.title : 'a task from another computer');
+      const active = coord.activeScopes(task.project_id, task.id);
+      const others = active.map(({ task: o, scope }) => ({ id: o.id, title: titleOf(o), scope: filesToName(coord, task, o, scope) }));
       const graph = cfg.coupling !== 'off' ? coord.graphs.get(task.project_id) : undefined;
       const coupled = graph && task.scope.length
-        ? others.flatMap((o) => coupling(graph, task.scope, o.scope).slice(0, 2).map((c) => `${c.mine} ${c.direction === 'imports' ? 'imports' : 'is imported by'} ${c.theirs}, which ${o.id} "${clip(o.title, 40)}" is changing`))
+        ? active.flatMap(({ task: o, scope }) => coupling(graph, task.scope, scope).slice(0, 2).map((c) => `${c.mine} ${c.direction === 'imports' ? 'imports' : 'is imported by'} ${c.theirs}, which ${o.id} "${clip(titleOf(o), 40)}" is changing`))
         : [];
-      const lessons = cfg.learning.lessons ? lessonsFor(coord, task, cfg.learning.maxLessonsPerBrief) : [];
+      const lessons = cfg.learning.lessons ? lessonsFor(coord, task, cfg.learning.maxLessonsPerBrief, passes) : [];
       // A small map of how the owned files connect to the rest of the code, so the agent spends fewer steps exploring.
       const fullGraph = coord.graphs.get(task.project_id);
       const map = fullGraph && task.scope.length
@@ -544,9 +664,10 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
           }).filter((l) => l.includes(' '))
         : [];
       return {
-        deps: coord.depsOf(task.id).map(winner).filter((d) => d.status === 'done').map((d) => ({ id: d.id, title: d.title, summary: clip(d.summary, 500) })),
+        // A report written here can still repeat what an earlier attempt on another computer said, such as its error.
+        deps: coord.depsOf(task.id).map(winner).filter((d) => d.status === 'done').map((d) => ({ id: d.id, title: titleOf(d), summary: [d.origin_machine, d.summary_machine, ...d.joined_by].every(passes) ? clip(d.summary, 500) : '' })),
         others,
-        messages: coord.inbox(task.project_id, task.id),
+        messages: coord.inbox(task.project_id, task.id, [], passes),
         guidance: task.guidance,
         coupling: coupled.slice(0, 6),
         lessons: lessons.length ? renderLessons(lessons) : '',
@@ -571,15 +692,17 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
     ),
     'task.wait': method(z.object({ ids: z.array(Id).min(1).max(50), timeoutSec: z.number().min(0).max(600).default(60),
       // 'any' returns at the first finished task, so one slow task never hides the others.
-      until: z.enum(['all', 'any']).default('all') }), async (p) => {
+      until: z.enum(['all', 'any']).default('all') }), async (p, gone) => {
       const settled = (t: Task | null) => !t || isSettled(t);
       const deadline = Date.now() + p.timeoutSec * 1000;
       for (;;) {
         const tasks = p.ids.map((id) => coord.getTask(id));
         if ((p.until === 'any' ? tasks.some(settled) : tasks.every(settled)) || Date.now() >= deadline) {
-          return tasks.map((t, i) => (t ? { id: t.id, title: t.title, status: t.status, label: STATUS_LABEL[t.status], summary: clip(t.summary, 400), attention: t.attention, waiting: t.status === 'queued' ? coord.blocker(t) : null } : { id: p.ids[i]!, status: 'missing' as const }));
+          const machines = coord.listMachines(), now = Date.now();
+          return tasks.map((t, i) => (t ? { id: t.id, title: t.title, status: t.status, label: STATUS_LABEL[t.status], summary: clip(t.summary, 400), attention: t.attention, waiting: t.status === 'queued' ? queueWaiting(coord, t, now, machines, hooks.oneProject) : workAway(coord, t), asksPlace: asksPlace(t) } : { id: p.ids[i]!, status: 'missing' as const }));
         }
         await new Promise((r) => setTimeout(r, 1000));
+        gone?.throwIfAborted();
       }
     }),
 
@@ -589,7 +712,8 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       if (!holders.length) return null;
       // A folder is shared workspace, not proof that two native clients are the same session.
       const registered = coord.db.prepare('SELECT id FROM sessions WHERE id = ? AND project_id = ?').get(p.sessionId, p.projectId);
-      const others = holders.filter((h) => !registered || h.holder !== p.sessionId);
+      const machine = registered ? coord.machineOf(p.sessionId) : null;
+      const others = holders.filter((h) => (!registered || h.holder !== p.sessionId) && !coord.onOtherComputer(h.holder, machine));
       // Taking a task also reserves its files. Name the task: releasing the reservation alone would not unblock the edit.
       const held = others.find((h) => h.holder === others[0]!.holder && h.detail.startsWith('task ')) ?? others[0];
       return held ? { ...held, toolSession: isToolSessionHere(coord, held.holder, p.sessionId, p.cwd) } : null;
@@ -639,18 +763,24 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       p.claims.map((claim) => ({ taskId: claim.taskId, renewed: coord.renewSessionLease(claim.taskId, p.sessionId, claim.generation) })),
     ),
     'session.claim': method(z.object({ sessionId: Id, projectId: Id, taskId: z.string().optional() }), (p) => coord.claimForSession(p.sessionId, p.projectId, p.taskId)),
-    'session.finish': method(z.object({ sessionId: Id, taskId: Id, summary: z.string(), outcome: z.enum(['done', 'failed']).default('done'), branch: z.string().optional(), sourceCwd: z.string().min(1).max(4096).optional(), generation: Generation.optional() }), (p) =>
+    'session.finish': method(z.object({ sessionId: Id, taskId: Id, summary: z.string(), outcome: z.enum(['done', 'failed']).default('done'), branch: z.string().optional(), sourceCwd: z.string().min(1).max(4096).optional(), generation: Generation.optional(),
+      /** The commit a joined computer uploaded for this branch. */
+      head: z.string().regex(/^[a-f0-9]{40}$/).optional() }), (p) =>
       p.branch ? (hooks.captureNative ? hooks.captureNative({ ...p, branch: p.branch }) : submitSessionHandoff(coord, hooks.machineId, { ...p, branch: p.branch })) : coord.finishForSession(p.sessionId, p.taskId, p.summary, p.outcome, undefined, p.generation),
     ),
 
     'msg.send': method(z.object({ projectId: Id, from: Id, to: Id, body: z.string().min(1).max(4000), taskId: z.string().nullish() }), (p) => coord.sendMessage(p.projectId, p.from, p.to, p.body, p.taskId)),
-    'msg.inbox': method(z.object({ projectId: Id, reader: Id, aliases: z.array(z.string()).default([]) }), (p) => coord.inbox(p.projectId, p.reader, p.aliases)),
+    'msg.inbox': method(z.object({ projectId: Id, reader: Id, aliases: z.array(z.string()).default([]) }), (p) => {
+      // A task that reads its notes is an agent that runs by itself, so it gets what its brief would hold.
+      const task = [p.reader, ...p.aliases].filter((name) => !name.startsWith('session:')).map((name) => coord.getTask(name)).find((t) => t !== null);
+      return coord.inbox(p.projectId, p.reader, p.aliases, task ? (origin) => wordsReach(coord, origin, task.machine_id) : undefined);
+    }),
 
     'machine.heartbeat': method(
-      z.object({ id: Id, name: z.string(), info: z.record(z.string(), z.unknown()), running: z.array(z.object({ taskId: Id, generation: Generation.optional(), runId: z.string().nullish() })).default([]) }),
+      z.object({ id: Id, name: MachineName, info: MachineReport, running: z.array(z.object({ taskId: Id, generation: Generation.optional(), runId: z.string().nullish() })).default([]) }),
       (p) => {
         if (p.running.some((r) => !r.generation)) throw new Error('Heartbeat requires a valid claim generation. Upgrade the worker and reclaim the task.');
-        coord.heartbeatMachine(p.id, p.name, p.info as never, false);
+        coord.heartbeatMachine(p.id, p.name, mergeInfo(coord.getMachine(p.id)?.info, p.info), false);
         return {
           controls: p.running.map((r) => {
             const renewed = coord.renewLease(r.taskId, p.id, r.generation);
@@ -690,7 +820,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       if (!project) throw new Error('Unknown worker project.');
       return project;
     }),
-    'run.start': method(z.object({ taskId: TaskId, machineId: Id, agent: Id, model: z.string().nullish(), logPath: z.string(), role: z.enum(['implement', 'review']).default('implement'), lessons: z.array(z.string()).max(20).default([]), owner: Owner.optional(), implementationExited: RunId.optional() }), (p) => tx(coord.db, () => {
+    'run.start': method(z.object({ taskId: TaskId, machineId: Id, agent: Id, model: z.string().nullish(), logPath: z.string(), role: z.enum(['implement', 'review']).default('implement'), lessons: z.array(z.string()).max(20).default([]), owner: Owner.optional(), implementationExited: RunId.optional() }), (p) => withOwnerDetail(coord, p.taskId, () => tx(coord.db, () => {
       const task = coord.getTask(p.taskId);
       if (!task) throw new Error(`No task ${p.taskId}`);
       coord.assertTaskOwner(p.taskId, p.owner);
@@ -706,7 +836,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
         markUsed(coord, lessons);
       }
       return run.id;
-    })),
+    }))),
     'lesson.add': method(z.object({ projectId: Id, text: z.string().min(12).max(1000), files: z.array(z.string()).default([]), source: z.enum(['you', 'agent', 'review', 'fix']).default('agent'), taskId: z.string().nullish() }), (p) =>
       addLesson(coord, p.projectId, p.text, p.source, p.files, p.taskId ?? null),
     ),
@@ -718,14 +848,18 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       const task = coord.getTask(p.taskId);
       if (!task) return null;
       const cfg = coord.configFor(task.project_id);
-      const run = coord.getRun(p.runId);
-      creditLessons(coord, run?.lessons ?? [], task.attempts <= 1 && task.review_rounds === 0);
-      if (!cfg.learning.lessons) return null;
+      creditLessons(coord, coord.getRun(p.runId)?.lessons ?? [], task.attempts <= 1 && task.review_rounds === 0);
+      // The checks may have run here, but the summary, the earlier error and what a reviewer said about the work can hold
+      // the words of any computer that had the task, or whose agent asked for it: the owner agreed to one run of the
+      // request, not to its words in later briefs. Words of several computers belong to none of them.
+      const authors = new Set([...task.joined_by, ...(task.origin_machine ? [task.origin_machine] : [])]);
+      if (!cfg.learning.lessons || authors.size > 1) return null;
+      const [origin = null] = authors;
       if (p.failureBefore) {
         const text = lessonFromFix(task, p.failureBefore, p.summary);
-        if (text) addLesson(coord, task.project_id, text, 'fix', task.scope, task.id);
+        if (text) addLesson(coord, task.project_id, text, 'fix', task.scope, task.id, origin);
       }
-      for (const issue of p.reviewIssues) addLesson(coord, task.project_id, `A reviewer flagged, and the fix was accepted: ${issue}`, 'review', task.scope, task.id);
+      for (const issue of p.reviewIssues) addLesson(coord, task.project_id, `A reviewer flagged, and the fix was accepted: ${issue}`, 'review', task.scope, task.id, origin);
       return null;
     }),
     // `asking` is the question in the agent's latest message, worked out by the worker from the whole message ('' for none).
@@ -814,7 +948,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       const cfg = loadConfig();
       const now = Date.now();
       const machines = coord.listMachines();
-      const online = machines.filter((m) => now - m.last_seen < 60_000);
+      const online = machines.filter((m) => isOnline(m, now));
       const localRunners = detectAgents(cfg);
       const availableRunners = [...new Set([...localRunners, ...online.flatMap((m) => m.info.agents)])];
       const inspected = inspectAgents({ availableRunners });
@@ -841,7 +975,7 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
       const cfg = loadConfig();
       const now = Date.now();
       const machines = coord.listMachines();
-      const online = machines.filter((m) => now - m.last_seen < 60_000);
+      const online = machines.filter((m) => isOnline(m, now));
       const localRunners = detectAgents(cfg);
       const availableRunners = [...new Set([...localRunners, ...online.flatMap((m) => m.info.agents)])];
       const inspected = inspectAgents({ availableRunners });
@@ -910,13 +1044,13 @@ export type Client = {
   [K in MethodName]: (params: z.input<Methods[K]['schema']>) => Promise<Awaited<ReturnType<Methods[K]['fn']>>>;
 };
 
-export async function dispatch(methods: Methods, name: string, params: unknown): Promise<unknown> {
+export async function dispatch(methods: Methods, name: string, params: unknown, gone?: AbortSignal): Promise<unknown> {
   // Own properties only: names such as "constructor" exist on every object.
-  const m = Object.hasOwn(methods, name) ? (methods as Record<string, { schema: z.ZodType; fn: (p: unknown) => unknown }>)[name] : undefined;
+  const m = Object.hasOwn(methods, name) ? (methods as Record<string, { schema: z.ZodType; fn: (p: unknown, gone?: AbortSignal) => unknown }>)[name] : undefined;
   if (!m) throw new Error(`Unknown method ${name}`);
   const parsed = m.schema.safeParse(params ?? {});
   if (!parsed.success) throw new Error(`Invalid input for ${name}: ${z.prettifyError(parsed.error)}`);
-  return await m.fn(parsed.data);
+  return await m.fn(parsed.data, gone);
 }
 
 export function localClient(methods: Methods): Client {

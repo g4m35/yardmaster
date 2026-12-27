@@ -28,7 +28,7 @@ export const FLAG_LABEL: Record<FeatureFlag, string> = {
 };
 
 /** Why a piece waits on the owner. Mirrors the board's attention kinds. */
-export type PieceWait = 'approval' | 'question' | 'stuck' | 'scope' | 'failure' | 'other';
+export type PieceWait = 'approval' | 'question' | 'stuck' | 'scope' | 'failure' | 'other' | 'place';
 
 /** The stored facts a piece's stage is computed from. Field names follow the board row, not the database. */
 export interface PieceFacts {

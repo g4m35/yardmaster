@@ -45,11 +45,12 @@ test('doctor distinguishes pre-init, registration and readiness without changing
   f.commit();
   const before = f.cli(0, 'doctor');
   assert.match(before, /run ym init/);
-  assert.match(before, /Not ready\. Fix these/);
+  assert.match(before, /^Not ready\. Fix these, then run ym doctor again:\n  ✖ /);
   assert.match(before, /install and enable/);
   assert.match(before, /add a test command/);
-  assert.match(before, /Cost coverage:/);
-  assert.match(before, /Registry coverage: unknown/);
+  assert.doesNotMatch(before, /coverage:|effort policy|Service providers/);
+  const details = f.cli(0, 'doctor', '--details');
+  assert.match(details, /Not ready\. Fix these[\s\S]*Service providers:[\s\S]*Cost coverage:[\s\S]*Registry coverage: unknown/);
   f.strict('project_config', 'agent', 'verification');
   assert.ok(!existsSync(f.config) && !existsSync(join(f.yard, 'yardmaster.db')));
   const init = f.cli(0, 'init');
@@ -91,8 +92,11 @@ test('strict doctor requires an enabled executable, routing and meaningful check
   f.configure({ verify, agents: { codex: { command: 'codex' } } });
   f.strict();
   const ready = f.cli(0, 'doctor');
-  assert.match(ready, /\nReady\. Worth fixing:\n  Codex CLI: not connected\. Run: ym connect codex\n/);
-  assert.match(ready, /\nSign-in was not tested: [^\n]*\n$/);
+  assert.match(ready, /^Ready\. Worth fixing:\n  ! Codex CLI: not connected\. Run: ym connect codex\n\nChecked\n/);
+  assert.match(ready, /\nSign-in was not tested: [^\n]*\nPolicies, [^\n]*: ym doctor --details\n$/);
+  assert.doesNotMatch(ready, /effort policy|review policy|local model|coverage:/);
+  assert.match(f.cli(0, 'doctor', '--details'), /^Ready\. Worth fixing:\n[\s\S]*\nAll checks\n[\s\S]*Codex CLI[\s\S]*\nDetails\n {2}Service providers:/);
+  assert.equal(f.cli(0, 'doctor', '--details', '--json'), f.cli(0, 'doctor', '--json'));
   assert.ok(!existsSync(join(f.repo, 'agent-ran')) && !existsSync(join(f.repo, 'check-ran')));
 });
 
@@ -154,4 +158,25 @@ test('each agent is described by what is missing', () => {
   const done = describeConnection({ ...codex, mcpConfigured: true, hooksConfigured: true });
   assert.ok(done.ok);
   assert.match(done.text, /approve them with \/hooks/);
+});
+
+test('doctor holds the free disk space against the limit that new work waits for, and names advice that works here', () => {
+  const f = fixture();
+  f.init();
+  mkdirSync(f.yard, { recursive: true, mode: 0o700 });
+  const limit = (minFreeGb: number) => writeFileSync(join(f.yard, 'config.json'), JSON.stringify({ disk: { minFreeGb } }));
+  limit(1e6);
+  assert.match(f.cli(0, 'doctor'), /! disk space for worktrees: [\d.]+ GB free\. New work waits until 1000000 GB are free \(disk\.minFreeGb\)\. To see what can go, run: ym disk\n/);
+  limit(0);
+  assert.match(f.cli(0, 'doctor'), /✔ disk space for worktrees/);
+
+  // Access that ended: this computer must not be told to start a hub of its own.
+  const saved = join(f.yard, 'worker-credentials');
+  mkdirSync(saved, { mode: 0o700 });
+  writeFileSync(join(saved, `${'a'.repeat(64)}.ended`), JSON.stringify({ hubKey: 'x' }), { mode: 0o600 });
+  limit(1e6);
+  const ended = f.cli(0, 'doctor');
+  assert.match(ended, /! joined a hub: .*that access has ended\. To join again, run ym pair invite/);
+  assert.match(ended, /To see what can go, run: ym disk --scan\n/);
+  assert.doesNotMatch(ended, /hub running|ym hub start/);
 });

@@ -30,7 +30,7 @@ const unavailableCopy: Record<Extract<T3Overview, { state: 'unavailable' }>['rea
   missing: 'Save an owner-only snapshot at ~/.yardmaster/t3-overview.json, then read it here.',
   invalid: 'Replace t3-overview.json with a valid version 1 snapshot.',
   oversize: 'Keep t3-overview.json under 1 MiB.',
-  'private-file': 'Use a regular file owned by your hub user with mode 0600 or stricter.',
+  'private-file': 'Make sure t3-overview.json is a regular file (not a link), owned by the user that runs your hub, and readable only by that user (chmod 600).',
 };
 
 function priority(value: T3NextAction['priority']): number {

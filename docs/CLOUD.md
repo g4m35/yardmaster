@@ -41,13 +41,15 @@ Yardmaster remembers the address, so you give it once. The relay serves its own 
 
 ## Add a phone or another computer
 
+This opens your dashboard on another device. To let another computer run tasks, use `ym pair invite` instead: [FLEET.md](FLEET.md).
+
 On your hub computer:
 
 ```sh
 ym cloud invite
 ```
 
-Scan the QR code with the phone's camera, or open the link on the other device. Your code and a name for the device are filled in; press **Pair this device**. The link works once, for 10 minutes. A coding agent that runs the command gets the link without the picture.
+Scan the QR code with the phone's camera, or open the link on the other device. Your code and a name for the device are filled in; select **Open dashboard**. The link works once, for 10 minutes. A coding agent that runs the command gets the link without the picture.
 
 The code sits after `#` in the link. Browsers do not send that part when they load a page, and the dashboard removes it from the address bar before it does anything else.
 
@@ -94,17 +96,17 @@ A relay for one person fits the free plan. The [limits](https://developers.cloud
 | 100,000 requests | Each request a page makes. An open page uses about 270 an hour while nothing changes. While work changes all the time it uses up to about 1,800 an hour, and about twice that with a running task open. |
 | 13,000 GB-seconds of running time | The relay runs only while it handles something and sleeps in between, open pages included. |
 
+A computer that runs tasks for your hub uses about 5 requests an hour while idle and up to about 300 while a task is running, plus about 15 to start and finish a task. An open coding agent session there adds about 12 an hour while idle.
+
 A hidden page and a closed one use nothing, and a hub with no page open uses almost nothing: Cloudflare answers its connection checks without waking the relay or charging for them. When a limit is reached, the link stops working until 00:00 UTC. Your hub and its work are not affected.
 
 ## What passes through the relay
 
-Your browser connects to the relay over HTTPS, and your hub connects to the relay over a separate encrypted connection. It is not end-to-end encrypted. Dashboard requests and answers, live events and agent activity, the access code when it is typed, and the device's sign-in token pass through the relay in readable form. Events and activity are sent only while a paired device has the page open.
+**Computers that run tasks** are encrypted end to end: the relay sees their addresses, and the size and time of messages, and nothing else ([FLEET.md](FLEET.md#what-the-relay-can-see)).
 
-The relay stores a random hub id, a hash of the hub's secret, the computer's name, the Yardmaster version, when the hub was last seen, and hashes of the active codes. It does not give the name or the time to a browser. The hub stores a salted hash of the access code and the same lookup hash the relay gets. Whoever runs a relay can read what passes through it, so use only your own or one run by someone you trust.
+**The dashboard is not.** Your browser connects to the relay over HTTPS, and your hub connects to the relay over a separate encrypted connection. Dashboard requests and answers, live events and agent activity, the access code when it is typed, and the device's sign-in token pass through the relay in readable form. Events and activity are sent only while a paired device has the page open.
 
-## Other computers that run work
-
-The relay carries the dashboard only. A computer that runs tasks for this hub does not connect through it; it needs HTTPS or an encrypted private network. See [Pair one worker project](FLEET.md#pair-one-worker-project).
+The relay stores a random hub id, a hash of the hub's secret, the computer's name, the Yardmaster version, when the hub was last seen, and hashes of the active codes. It does not give the name or the time to a browser. The hub stores a salted hash of the access code and the same lookup hash the relay gets. Whoever runs a relay can read the dashboard traffic that passes through it, and could use a paired device's token to add tasks, which run on your computers. Use only your own relay or one run by someone you trust.
 
 ## Without a relay
 

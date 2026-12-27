@@ -82,6 +82,8 @@ test('allowsDashboardRpc allows onboarding, cloud.status, and agent selection wh
   assert.equal(allowsDashboardRpc('cloud.reload', {}), false);
   assert.equal(allowsDashboardRpc('cloud.invite', {}), false);
   assert.equal(allowsDashboardRpc('pair.invite', {}), false);
+  // A joined computer runs code for this hub, so a phone or a browser elsewhere can never add or remove one.
+  for (const method of ['fleet.invite', 'fleet.revoke', 'fleet.devices', 'fleet.leave']) assert.equal(allowsDashboardRpc(method, {}), false, method);
 });
 
 test('normalizeCloudUrl enforces https except loopback test origins', () => {

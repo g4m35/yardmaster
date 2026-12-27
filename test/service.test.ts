@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { loadHubEnv, readHubEnv } from '../src/hub-env.ts';
-import { earlierService, installedAddress, installService, ownFileNote, restoreService, serviceBlocker, serviceLog, serviceRunsThisInstall, serviceFiles, serviceStatus, startService, stopService, uninstallService, type ServiceDeps } from '../src/service.ts';
+import { earlierService, installedAddress, installService, ownFileNote, restoreService, otherWorkerService, serviceBlocker, serviceLog, serviceRunsThisInstall, serviceFiles, serviceStatus, startService, stopService, uninstallService, type ServiceDeps } from '../src/service.ts';
 import { readServiceFile } from '../src/service-file.ts';
 import { signInVariables } from '../src/proc.ts';
 import { tempDir } from './helpers.ts';
@@ -451,4 +451,43 @@ test('sign-in variables are found by name for the installed agents only', () => 
   assert.deepEqual(signInVariables(['claude'], env), ['ANTHROPIC_API_KEY']);
   assert.deepEqual(signInVariables(['claude', 'codex', 'gemini'], env), ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']);
   assert.deepEqual(signInVariables(['claude'], { ...env, CLAUDE_CODE_USE_BEDROCK: '1' }), ['ANTHROPIC_API_KEY', 'AWS_ACCESS_KEY_ID', 'CLAUDE_CODE_USE_BEDROCK']);
+});
+
+test('a joined computer\'s worker gets its own service, beside the hub\'s and never mixed up with it', async () => {
+  for (const platform of ['linux', 'darwin'] as const) {
+    const f = fake(platform, (line) => line.includes(' show yardmaster-worker.service') ? { stdout: 'LoadState=loaded\nActiveState=active\nMainPID=7\n' } : line.includes('dev.yardmaster.worker') && line.startsWith('launchctl print') ? { stdout: '\tpid = 7\n' } : { stdout: '' });
+    const worker: ServiceDeps = { ...f.deps, role: 'worker' };
+    const files = serviceFiles({}, worker);
+    assert.notEqual(files.path, serviceFiles({}, f.deps).path);
+    assert.match(files.content, platform === 'linux' ? /^ExecStart=.* worker$/m : /<string>worker<\/string>\n  <\/array>/);
+    assert.doesNotMatch(files.content, /hub run|<string>hub<|hub\.log/);
+    await installService(files, worker);
+    assert.deepEqual([(await serviceStatus(worker)).running, (await serviceStatus(f.deps)).installed], [true, false]);
+    await uninstallService(worker);
+    assert.ok(!existsSync(files.path));
+  }
+});
+
+test('a worker service file is told apart like the hub\'s: Yardmaster\'s own, a changed one, a person\'s, and one for another hub', async () => {
+  for (const [platform, own] of [['linux', OWN_UNIT.replace('ym hub run', 'ym worker')], ['darwin', OWN_PLIST.replace('yardmaster.hub', 'yardmaster.worker').replace(/<string>hub<.*9001</, '<string>worker<')]] as const) {
+    const f = fake(platform, () => undefined);
+    const worker: ServiceDeps = { ...f.deps, role: 'worker' };
+    const files = serviceFiles({}, worker);
+    mkdirSync(dirname(files.path), { recursive: true });
+    const origin = (text: string) => { writeFileSync(files.path, text); return readServiceFile(worker)!.origin; };
+    assert.equal(origin(files.content), 'yardmaster');
+    assert.equal(origin(files.content.replace(process.env.PATH!, '/srv/added')), 'yardmaster');
+    assert.equal(origin(platform === 'linux' ? files.content.replace('RestartSec=10', 'RestartSec=20') : files.content.replace('  <key>RunAtLoad', '  <key>Nice</key><integer>5</integer>\n  <key>RunAtLoad')), 'edited');
+    const withHub = platform === 'linux' ? files.content.replace(' worker\n', ' worker --hub https://hub.example\n') : files.content.replace('<string>worker</string>', '<string>worker</string>\n    <string>--hub=https://hub.example</string>');
+    assert.equal(origin(withHub), 'edited');
+    assert.deepEqual([otherWorkerService(worker), (await serviceStatus(worker)).installed], ['takes tasks for https://hub.example', false]);
+    await assert.rejects(installService(files, worker), /Nothing was changed.* tasks for https:\/\/hub\.example/);
+    assert.equal(readFileSync(files.path, 'utf8'), withHub);
+    assert.equal(origin(own), 'own');
+    assert.equal((await serviceStatus(worker)).ownFile, files.path);
+    await assert.rejects(installService(files, worker), /your own service file.* start\. To let Yardmaster manage.*yardmaster[.-]worker/);
+    await assert.rejects(uninstallService(worker), /your own service file/);
+    assert.equal(readFileSync(files.path, 'utf8'), own);
+    assert.ok(!f.calls.some((c) => /enable|disable|bootout/.test(c)), f.calls.join('\n'));
+  }
 });

@@ -30,6 +30,30 @@ const MAX_EVENTS_PER_BATCH = 200;
 /** Close codes a page understands. The page reads the board to learn why its hub is away. */
 const CLOSE_SESSION_ENDED = 4401;
 const CLOSE_HUB_AWAY = 4503;
+/** A joined computer learns why it was turned away the same way. src/machine-channel.ts has the words for each. */
+const CLOSE_HUB_OLD = 4426;
+const CLOSE_TOO_MANY = 4429;
+const CLOSE_REFUSED = 4400;
+/**
+ * Joined computers per hub, and per network, so nobody can use up a hub by opening connections to it. Connections that
+ * the hub has not confirmed yet have their own few places, and give them up to newer ones: a computer signs in at once.
+ */
+const MAX_MACHINES = 64;
+const MAX_WAITING_MACHINES = 16;
+const MAX_MACHINES_PER_NETWORK = 16;
+const MAX_KNOCKS_PER_NETWORK = 60;
+/** The longest message the machines' protocol makes (src/noise.ts). */
+const MAX_MACHINE_MESSAGE = 65_535;
+const CHANNEL_BYTES = 8;
+/**
+ * A hub that was here this recently is likely between two connections. A computer that says it can wait is kept until the
+ * hub is back, which costs nothing while this object sleeps, and is quicker and calmer than asking again and again.
+ */
+const HUB_RECENT_MS = 2 * 60_000;
+/** Computers stop waiting by themselves long before this. One that does not gives its place back. */
+const MAX_WAIT_MS = 60_000;
+/** The first message of the machines' protocol has 48 bytes. Longer ones are not kept for the hub's return. */
+const MAX_HELLO = 256;
 /** Tells a page that this relay offers the socket stream; a page opened straight from a hub never sees it. */
 const LIVE_HEADER = { 'x-yardmaster-live': 'socket' };
 const RATE_WINDOW_MS = 5 * 60_000;
@@ -61,7 +85,7 @@ function json(data: unknown, status = 200, extraHeaders: Record<string, string> 
 
 async function sha256Hex(input: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return toHex(new Uint8Array(digest));
 }
 
 function timingSafeEqualStr(a: string, b: string): boolean {
@@ -95,6 +119,9 @@ function deviceHeaders(hubId: string, out: HubRpcResponse): Record<string, strin
     ? { ...LIVE_HEADER, 'set-cookie': makeDeviceCookie(hubId, out.setCookieToken, out.maxAge) } : LIVE_HEADER;
 }
 
+const toHex = (bytes: Uint8Array): string => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+const fromHex = (hex: string): Uint8Array => Uint8Array.from({ length: hex.length / 2 }, (_, i) => parseInt(hex.slice(i * 2, i * 2 + 2), 16));
+
 function clearDeviceCookie(): string {
   return `${COOKIE_NAME}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`;
 }
@@ -113,12 +140,22 @@ function savedCodes(value: unknown): string[] | undefined {
 
 /** One household or attacker usually controls a whole IPv6 /64, so its addresses share one limit. */
 function rateKey(ip: string): string {
+  return ip.includes(':') ? ipv6Groups(ip).slice(0, 4).join(':') : ip;
+}
+
+/** Like rateKey, but for a limit on open connections, where the /56 that providers commonly hand out counts as one. */
+function networkKey(ip: string): string {
   if (!ip.includes(':')) return ip;
+  const [a, b, c, d = '0'] = ipv6Groups(ip);
+  return [a, b, c, (parseInt(d, 16) >> 8).toString(16)].join(':');
+}
+
+function ipv6Groups(ip: string): string[] {
   const [head = '', tail] = ip.toLowerCase().split('::');
   const left = head.split(':').filter(Boolean);
   const right = (tail ?? '').split(':').filter(Boolean);
   const groups = tail === undefined ? left : [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
-  return groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, '')).join(':');
+  return groups.map((group) => group.replace(/^0+(?=.)/, ''));
 }
 
 /**
@@ -239,9 +276,21 @@ interface HubAttachment {
   pingedAt?: number;
   codeHashes?: string[];
   alarm?: boolean;
+  /** Whether this hub's version can serve joined computers. Missing on a tunnel accepted by an earlier relay, which never asked. */
+  machines?: boolean;
 }
 
 interface PageAttachment { deviceId: string }
+
+interface MachineAttachment {
+  channel: string; network: string; openedAt: number; ready: boolean;
+  /** Set for a computer that can wait for a hub that is between two connections. */
+  waits?: boolean;
+  /** Its first message, in hex, until a hub answers it. A hub that comes back over a new tunnel is given it again. */
+  hello?: string;
+  /** The hub answered, so the two share keys that a new tunnel's hub does not have. */
+  answered?: boolean;
+}
 
 interface PageStream { controller: ReadableStreamDefaultController<Uint8Array>; deviceId: string; end(): void }
 
@@ -271,6 +320,9 @@ interface HubMeta {
  * Per-hub Durable Object on the WebSocket Hibernation API. It holds the hub's outgoing tunnel, passes browser requests
  * through it, and sends the hub's events to the pages that are open. Pages use hibernating sockets too, so the object
  * sleeps between events; only a page from before them holds it awake with an event stream.
+ *
+ * Joined computers each get a channel through the same tunnel. What they and the hub say is sealed between the two, so
+ * the relay only moves bytes: it can see addresses, sizes and times, and nothing else.
  */
 export class HubRelayDO extends DurableObject<Env> {
   private readonly pending = new Map<string, PendingRpc>();
@@ -278,6 +330,9 @@ export class HubRelayDO extends DurableObject<Env> {
   private readonly encoder = new TextEncoder();
   private changeTimer: ReturnType<typeof setTimeout> | null = null;
   private changedAt = 0;
+  /** Recent connections per network. In memory: someone who keeps knocking also keeps this object awake. */
+  private readonly knocks = new Map<string, number[]>();
+  private syncing: Promise<void> = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -306,13 +361,33 @@ export class HubRelayDO extends DurableObject<Env> {
    * must never receive a browser's pairing code or device token. A silent one belongs to a computer that is asleep or
    * has changed networks, and would only make the browser wait.
    */
-  private hubSocket(): { ws: WebSocket; quiet: number } | null {
-    for (const { ws, attachment } of this.hubTunnels()) {
-      if (ws.readyState !== WebSocket.OPEN || !attachment.authed) continue;
+  private hubSocket(): { ws: WebSocket; quiet: number; machines: boolean | undefined } | null {
+    // The newest first: the platform can go on listing an earlier tunnel that broke without a word, and sending to it
+    // loses the message silently.
+    const proven = this.hubTunnels().filter(({ ws, attachment }) => ws.readyState === WebSocket.OPEN && attachment.authed)
+      .sort((a, b) => (b.attachment.authedAt ?? 0) - (a.attachment.authedAt ?? 0));
+    for (const { ws, attachment } of proven) {
       const quiet = this.quietFor(ws, attachment);
-      if (quiet < HUB_SILENT_MS) return { ws, quiet };
+      if (quiet < HUB_SILENT_MS) return { ws, quiet, machines: attachment.machines };
     }
     return null;
+  }
+
+  /** How long ago anything was heard from the hub, over any tunnel. */
+  private async hubGoneFor(): Promise<number> {
+    const quiet = this.hubTunnels().filter(({ attachment }) => attachment.authed).map(({ ws, attachment }) => this.quietFor(ws, attachment));
+    return Math.min(Date.now() - ((await this.readMeta())?.lastSeenAt ?? 0), ...quiet);
+  }
+
+  /**
+   * Beside the hub's messages, never before them: the platform hands over a socket's next message only once the handler of
+   * the last one is done, so waiting here would hold back what the hub answers to computers and pages. In order, so an
+   * earlier list never replaces a later one.
+   */
+  private syncSoon(hubId: string, codeHashes: string[], ip: string | undefined): void {
+    this.syncing = this.syncing.then(() => this.sync(hubId, codeHashes, ip))
+      .catch((err: unknown) => console.error(`Could not renew the codes of a hub: ${(err as Error).message}`));
+    this.ctx.waitUntil(this.syncing);
   }
 
   private async sync(hubId: string, codeHashes: string[], ip: string | undefined): Promise<void> {
@@ -450,6 +525,123 @@ export class HubRelayDO extends DurableObject<Env> {
     return socket ? this.acceptPage(deviceId) : this.openStream(deviceId);
   }
 
+  // ---------- joined computers ----------
+
+  private machineSockets(): { ws: WebSocket; machine: MachineAttachment }[] {
+    return this.ctx.getWebSockets('machine').filter((ws) => ws.readyState === WebSocket.OPEN)
+      .flatMap((ws) => {
+        const machine = ws.deserializeAttachment() as MachineAttachment | null;
+        return machine ? [{ ws, machine }] : [];
+      });
+  }
+
+  private knocksTooOften(network: string): boolean {
+    const since = Date.now() - RATE_WINDOW_MS;
+    for (const [key, times] of this.knocks) if ((times.at(-1) ?? 0) <= since) this.knocks.delete(key);
+    const recent = (this.knocks.get(network) ?? []).filter((at) => at > since);
+    if (recent.length >= MAX_KNOCKS_PER_NETWORK) return true;
+    this.knocks.set(network, [...recent, Date.now()]);
+    return false;
+  }
+
+  /**
+   * Turns a computer away. The reason also goes ahead as a message, because Node reports a closed socket only once the
+   * network connection under it has ended, which can take many seconds after the closing frame.
+   */
+  private turnAway(ws: WebSocket, code: number, reason: string): void {
+    try { ws.send(JSON.stringify({ type: 'closed', code })); } catch { /* It left first. */ }
+    ws.close(code, reason);
+  }
+
+  private refuseMachine(code: number, reason: string): Response {
+    const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
+    this.ctx.acceptWebSocket(server, ['refused']);
+    this.turnAway(server, code, reason);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private async acceptMachine(ip: string | null, waits: boolean): Promise<Response> {
+    const network = networkKey(ip ?? 'unknown');
+    if (this.knocksTooOften(network)) return this.refuseMachine(CLOSE_TOO_MANY, 'too many connections');
+    const mayWait = waits && await this.hubGoneFor() < HUB_RECENT_MS;
+    let hub = this.hubSocket();
+    if (hub && hub.machines === undefined) {
+      // The hub comes back within seconds, and says then what it can do.
+      hub.ws.close(1012, 'relay updated');
+      hub = null;
+    }
+    if (!hub && !mayWait) return this.refuseMachine(CLOSE_HUB_AWAY, 'hub away');
+    if (hub && !hub.machines) return this.refuseMachine(CLOSE_HUB_OLD, 'hub too old');
+    for (const { ws, machine } of this.machineSockets()) if (!machine.answered && machine.waits && Date.now() - machine.openedAt > MAX_WAIT_MS) this.closeMachine(ws, machine, CLOSE_HUB_AWAY, 'waited too long');
+    const open = this.machineSockets();
+    const waiting = open.filter(({ machine }) => !machine.ready).sort((a, b) => a.machine.openedAt - b.machine.openedAt);
+    if (open.length - waiting.length >= MAX_MACHINES || open.filter(({ machine }) => machine.network === network).length >= MAX_MACHINES_PER_NETWORK) {
+      return this.refuseMachine(CLOSE_TOO_MANY, 'too many connections');
+    }
+    if (waiting.length >= MAX_WAITING_MACHINES) this.closeMachine(waiting[0]!.ws, waiting[0]!.machine, CLOSE_TOO_MANY, 'made room');
+    const channel = toHex(crypto.getRandomValues(new Uint8Array(CHANNEL_BYTES)));
+    const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
+    this.ctx.acceptWebSocket(server, ['machine', channel]);
+    server.serializeAttachment({ channel, network, openedAt: Date.now(), ready: false, ...(waits ? { waits } : {}) } satisfies MachineAttachment);
+    if (hub) hub.ws.send(JSON.stringify({ type: 'machine_open', channel }));
+    else server.send(JSON.stringify({ type: 'waiting' }));
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private fromMachine(ws: WebSocket, raw: string | ArrayBuffer): void {
+    if (raw === PING) { ws.send(PONG); return; }
+    const machine = ws.deserializeAttachment() as MachineAttachment | null;
+    if (!machine) return;
+    if (typeof raw === 'string' || !raw.byteLength || raw.byteLength > MAX_MACHINE_MESSAGE) return this.closeMachine(ws, machine, CLOSE_REFUSED, 'not a machine message');
+    const first = machine.waits && !machine.answered && !machine.hello && raw.byteLength <= MAX_HELLO;
+    if (first) ws.serializeAttachment({ ...machine, hello: toHex(new Uint8Array(raw)) } satisfies MachineAttachment);
+    const hub = this.hubSocket();
+    if (hub) this.toHub(hub.ws, machine.channel, new Uint8Array(raw));
+    else if (!first) this.closeMachine(ws, machine, CLOSE_HUB_AWAY, 'hub away');
+  }
+
+  private toHub(hub: WebSocket, channel: string, content: Uint8Array): void {
+    const message = new Uint8Array(CHANNEL_BYTES + content.length);
+    message.set(fromHex(channel));
+    message.set(content, CHANNEL_BYTES);
+    try { hub.send(message); } catch { /* Its close handler ends the channels. */ }
+  }
+
+  private toMachine(raw: ArrayBuffer): void {
+    if (raw.byteLength <= CHANNEL_BYTES || raw.byteLength > CHANNEL_BYTES + MAX_MACHINE_MESSAGE) return;
+    const channel = toHex(new Uint8Array(raw, 0, CHANNEL_BYTES));
+    const target = this.machineSockets().find(({ machine }) => machine.channel === channel);
+    if (!target) return;
+    const { ws, machine } = target;
+    if (!machine.answered) {
+      const { hello: _done, ...rest } = machine;
+      ws.serializeAttachment({ ...rest, answered: true } satisfies MachineAttachment);
+    }
+    try { ws.send(raw.slice(CHANNEL_BYTES)); } catch { /* Its close handler tells the hub. */ }
+  }
+
+  private closeMachine(ws: WebSocket, { channel }: MachineAttachment, code: number, reason: string): void {
+    this.turnAway(ws, code, reason);
+    try { this.hubSocket()?.ws.send(JSON.stringify({ type: 'machine_close', channel })); } catch { /* The hub is gone. */ }
+  }
+
+  /**
+   * A channel lives as long as the tunnel it was opened through: a hub that comes back does not know its keys. A computer
+   * that no hub has answered yet has no keys, so it stays for the hub that returns.
+   */
+  private closeMachines(): void {
+    for (const { ws, machine } of this.machineSockets()) if (machine.answered || !machine.waits) this.turnAway(ws, CLOSE_HUB_AWAY, 'hub away');
+  }
+
+  /** Gives a hub that is back the computers that waited for it, with what they said. */
+  private offerWaiting(hub: WebSocket, serves: boolean): void {
+    for (const { ws, machine } of this.machineSockets()) {
+      if (!serves) { this.turnAway(ws, CLOSE_HUB_OLD, 'hub too old'); continue; }
+      hub.send(JSON.stringify({ type: 'machine_open', channel: machine.channel }));
+      if (machine.hello) this.toHub(hub, machine.channel, fromHex(machine.hello));
+    }
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const upgrade = request.headers.get('upgrade')?.toLowerCase() === 'websocket';
@@ -482,6 +674,10 @@ export class HubRelayDO extends DurableObject<Env> {
     }
     if (request.method === 'GET' && url.pathname === '/stream') return this.openPage(request, false);
 
+    if (request.method === 'GET' && url.pathname === '/machine') {
+      return upgrade ? this.acceptMachine(request.headers.get(CLIENT_IP_HEADER), url.searchParams.has('wait')) : json({ ok: false, error: 'WebSocket upgrade required.' }, 426);
+    }
+
     // 4. Forwarded RPC / pair / session requests from Worker entrypoint
     if (request.method === 'POST' && url.pathname === '/forward') {
       const payload = await request.json() as Record<string, unknown>;
@@ -496,17 +692,22 @@ export class HubRelayDO extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
+    const tags = this.ctx.getTags(ws);
+    if (tags.includes('machine')) return this.fromMachine(ws, raw);
     // Pages only listen. Nothing a page sends may reach the code that trusts a hub.
-    if (!this.ctx.getTags(ws).includes('hub')) return;
+    if (!tags.includes('hub')) return;
+    const attachment = (ws.deserializeAttachment() as HubAttachment | null) ?? {};
+    if (typeof raw !== 'string') {
+      if (attachment.authed) this.toMachine(raw);
+      else ws.close(1008, 'unauthenticated');
+      return;
+    }
     let msg: Record<string, unknown>;
     try {
-      const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw);
-      msg = JSON.parse(text) as Record<string, unknown>;
+      msg = JSON.parse(raw) as Record<string, unknown>;
     } catch {
       return;
     }
-
-    const attachment = (ws.deserializeAttachment() as HubAttachment | null) ?? {};
 
     if (msg.type === 'ping') {
       // Reached only when the platform did not answer it; the time must be kept here then.
@@ -525,7 +726,7 @@ export class HubRelayDO extends DurableObject<Env> {
     if (msg.type === 'codes' && Array.isArray(msg.codeHashes) && attachment.hubId) {
       const codeHashes = savedCodes(msg.codeHashes) ?? [];
       ws.serializeAttachment({ ...attachment, codeHashes });
-      await this.sync(attachment.hubId, codeHashes, attachment.ip);
+      this.syncSoon(attachment.hubId, codeHashes, attachment.ip);
       return;
     }
 
@@ -538,6 +739,17 @@ export class HubRelayDO extends DurableObject<Env> {
         // An object, because older pages read any array as events.
         + (activity.length ? `event: activity\ndata: ${JSON.stringify({ activity })}\n\n` : '')
         + (refresh ? 'event: refresh\ndata: {}\n\n' : ''));
+      return;
+    }
+
+    if (msg.type === 'machine_close' && typeof msg.channel === 'string') {
+      const code = typeof msg.code === 'number' && msg.code >= 4400 && msg.code < 4500 ? msg.code : CLOSE_REFUSED;
+      for (const { ws: socket, machine } of this.machineSockets()) if (machine.channel === msg.channel) this.turnAway(socket, code, 'closed by the hub');
+      return;
+    }
+
+    if (msg.type === 'machine_ready' && typeof msg.channel === 'string') {
+      for (const { ws: socket, machine } of this.machineSockets()) if (machine.channel === msg.channel) socket.serializeAttachment({ ...machine, ready: true } satisfies MachineAttachment);
       return;
     }
 
@@ -597,7 +809,9 @@ export class HubRelayDO extends DurableObject<Env> {
     // A tunnel can stay up for weeks without a new sync; its codes must not lapse meanwhile.
     await this.ctx.storage.setAlarm(now + RENEW_EVERY_MS);
     const codeHashes = savedCodes(msg.codeHashes);
-    ws.serializeAttachment({ authed: true, hubId, ip: attachment.ip, authedAt: now, codeHashes, alarm: true } satisfies HubAttachment);
+    const machines = Array.isArray(msg.features) && msg.features.includes('machines');
+    ws.serializeAttachment({ authed: true, hubId, ip: attachment.ip, authedAt: now, codeHashes, alarm: true, machines } satisfies HubAttachment);
+    this.closeMachines();
     // Close any older socket for this hub so only one active tunnel owns the hubId. After this one is proven, so the pages
     // never hear that the hub left.
     for (const other of this.ctx.getWebSockets('hub')) {
@@ -607,9 +821,10 @@ export class HubRelayDO extends DurableObject<Env> {
     }
     // Answered before the sync, so the time it takes says nothing about whether a code was free. The hub checks every
     // device named here before it sends events: one may have been revoked while the hub was away.
-    ws.send(JSON.stringify({ type: 'auth_ok', features: ['events'], watching: this.watching() }));
+    ws.send(JSON.stringify({ type: 'auth_ok', features: ['events', 'machines'], watching: this.watching() }));
+    this.offerWaiting(ws, machines);
     this.toPages({ type: 'hub', online: true }, '');
-    if (codeHashes) await this.sync(hubId, codeHashes, attachment.ip);
+    if (codeHashes) this.syncSoon(hubId, codeHashes, attachment.ip);
   }
 
   /** Renews the hub's codes once a day while its tunnel is up. The whole list, so a code the hourly limit held back is tried again. */
@@ -624,8 +839,15 @@ export class HubRelayDO extends DurableObject<Env> {
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
+    // The platform wants its closing frame answered here, also for a side that closed first. A broken one has none.
+    try { ws.close(); } catch { /* Nothing to answer. */ }
     const tags = this.ctx.getTags(ws);
     if (tags.includes('page')) this.tellHubWhoWatches(ws);
+    if (tags.includes('machine')) {
+      const machine = ws.deserializeAttachment() as MachineAttachment | null;
+      try { if (machine) this.hubSocket()?.ws.send(JSON.stringify({ type: 'machine_close', channel: machine.channel })); } catch { /* The hub is gone. */ }
+      return;
+    }
     if (!tags.includes('hub')) return;
     const attachment = ws.deserializeAttachment() as HubAttachment | null;
     if (!attachment?.authed) return;
@@ -637,14 +859,16 @@ export class HubRelayDO extends DurableObject<Env> {
       p.reject(new HubUnavailable('hub_disconnected'));
       this.pending.delete(reqId);
     }
+    this.closeMachines();
     // Page sockets stay open: they hear about the hub's return without asking. An event stream ends, which older pages
     // read as a lost connection.
     this.toPages({ type: 'hub', online: false }, '');
     for (const stream of [...this.streams]) stream.end();
   }
 
-  async webSocketError(): Promise<void> {
-    // Handled by webSocketClose.
+  /** The platform reports some broken connections only here, and never calls webSocketClose for them. */
+  async webSocketError(ws: WebSocket): Promise<void> {
+    await this.webSocketClose(ws);
   }
 }
 
@@ -664,9 +888,26 @@ export default {
       return stub.fetch(new Request(request, { headers }));
     }
 
-    // 2. Public health check
+    // 2. Public health check. `machines` tells a computer that cannot join whether this relay is too old for it.
     if (request.method === 'GET' && url.pathname === '/api/health') {
-      return json({ ok: true, name: 'yardmaster-cloud', relay: true });
+      return json({ ok: true, name: 'yardmaster-cloud', relay: true, machines: true });
+    }
+
+    // A joined computer's connection. Everything on it is sealed for the hub, so there is nothing to check here except
+    // that no browser is behind it: a browser always sends one of these headers, and ym never does.
+    const machine = url.pathname.match(/^\/h\/([^/]+)\/connect$/);
+    if (machine && HUB_ID_RE.test(machine[1]!)) {
+      if (['cookie', 'origin', 'sec-fetch-site'].some((name) => request.headers.has(name))) return json({ ok: false, error: 'Only ym can open this connection.' }, 403);
+      if (request.method !== 'GET' || request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return json({ ok: false, error: 'WebSocket upgrade required.' }, 426);
+      const ip = request.headers.get('cf-connecting-ip');
+      return env.HUB_RELAY.get(env.HUB_RELAY.idFromName(machine[1]!)).fetch(`https://internal/machine${url.searchParams.has('wait') ? '?wait=1' : ''}`, {
+        method: 'GET', headers: { upgrade: 'websocket', ...(ip ? { [CLIENT_IP_HEADER]: ip } : {}) },
+      });
+    }
+    if (url.pathname.startsWith('/h/')) {
+      return new Response('This link joins a computer to Yardmaster. It is not a page. On the computer you want to add, run: ym start --join, followed by the whole link in quotes.\n', {
+        status: 404, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' },
+      });
     }
 
     // 3. Pair browser device using user-made access code OR one-time pairing code

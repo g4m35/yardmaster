@@ -8,6 +8,7 @@ import { clearSent, takeDraft, useDraft } from '@/lib/drafts';
 import { clip, shortTitle } from '@/lib/format';
 import { featuresOf } from '@/lib/features';
 import { choosePanel, type Panel } from '@/lib/panels';
+import { printable } from '@/lib/printable';
 import { go, useRoute } from '@/lib/route';
 import { summariesOf } from '@/lib/summaries';
 import type { AttentionKind } from '@/lib/types';
@@ -16,16 +17,16 @@ import { useArmed } from './approve';
 import { Screenshot } from './FeatureParts';
 import { focusAfterRemoval } from './focus';
 import { useStore } from './hub';
-import { Term } from './Term';
 import styles from './NeedRow.module.css';
 
 export const KIND: Record<AttentionKind, { label: string; tone: BadgeTone }> = {
   question: { label: 'Question', tone: 'warning' },
-  approval: { label: 'Ready to merge', tone: 'info' },
+  approval: { label: 'Ready to approve', tone: 'info' },
   scope: { label: 'Changed other files', tone: 'warning' },
   failure: { label: 'Stopped', tone: 'danger' },
   stuck: { label: 'Stuck', tone: 'danger' },
   other: { label: 'Needs you', tone: 'warning' },
+  place: { label: 'Where it may run', tone: 'warning' },
 };
 
 /**
@@ -42,7 +43,7 @@ export function NeedRow({ item, primary, disabled, plain = false, head = true, s
   const kind = KIND[item.kind];
   const nativeQuestion = item.kind === 'question' && item.native && takesGuidance({ status: item.status });
   const label = item.status === 'failed' ? 'Failed'
-    : item.kind === 'approval' ? (plain ? 'Ready for your OK' : <>Ready to <Term word="merge">merge</Term></>) : kind.label;
+    : item.kind === 'approval' ? (plain ? 'Ready for your OK' : 'Ready to approve') : kind.label;
   const rowRef = useRef<HTMLLIElement>(null);
   // A control used here (by click, Enter or the A key) is disabled once its work is done, and a browser then drops focus
   // to the page body before the row leaves; the row remembers it was used so focus still moves on.
@@ -67,6 +68,8 @@ export function NeedRow({ item, primary, disabled, plain = false, head = true, s
         ? <Answer item={item} primary={primary} disabled={disabled} />
         : item.kind === 'approval'
           ? <Approve item={item} primary={primary} disabled={disabled} onRead={() => open('change')} plain={plain} screenshot={screenshot} />
+          : item.kind === 'place'
+            ? <AgreePlace item={item} primary={primary} disabled={disabled} onRead={() => open('details')} />
           : !hasNeedAction(item)
             ? <Why text={item.question ?? ''} />
             : <Retry item={item} primary={primary} disabled={disabled} foldNote />}
@@ -101,7 +104,7 @@ export function Answer({ item, primary, disabled }: { item: NeedItem; primary: b
     <>
       <blockquote className={styles.question}>{item.question || clip(item.why, 600)}</blockquote>
       <Textarea label="Your answer" data-note={item.id} value={text} rows={2} maxLength={4000}
-        description={running ? 'The agent restarts with your answer and keeps its work so far.' : 'The task goes back in the queue with your answer.'}
+        description={running ? 'The coding agent restarts with your answer and keeps its work so far.' : 'The task goes back to waiting with your answer.'}
         onChange={(e) => setText(e.target.value)} />
       {state.status === 'error' && <Failed error={state.error} />}
       <div className={styles.actions}>
@@ -125,7 +128,7 @@ export function Approve({ item, primary, disabled, onRead, plain = false, screen
     <>
       {plain ? (
         <>
-          <p className={styles.why}>Approving adds this finished work to your project.</p>
+          <p className={styles.why}>{item.waiting ?? 'Approving adds this finished work to your project.'}</p>
           <AgentSummary id={item.id} head={item.headSha ?? null} />
           {screenshot && <Screenshot taskId={item.id} large alt={`Screenshot of ${shortTitle(item.title)}`} />}
         </>
@@ -140,6 +143,32 @@ export function Approve({ item, primary, disabled, onRead, plain = false, screen
         <CancelTask id={item.id} disabled={disabled} />
       </div>
       <p className={styles.hint} role="status">{armed ? (plain ? 'Press A again, or Enter, to approve.' : 'Press A again, or Enter, to approve and merge.') : ''}</p>
+    </>
+  );
+}
+
+/**
+ * An agent on a joined computer wants work done on another one. Agreeing lets it start there. The finished change still
+ * goes through the usual checks and approval. `prompt` is shown whole, because it is what the owner agrees to.
+ */
+export function AgreePlace({ item, primary, disabled, prompt, files, onRead }: { item: NeedItem; primary: boolean; disabled: boolean; prompt?: string | null; files?: string[]; onRead?: () => void }) {
+  const store = useStore();
+  const [state, run] = useAction();
+  const done = state.status === 'done';
+  return (
+    <>
+      <Why text={printable(item.why)} />
+      {prompt && <blockquote className={styles.question}>{printable(prompt)}</blockquote>}
+      {files && files.length > 0 && <p className={styles.why}>Files: {printable(files.join(', '))}</p>}
+      {state.status === 'error' && <Failed error={state.error} />}
+      <div className={styles.actions}>
+        <Button variant={primary && !disabled && !done ? 'primary' : 'secondary'} disabled={disabled || done} loading={state.status === 'pending'}
+          onClick={() => run(async () => { await store.act('task.control', { id: item.id, action: 'approve', place: true, by: 'dashboard' }); featuresOf(store).acted(); })}>
+          {done ? 'Allowed' : 'Let it run there'}
+        </Button>
+        {onRead && <Button variant="secondary" onClick={onRead}>Read the request</Button>}
+        <CancelTask id={item.id} disabled={disabled} />
+      </div>
     </>
   );
 }
@@ -202,11 +231,11 @@ export function Retry({ item, primary, disabled, foldNote = false, onReview }: {
         <Textarea id={noteId} label="Retry note (optional)" data-note={item.id} value={text} rows={2} maxLength={4000} autoFocus={noteOpen}
           onFocus={() => setNoteOpen(true)} onChange={(e) => setText(e.target.value)} />
       )}
-      {state.status === 'error' && <Failed error={`It was not queued again. ${state.error}`} />}
+      {state.status === 'error' && <Failed error={`It could not be added again. ${state.error}`} />}
       <div className={styles.actions}>
         {review && <Button variant={primary ? 'primary' : 'secondary'} onClick={review}>Review allowed files</Button>}
         <Button variant={primary && !review && !disabled && state.status !== 'done' ? 'primary' : 'secondary'} disabled={disabled || state.status === 'done'} loading={state.status === 'pending'} onClick={retry}>
-          {state.status === 'done' ? 'Queued again' : 'Try again'}
+          {state.status === 'done' ? 'Waiting again' : 'Try again'}
         </Button>
         {foldNote && notes && (
           <Button type="button" variant="ghost" aria-expanded={showNote} aria-controls={showNote ? noteId : undefined} onClick={toggleNote}>

@@ -227,7 +227,7 @@ export function Renewals({ offline, projects, filterProjectId, hideHeading = fal
     body = !detected && (
       <EmptyState
         title="Add or auto-detect your subscriptions"
-        description="Scan your project stacks, custom domains (with live RDAP expiry dates), and local tools—or import a bank/card CSV statement locally for exact bills."
+        description="Scan your project stacks, custom domains (with live RDAP expiry dates), and local tools, or import a bank/card CSV statement locally for exact bills."
         action={
           <span className={styles.headActions}>
             <Button disabled={offline} loading={detecting} onClick={() => { void runDetect(); }}>

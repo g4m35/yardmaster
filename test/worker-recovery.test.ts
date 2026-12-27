@@ -8,6 +8,7 @@ import { openDb } from '../src/db.ts';
 import { Coordinator } from '../src/coordinator.ts';
 import { buildMethods, localClient, type Client } from '../src/api.ts';
 import { WorkerJournal } from '../src/worker-journal.ts';
+import { HubBusy, HubUnreachable } from '../src/machine-channel.ts';
 import { WorkerLoop, type BranchTransport } from '../src/worker.ts';
 import { Semaphore } from '../src/runner.ts';
 import { Integrator } from '../src/integrator.ts';
@@ -15,7 +16,7 @@ import { loadConfig } from '../src/config.ts';
 import { groupAlive, processStartTime, terminateOwnedGroup } from '../src/proc.ts';
 import { recover } from '../src/janitor.ts';
 import { listHeld } from '../src/budgets.ts';
-import { sandbox, sh, until } from './helpers.ts';
+import { deliver, sandbox, sh, until } from './helpers.ts';
 
 async function fixture() {
   const box = sandbox({ review: { mode: 'never' }, worktree: { warmStart: 'off' }, cleanup: { auto: false, deleteMergedBranches: false } });
@@ -94,6 +95,37 @@ test('lost-machine attestation is owner-only, requires stale connection and neve
     assert.equal(listHeld(s.coord.db).length, 0);
     assert.ok(s.coord.eventsSince(0, s.project.id, 100).some(event => event.kind === 'process.owner_confirmed_stopped'));
   } finally { await s.close(); }
+});
+
+for (const step of ['agent ended', 'agent registered', 'agent allowed', 'agent allowed, answer lost']) test(`work comes back after the hub was away longer than the claim: ${step} unheard`, async () => {
+  const s = await fixture(); const child = await sleeper();
+  try {
+    let away = false;
+    const client = new Proxy(s.client, { get: (target, key: keyof Client) => (away ? async () => { throw new Error('The connection to your hub was lost.'); } : target[key]) });
+    const journal = s.journal(), api = journal.wrap(client);
+    const runId = await api['run.start']({ taskId: s.task.id, machineId: 'm-worker', agent: 'mock', logPath: '', owner: s.owner });
+    const say = (patch: Parameters<Client['run.update']>[0]['patch']) => api['run.update']({ runId, owner: s.owner, patch });
+    const registered = { phase: 'agent', pid: child.pid!, proc_started: await processStartTime(child.pid!) };
+    if (step.startsWith('agent allowed')) {
+      if (step.endsWith('answer lost')) s.coord.updateRun(runId, { phase: 'agent:spawning' });
+      away = true;
+      await assert.rejects(say({ phase: 'agent:spawning' }));
+    } else {
+      await say({ phase: 'agent:spawning' });
+      away = step === 'agent registered';
+      await (away ? assert.rejects(say(registered)) : say(registered));
+      away = true;
+      if (step === 'agent ended') { await terminateOwnedGroup(child.pid!, { graceMs: 20 }); await assert.rejects(say({ phase: 'collect', pid: null, proc_started: null })); }
+    }
+    s.coord.updateTask(s.task.id, { lease_until: Date.now() - 1 });
+    await recover(s.coord, 'm-hub', new Set());
+    assert.match(s.coord.getTask(s.task.id)!.attention!, /^Waiting for the machine that ran this task to reconnect/);
+    away = false;
+    assert.equal((await journal.recover(client)).size, 0);
+    assert.equal(groupAlive(child.pid!), step.startsWith('agent allowed'), 'only a process of this run is stopped');
+    assert.equal(s.coord.getTask(s.task.id)!.status, 'queued');
+    assert.deepEqual([journal.runs, listHeld(s.coord.db).length], [{}, 0]);
+  } finally { await terminateOwnedGroup(child.pid!, { graceMs: 20 }); await s.close(); }
 });
 
 async function sleeper() {
@@ -215,20 +247,21 @@ test('final sequenced usage survives restart and replays exactly once before exi
   } finally { await s.close(); }
 });
 
-async function readyArtifact(s: Awaited<ReturnType<typeof fixture>>) {
+async function readyArtifact(s: Awaited<ReturnType<typeof fixture>>, task = s.task) {
+  const owner = { generation: task.generation, assignee: task.assignee! };
   const base = sh(s.repo, 'git', ['rev-parse', 'HEAD']);
-  const path = join(s.root, 'worktrees', `repo-${s.project.id.slice(2, 8)}`, s.task.id);
+  const path = join(s.root, 'worktrees', `repo-${s.project.id.slice(2, 8)}`, task.id);
   mkdirSync(join(path, '..'), { recursive: true });
-  sh(s.repo, 'git', ['worktree', 'add', '-qb', s.task.branch!, path, base]);
+  sh(s.repo, 'git', ['worktree', 'add', '-qb', task.branch!, path, base]);
   writeFileSync(join(path, 'result.txt'), 'accepted');
   sh(path, 'git', ['add', '-A']); sh(path, 'git', ['commit', '-qm', 'accepted']);
   const head = sh(path, 'git', ['rev-parse', 'HEAD']);
   const journal = s.journal();
-  const api = journal.wrap(s.client, { repo: s.repo, branch: s.task.branch!, base });
-  const runId = await api['run.start']({ taskId: s.task.id, machineId: 'm-worker', agent: 'mock', logPath: '', owner: s.owner });
-  await api['run.update']({ runId, owner: s.owner, patch: { status: 'done', pid: null, phase: 'prepare' } });
-  await api['run.exit']({ runId, taskId: s.task.id, owner: s.owner, reaped: true, noLaunchPhase: 'prepare' });
-  await api['task.update']({ id: s.task.id, owner: s.owner, patch: { status: 'ready', head_sha: head, base_sha: base, worktree: path, ready_at: Date.now(), lease_until: null } });
+  const api = journal.wrap(s.client, { repo: s.repo, branch: task.branch!, base });
+  const runId = await api['run.start']({ taskId: task.id, machineId: 'm-worker', agent: 'mock', logPath: '', owner });
+  await api['run.update']({ runId, owner, patch: { status: 'done', pid: null, phase: 'prepare' } });
+  await api['run.exit']({ runId, taskId: task.id, owner, reaped: true, noLaunchPhase: 'prepare' });
+  await api['task.update']({ id: task.id, owner, patch: { status: 'ready', head_sha: head, base_sha: base, worktree: path, ready_at: Date.now(), lease_until: null } });
   journal.release();
   return { path, head, base };
 }
@@ -239,17 +272,93 @@ test('ready artifact is durable before ready RPC; transient upload retries acros
     const { head } = await readyArtifact(s);
     let calls = 0;
     const transport: BranchTransport = { async fetchBase() {}, async uploadBranch(task) { calls++; assert.equal(task.head_sha, head); if (calls === 1) throw new Error('temporary network failure'); return { head }; } };
-    await s.worker(transport).recoverLocal();
+    await deliver(s.worker(transport));
     assert.equal(s.coord.getTask(s.task.id)!.status, 'ready');
     await s.stopControllers();
     const saved = s.journal();
     await saved.acquire(s.client);
     assert.equal(saved.artifacts[s.task.id]!.failures, 1);
     saved.artifacts[s.task.id]!.retryAt = 0; saved.save(); saved.release();
-    await s.worker(transport).recoverLocal();
+    await deliver(s.worker(transport));
     assert.equal(calls, 2);
     assert.equal(s.journal().artifacts[s.task.id]!.uploaded, true);
     assert.equal(s.coord.runsFor(s.task.id).length, 1, 'upload must not launch another model attempt');
+  } finally { await s.close(); }
+});
+
+test('an upload that a break stopped is tried again while a long one is still under way, and new work waits for both', { timeout: 40_000 }, async () => {
+  const s = await fixture();
+  const long = Promise.withResolvers<void>();
+  try {
+    await readyArtifact(s);
+    s.coord.addTasks(s.project.id, [{ title: 'Small unrelated work', prompt: '@mock write other.txt correct', agent: 'mock' }], 'test');
+    const second = s.coord.claimNext({ machineId: 'm-worker', agents: ['mock'], repos: { [s.project.id]: s.repo }, runningByAgent: {}, activeTaskIds: [s.task.id] })!.task;
+    await readyArtifact(s, second);
+    const uploaded = (id: string) => s.journal().artifacts[id]!.uploaded;
+    let breaks = 0, claims = 0, underWay = false;
+    const client = new Proxy(s.client, { get(target, key: keyof Client) {
+      if (key === 'worker.claim') return async () => { claims++; return null; };
+      if (key === 'task.get') return async (p: Parameters<Client['task.get']>[0]) => {
+        if (p.id === second.id && !breaks++) throw new HubUnreachable('The connection broke.');
+        return target[key](p);
+      };
+      return target[key];
+    } });
+    const worker = s.worker({ async fetchBase() {}, async uploadBranch(task) { if (task.id === s.task.id) { underWay = true; await long.promise; } return { head: task.head_sha! }; } }, client);
+    await worker.tick();
+    await until(() => underWay && breaks === 1, Boolean, 10_000, 'the long upload, and the break of the small one');
+    assert.equal(uploaded(second.id), false);
+    // As each report does.
+    await until(async () => { await worker.tick(); return uploaded(second.id); }, Boolean, 10_000, 'the small one to arrive');
+    await worker.tick();
+    assert.deepEqual([uploaded(s.task.id), worker.delivering, worker.owesLook, claims], [false, true, true, 0]);
+    assert.deepEqual(Object.values(s.journal().runs).map((run) => run.taskId), [s.task.id], 'the looks meanwhile left the long one alone');
+    long.resolve();
+    await until(() => uploaded(s.task.id), Boolean, 10_000, 'the long one to arrive');
+    assert.deepEqual(s.journal().runs, {});
+    await until(() => worker.delivering, (sending) => !sending);
+    await worker.tick();
+    assert.deepEqual([claims, worker.owesLook], [1, false]);
+  } finally { long.resolve(); await s.close(); }
+});
+
+test('a look for new work that found no room or failed is owed until the hub was asked', async () => {
+  const s = await fixture();
+  try {
+    let room = false, broken = true, claims = 0;
+    const client = new Proxy(s.client, { get(target, key: keyof Client) {
+      if (key === 'worker.claim') return async () => { claims++; if (broken) throw new HubUnreachable('The connection broke.'); return null; };
+      return target[key];
+    } });
+    const worker = s.worker(noopTransport, client);
+    Object.assign(worker, { sampleMemory: async () => ({ availableMb: 64_000, pressure: room ? 'normal' : 'critical', sampledAt: Date.now() }) });
+    await worker.tick();
+    assert.deepEqual([claims, worker.owesLook], [0, true], 'no room');
+    room = true;
+    await assert.rejects(worker.tick(), /The connection broke/);
+    assert.deepEqual([claims, worker.owesLook], [1, true], 'no answer');
+    broken = false;
+    await worker.tick();
+    assert.deepEqual([claims, worker.owesLook], [2, false]);
+  } finally { await s.close(); }
+});
+
+for (const known of [true, false]) test(`checked work the hub never heard of is ${known ? 'reported again and delivered' : 'given back when it cannot be reported again'}`, async () => {
+  const s = await fixture();
+  try {
+    const { head } = await readyArtifact(s);
+    // As the hub has it when the last message was lost: the checks passed, and the task is still being checked.
+    s.coord.updateTask(s.task.id, { status: 'verifying', head_sha: head, ready_at: null, lease_until: Date.now() + 90_000 });
+    s.coord.updateRun(s.coord.latestRun(s.task.id)!.id, { status: 'succeeded' });
+    if (!known) { const journal = s.journal(); await journal.acquire(s.client); delete journal.artifacts[s.task.id]!.ready; journal.save(); journal.release(); }
+    let uploads = 0;
+    const worker = s.worker({ async fetchBase() {}, async uploadBranch(task) { uploads++; assert.equal(task.status, 'ready'); return { head }; } });
+    await deliver(worker);
+    assert.deepEqual([s.coord.getTask(s.task.id)!.status, uploads, worker.unfinished], known ? ['ready', 1, false] : ['verifying', 0, false]);
+    const lease = s.coord.getTask(s.task.id)!.lease_until;
+    await worker.heartbeat();
+    if (!known) assert.equal(s.coord.getTask(s.task.id)!.lease_until, lease, 'its claim is left to run out');
+    assert.equal(s.coord.runsFor(s.task.id).length, 1);
   } finally { await s.close(); }
 });
 
@@ -262,12 +371,12 @@ test('canceling during upload aborts within heartbeat while another claim still 
     assert.equal(claim.id, second.id);
     let signal: AbortSignal | undefined;
     const worker = s.worker({ async fetchBase() {}, async uploadBranch(_task, _repo, _branch, _base, incoming) { signal = incoming; await new Promise((_resolve, reject) => incoming!.addEventListener('abort', () => reject(new Error('aborted')), { once: true })); return { head: '' }; } });
-    worker.active.set(second.id, { task: claim, agent: 'mock' });
-    const recovering = worker.recoverLocal();
+    worker.active.set(second.id, { task: claim, agent: 'mock', leaseUntil: Date.now() + 60_000 });
+    await worker.recoverLocal();
     await until(() => !!signal, Boolean);
     s.coord.control(s.task.id, 'cancel', 'test');
     await worker.heartbeat();
-    await recovering;
+    await until(() => worker.delivering, (sending) => !sending);
     assert.equal(signal!.aborted, true);
     assert.ok(s.coord.getTask(second.id)!.lease_until! > Date.now());
   } finally { await s.close(); }
@@ -300,11 +409,25 @@ test('upload retry budget is bounded and never invokes a new agent', async () =>
     for (let i = 0; i < 7; i++) {
       await s.stopControllers();
       const journal = s.journal(); await journal.acquire(s.client); journal.artifacts[s.task.id]!.retryAt = 0; journal.save(); journal.release();
-      await s.worker(transport).recoverLocal();
+      await deliver(s.worker(transport));
     }
     assert.equal(calls, 6);
     assert.equal(s.coord.getTask(s.task.id)!.status, 'needs_human');
     assert.equal(s.coord.runsFor(s.task.id).length, 1, 'upload must not launch another model attempt');
+  } finally { await s.close(); }
+});
+
+test('waiting in vain for a place on the hub uses up no tries', async () => {
+  const s = await fixture();
+  try {
+    const { head } = await readyArtifact(s);
+    let calls = 0;
+    const worker = s.worker({ async fetchBase() {}, async uploadBranch() { if (++calls < 8) throw new HubBusy('Your hub was busy.'); return { head }; } });
+    for (let i = 0; i < 7; i++) await deliver(worker);
+    const { failures, uploaded, error } = s.journal().artifacts[s.task.id]!;
+    assert.deepEqual([calls, failures, uploaded, error], [7, 0, false, 'Your hub was busy.']);
+    await deliver(worker);
+    assert.deepEqual([s.journal().artifacts[s.task.id]!.uploaded, s.coord.getTask(s.task.id)!.status], [true, 'ready']);
   } finally { await s.close(); }
 });
 
@@ -317,7 +440,7 @@ test('replacement generation retires stale pending upload without blocking a lat
     const replacement = s.coord.claimNext({ machineId: 'm-worker', agents: ['mock'], repos: { [s.project.id]: s.repo }, runningByAgent: {} })!.task;
     assert.ok(replacement.generation > s.task.generation);
     let calls = 0;
-    await s.worker({ async fetchBase() {}, async uploadBranch() { calls++; throw new Error('must not upload canceled branch'); } }).recoverLocal();
+    await deliver(s.worker({ async fetchBase() {}, async uploadBranch() { calls++; throw new Error('must not upload canceled branch'); } }));
     assert.equal(calls, 0);
     assert.equal(s.journal().artifacts[s.task.id]!.retired, true);
   } finally { await s.close(); }

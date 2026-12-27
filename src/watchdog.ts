@@ -90,14 +90,14 @@ export class Watchdog {
   tick(now = Date.now()): Verdict | null {
     const runtime = now - this.startedAt;
     if (runtime > this.cfg.maxRuntimeMinutes * 60_000) {
-      return { kind: 'timeout', message: `The agent ran longer than the ${this.cfg.maxRuntimeMinutes}-minute limit.` };
+      return { kind: 'timeout', message: `The coding agent reached the ${this.cfg.maxRuntimeMinutes}-minute time limit and stopped. Its copy of your code was not deleted. Check its activity, then try again or split the task.` };
     }
     const idle = now - this.lastEventAt;
     if (!this.sawToolSinceText && this.lastTextAt && asksOwner(this.lastText) && idle > this.cfg.awaitingInputMinutes * 60_000) {
-      return { kind: 'awaiting_input', message: `The agent stopped to ask a question: "${this.lastText.trim().slice(-200)}". Answer it by adding details to the task and retrying.` };
+      return { kind: 'awaiting_input', message: `The agent stopped to ask a question: "${this.lastText.trim().slice(-200)}". Answer it by adding details and trying again, in the dashboard or with ym retry <id> --note "your answer".` };
     }
     if (idle > this.cfg.stallMinutes * 60_000) {
-      return { kind: 'stall', message: `The agent has been silent for ${Math.round(idle / 60_000)} minutes.` };
+      return { kind: 'stall', message: `The coding agent stopped responding for ${Math.round(idle / 60_000)} minutes, so this attempt was stopped.` };
     }
     return null;
   }

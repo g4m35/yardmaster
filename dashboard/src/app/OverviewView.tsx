@@ -282,7 +282,7 @@ export function OverviewView({
         kind: 'chat',
         id: `chat:${chat.app}:${chat.id}`,
         severity: chat.state === 'error' ? 'danger' : 'warning',
-        tag: chat.state === 'error' ? 'Chat error' : 'Waiting on you',
+        tag: chat.state === 'error' ? 'Chat error' : 'Needs you',
         tagTone: chat.state === 'error' ? 'danger' : 'warning',
         rank: chat.state === 'needs_you' ? 2 : 3,
         chat,
@@ -385,7 +385,7 @@ export function OverviewView({
       <ul className={styles.stats} aria-label="Live summary">
         <li>
           <button type="button" className={styles.statCard} onClick={() => jumpTo('overview-attention')}>
-            <span className={styles.statLabel}>Needs attention</span>
+            <span className={styles.statLabel}>Needs you</span>
             <span className={styles.statValue} data-tone={totalAttention > 0 ? 'danger' : 'success'}>{totalAttention}</span>
             <span className={styles.statDetail}>{attentionSub}</span>
           </button>
@@ -411,7 +411,7 @@ export function OverviewView({
               {stats.healthy} / {stats.totalConnected}
             </span>
             <span className={styles.statDetail}>
-              {unconnectedRows.length ? `${unconnectedRows.length} unconnected` : stats.healthy === stats.totalConnected ? 'All connected' : `${stats.totalConnected - stats.healthy} to look at`}
+              {unconnectedRows.length ? `${unconnectedRows.length} not connected` : stats.healthy === stats.totalConnected ? 'All connected' : `${stats.totalConnected - stats.healthy} to look at`}
             </span>
           </button>
         </li>
@@ -420,13 +420,13 @@ export function OverviewView({
       <section id="overview-attention" className={styles.section} aria-labelledby="overview-attention-h">
         <div className={styles.sectionHead}>
           <h2 id="overview-attention-h" className={styles.heading}>
-            Needs attention <span className={styles.count}>{totalAttention}</span>
+            Needs you <span className={styles.count}>{totalAttention}</span>
           </h2>
         </div>
         {totalAttention === 0 ? (
           <div className={styles.allClear}>
             <span className={styles.clearDot} aria-hidden="true" />
-            <span>All clear — no failed builds, broken deployments, or waiting agents.</span>
+            <span>All clear. No failed builds, broken deployments, or waiting agents.</span>
           </div>
         ) : (
           <ul className={styles.group}>
@@ -457,7 +457,7 @@ export function OverviewView({
                         </a>
                       )}
                       <Button size="sm" variant="secondary" onClick={() => openProject(entry.projectId, 'overview')}>
-                        Inspect
+                        Open
                       </Button>
                     </div>
                   </li>
@@ -508,7 +508,7 @@ export function OverviewView({
                         </a>
                       )}
                       <Button size="sm" variant="secondary" onClick={() => openProject(entry.projectId, 'overview')}>
-                        Inspect
+                        Open
                       </Button>
                     </div>
                   </li>
@@ -663,7 +663,7 @@ export function OverviewView({
               All ({connectedRows.length})
             </button>
             <button type="button" className={styles.filter} aria-pressed={filter === 'attention'} onClick={() => setFilter('attention')}>
-              Needs attention ({connectedRows.length - stats.healthy})
+              Needs you ({connectedRows.length - stats.healthy})
             </button>
             <button type="button" className={styles.filter} aria-pressed={filter === 'healthy'} onClick={() => setFilter('healthy')}>
               On track ({stats.healthy})
@@ -699,7 +699,7 @@ export function OverviewView({
               aria-expanded={showUnconnected}
               onClick={() => setShowUnconnected((v) => !v)}
             >
-              {showUnconnected ? 'Hide' : 'Show'} {plural(unconnectedRows.length, 'unconnected folder', 'unconnected folders')}
+              {showUnconnected ? 'Hide' : 'Show'} {plural(unconnectedRows.length, 'project not connected', 'projects not connected')}
             </button>
             {showUnconnected && (
               <ul className={styles.group}>

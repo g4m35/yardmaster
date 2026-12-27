@@ -1,4 +1,5 @@
 import { isThisMachineAddress, normalizeHubUrl, type PrivateTransport } from './fleet-client.ts';
+import { hubFetch } from './hub-fetch.ts';
 import type { Client } from './api.ts';
 
 /**
@@ -32,12 +33,12 @@ export function remoteClient(baseUrl: string, token: string, opts: { timeoutMs?:
       name === 'then'
         ? undefined
         : async (params: unknown) => {
-            const res = await fetch(`${url}/api/rpc/${name}`, {
-              method: 'POST', redirect: 'error',
+            const res = await hubFetch(url, `/api/rpc/${name}`, {
+              method: 'POST',
               headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
               body: JSON.stringify(params ?? {}),
               signal: AbortSignal.timeout(rpcDeadline(name, params, opts.timeoutMs)),
-            });
+            }, opts.hubKey);
             const body = (await res.json()) as { ok: boolean; result?: unknown; error?: string };
             if (!body.ok) throw new Error(body.error ?? `Hub returned ${res.status}`);
             return body.result;

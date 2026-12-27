@@ -1,7 +1,10 @@
 import { cpus, hostname, loadavg, platform } from 'node:os';
 import type { Client } from './api.ts';
 import { agentSettings, deepMerge, resolveConfig, type Config, worktreeRootOf } from './config.ts';
-import { runAttempt, Semaphore, type StopReason } from './runner.ts';
+import { HubBusy, HubUnreachable } from './machine-channel.ts';
+import { patientClient } from './patience.ts';
+import { LEASE_MS } from './worker-policy.ts';
+import { runAttempt, Semaphore, type Pace, type StopReason } from './runner.ts';
 import { currentProcessScopeSignal, withProcessScope } from './proc.ts';
 import { memoryHold, sampleMemory, type MemorySampler } from './machine-pressure.ts';
 import { WorkerJournal, type JournalArtifact } from './worker-journal.ts';
@@ -16,8 +19,8 @@ import { VERSION } from './version.ts';
 export interface BranchTransport {
   /** Canonical hub identity for channel-local recovery. Wrappers may instead pass WorkerLoop.hub. */
   readonly hub?: string;
-  /** Make sure `sha` (the integration head on the hub) exists in the local clone. */
-  fetchBase(project: Project, repoPath: string, sha: string, signal?: AbortSignal): Promise<void>;
+  /** Make sure `sha` (the integration head on the hub) exists in the local clone. `claim` is the one it is needed for. */
+  fetchBase(project: Project, repoPath: string, sha: string, signal?: AbortSignal, claim?: { taskId: string; generation: number }): Promise<void>;
   /** Send the finished task branch to the hub so it can be merged there. */
   uploadBranch(task: Task, repoPath: string, branch: string, base: string, signal?: AbortSignal): Promise<{ head: string }>;
 }
@@ -25,7 +28,27 @@ export interface BranchTransport {
 interface Active {
   task: Task;
   agent: string;
+  /** Until when the claim surely lasts, by this computer's clock. */
+  leaseUntil: number;
   stop?: (reason: StopReason, message: string) => void;
+}
+
+/** What the projects of one computer share: its limit on tasks at a time, and a queue for each coding agent. */
+export class MachineSlots {
+  /** One project at a time looks for work, so two cannot both take the last free place. */
+  readonly gate = new Semaphore(1);
+  readonly agents = new Map<string, Semaphore>();
+  private readonly loops = new Set<WorkerLoop>();
+
+  add(loop: WorkerLoop): void { this.loops.add(loop); }
+  remove(loop: WorkerLoop): void { this.loops.delete(loop); }
+  get running(): number { return [...this.loops].reduce((n, loop) => n + loop.active.size, 0); }
+  get idle(): boolean { return [...this.loops].every((loop) => loop.active.size === 0 && !loop.holdsWork); }
+  byAgent(): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const loop of this.loops) for (const { agent } of loop.active.values()) counts[agent] = (counts[agent] ?? 0) + 1;
+    return counts;
+  }
 }
 
 /**
@@ -33,7 +56,12 @@ interface Active {
  * machine runs `ym worker`, which is the same loop talking to the hub over HTTP.
  */
 export class WorkerLoop {
-  private readonly agentSlots = new Map<string, Semaphore>();
+  private readonly slots: MachineSlots;
+  private readonly pace: Pace | undefined;
+  private readonly partial: boolean;
+  onWork: ((what: 'started' | 'ended') => void) | null = null;
+  /** How long the hub may go without hearing from this computer, when that is not a few seconds. */
+  beatSec: number | undefined;
   readonly active = new Map<string, Active>();
   private readonly client: Client;
   readonly machineId: string;
@@ -50,7 +78,8 @@ export class WorkerLoop {
   private recovering: Promise<void> | null = null;
   private tidying: Promise<void> | null = null;
   private readonly uploading = new Map<string, AbortController>();
-  private claiming = false;
+  private claiming: Promise<void> | null = null;
+  private lookAgain = false;
   private stopped = false;
   private lastResourceWarn = 0;
   private lastDiskWarn = 0;
@@ -73,7 +102,16 @@ export class WorkerLoop {
     onDiskPressure?: () => Promise<void>;
     sampleMemory?: MemorySampler;
     loadPerCpu?: () => number;
+    /** Shared by the loops of one computer that serves several projects. */
+    slots?: MachineSlots;
+    pace?: Pace;
+    /** This loop reports for one of the computer's projects. */
+    partial?: boolean;
   }) {
+    this.slots = opts.slots ?? new MachineSlots();
+    this.slots.add(this);
+    this.pace = opts.pace;
+    this.partial = opts.partial ?? false;
     this.onDiskPressure = opts.onDiskPressure ?? null;
     this.sampleMemory = opts.sampleMemory ?? sampleMemory;
     this.loadPerCpu = opts.loadPerCpu ?? (() => loadavg()[0]! / Math.max(1, cpus().length));
@@ -103,15 +141,24 @@ export class WorkerLoop {
     return { freeGb: freeGb(root), worktreesGb: (await worktreeBytes(root, cfg.worktree.shareDirs)) / 1e9 };
   }
 
+  /** Whether earlier work here still needs its process stopped or its result delivered. */
+  get holdsWork(): boolean { return this.held.size > 0; }
+  get unfinished(): boolean {
+    return this.active.size > 0 || this.holdsWork || this.uploading.size > 0 || Object.keys(this.journal?.runs ?? {}).length > 0
+      || Object.values(this.journal?.artifacts ?? {}).some((a) => !a.uploaded && !a.retired && a.failures < 6);
+  }
+
   async info(): Promise<MachineInfo> {
     const disk = await this.disk();
     return {
+      ...(this.beatSec ? { beatSec: this.beatSec } : {}), ...(this.partial ? { partial: true } : {}),
+      holding: this.diskProblem(disk) ?? await this.loadProblem(),
       diskFreeGb: Math.round(disk.freeGb * 10) / 10,
       worktreesGb: Math.round(disk.worktreesGb * 100) / 100,
       agents: this.agents(),
       repos: this.repos(),
       maxParallel: this.local().maxParallel,
-      running: this.active.size,
+      running: this.slots.running,
       loadPerCpu: this.loadPerCpu(),
       freeMemMb: Math.round((await this.sampleMemory()).availableMb),
       platform: platform(),
@@ -125,13 +172,18 @@ export class WorkerLoop {
     await this.prepare();
     const running = new Map([...this.active.values()].map(({ task }) => [task.id, { taskId: task.id, generation: task.generation }]));
     for (const artifact of Object.values(this.journal?.artifacts ?? {})) if (!artifact.uploaded && !artifact.retired && artifact.failures < 6) running.set(artifact.taskId, { taskId: artifact.taskId, generation: artifact.generation });
+    const askedAt = Date.now();
     const result = await this.client['machine.heartbeat']({
       id: this.machineId,
       name: this.name,
-      info: (await this.info()) as unknown as Record<string, unknown>,
+      info: await this.info(),
       running: [...running.values()],
     });
-    for (const control of result.controls) this.applyControl(control.taskId, control);
+    for (const control of result.controls) {
+      const entry = this.active.get(control.taskId);
+      if (entry && control.renewed) entry.leaseUntil = askedAt + LEASE_MS;
+      this.applyControl(control.taskId, control);
+    }
     // Uploads outlive runAttempt's control poll; inspect their current owner every heartbeat.
     for (const taskId of this.uploading.keys()) {
       const current = await this.client['task.peek']({ id: taskId }).catch(() => null);
@@ -140,17 +192,9 @@ export class WorkerLoop {
   }
 
   private async hasCapacity(): Promise<boolean> {
-    const cfg = this.local();
-    if (this.active.size >= cfg.maxParallel) return false;
+    if (this.slots.running >= this.local().maxParallel) return false;
     if (!(await this.diskOk())) return false;
-    // Memory is checked before the first task too, because other programs share this machine and running out of it
-    // hurts all of them. Load is not: a load average lags and stays high on busy machines (and macOS counts threads
-    // waiting on I/O), so holding the first task on it can stall a machine indefinitely with nothing running. A process
-    // held for recovery may still be running, so it counts as running here.
-    const idle = this.active.size === 0 && this.held.size === 0;
-    const load = idle ? 0 : this.loadPerCpu();
-    const memory = await this.sampleMemory();
-    const why = load > cfg.resources.maxLoadPerCpu ? `load ${load.toFixed(2)}/cpu` : memoryHold(memory, cfg.resources);
+    const why = await this.loadProblem();
     if (!why) return true;
     if (Date.now() - this.lastResourceWarn > 5 * 60_000) {
       this.lastResourceWarn = Date.now();
@@ -159,13 +203,28 @@ export class WorkerLoop {
     return false;
   }
 
+  /**
+   * Memory is checked before the first task too, because other programs share this machine and running out of it hurts
+   * all of them. Load is not: a load average lags and stays high on busy machines (and macOS counts threads waiting on
+   * I/O), so holding the first task on it can stall a machine indefinitely with nothing running. A process held for
+   * recovery may still be running, so it counts as running here.
+   */
+  private async loadProblem(): Promise<string | null> {
+    const limits = this.local().resources;
+    const load = this.slots.idle ? 0 : this.loadPerCpu();
+    return load > limits.maxLoadPerCpu ? `load ${load.toFixed(2)}/cpu` : memoryHold(await this.sampleMemory(), limits);
+  }
+
+  private diskProblem(d: { freeGb: number; worktreesGb: number }): string | null {
+    const cfg = this.local().disk;
+    if (d.freeGb < cfg.minFreeGb) return `only ${d.freeGb.toFixed(1)} GB free on the worktree disk (minimum ${cfg.minFreeGb} GB)`;
+    if (cfg.maxWorktreesGb !== null && d.worktreesGb > cfg.maxWorktreesGb) return `worktrees use ${gb(d.worktreesGb * 1e9)}, over the ${cfg.maxWorktreesGb} GB quota`;
+    return null;
+  }
+
   /** New worktrees need room: hold work when the disk is nearly full or Yardmaster's quota is used up. */
   private async diskOk(): Promise<boolean> {
-    const cfg = this.local().disk;
-    const d = await this.disk();
-    let problem: string | null = null;
-    if (d.freeGb < cfg.minFreeGb) problem = `only ${d.freeGb.toFixed(1)} GB free on the worktree disk (minimum ${cfg.minFreeGb} GB)`;
-    else if (cfg.maxWorktreesGb !== null && d.worktreesGb > cfg.maxWorktreesGb) problem = `worktrees use ${gb(d.worktreesGb * 1e9)}, over the ${cfg.maxWorktreesGb} GB quota`;
+    const problem = this.diskProblem(await this.disk());
     if (!problem) return true;
     // Cleaning can take a while; work is held either way, so don't make this check wait for it.
     if (this.onDiskPressure) void this.onDiskPressure().catch(() => undefined);
@@ -250,16 +309,27 @@ export class WorkerLoop {
     }
   }
 
-  /** Recovery precedes admission and is shared by overlapping timer calls. */
+  /** Whether finished work that an earlier try left here is on its way now. */
+  get delivering(): boolean { return [...this.uploading.keys()].some((id) => !this.active.has(id)); }
+  /** The last look for work ended without asking for any: finished work goes first, there was no room, or it failed. */
+  owesLook = false;
+
+  /**
+   * Recovery precedes admission and is shared by overlapping timer calls. It starts the uploads that are due and does not
+   * wait for them: the hub calls work missing of which it hears nothing for long, so one that failed must be tried again
+   * while a long one is still under way.
+   */
   async recoverLocal(): Promise<void> {
     if (!this.journal || this.stopped) return;
     if (this.recovering) return this.recovering;
     this.recovering = (async () => {
       await this.prepare();
       if (this.stopped) return;
-      this.held = await this.journal!.recover(this.client, new Set(this.active.keys()));
-      for (const artifact of Object.values(this.journal!.artifacts)) {
-        if (!this.stopped && !artifact.uploaded && !artifact.retired && artifact.failures < 6 && artifact.retryAt <= Date.now() && !this.held.has(artifact.taskId) && !this.active.has(artifact.taskId)) await this.retryUpload(artifact);
+      // The run of an upload under way belongs to a live process here, not to one that an earlier controller left.
+      this.held = await this.journal!.recover(this.client, new Set([...this.active.keys(), ...this.uploading.keys()]));
+      for (const a of Object.values(this.journal!.artifacts)) {
+        if (a.uploaded || a.retired || a.failures >= 6 || a.retryAt > Date.now() || this.held.has(a.taskId) || this.active.has(a.taskId) || this.uploading.has(a.taskId)) continue;
+        void this.retryUpload(a).catch((err: Error) => console.error(`Could not send finished work: ${err.message}`)).finally(() => this.onWork?.('ended'));
       }
     })();
     try { await this.recovering; } finally { this.recovering = null; }
@@ -271,15 +341,19 @@ export class WorkerLoop {
     this.uploading.set(artifact.taskId, abort);
     try {
       const detail = await this.client['task.get']({ id: artifact.taskId });
-      const fresh = detail.task;
+      let fresh = detail.task;
       // Never adopt a replacement claim or upload a later local commit.
       if (fresh.generation !== artifact.generation || fresh.assignee !== artifact.assignee || !['running', 'verifying', 'ready'].includes(fresh.status) || fresh.control) {
         artifact.retired = true; this.journal.save(); return;
       }
-      if (fresh.status !== 'ready' || fresh.head_sha !== artifact.head || fresh.branch !== artifact.branch) return;
       const recorded = detail.runs.filter(run => run.role === 'implement' && run.generation === artifact.generation && run.machine_id === this.machineId).at(-1);
       if (!recorded || ['running', 'lost', 'cleanup_failed'].includes(recorded.status) || recorded.pid !== null || recorded.phase?.endsWith(':spawning')) throw new Error('Upload held: no stopped implementation process belongs to this claim.');
       const owner = { generation: artifact.generation, assignee: artifact.assignee };
+      if (fresh.head_sha === artifact.head && fresh.branch === artifact.branch && fresh.status !== 'ready') fresh = await this.reportReady(artifact, recorded) ?? fresh;
+      if (fresh.status !== 'ready' || fresh.head_sha !== artifact.head || fresh.branch !== artifact.branch) {
+        // The hub never accepted this work, so holding on to its claim would keep the task from everyone.
+        artifact.retired = true; this.journal.save(); return;
+      }
       // Coding has already acknowledged run.exit. Reopen only its durable utility journal,
       // never a model attempt or budget reservation, before doing any local bundle work.
       if (this.journal.runs[recorded.id]) throw new Error('Upload held: the implementation run still requires recovery.');
@@ -288,7 +362,7 @@ export class WorkerLoop {
       const api = this.journal.wrap(this.client);
       try {
         await api['run.update']({ runId: recorded.id, owner, patch: { phase: 'upload' } });
-        const accepted = await withProcessScope({ signal: abort.signal,
+        const accepted = await withProcessScope({ signal: abort.signal, hookTimeoutMs: this.pace?.hookMs,
           beforeSpawn: child => api['run.utility']({ runId: recorded.id, taskId: artifact.taskId, owner, operation: { action: 'intent', token: child.token, command: child.command } }),
           onSpawn: (token, child) => api['run.utility']({ runId: recorded.id, taskId: artifact.taskId, owner, operation: { action: 'spawn', token, pid: child.pid, startedAt: child.startedAt } }),
           onExit: (token, result) => api['run.utility']({ runId: recorded.id, taskId: artifact.taskId, owner, operation: { action: 'exit', token, pid: result.pid, startedAt: result.startedAt, reaped: result.reaped } }),
@@ -304,45 +378,78 @@ export class WorkerLoop {
       artifact.uploaded = true; delete artifact.error; this.journal.save();
     } catch (err) {
       if (abort.signal.aborted || this.stopped) return;
+      if (err instanceof HubUnreachable || err instanceof HubBusy) {
+        // A hub that sleeps or has no place says nothing about this work, so waiting for it does not use up the tries. The
+        // next look for work comes only once the hub answers again, and each wait for a place lasts minutes.
+        artifact.retryAt = 0; artifact.error = err.message; this.journal.save();
+        return;
+      }
       artifact.failures++; artifact.retryAt = Date.now() + Math.min(60_000, 1000 * 2 ** (artifact.failures - 1)); artifact.error = (err as Error).message;
       this.journal.save();
       if (artifact.failures >= 6) await this.client['task.update']({ id: artifact.taskId, owner: { generation: artifact.generation, assignee: artifact.assignee, statuses: ['ready'] }, patch: { status: 'needs_human', attention: `Branch upload failed after 6 tries: ${artifact.error}. The accepted local branch is preserved.`, lease_until: null } }).catch(() => undefined);
     } finally { this.uploading.delete(artifact.taskId); }
   }
 
-  async tick(): Promise<void> {
-    if (this.claiming || this.stopped) return;
-    this.claiming = true;
-    try {
-      await this.prepare();
-      await this.recoverLocal();
-      while (!this.stopped && (await this.hasCapacity())) {
-        const runningByAgent: Record<string, number> = {};
-        for (const a of this.active.values()) runningByAgent[a.agent] = (runningByAgent[a.agent] ?? 0) + 1;
-        const claim = await this.client['worker.claim']({ machineId: this.machineId, agents: this.agents(), repos: this.repos(), runningByAgent, reviewFeedback: true,
-          activeTaskIds: [...new Set([...this.active.keys(), ...this.held, ...Object.values(this.journal?.artifacts ?? {}).filter(a => !a.uploaded && !a.retired && a.failures < 6).map(a => a.taskId)])] });
-        if (!claim) break;
-        if (this.stopped) {
-          // A shutdown may have happened while the hub was handing us this claim, before an active entry existed.
-          await this.client['task.update']({ id: claim.task.id,
-            owner: { generation: claim.task.generation, attempt: claim.task.attempts, assignee: claim.task.assignee ?? '', statuses: ['running'] },
-            patch: { status: 'queued', attempts: Math.max(0, claim.task.attempts - 1), assignee: null, machine_id: null, lease_until: null },
-          });
-          break;
-        }
-        this.launch(claim);
-      }
-    } finally {
-      this.claiming = false;
-    }
+  /** The work passed its checks, but the connection was lost before the hub heard it. */
+  private async reportReady(artifact: JournalArtifact, run: { status: string }): Promise<Task | null> {
+    if (!artifact.ready || run.status !== 'succeeded') return null;
+    return await this.client['task.update']({ id: artifact.taskId, owner: { generation: artifact.generation, assignee: artifact.assignee }, patch: artifact.ready });
   }
 
-  private launch(claim: NonNullable<Awaited<ReturnType<Client['worker.claim']>>>): void {
+  /** Asked while it already looks, it looks once more: what it was told may be newer than what the hub answered. */
+  tick(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    this.lookAgain = true;
+    return this.claiming ??= this.lookForWork();
+  }
+
+  private async lookForWork(): Promise<void> {
+    try {
+      while (this.lookAgain && !this.stopped) {
+        this.lookAgain = false;
+        let asked = false;
+        try {
+          await this.prepare();
+          await this.recoverLocal();
+          // Finished work goes first, so that it cannot pile up here. The next look after it went is for new work.
+          if (this.delivering) continue;
+          const release = await this.slots.gate.acquire();
+          try { asked = await this.claimWork(); } finally { release(); }
+        } finally { this.owesLook = !asked; }
+      }
+    } finally { this.claiming = null; }
+  }
+
+  /** Whether it asked the hub for work. */
+  private async claimWork(): Promise<boolean> {
+    let asked = false;
+    while (!this.stopped && (await this.hasCapacity())) {
+      const runningByAgent = this.slots.byAgent();
+      const askedAt = Date.now();
+      const claim = await this.client['worker.claim']({ machineId: this.machineId, agents: this.agents(), repos: this.repos(), runningByAgent, reviewFeedback: true,
+        activeTaskIds: [...new Set([...this.active.keys(), ...this.held, ...Object.values(this.journal?.artifacts ?? {}).filter(a => !a.uploaded && !a.retired && a.failures < 6).map(a => a.taskId)])] });
+      asked = true;
+      if (!claim) break;
+      if (this.stopped) {
+        // A shutdown may have happened while the hub was handing us this claim, before an active entry existed.
+        await this.client['task.update']({ id: claim.task.id,
+          owner: { generation: claim.task.generation, attempt: claim.task.attempts, assignee: claim.task.assignee ?? '', statuses: ['running'] },
+          patch: { status: 'queued', attempts: Math.max(0, claim.task.attempts - 1), assignee: null, machine_id: null, lease_until: null },
+        });
+        break;
+      }
+      this.launch(claim, askedAt + LEASE_MS);
+    }
+    return asked;
+  }
+
+  private launch(claim: NonNullable<Awaited<ReturnType<Client['worker.claim']>>>, leaseUntil: number): void {
     const { task, project, route } = claim;
-    const entry: Active = { task, agent: route.agent };
+    const entry: Active = { task, agent: route.agent, leaseUntil };
     let pendingStop: { reason: StopReason; message: string } | null = null;
     entry.stop = (reason, message) => { pendingStop = { reason, message }; };
     this.active.set(task.id, entry);
+    this.onWork?.('started');
     const local = this.local();
     const config = resolveConfig([claim.config, { agents: deepMerge(claim.config.agents, local.agents), worktreeRoot: local.worktreeRoot, effortRouting: local.effortRouting }]);
     const repoPath = this.repos()[project.id]!;
@@ -350,16 +457,16 @@ export class WorkerLoop {
       try {
         if (!claim.startPoint) throw new Error('The hub could not provide a starting commit.');
         const outcome = await runAttempt({
-          api: this.journal?.wrap(this.client, { repo: repoPath, branch: task.branch ?? `yardmaster/${task.id}`, base: claim.startPoint }) ?? this.client, machineId: this.machineId, task, project, repoPath, agent: route.agent, model: route.model, config,
+          api: this.journal?.wrap(patientClient(this.client, () => (this.stopped ? 0 : entry.leaseUntil)), { repo: repoPath, branch: task.branch ?? `yardmaster/${task.id}`, base: claim.startPoint }) ?? this.client, machineId: this.machineId, task, project, repoPath, agent: route.agent, model: route.model, config,
           prepareBase: this.transport ? async (signal) => {
-            if (!(await revParse(repoPath, claim.startPoint!))) await this.transport!.fetchBase(project, repoPath, claim.startPoint!, signal);
+            if (!(await revParse(repoPath, claim.startPoint!))) await this.transport!.fetchBase(project, repoPath, claim.startPoint!, signal, { taskId: task.id, generation: task.generation });
           } : undefined,
-          startPoint: claim.startPoint, verifySlots: this.verifySlots, onSpawn: (stop) => {
+          startPoint: claim.startPoint, pace: this.pace, verifySlots: this.verifySlots, onSpawn: (stop) => {
             entry.stop = stop;
             if (pendingStop) stop(pendingStop.reason, pendingStop.message);
           }, installed: this.agents(), reserveAgent: (agent, signal) => {
-            let slots = this.agentSlots.get(agent);
-            if (!slots) { slots = new Semaphore(agentSettings(config, agent).maxParallel); this.agentSlots.set(agent, slots); }
+            let slots = this.slots.agents.get(agent);
+            if (!slots) { slots = new Semaphore(agentSettings(config, agent).maxParallel); this.slots.agents.set(agent, slots); }
             return slots.acquire(signal);
           },
         });
@@ -368,12 +475,17 @@ export class WorkerLoop {
           await this.retryUpload(this.journal!.artifacts[task.id]!);
         }
       } catch (err) {
+        // The hub was away longer than the claim lasted. What happened here is in the journal, which settles it with the
+        // hub once it is back; saying something went wrong with the work would not be true.
+        if (err instanceof HubUnreachable) return;
         // Fenced: if the task was taken over elsewhere meanwhile, this stale error must not overwrite it.
         await this.client['task.update']({ id: task.id, owner: { generation: task.generation, attempt: task.attempts, assignee: task.assignee ?? '', statuses: ['running', 'verifying', 'ready'] }, patch: { status: 'needs_human', attention: `This machine (${this.name}) hit an error: ${(err as Error).message}`, lease_until: null } }).catch(() => undefined);
         await this.client['task.event']({ projectId: task.project_id, taskId: task.id, owner: { generation: task.generation, assignee: task.assignee ?? '' }, level: 'error', kind: 'worker.error', message: `${this.name}: ${(err as Error).message}` }).catch(() => undefined);
       } finally {
         this.active.delete(task.id);
-        void this.tick();
+        this.onWork?.('ended');
+        // A hub that cannot be reached now is asked again with the next report.
+        void this.tick().catch(() => undefined);
       }
     })();
   }

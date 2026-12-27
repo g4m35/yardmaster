@@ -12,6 +12,7 @@ import { clearSent, takeDraft, useDraft } from '@/lib/drafts';
 import { featureOfTask } from '@/lib/features';
 import { clip, clock, costOf, elapsed, LABEL, phaseOf, roughAgo, shortQuoted, shortTitle, tidyPaths, usd } from '@/lib/format';
 import { chosenPanel, choosePanel, type Panel } from '@/lib/panels';
+import { printable } from '@/lib/printable';
 import { routeHash } from '@/lib/route';
 import { canStop, linkOf } from '@/lib/store';
 import type { TaskDetail, TaskRecord } from '@/lib/types';
@@ -19,18 +20,18 @@ import { useAction } from './action';
 import { ChangeView, useChangeCount } from './ChangeView';
 import { DeviceEvidenceView } from './DeviceEvidence';
 import { useFeatures, useHub, useNow, useStore } from './hub';
-import { Answer, Approve, CancelTask, KIND, Retry } from './NeedRow';
+import { AgreePlace, Answer, Approve, CancelTask, KIND, Retry } from './NeedRow';
 import styles from './TaskDetail.module.css';
 
 const TONE: Partial<Record<TaskRecord['status'], BadgeTone>> = { done: 'success', failed: 'danger', needs_human: 'warning', ready: 'info' };
-const NATIVE_RETRY = 'Your editor’s agent holds this work. Make the change in your native client. Choose Try again, then take the task again by its ID and resubmit.';
+const NATIVE_RETRY = 'Your coding agent session holds this task. Make the change there. Choose Try again, then take the task again by its id and submit it again.';
 
 /** Where a task opens: where the owner left it, otherwise where its state makes the answer. */
 export function defaultPanel(t: TaskRecord): Panel {
   if (t.status === 'running' || t.status === 'verifying') return 'happened';
   if (t.status === 'queued') return 'details';
   // Work stopped for changing other files is repaired in the change; anything else stopped is explained by what happened.
-  if (t.status === 'needs_human' || t.status === 'failed') return /Changed files outside its declared scope/.test(t.last_error ?? '') ? 'change' : 'happened';
+  if (t.status === 'needs_human' || t.status === 'failed') return /Changed files outside its (?:declared scope|allowed list)/.test(t.last_error ?? '') ? 'change' : 'happened';
   return 'change';
 }
 
@@ -53,7 +54,7 @@ function Loaded({ data, error, need }: { data: TaskDetail; error: string | null;
   const shownFor = useRef(t.id);
   if (shownFor.current !== t.id) { shownFor.current = t.id; setPanel(chosenPanel(t.id) ?? defaultPanel(t)); }
   const run = [...data.runs].reverse().find((r) => r.role !== 'review') ?? data.runs.at(-1);
-  const phase = phaseOf({ ...t, phase: run?.phase });
+  const phase = phaseOf({ ...t, phase: run?.phase, waiting: data.waiting });
   const project = board?.projects.find((p) => p.id === t.project_id)?.name;
   const live = t.status === 'running' || t.status === 'verifying';
   const touched = run?.touched ?? [];
@@ -63,7 +64,7 @@ function Loaded({ data, error, need }: { data: TaskDetail; error: string | null;
   return (
     <div className={styles.detail}>
       <div className={styles.status}>
-        <Badge tone={TONE[t.status] ?? 'neutral'} dot={live}>{data.label || LABEL[t.status]}</Badge>
+        <Badge tone={TONE[t.status] ?? 'neutral'} dot={live}>{t.status === 'ready' ? phase : LABEL[t.status]}</Badge>
         {phase && t.status !== 'ready' && <span>{phase}</span>}
         {live && t.started_at && <span className={styles.num}>{elapsed(t.started_at, now)} so far</span>}
         {t.status === 'ready' && t.ready_at && <span className={styles.num}>ready {roughAgo(t.ready_at, now)}</span>}
@@ -72,6 +73,7 @@ function Loaded({ data, error, need }: { data: TaskDetail; error: string | null;
       {shortTitle(t.title) !== t.title.replace(/\s+/g, ' ').trim() && <p className={styles.fullTitle}>{t.title}</p>}
       <p className={styles.crumb}>{[project, t.id].filter(Boolean).join(' / ')}</p>
       {error && <Alert tone="warning" title="This task could not refresh">{error} Showing what it reported last.</Alert>}
+      {t.status === 'ready' && data.waiting && <Alert tone="warning" title={phase}>{data.waiting}</Alert>}
       <Decision data={data} need={need} onRead={() => choose('change')} />
       <Tabs value={panel} onValueChange={choose}>
         <TabsList aria-label="Task sections">
@@ -95,7 +97,7 @@ function Decision({ data, need, onRead }: { data: TaskDetail; need: NeedItem | n
   const t = data.task;
   const offline = useHub((s) => linkOf(s) === 'offline');
   const item: NeedItem | null = need ?? (t.status === 'needs_human' || t.status === 'failed' || t.status === 'canceled' || (t.status === 'ready' && t.attention)
-    ? { id: t.id, title: t.title, status: t.status, kind: t.status === 'ready' ? 'approval' : 'failure', why: t.attention ?? t.last_error ?? '', question: null }
+    ? { id: t.id, title: t.title, status: t.status, kind: t.status === 'ready' ? 'approval' : t.place_pending && t.status === 'needs_human' ? 'place' : 'failure', why: t.attention ?? t.last_error ?? '', question: null }
     : null);
   if (!item) return t.status === 'done' ? null : <Steer task={t} />;
   const native = Boolean(t.native_handoff || item.native);
@@ -108,6 +110,7 @@ function Decision({ data, need, onRead }: { data: TaskDetail; need: NeedItem | n
       {!answers && item.kind !== 'approval' && <p className={styles.kind}>{item.status === 'failed' ? 'Failed' : KIND[item.kind].label}</p>}
       {answers ? <Answer item={item} primary disabled={offline} />
         : item.kind === 'approval' ? <Approve item={current} primary disabled={offline} />
+        : item.kind === 'place' ? <AgreePlace item={current} primary disabled={offline} prompt={t.prompt} files={t.scope} />
           : !hasNeedAction(current)
             ? <p className={styles.prose}>{item.question}</p>
             : <Retry item={current} primary disabled={offline} onReview={onRead} />}
@@ -131,7 +134,7 @@ function Steer({ task: t }: { task: TaskRecord }) {
         <CancelTask id={t.id} disabled={offline} />
       </Guidance>
       {stop.status === 'error' && <p className={styles.error} role="alert">{stop.error}</p>}
-      {stop.status === 'done' && <p className={styles.note} role="status">Stop requested. Exit is not confirmed until the task reports its next state.</p>}
+      {stop.status === 'done' && <p className={styles.note} role="status">Stop requested. Waiting for the coding agent to confirm it has stopped.</p>}
     </section>
   );
 }
@@ -278,24 +281,24 @@ function Details({ data }: { data: TaskDetail }) {
     ['Cost', (costOf(t.cost_usd, t.budget_usd) || '$0' + (t.budget_usd ? ' of $' + t.budget_usd : '')) + (run?.usage_provenance === 'unknown' ? ' (usage unknown)' : run?.cost_estimated ? ' (estimated)' : '')],
     ['Attempt', `${t.attempts} of ${t.max_attempts}`],
     reviews.length ? ['Reviews', reviews.join(' · ')] : null,
-    t.scope.length ? ['Files', t.scope.join(', ') + (t.scope_inferred ? ' (guessed from the request)' : '')] : null,
+    t.scope.length ? ['Files', printable(t.scope.join(', ')) + (t.scope_inferred ? ' (guessed from the request)' : '')] : null,
     data.deps.length ? ['After', data.deps.map((x) => `${shortTitle(x.title, 60)} (${LABEL[x.status]})`).join(', ')] : null,
     t.policies?.length ? ['Rules', t.policies.join(', ')] : null,
     t.race_group ? ['Race', 'Several agents are trying this; the first verified result wins'] : null,
     run?.lessons?.length ? ['Briefed with', `${run.lessons.length} lesson(s) from earlier work`] : null,
     ['Task', t.id],
     t.branch ? ['Branch', t.branch] : null,
-    t.head_sha ? ['Artifact SHA', t.head_sha] : null,
+    t.head_sha ? ['Commit', t.head_sha] : null,
     t.base_sha ? ['Started from', t.base_sha] : null,
     t.worktree ? ['Working copy', t.worktree] : null,
   ] as ([string, string] | null)[]).filter((f): f is [string, string] => !!f);
-  const prompt = t.prompt && t.prompt !== shortTitle(t.title) ? t.prompt : null;
+  const prompt = t.prompt && t.prompt !== shortTitle(t.title) ? t.origin_machine ? printable(t.prompt) : t.prompt : null;
   return (
     <div className={styles.panel}>
       <dl className={styles.facts}><PartOf taskId={t.id} />{facts.map(([k, v]) => <div key={k} className={styles.fact}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
       {prompt && <FullRequest key={t.id} prompt={prompt} />}
       {t.branch && t.base_sha
-        ? <section className={styles.block} aria-labelledby="cmd-h"><h3 id="cmd-h" className={styles.blockTitle}>Read the exact change in your repository</h3><CodeBlock code={`git diff ${t.base_sha.slice(0, 12)}...${t.branch}`} language="bash" /></section>
+        ? <section className={styles.block} aria-labelledby="cmd-h"><h3 id="cmd-h" className={styles.blockTitle}>Read the exact change in your project</h3><CodeBlock code={`git diff ${t.base_sha.slice(0, 12)}...${t.branch}`} language="bash" /></section>
         : !t.branch ? <p className={styles.note}>No branch yet. It gets one when an agent starts.</p> : null}
       <DeviceEvidenceView items={data.devices} />
     </div>

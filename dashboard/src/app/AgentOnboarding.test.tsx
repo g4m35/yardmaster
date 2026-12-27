@@ -104,15 +104,15 @@ describe('Agent onboarding, code onboarding, and AI task improvements', () => {
     // Readiness strip shows live runners and repo count
     const readiness = await screen.findByRole('region', { name: 'Yardmaster setup readiness' });
     expect(within(readiness).getByText('claude, codex')).toBeTruthy();
-    expect(within(readiness).getByText('1 repo registered')).toBeTruthy();
+    expect(within(readiness).getByText('1 project added')).toBeTruthy();
 
     // Default tab shows the one prompt, the same for every agent
     expect(screen.getByText(/Paste this into any coding agent/)).toBeTruthy();
     for (const line of agentPrompt().split('\n')) expect(document.body.textContent).toContain(line);
     expect(screen.queryByRole('group', { name: 'Target coding agent' })).toBeNull();
 
-    // 1-click & CLI tab connects Claude Code directly from the dashboard
-    await userEvent.click(screen.getByRole('tab', { name: /1-click & CLI/ }));
+    // Connect here tab connects Claude Code directly from the dashboard
+    await userEvent.click(screen.getByRole('tab', { name: /Connect here/ }));
     const connectButtons = await screen.findAllByRole('button', { name: 'Connect' });
     await userEvent.click(connectButtons[0]!);
     await waitFor(() => expect(hub.calls.find((c) => c.method === 'onboarding.connect')?.params).toEqual({
@@ -122,8 +122,8 @@ describe('Agent onboarding, code onboarding, and AI task improvements', () => {
     }));
     expect(await screen.findByText('Agent setup updated')).toBeTruthy();
 
-    // Code onboarding tab switches between MCP JSON, yardmaster.json, AGENTS.md, and CLI
-    await userEvent.click(screen.getByRole('tab', { name: /Code onboarding/ }));
+    // Set up by hand tab switches between MCP JSON, yardmaster.json, AGENTS.md, and CLI
+    await userEvent.click(screen.getByRole('tab', { name: /Set up by hand/ }));
     expect((await screen.findAllByText('~/.cursor/mcp.json')).length).toBeGreaterThan(0);
     expect(screen.getByRole('link', { name: /Install in Cursor/ }).getAttribute('href')).toContain('cursor://anysphere.cursor-deeplink/mcp/install');
 
@@ -149,9 +149,9 @@ describe('Agent onboarding, code onboarding, and AI task improvements', () => {
 
     page();
 
-    // Runner readiness bar is shown on AI tasks
-    const bar = await screen.findByRole('region', { name: 'Task runner readiness' });
-    expect(within(bar).getByText('2 runners ready')).toBeTruthy();
+    // Coding agent readiness bar is shown on AI tasks
+    const bar = await screen.findByRole('region', { name: 'Coding agent readiness' });
+    expect(within(bar).getByText('2 coding agents ready')).toBeTruthy();
     expect(within(bar).getByText(/claude, codex · 0 of 3 slots busy/)).toBeTruthy();
 
     await userEvent.click(screen.getByRole('button', { name: 'New AI task' }));
@@ -167,7 +167,7 @@ describe('Agent onboarding, code onboarding, and AI task improvements', () => {
     await userEvent.click(agentSelect);
     await userEvent.click(await screen.findByRole('option', { name: 'Codex CLI' }));
 
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Queue task' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add task' }));
     await waitFor(() => expect(hub.calls.find((c) => c.method === 'task.add')).toBeTruthy());
     const sent = hub.calls.find((c) => c.method === 'task.add')!.params as { tasks: { agent?: string }[] };
     expect(sent.tasks[0]?.agent).toBe('codex');

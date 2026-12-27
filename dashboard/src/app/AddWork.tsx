@@ -40,6 +40,7 @@ const TEMPLATES = [
 ];
 const SOON = 'now';
 const AUTO_AGENT = '__auto';
+const ANY_COMPUTER = '__any';
 const DRAFT = 'add:text';
 const NO_FEATURE = '__none';
 const NEW_FEATURE = '__new';
@@ -59,6 +60,7 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
   const [files, setFiles] = useState('');
   const [tier, setTier] = useState('auto');
   const [agent, setAgent] = useState(AUTO_AGENT);
+  const [on, setOn] = useState(ANY_COMPUTER);
   const [after, setAfter] = useState(SOON);
   const [dependencies, setDependencies] = useState<{ scope: string | null; items: { id: string; title: string }[] }>();
   const [dependencyError, setDependencyError] = useState(false);
@@ -80,6 +82,8 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
 
   const onlineMachines = useMemo(() => (board?.machines ?? []).filter((m) => m.online), [board?.machines]);
   const availableAgents = useMemo(() => [...new Set(onlineMachines.flatMap((m) => m.agents))], [onlineMachines]);
+  // Older hubs do not say what a computer may do, and take no choice.
+  const computers = (board?.machines ?? []).filter((m) => m.id && m.may !== undefined && m.hasProject !== false && (m.may === null || m.may.includes('work')));
   const noRunners = Boolean(board && onlineMachines.length > 0 && availableAgents.length === 0);
 
   const loadDependencies = async (expanded: boolean) => {
@@ -111,6 +115,7 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
     setFiles('');
     setTier('auto');
     setAgent(AUTO_AGENT);
+    setOn(ANY_COMPUTER);
     setAfter(SOON);
     setFeatureChoice(NO_FEATURE);
     setFeatureName('');
@@ -139,6 +144,7 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
     if (paths.length) task.files = paths;
     if (tier !== 'auto') task.tier = tier;
     if (agent !== AUTO_AGENT) task.agent = agent;
+    if (computers.some((m) => m.id === on)) task.on = on;
     if (after !== SOON) task.after = [after];
     if (feature) task.feature = feature;
     if (outcome.trim() && !oldHub && !joinedOutcome) task.outcome = outcome.replace(/\s+/g, ' ').trim();
@@ -157,10 +163,10 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
   return (
     <Dialog open={open} onOpenChange={change}>
       <DialogContent className={styles.dialog} title="New AI task"
-        {...(result.kind === 'queued' ? { 'aria-describedby': undefined } : { description: 'Runs in an isolated git worktree, verifies with repo checks, and stages changes for your review.' })}>
+        {...(result.kind === 'queued' ? { 'aria-describedby': undefined } : { description: 'A coding agent works in its own copy of your code. After your project’s checks, and your approval if the project requires it, the change joins your finished work. Your own branch changes only when you bring that work in.' })}>
         {result.kind === 'queued' ? (
           <div className={styles.done}>
-            <Alert className={styles.notice} tone="success" title="Task queued">
+            <Alert className={styles.notice} tone="success" title="Task added">
               {result.title}
               {paused && <span className={styles.receiptNote}>It will wait until the project resumes.</span>}
             </Alert>
@@ -172,8 +178,8 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
         ) : (
           <form className={styles.form} onSubmit={submit} noValidate>
             {noRunners && (
-              <Alert tone="warning" title="No coding agent CLI detected yet">
-                Install Claude Code, Codex, Gemini CLI, or a local model so tasks can execute.{' '}
+              <Alert tone="warning" title="No coding agent found yet">
+                Install Claude Code, Codex, Gemini CLI, or a local model so tasks can run.{' '}
                 <button
                   type="button"
                   className={styles.setupLink}
@@ -233,6 +239,11 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
                 <div className={styles.options}>
                   <Input label="Files it will change" description="Optional. Separate with commas, for example src/settings/**, README.md" value={files} autoComplete="off" spellCheck={false} onChange={(e) => setFiles(e.target.value)} />
                   <RadioGroup label="Speed and cost" name="tier" options={TIERS} value={tier} onValueChange={setTier} />
+                  {computers.length > 1 && (
+                    <Select label="Computer" value={computers.some((m) => m.id === on) ? on : ANY_COMPUTER} onValueChange={setOn}
+                      description="A task for one computer waits while that computer is away."
+                      options={[{ value: ANY_COMPUTER, label: 'Any computer' }, ...computers.map((m) => ({ value: m.id!, label: m.online ? m.name : `${m.name}, away now` }))]} />
+                  )}
                   <Select label="Do this after" value={after} onValueChange={setAfter} onOpenChange={loadDependencies}
                     options={[{ value: SOON, label: 'Start as soon as possible' }, ...availableDependencies.map((t) => ({ value: t.id, label: shortTitle(t.title, 70) }))]}
                     description={dependencyError ? 'Could not load all tasks. Open the list again to retry.' : 'Waits until the chosen task is merged.'} />
@@ -266,12 +277,12 @@ export function AddWork({ open, onOpenChange, prefillPrompt }: { open: boolean; 
               {result.title}
               {result.id && <button type="button" className={styles.existingTask} onClick={() => viewTask(result.id!)}>View existing task</button>}
             </Alert>}
-            {result.kind === 'error' && <Alert className={styles.notice} tone="danger" title="The task could not be queued">{result.message}</Alert>}
-            {offline ? <p className={styles.note}>Reconnect to the hub to queue this task.</p>
+            {result.kind === 'error' && <Alert className={styles.notice} tone="danger" title="The task could not be added">{result.message}</Alert>}
+            {offline ? <p className={styles.note}>Reconnect to the hub to add this task.</p>
               : paused && <p className={styles.note}>This project is paused. The task will wait until you resume it.</p>}
             <div className={styles.actions}>
               <DialogClose asChild><Button type="button" variant="secondary">Cancel</Button></DialogClose>
-              <Button type="submit" loading={result.kind === 'pending'} disabled={offline || !projects.length}>Queue task</Button>
+              <Button type="submit" loading={result.kind === 'pending'} disabled={offline || !projects.length}>Add task</Button>
             </div>
           </form>
         )}

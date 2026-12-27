@@ -9,12 +9,13 @@ import { tempDir } from './helpers.ts';
 const script = join(import.meta.dirname, '../install.sh');
 
 /** A program that answers like ym does, as far as the installer asks. `log` records every other command it is given. */
-const program = (version: string, o: { running?: boolean; start?: boolean; broken?: boolean } = {}) => `#!/bin/sh
+const program = (version: string, o: { running?: boolean; start?: boolean; broken?: boolean; joined?: boolean } = {}) => `#!/bin/sh
 ${o.broken ? 'echo "no such file or directory: ld-musl" >&2; exit 127' : ''}
 case "$1" in
   --version) echo ${version} ;;
   hub) ${o.running ? 'echo "● Hub running at http://127.0.0.1:7777"' : 'echo "○ Hub not running"; exit 1'} ;;
-  help) echo "Yardmaster ${version}"; ${o.start === false ? ':' : 'echo "  ym start  set up"'} ;;
+  worker) ${o.joined ? 'echo "● Taking tasks"' : 'echo "STARTED A WORKER" >> "$HOME/log"; exit 1'} ;;
+  help) echo "Yardmaster ${version}"; ${o.start === false ? ':' : 'echo "  ym start  set up"'}; ${o.joined ? 'echo "  ym start --join LINK  join"; echo "  ym leave  leave"' : ':'} ;;
   prompt) echo "THE PROMPT" ;;
   *) echo "$0 $*" >> "$HOME/log"; echo "ran $*"; [ "$1" != fail ] ;;
 esac
@@ -116,6 +117,24 @@ test('an older install is updated when nothing runs, and kept while its hub runs
   const updated = busy.install([], { YARDMASTER_UPDATE: '1' });
   assert.match(busy.installed(), /0\.14\.0/);
   assert.match(updated.out, /ym hub restart/);
+});
+
+test('a joined computer that takes tasks is kept until asked, then told how to restart', () => {
+  const c = computer({ body: program('0.14.0', { joined: true }) });
+  c.have('0.13.0', { joined: true });
+  assert.match(c.install(['start']).out, /takes tasks for your hub.*YARDMASTER_UPDATE=1 sh && \S+ym worker restart/s);
+  assert.match(c.installed(), /0\.13\.0/);
+  assert.match(c.install([], { YARDMASTER_UPDATE: '1' }).out, /ym worker restart/);
+  assert.match(c.installed(), /0\.14\.0/);
+});
+
+test('a version that cannot join says so, keeps the link quoted, and is never asked to run a worker', () => {
+  const c = computer();
+  c.have('0.12.0', { running: true });
+  const r = c.install(['start', '--join', 'https://relay.example/h/hub-1#code.key']);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /cannot do that yet.*YARDMASTER_UPDATE=1 sh -s -- 'start' '--join' 'https:\/\/relay\.example\/h\/hub-1#code\.key'/);
+  assert.equal(c.log(), '');
 });
 
 test('a kept version that does not know the command says to update instead of failing on it', () => {

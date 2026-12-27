@@ -268,16 +268,18 @@ export function shQuote(p: string): string {
 
 /**
  * The command an agent runs for a hook. Two speed tricks, because hooks run on every prompt and edit:
- * - a shell guard exits immediately (a few ms, no Node startup) when no Yardmaster hub is running;
+ * - a shell guard exits immediately (a few ms, no Node startup) when there is no Yardmaster hub for this folder;
  * - otherwise a small dedicated entry loads only the hook code, not the whole CLI.
  */
 export function hookCommand(event: string): string {
   const home = process.env.YARDMASTER_HOME ? shQuote(process.env.YARDMASTER_HOME) : '"$HOME/.yardmaster"';
   const target = inSea ? [process.execPath, 'hook', event] : [process.execPath, hookEntry(), event];
-  // In plain POSIX sh: skip Yardmaster's own background agents; with a local hub, run only inside managed repos.
+  // In plain POSIX sh: skip Yardmaster's own background agents, and run only inside managed repos of a hub here or of
+  // one this computer joined.
+  const nothingHere = `[ -f ${home}/hub.json ] || [ -d ${home}/worker-credentials ] || exit 0`;
   const guard = [
     `[ -z "\${YARDMASTER_TASK_ID:-}" ] || exit 0`,
-    `if [ -z "\${YARDMASTER_HUB:-}" ]; then [ -f ${home}/hub.json ] || exit 0; ok=; d="$(pwd -P)"; [ -f ${home}/roots ] && while IFS= read -r p; do case "$d/" in "$p"/*) ok=1; break;; esac; done < ${home}/roots; [ -n "$ok" ] || exit 0; fi`,
+    `if [ -z "\${YARDMASTER_HUB:-}" ]; then ${nothingHere}; ok=; d="$(pwd -P)"; [ -f ${home}/roots ] && while IFS= read -r p; do case "$d/" in "$p"/*) ok=1; break;; esac; done < ${home}/roots; [ -n "$ok" ] || exit 0; fi`,
   ].join('; ');
   return `${guard}; exec ${target.map(shQuote).join(' ')}`;
 }

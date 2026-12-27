@@ -366,7 +366,7 @@ test('owner RPCs persist local configuration and deny real worker credentials; s
   const { stdout } = await cli(['local', 'status', '--json']);
   assert.deepEqual(JSON.parse(stdout).models, ['cli-coder']);
   assert.match((await cli(['local', 'models', '--provider', 'ollama', '--endpoint', endpoint])).stdout, /cli-coder/);
-  const doctor = (await cli(['doctor'])).stdout;
+  const doctor = (await cli(['doctor', '--details'])).stdout;
   assert.match(doctor, /local model readiness\s+ready/);
   assert.match(doctor, /Local model server: ollama.*cli-coder/);
   assert.match(doctor, /Cost coverage: provider-reported \/ estimated \/ local \(zero API cost\) \/ unknown; missing usage is not free\./);

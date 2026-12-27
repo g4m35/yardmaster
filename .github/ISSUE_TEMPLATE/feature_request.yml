@@ -47,5 +47,5 @@ body:
     id: doctor
     attributes:
       label: ym doctor output
-      description: If installed, run `ym doctor`. Remove secrets and private paths before pasting its output. If it cannot run, say why.
+      description: If installed, run `ym doctor --details`. Remove secrets and private paths before pasting its output. If it cannot run, say why.
       render: text

@@ -13,7 +13,7 @@ const ITEMS: { key: keyof Pick<Connections, 'github' | 'vercel' | 'chats' | 'unm
   { key: 'github', name: 'GitHub', on: 'Connected', off: 'Not connected' },
   { key: 'vercel', name: 'Vercel', on: 'Connected', off: 'Optional' },
   { key: 'chats', name: 'T3 Code & Codex chats', on: 'On', off: 'Off' },
-  { key: 'unmatchedChats', name: 'Unmatched chats', on: 'Shown', off: 'Hidden' },
+  { key: 'unmatchedChats', name: 'Chats without a project', on: 'Shown', off: 'Hidden' },
 ];
 
 export function ConnectionsView({ offline, onAddProject }: { offline: boolean; onAddProject?: () => void }) {

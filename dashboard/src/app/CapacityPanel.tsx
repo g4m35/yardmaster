@@ -42,7 +42,7 @@ export function CapacityPanel({ offline }: { offline: boolean }) {
       <div className={styles.head}>
         <h2 id="cap-h" className={styles.heading}>
           <Cpu size={17} aria-hidden="true" />
-          Machine capacity (95% limit)
+          Machine load (warns at 95%)
         </h2>
         <Button size="sm" variant="ghost" loading={loading} disabled={offline || loading} onClick={() => { void read(true); }}>
           <RefreshCw size={14} aria-hidden="true" />

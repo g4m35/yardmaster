@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { Client } from './api.ts';
 import { remoteClient } from './rpc.ts';
 import { isLoopbackHub, isThisMachineAddress, loadWorkerCredential, normalizeHubUrl, type PrivateTransport } from './fleet-client.ts';
+import { joinedClient, joinFor } from './hub-connections.ts';
 import { sha1 } from './text.ts';
 import { machineId, paths, yardHome } from './paths.ts';
 
@@ -32,8 +33,10 @@ function alive(pid: number | undefined): boolean {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
-export function hookClient(): Client | null {
+export function hookClient(projectId: string | null = null): Client | null {
   const remote = process.env.YARDMASTER_HUB;
+  const joined = remote ? null : joinFor(projectId);
+  if (joined) return joinedClient(joined);
   if (!remote && !existsSync(paths.hubInfo())) return null;
   if (!remote) {
     // The owner token goes only to a hub that is still running here and listening on one of this machine's addresses.

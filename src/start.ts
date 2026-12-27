@@ -119,7 +119,8 @@ async function projectStep(url: string | null, report: Report): Promise<StartRes
   }
 }
 
-async function agentsStep(opts: StartOptions, report: Report): Promise<StartedAgent[]> {
+/** Gives the installed agents the tools and hooks. Also for a joined computer, whose agents use the hub it joined. */
+export async function agentsStep(opts: Pick<StartOptions, 'agents' | 'hooks'>, report: Pick<Report, 'changed' | 'problems'>): Promise<StartedAgent[]> {
   const results = await connectAgents(opts.agents, { hooks: opts.hooks });
   report.changed.push(...results.flatMap((r) => r.changed ?? []));
   const states = inspectAgents().agents;
@@ -143,12 +144,18 @@ function startedAgent(id: OnboardingAgentId, name: string, supported: boolean, t
   };
 }
 
+/** What is left for the user before connected agents have the tools. */
+export function agentSteps(agents: StartedAgent[]): string[] {
+  const connected = agents.filter((a) => a.connected);
+  return [
+    ...connected.filter((a) => a.restartNeeded).map((a) => `Restart ${a.name} to load the tools${a.id === 'claude' ? ' ("claude --continue" keeps the conversation)' : ''}`),
+    ...(connected.some((a) => a.hooks === 'needs_approval') ? ['In Codex, type /hooks and approve Yardmaster, if you have not yet'] : []),
+  ];
+}
+
 async function checkStep(project: StartResult['project'], agents: StartedAgent[], report: Report): Promise<void> {
   const connected = agents.filter((a) => a.connected);
-  for (const a of connected.filter((x) => x.restartNeeded)) {
-    report.needsUser.push(`Restart ${a.name} to load the tools${a.id === 'claude' ? ' ("claude --continue" keeps the conversation)' : ''}`);
-  }
-  if (connected.some((a) => a.hooks === 'needs_approval')) report.needsUser.push('In Codex, type /hooks and approve Yardmaster, if you have not yet');
+  report.needsUser.push(...agentSteps(agents));
   if (!agents.length) report.needsUser.push(`Install a coding agent such as Claude Code or Codex and sign in to it. Then run: ${ymCommand()} start`);
   const warning = sandboxWarning(loadConfig());
   if (warning) report.needsUser.push(warning);
@@ -178,13 +185,13 @@ export function sandboxWarning(config: Config, platform: NodeJS.Platform = proce
 }
 
 /** How to put sign-in variables where a hub without the user's shell profile finds them. Names only, never values. */
-export function missingSignInStep(): string | null {
+export function missingSignInStep(what: 'hub' | 'worker' = 'hub'): string | null {
   const saved = readHubEnv();
   const missing = signInVariables(inspectAgents().agents.filter((a) => a.installed).map((a) => a.id)).filter((name) => !(name in saved));
   if (!missing.length) return null;
   // The empty line keeps a last line without a newline from running into the first new one.
-  const save = `(umask 077; { echo; env | grep -E '^(${missing.join('|')})='; } >> ${shQuote(hubEnvFile())}) && ${ymCommand()} hub restart`;
-  return `The hub service cannot see ${missing.join(', ')}, so agents that sign in that way would fail. To save this in a file only you can read: ${save}`;
+  const save = `(umask 077; { echo; env | grep -E '^(${missing.join('|')})='; } >> ${shQuote(hubEnvFile())}) && ${ymCommand()} ${what} restart`;
+  return `The ${what} service cannot see ${missing.join(', ')}, so agents that sign in that way would fail. To save this in a file only you can read: ${save}`;
 }
 
 /** What `ym start` would do, without doing or creating anything. */
@@ -199,7 +206,7 @@ export async function previewStart(opts: StartOptions): Promise<string[]> {
   ];
 }
 
-const HOOKS_TEXT = { on: ', hooks on', needs_approval: ', hooks installed', unsupported: '', off: ', no hooks' } as const;
+export const HOOKS_TEXT = { on: ', hooks on', needs_approval: ', hooks installed', unsupported: '', off: ', no hooks' } as const;
 
 const KEPT_TEXT = {
   service: 'running, starts again after a restart', background: 'running in the background until this computer restarts', unknown: 'running', no: 'not running',

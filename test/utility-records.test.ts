@@ -44,15 +44,15 @@ test('scheduling holds remain fresh across direct journal writes and savepoint r
   const s = await fixture();
   try {
     s.coord.pass(() => {
-      assert.doesNotMatch(s.coord.blocker(s.task) ?? '', /utility|process.*recovery/);
+      assert.doesNotMatch(s.coord.blocker(s.task) ?? '', /on hold/);
       s.coord.db.exec('SAVEPOINT child');
       recordUtility(s.coord.db, runUtilityKey(s.run.id), { action: 'intent', token: 'rollback', command: 'git' });
-      assert.match(s.coord.blocker(s.task)!, /utility/);
+      assert.match(s.coord.blocker(s.task)!, /git or file copy command.*on hold/);
       s.coord.db.exec('ROLLBACK TO child');
-      assert.doesNotMatch(s.coord.blocker(s.task) ?? '', /utility|process.*recovery/);
+      assert.doesNotMatch(s.coord.blocker(s.task) ?? '', /on hold/);
       s.coord.db.exec('RELEASE child');
       s.coord.updateRun(s.run.id, { status: 'cleanup_failed' });
-      assert.match(s.coord.blocker(s.task)!, /process.*recovery/);
+      assert.match(s.coord.blocker(s.task)!, /earlier process.*on hold/);
     });
   } finally { s.coord.db.close(); }
 });

@@ -38,6 +38,9 @@ export function FeaturePanel({ route, offline, needs }: { route: Route; offline:
   const oldHub = useFeatures((s) => s.oldHub);
   const error = useFeatures((s) => s.error);
   const open = route.view === 'overview' && !!route.feature;
+  // Opened from a link, nothing else on the page reads the features.
+  const features = featuresOf(useStore());
+  useEffect(() => (open ? features.retain() : undefined), [open, features]);
   const shown = useDrawerItem(open ? route.feature : null);
   const feature = shown ? list?.features.find((f) => f.id === shown) ?? null : null;
   const close = () => go({ view: 'overview', task: null, entry: null, feature: null });
@@ -125,6 +128,7 @@ const WAIT_LABEL: Record<NonNullable<FeaturePiece['wait']>, { label: string; ton
   approval: { label: 'Needs your OK', tone: 'warning' },
   question: { label: 'Has a question', tone: 'warning' },
   scope: { label: 'Needs you', tone: 'warning' },
+  place: { label: 'Asks where to run', tone: 'warning' },
   other: { label: 'Stopped and needs a look', tone: 'danger' },
   stuck: { label: 'Stopped making progress', tone: 'danger' },
   failure: { label: 'Stopped after a problem', tone: 'danger' },

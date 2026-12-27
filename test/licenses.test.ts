@@ -28,7 +28,7 @@ test('ym licenses prints the notices', () => {
     env: { ...process.env, YARDMASTER_HOME: box.home, YARDMASTER_HUB: '', YARDMASTER_TOKEN: '', NO_COLOR: '1' } });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stdout, notices.endsWith('\n') ? notices : notices + '\n');
-  assert.match(spawnSync(process.execPath, [join(root, 'src/cli.ts'), 'help'], { encoding: 'utf8', env: { ...process.env, YARDMASTER_HOME: box.home } }).stdout, /ym licenses/);
+  assert.match(spawnSync(process.execPath, [join(root, 'src/cli.ts'), 'help', 'all'], { encoding: 'utf8', env: { ...process.env, YARDMASTER_HOME: box.home } }).stdout, /ym licenses/);
 });
 
 test('the package and the standalone binary both carry the notices', async () => {

@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.14.0
+
+- Use plain, consistent wording across the dashboard, `ym help` (four groups, with `ym help all` for every command), stopped-work reasons, README, and [docs/WRITING.md](docs/WRITING.md).
+
+### Run tasks on any computer
+- Add a laptop, a desktop, a VPS or a container with one pasted command. `ym pair invite` on your hub computer prints it, and a prompt for a coding agent. The computer connects out through your relay: no open port, VPN or certificate.
+- It keeps taking tasks after the terminal closes, as a system service where possible, else in the background. The command says which.
+- What a joined computer and your hub say to each other is encrypted between them. The relay sees addresses, sizes and times, never code, prompts or credentials.
+- One link can cover all your projects or some of them (`--project`). One process serves them all, with one limit on tasks at a time.
+- No copy of the project there? `--clone ~/code` makes one from your hub. A shallow clone or a wrong folder gets a clear message, and the link still works.
+- `ym machines` and the System page show each computer's system, version, agents, whether it is older than the hub, and why it is not starting work. The System page on the hub computer can create a join link.
+- `ym worker status`, `stop` and `restart` look after a joined computer, and `ym leave` ends it. `ym worker` alone uses what this computer joined.
+- The worker's service follows the same rules as the hub's. A service file you wrote yourself is used and never changed, one you edited is copied before it is replaced, and when an update does not work, the earlier one comes back. `ym worker restart` checks your environment file first. When the system's service manager cannot be reached, Yardmaster says so and leaves the worker alone.
+- Revoking a computer's access closes its open connection at once. Joining again with a new link brings it back, and new access replaces old access without interrupting tasks.
+- A link is refused on a computer that has the id of your hub or of another computer, such as a copied virtual machine. The message says what to do, and the link still works.
+- New work and stop requests reach a joined computer within a second or so. Idle, it sends the relay about 90 messages an hour.
+- Large downloads and uploads go on where they stopped when the connection breaks, for tasks, `ym land`, `--clone` and work handed in by agents. The finished file is checked against its SHA-256 before it is used. No fixed time limit ends a transfer that moves, and one that brings nothing new for two minutes ends with the reason.
+- Finished work that takes long to arrive is no longer called missing after 11 minutes. That time now counts from its last part, and starts again when the hub starts, when its computer wakes up, and when the relay is back after a break of more than a minute. Work that comes through the relay waits while remote access is off, and the task says so and what to do. Work that waits for your approval is checked too, so you are not asked to approve work that never came.
+- After a break a computer sends all its finished work side by side, so a large upload no longer holds up a small one. One that fails is tried again while the others go on. Waiting for a place on a busy hub does not count as a failure, and new work is taken as soon as the uploads are through. Announced work that found no room, or no answer from the hub, is looked for again with the next report.
+- When a computer's access ends before its finished work arrived, the task says so at once: where the work is, and what you can do.
+- An upload that waits its turn while the hub stops is sent again once the hub is back.
+- After a break a joined computer is back within seconds of its hub. It says that the connection broke, and calls the hub computer offline only after a minute.
+- The hub's activity log and the worker's log note why each connection broke: the close code, and how much was sent.
+- Several agents on one computer can hand in work at the same time. When the hub has no room for more, the upload says that it waits. An agent that calls `yard_finish_task` again while its work is still being sent gets the answer of the first call.
+- `ym hub stop` and `ym hub restart` no longer wait for an agent that waits for tasks.
+- A short break in the connection interrupts nothing. Running tasks wait for it to return, and work whose checks passed is delivered once it has, without being done twice. After a longer break the hub gives the task out again by itself.
+- A computer whose copy is ahead of the hub downloads only new commits instead of the whole history each time.
+- `ym pair invite` now covers every project unless you name one.
+
+### Use Yardmaster from any computer
+- Coding agents on a joined computer now have the Yardmaster tools: the board, tasks, reservations, notes and lessons. `ym start --join` connects the installed ones. One agent can work in projects whose hubs are on different computers.
+- They can take a task, and hand in the finished branch from their own copy. Your hub runs the same checks, review and merge.
+- `ym land` on a joined computer brings finished work into the copy there. `ym add`, `ym status` and `ym call` work there too.
+- An invitation says what the computer may do. `ym pair invite` allows running tasks and agents, `--only-work` or `--only-agents` one of them. `ym machines` and the System page show it. Computers that joined before only run tasks until they get a new link.
+- Tasks that agents on a joined computer add run on that computer. To run elsewhere they wait for your OK, unless you allow that computer with `ym machines allow NAME` or on the System page. `ym show ID` and `ym approve ID` print all that such a task asks for, with hidden characters written out, and one that an agent there tries again asks you again. Agreeing to where a task runs never approves its change.
+- What a joined computer writes, such as notes, lessons and reports on finished tasks, is kept out of the instructions of agents that run by themselves on your other computers, unless you allow it.
+- The newest link decides what a computer may do. One that allows less takes the rest away.
+- Choose where a task runs: `ym add "..." --on NAME`, or `macos`, `linux` or `windows`. Agents and the dashboard's task form can choose too. A task for a computer that is away waits, and says so.
+- `yard_status` and the session briefing list your computers with their system, agents and load.
+- Reserving a file that someone changes on another computer now warns instead of refusing, because the copies are separate.
+- A joined computer no longer downloads the whole history when the hub has nothing new.
+
+### Checks and capacity
+- Your hub always runs the project's checks itself on work that a joined computer did, whatever that computer reports.
+- `ym doctor` starts with what is ready and what to fix. Policies, cost coverage and routes moved to `ym doctor --details`. `--json` is unchanged.
+- `ym doctor` compares free disk space with your own limit (`disk.minFreeGb`), and says on a computer whose access ended how to join again.
+- On the System page, a remote CI host that is the hub's own computer is no longer listed a second time as offline.
+- Disk use could stay too low on a busy Mac, because macOS can drop the notice that a task's copy of the dependencies changed. Copies are now also looked at again after ten minutes.
+- A feature opened from a link shows its pieces instead of loading without end.
+
+### Upgrade notes
+- Update your relay too: run `npm run relay:deploy` again. An older one works, but joined computers come back more slowly after a break.
+- The database gains migrations 22 (projects of an invitation), 23 (what a joined computer may do, and where tasks run) and 24 (which joined computers had a task). A database upgraded by this version cannot be opened by an older one, so update the hub and its other computers together, when no work is running.
+
 ## 0.13.0
 
 ### Set it up with one prompt

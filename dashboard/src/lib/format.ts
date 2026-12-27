@@ -1,7 +1,7 @@
 import type { TaskStatus } from './types';
 
 export const LABEL: Record<TaskStatus, string> = {
-  queued: 'Queued', running: 'Working', verifying: 'Checking', ready: 'Ready to merge', merging: 'Merging',
+  queued: 'Waiting', running: 'Working', verifying: 'Checking', ready: 'Ready to merge', merging: 'Merging',
   done: 'Done', needs_human: 'Needs you', failed: 'Failed', canceled: 'Canceled',
 };
 
@@ -99,8 +99,10 @@ export function dayAndClock(ts: number, now: number): string {
   return day === 'today' ? clock(ts) : day + ' ' + clock(ts);
 }
 
-export function phaseOf(t: { status: TaskStatus; phase?: string | null; needsApproval?: boolean; attention?: string | null }): string {
-  if (t.status === 'ready') return t.needsApproval || t.attention ? 'Waiting for your approval' : 'Merging soon';
+export function phaseOf(t: { status: TaskStatus; phase?: string | null; needsApproval?: boolean; attention?: string | null; waiting?: string | null }): string {
+  // Finished work waits for one thing only: remote access, which its computer needs to send it.
+  if (t.status === 'ready' && t.waiting) return 'Waiting for remote access';
+  if (t.status === 'ready') return t.needsApproval || t.attention ? 'Ready to approve' : 'Merging soon';
   // A phase describes live work; a stopped or finished task keeps its last one only as history.
   if (t.status !== 'running' && t.status !== 'verifying') return '';
   return PHASE[String(t.phase || '').split(':')[0] ?? ''] || '';

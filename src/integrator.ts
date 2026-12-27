@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Coordinator } from './coordinator.ts';
 import type { TaskPatch } from './coordinator.ts';
+import { isJoined, nameOf, noteAway, strandedOn } from './placement.ts';
 import { tx } from './db.ts';
 import { addWorktree, branchExists, conflictedFiles, git, isAncestor, isClean, isLinkedWorktreeOf, removeWorktree, revParse } from './git.ts';
 import { rememberChecked } from './ci/verified.ts';
@@ -40,16 +41,21 @@ interface IntegrationProcess { phase: string; pid: number | null; startedAt: num
  * The merge queue. Finished work lands on an integration branch inside a worktree Yardmaster owns, so the
  * user's own checkout and branch are never touched. Every operation on that worktree goes through one lock
  * per project, merges use the exact commit that passed verification, and re-verification happens only when
- * the base moved underneath the task.
+ * the base moved underneath the task or a joined computer did the work.
  */
 export class Integrator {
   private readonly coord: Coordinator;
   private readonly verifySlots: Semaphore;
+  private readonly awaited: (task: Task) => boolean;
+  private readonly shutOut: (task: Task) => boolean;
   private readonly transferSlots = new Semaphore(2);
+  private readonly imports = new KeyedMutex();
   private readonly lock = new KeyedMutex();
   private readonly busy = new Set<string>();
   private readonly lastGood = new Map<string, string>();
   private readonly warned = new Map<string, string>();
+  /** Finished commits that were seen here, so that a task which waits for approval is not looked up again and again. */
+  private readonly arrived = new Set<string>();
   /** Tasks whose batch failed checks; they go through one at a time to find the culprit. */
   private readonly trainFailed = new Set<string>();
   private readonly pending = new Set<Promise<unknown>>();
@@ -80,7 +86,13 @@ export class Integrator {
     });
   }
 
-  constructor(coord: Coordinator, verifySlots: Semaphore) {
+  /**
+   * `awaited`: whether finished work that is not here yet may still arrive. Without a hub around this, nothing does.
+   * `shutOut`: whether it cannot come until the owner turns remote access on.
+   */
+  constructor(coord: Coordinator, verifySlots: Semaphore, awaited: (task: Task) => boolean = () => false, shutOut: (task: Task) => boolean = () => false) {
+    this.awaited = awaited;
+    this.shutOut = shutOut;
     this.coord = coord;
     this.verifySlots = verifySlots;
   }
@@ -224,10 +236,13 @@ export class Integrator {
     return this.lock.run(projectId, () => this.owned(projectId, fn));
   }
 
-  /** Imports only touch unique quarantine refs, so they need no integration-worktree lock. */
-  withTransfer<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
+  /**
+   * Imports only touch unique quarantine refs, so they need no integration-worktree lock. Each computer has one at a
+   * time, so that the others never wait behind everything it sent.
+   */
+  withTransfer<T>(projectId: string, computer: string, fn: () => Promise<T>): Promise<T> {
     const key = `utility:transfer:${projectId}:${randomUUID()}`;
-    const operation = this.transferSlots.use(() => withProcessScope({ ...utilityHooks(this.coord.db, key), signal: this.lifetime.signal }, fn), this.lifetime.signal)
+    const operation = this.imports.run(computer, () => this.transferSlots.use(() => withProcessScope({ ...utilityHooks(this.coord.db, key), signal: this.lifetime.signal }, fn), this.lifetime.signal))
       .finally(() => { if (utilitiesStopped(this.coord.db, key)) forgetStoppedUtilities(this.coord.db, key); });
     this.pending.add(operation);
     void operation.finally(() => this.pending.delete(operation)).catch(() => undefined);
@@ -317,14 +332,37 @@ export class Integrator {
     return operation;
   }
 
+  /**
+   * Finished work that is not here: at once when its computer lost its access before sending it, and otherwise when it
+   * did not come in time. Told also while it waits for approval or other work is merged.
+   */
+  private async reportMissing(project: Project): Promise<void> {
+    for (const t of this.coord.listTasks(project.id, ['ready'])) {
+      const commit = `${project.id} ${t.head_sha}`;
+      if (this.arrived.has(commit)) continue;
+      if (t.head_sha && await commitExists(project.root, t.head_sha)) { this.arrived.add(commit); noteAway(this.coord, t, false); continue; }
+      const stranded = strandedOn(this.coord, t);
+      if (!stranded) {
+        if (this.current(t, ['ready'])) noteAway(this.coord, t, this.shutOut(t));
+        // Work from another machine may still be uploading; only complain if it never arrives.
+        if (!this.awaited(t)) this.transition(t, ['ready'], { status: 'needs_human', attention: `Its verified commit never arrived on the hub machine. Check that the worker on ${t.machine_id ? nameOf(this.coord, t.machine_id) : 'the other machine'} is online, then retry.` });
+        continue;
+      }
+      const next = t.run_on === `machine:${stranded}` ? 'This task runs only there, so let that computer join again before you try again.'
+        : 'Try again to have the task done anew, or copy the branch from there yourself.';
+      this.transition(t, ['ready'], { status: 'needs_human', attention: `The finished work is only on ${nameOf(this.coord, stranded)}, in the branch ${t.branch}. That computer's access for tasks has ended, so it cannot send the work here. ${next}` });
+    }
+  }
+
   private async stepOnce(projectId: string): Promise<boolean> {
-    if (this.busy.has(projectId)) return false;
     const project = this.coord.getProject(projectId);
-    if (project && this.coord.getMeta(`integration_process:${project.id}`)) {
+    if (!project) return false;
+    await this.reportMissing(project);
+    if (this.busy.has(projectId)) return false;
+    if (this.coord.getMeta(`integration_process:${project.id}`)) {
       const recovered = await this.lock.run(project.id, () => this.owned(project.id, () => this.ensureLocked(project)));
       if (!recovered) return false;
     }
-    if (!project) return false;
     const config = this.coord.configFor(projectId);
     const ready = this.coord
       .listTasks(projectId, ['ready'])
@@ -342,10 +380,7 @@ export class Integrator {
         task = t;
         break;
       }
-      // Work from another machine may still be uploading; only complain if it never arrives.
-      if (Date.now() - (t.ready_at ?? 0) > 11 * 60_000) {
-        this.transition(t, ['ready'], { status: 'needs_human', attention: `Its verified commit never arrived on the hub machine. Check that the worker on ${t.machine_id ?? 'the other machine'} is online, then retry.` });
-      }
+      this.arrived.delete(`${project.id} ${t.head_sha}`);
     }
     if (!task) return false;
     if (config.integration.trainSize > 1 && !task.race_group) {
@@ -393,6 +428,17 @@ export class Integrator {
     throw new IntegrationHeld(note);
   }
 
+  /**
+   * Whether only a joined computer says that the checks passed on what is merged now. Its word for them, and for the
+   * commit it started from, is no reason to skip them. They count when the hub's own worker reported this result and it
+   * contains everything merged so far. Work that was handed in was checked by the hub itself.
+   */
+  private async unproven(task: Task, path: string, before: string): Promise<boolean> {
+    if (!task.joined_by.length || task.native_handoff) return false;
+    const ranHere = this.coord.runsFor(task.id).some((r) => r.role === 'implement' && r.generation === task.generation && !isJoined(this.coord, r.machine_id));
+    return !ranHere || !await isAncestor(path, before, task.head_sha!);
+  }
+
   private async integrate(project: Project, task: Task, config: Config): Promise<void> {
     const sha = task.head_sha!;
     if (config.integration.mode === 'none') {
@@ -421,11 +467,13 @@ export class Integrator {
       return this.onConflict(project, task, config, files);
     }
     // Quick per-task checks mean the full suite hasn't run on this change yet, so run it now.
-    const baseMoved = !task.base_sha || task.base_sha !== before || config.verifyQuick.length > 0 || config.services.verify.length > 0;
+    const combined = !task.base_sha || task.base_sha !== before || config.verifyQuick.length > 0 || config.services.verify.length > 0;
+    const mustCheck = combined || await this.unproven(task, path, before);
     this.coord.setMeta(`integrating_result:${project.id}`, await revParse(path, 'HEAD'));
     const commands = verifyCommands(task, config);
-    if (baseMoved && hasVerification(commands, config.services)) {
-      this.coord.event(project.id, task.id, 'info', 'integration.reverify', `Re-checking "${task.title}" combined with work merged since it started`);
+    if (mustCheck && hasVerification(commands, config.services)) {
+      this.coord.event(project.id, task.id, 'info', 'integration.reverify', combined ? `Re-checking "${task.title}" combined with work merged since it started`
+        : `Checking "${task.title}" on the hub computer before merging, because another computer had this task`);
       await this.prepareDeps(project, path, config, task.worktree ? [task.worktree] : []);
       const result = await this.verifySlots.use(() => verifyArtifact(path, commands, config.verifyTimeoutMinutes, this.lifetime.signal, this.processGuard(project, 'verify', false), {
         envPass: config.env.checks.pass,
@@ -443,16 +491,16 @@ export class Integrator {
         const fp = `merge:${errorFingerprint(result.output)}`;
         const same = task.error_fp === fp ? task.same_error_count + 1 : 1;
         const giveUp = result.serviceStatus === 'unknown' || same >= config.retry.sameFailureLimit || task.attempts >= task.max_attempts;
-        const note = `After combining with the latest merged work, checks failed (\`${result.command}\`):\n${tail(result.output, 40, 2500)}`;
+        const note = `${combined ? 'After combining with the latest merged work, checks failed' : 'Checks failed on the hub computer'} (\`${result.command}\`):\n${tail(result.output, 40, 2500)}`;
         if (!this.transition(task, ['merging'], giveUp
-          ? { status: 'needs_human', attention: `It works alone but breaks when combined with other merged work. ${clip(note, 500)}`, error_fp: fp, same_error_count: same }
+          ? { status: 'needs_human', attention: `${combined ? 'It works alone but breaks when combined with other merged work. ' : ''}${clip(note, 500)}`, error_fp: fp, same_error_count: same }
           : { status: 'queued', pending_rebase: true, retry_note: note, error_fp: fp, same_error_count: same, assignee: null, machine_id: null })) return;
-        this.coord.event(project.id, task.id, 'warn', 'integration.reverify_failed', `"${task.title}" broke checks when combined with newer work; ${giveUp ? 'needs you' : 'sent back to fix'}.`);
+        this.coord.event(project.id, task.id, 'warn', 'integration.reverify_failed', `"${task.title}" ${combined ? 'broke checks when combined with newer work' : 'did not pass the checks on the hub computer'}; ${giveUp ? 'needs you' : 'sent back to fix'}.`);
         return;
       }
     }
     const after = await revParse(path, 'HEAD');
-    if (after && baseMoved && commands.length && !config.services.verify.length) await rememberChecked(path, after, commands);
+    if (after && mustCheck && commands.length && !config.services.verify.length) await rememberChecked(path, after, commands);
     // A cancel that arrived during re-verification wins: undo the merge.
     if (!this.current(task, ['merging'])) {
       await git(path, ['reset', '--hard', before]);
@@ -482,8 +530,8 @@ export class Integrator {
     if (!ensured) return true;
     const { path, head: before } = ensured;
     const fresh = train.filter((t) => this.current(t, ['ready']));
-    const needsCheck = fresh.filter((t) => t.base_sha !== before || config.verifyQuick.length > 0 || config.services.verify.length > 0);
-    if (fresh.length < 2 || needsCheck.length < 2 || !hasVerification(config.verify, config.services)) return false;
+    const needsCheck = await Promise.all(fresh.map(async (t) => t.base_sha !== before || config.verifyQuick.length > 0 || config.services.verify.length > 0 || await this.unproven(t, path, before)));
+    if (fresh.length < 2 || needsCheck.filter(Boolean).length < 2 || !hasVerification(config.verify, config.services)) return false;
     this.coord.setMeta(`integrating:${project.id}`, before);
     for (const t of fresh) if (!this.transition(t, ['ready'], { status: 'merging' })) return false;
     const merged: Task[] = [];
@@ -517,11 +565,11 @@ export class Integrator {
       await git(path, ['reset', '--hard', before]);
       this.coord.setMeta(`integrating:${project.id}`, null);
       for (const t of merged) this.transition(t, ['merging'], result.serviceStatus === 'unknown'
-        ? { status: 'needs_human', attention: `Combined provider verification is unknown. Inspect service receipts before retrying. ${clip(result.output, 1000)}` }
+        ? { status: 'needs_human', attention: 'An external check did not return a clear pass or fail, so merging paused. Check the service results in the activity log (or run ym providers pending) before trying again.' }
         : { status: 'ready' });
       for (const t of merged) this.trainFailed.add(t.id);
       if (!result.ok) this.coord.event(project.id, null, 'warn', 'integration.train_failed', result.serviceStatus === 'unknown'
-        ? 'Combined provider verification needs inspection; no individual provider replay was started.'
+        ? `An external check did not return a clear pass or fail; no individual replay was started. ${clip(result.output, 1000)}`
         : `The combined checks failed; merging those ${merged.length} tasks one at a time to find which one breaks.`);
       return result.serviceStatus === 'unknown';
     }

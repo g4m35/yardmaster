@@ -16,6 +16,8 @@ export interface NativeHandoff {
   cwd: string;
   branch: string;
   sha: string | null;
+  /** The joined computer it was sent from. Kept here because sessions are forgotten after a while. */
+  origin?: string;
 }
 export function parseHandoff(raw: string | null | undefined): NativeHandoff | null {
   if (!raw) return null;
@@ -27,23 +29,47 @@ export function parseHandoff(raw: string | null | undefined): NativeHandoff | nu
 
 export const nativeArtifactRef = (taskId: string, generation: number) => `refs/yardmaster/native/${taskId}/${generation}`;
 
+/** Where a commit from a joined computer waits until its session hands it in. The next upload for the task replaces it. */
+export const uploadedRef = (taskId: string) => `refs/yardmaster/uploaded/${taskId}`;
+
+/** Hands in work that a session on a joined computer uploaded. The checks, the review and the merge are the usual ones. */
+export async function submitUploadedHandoff(coord: Coordinator, hubMachineId: string, p: { sessionId: string; taskId: string; generation?: number; branch: string; head?: string; summary: string; outcome: 'done' | 'failed' }): Promise<Task> {
+  if (p.outcome !== 'done') throw new Error('A branch can only be submitted with outcome done. Use plain completion to report failure.');
+  const { head } = p, task = coord.getTask(p.taskId);
+  if (!task || !head) throw new Error('Update Yardmaster on this computer, then hand the task in again.');
+  const already = coord.submittedBefore(p.sessionId, p.taskId, p.generation, p.branch);
+  if (already) return already;
+  const { generation } = coord.assertTaskOwner(p.taskId, { generation: p.generation, assignee: p.sessionId, statuses: ['running'] });
+  const repo = coord.getProject(task.project_id)!.root;
+  if (await revParse(repo, uploadedRef(task.id)) !== head) throw new Error('The hub does not have this commit. Call yard_finish_task again to send it.');
+  await git(repo, ['update-ref', nativeArtifactRef(task.id, generation), head]);
+  const queued = coord.acceptUploadedHandoff({ ...p, head }, hubMachineId);
+  await git(repo, ['update-ref', '-d', uploadedRef(task.id), head], { allowFail: true });
+  return queued;
+}
+
 /** Validate the native source without checking out, committing, resetting or removing the user's work. */
 export async function assertNativeSource(repo: string, data: NativeHandoff): Promise<string> {
   if (!(existsSync(data.cwd) && (realpathSync(data.cwd) === realpathSync(repo) || isLinkedWorktreeOf(data.cwd, repo)))) throw new Error('Unsupported remote native handoff: source must be an existing checkout of the hub repository. Native binary export is not implemented.');
-  if ((await git(repo, ['check-ref-format', '--branch', data.branch], { allowFail: true })).code !== 0 || data.branch.startsWith('-')) throw new Error('Submit a local branch name.');
+  return await ownBranchHead(repo, data.cwd, data.branch);
+}
+
+/** The commit of a branch that may be handed in: the user's own, checked out here, with nothing left to commit. */
+export async function ownBranchHead(repo: string, cwd: string, branch: string): Promise<string> {
+  if ((await git(repo, ['check-ref-format', '--branch', branch], { allowFail: true })).code !== 0 || branch.startsWith('-')) throw new Error('Submit a local branch name.');
   // Existing cleanup owns this namespace/root. Do not accept a native source another task could reap.
-  if (data.branch.startsWith('yardmaster/')) throw new Error('Native source must use a user-owned branch outside the reserved yardmaster/ namespace. Source preserved.');
-  const source = realpathSync(data.cwd);
+  if (branch.startsWith('yardmaster/')) throw new Error('Native source must use a user-owned branch outside the reserved yardmaster/ namespace. Source preserved.');
+  const source = realpathSync(cwd);
   for (const config of [loadConfig(), loadConfig(repo)]) {
     const configured = worktreeRootOf(config);
     const root = existsSync(configured) ? realpathSync(configured) : resolve(configured);
     if (source === root || source.startsWith(root + '/')) throw new Error('Native source must be outside Yardmaster-owned worktree roots so ordinary cleanup cannot delete it. Source preserved.');
   }
-  const ref = `refs/heads/${data.branch}`;
+  const ref = `refs/heads/${branch}`;
   const sha = await revParse(repo, ref);
-  const attached = (await git(data.cwd, ['symbolic-ref', '-q', 'HEAD'], { allowFail: true })).stdout.trim();
-  const clean = (await git(data.cwd, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all'])).stdout.trim() === '';
-  if (!sha || attached !== ref || await revParse(data.cwd, 'HEAD') !== sha || !clean) throw new Error('Native source is dirty, detached, or no longer on the submitted branch. Take this task again by id in your native client, commit the intended work and resubmit; source work is preserved.');
+  const attached = (await git(cwd, ['symbolic-ref', '-q', 'HEAD'], { allowFail: true })).stdout.trim();
+  const clean = (await git(cwd, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all'])).stdout.trim() === '';
+  if (!sha || attached !== ref || await revParse(cwd, 'HEAD') !== sha || !clean) throw new Error('Native source is dirty, detached, or no longer on the submitted branch. Take this task again by id in your native client, commit the intended work and resubmit; source work is preserved.');
   return sha;
 }
 

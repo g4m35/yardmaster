@@ -500,7 +500,7 @@ export function startOwnedProcess(command: string, args: readonly string[], opts
     catch (error) { requestStop('hook_failed', `process ownership registration failed: ${errText(error)}`); }
     if (opts.onSpawn) {
       const hook = opts.onSpawn;
-      const hookTimeout = opts.hookTimeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS;
+      const hookTimeout = opts.hookTimeoutMs ?? utilityScope.getStore()?.options.hookTimeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS;
       let hookTimer: NodeJS.Timeout | undefined;
       try {
         await Promise.race([
@@ -600,6 +600,7 @@ export interface ProcessScopeOptions {
   termGraceMs?: number;
   killWaitMs?: number;
   exitGraceMs?: number;
+  /** Also for the direct children of this scope: an agent or a check registers with the same hub. */
   hookTimeoutMs?: number;
   /** Base wait before a finished utility's unverified cleanup is inspected again. */
   reinspectDelayMs?: number;
@@ -847,6 +848,15 @@ export async function processStartTime(pid: number): Promise<number | null> {
   if (!s) return null;
   const t = Date.parse(s);
   return Number.isNaN(t) ? null : t;
+}
+
+/** Whether a process is this one, or was started by it or by one that it started. */
+export async function isWithin(pid: number, ancestor: number): Promise<boolean> {
+  for (let at = pid, depth = 0; at > 1 && depth < 8; depth++) {
+    if (at === ancestor) return true;
+    at = Number((await runUnscoped('ps', ['-o', 'ppid=', '-p', String(at)], { timeoutMs: 5000 })).stdout.trim());
+  }
+  return false;
 }
 
 /** Shell words that are not programs, so their absence from PATH says nothing. */

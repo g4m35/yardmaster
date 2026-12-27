@@ -8,7 +8,7 @@ Everything is fetched by the hub. The dashboard only talks to the hub, over owne
 - **Auto-detect subscriptions** (`portfolio.detectRenewals`) inspects detected project stacks, monorepo `package.json` files, `.env*` **key names only** (secret values are never read or returned), local MCP/shell config names, and custom domains. Custom domains query public RDAP (`rdap.org`) for real expiration dates and registrars. Dismissed suggestions are stored locally in SQLite (`portfolio.dismissDetected` / `portfolio.resetDismissed`).
 - **CSV recurring-charge import** parses exported bank/credit-card CSV files 100% locally inside the browser; raw statements are never uploaded to the hub or any external service.
 - **Uptime & SSL** (`portfolio.uptime`) probes detected custom domains over HTTPS for HTTP status, latency, and TLS certificate expiration (cached for 2 minutes).
-- **Machine capacity** (`portfolio.capacity`) reads local CPU load and memory usage (using `memory_pressure` on macOS) and optionally probes a remote Linux CI runner over SSH when `YARDMASTER_REMOTE_CI_HOST` (or `DEV_CI_HOST`) is configured.
+- **Machine capacity** (`portfolio.capacity`) reads local CPU load and memory usage (using `memory_pressure` on macOS) and optionally probes a remote Linux CI runner over SSH when `YARDMASTER_REMOTE_CI_HOST` (or `DEV_CI_HOST`) is configured. When that host is the hub's own computer, it is listed once.
 
 ## Which projects are listed
 

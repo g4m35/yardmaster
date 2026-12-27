@@ -54,7 +54,7 @@ body:
     id: doctor
     attributes:
       label: ym doctor output
-      description: Run `ym doctor`. Remove secrets and private paths before pasting its output. If it cannot run, say why.
+      description: Run `ym doctor --details`. Remove secrets and private paths before pasting its output. If it cannot run, say why.
       render: text
     validations:
       required: true

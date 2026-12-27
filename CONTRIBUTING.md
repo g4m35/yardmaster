@@ -39,6 +39,6 @@ The build must stay one HTML file that loads nothing from any other origin; `tes
 - Match the existing style: small functions, Zod validation at boundaries, no `any`, and comments only where they explain why.
 - For user-visible changes, add a line to the "Unreleased" section at the top of [CHANGELOG.md](CHANGELOG.md). Start that section when it is not there.
 - CI must pass on Linux with Node 22, 24 and 26, and on macOS with Node 22 and 24.
-- Write user-facing text plainly: short sentences, no hype.
+- Write user-facing text plainly: short sentences, no hype. See [docs/WRITING.md](docs/WRITING.md).
 
 By contributing, you agree that your contribution is licensed under the project's [MIT license](LICENSE).

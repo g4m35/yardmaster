@@ -35,7 +35,7 @@ describe('the owner\'s real situation', () => {
     page();
     expect(await screen.findByRole('heading', { level: 1, name: 'Paused. Nothing is running' })).toBeTruthy();
     expect(screen.getByText('my-app is paused')).toBeTruthy();
-    expect(screen.getByText(/Paused by you at .*New tasks stay queued/)).toBeTruthy();
+    expect(screen.getByText(/Paused by you at .*New tasks wait until you resume/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
     expect(screen.getByText('Connect a coding agent')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Resume project' }));
@@ -56,7 +56,7 @@ describe('the owner\'s real situation', () => {
     withBoard(board({ projects: [] }));
     page();
     expect(await screen.findByRole('heading', { level: 1, name: 'No project yet' })).toBeTruthy();
-    expect(screen.getByText('Run ym init in your repository.')).toBeTruthy();
+    expect(screen.getByText('Run ym start in your project folder on the hub computer.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'New AI task' })).toBeNull();
     press('n');
@@ -74,7 +74,7 @@ describe('the owner\'s real situation', () => {
   test('an expired key replaces the page with a fresh-link path', async () => {
     fakeHub(() => ({ httpStatus: 401 }));
     page();
-    expect(await screen.findByText(/Access expired/)).toBeTruthy();
+    expect(await screen.findByText(/This link expired or is not valid/)).toBeTruthy();
     expect(localStorage.getItem('ym-token')).toBeNull();
   });
 });
@@ -114,7 +114,7 @@ describe('one list of what needs the owner', () => {
     const row = (await screen.findByRole('button', { name: question.title })).closest('li')!;
     expect(within(row).queryByRole('textbox', { name: 'Your answer' })).toBeNull();
     expect(within(row).getByText(question.question)).toBeTruthy();
-    expect(within(row).getByText(/take the task again by its ID and resubmit/i)).toBeTruthy();
+    expect(within(row).getByText(/take the task again by its id, and submit it again/i)).toBeTruthy();
     expect(within(row).queryByText(/answer it by adding details/i)).toBeNull();
   });
 
@@ -162,7 +162,7 @@ describe('one list of what needs the owner', () => {
     const hub = withBoard(board({ attention: [failure] }));
     page();
     await userEvent.click(await screen.findByRole('button', { name: 'Try again' }));
-    expect(await screen.findByRole('button', { name: 'Queued again' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Waiting again' })).toBeTruthy();
     await settle();
     expect(hub.controls()).toEqual([['t-fail', 'retry']]);
   });
@@ -173,7 +173,7 @@ describe('one list of what needs the owner', () => {
     const box = await openRetryNote();
     await userEvent.type(box, '  Start the database container first ');
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    expect(await screen.findByRole('button', { name: 'Queued again' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Waiting again' })).toBeTruthy();
     await settle();
     expect(hub.controls()).toEqual([['t-fail', 'retry', 'Start the database container first']]);
     expect(hub.calls.filter((c) => c.method === 'task.control')[0]!.params).toEqual({ id: 't-fail', action: 'retry', by: 'dashboard', note: 'Start the database container first' });
@@ -190,7 +190,7 @@ describe('one list of what needs the owner', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await userEvent.type(box, ' and seed it');
     await act(async () => { answer!(); await settle(); });
-    expect(await screen.findByRole('button', { name: 'Queued again' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Waiting again' })).toBeTruthy();
     expect(box.value).toBe('Use port 5433 and seed it');
     expect(hub.controls()).toEqual([['t-fail', 'retry', 'Use port 5433']]);
   });
@@ -207,7 +207,7 @@ describe('one list of what needs the owner', () => {
     await settle();
     expect(hub.controls()).toEqual([['t-fail', 'retry']]);
     await act(async () => { answer!(); await settle(); });
-    expect(await screen.findByRole('button', { name: 'Queued again' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Waiting again' })).toBeTruthy();
     expect(hub.controls()).toEqual([['t-fail', 'retry']]);
   });
 
@@ -215,13 +215,13 @@ describe('one list of what needs the owner', () => {
     const hub = withBoard(board({ attention: [failure] }));
     const { store } = page();
     await userEvent.click(await screen.findByRole('button', { name: 'Try again' }));
-    const done = await screen.findByRole('button', { name: 'Queued again' }) as HTMLButtonElement;
+    const done = await screen.findByRole('button', { name: 'Waiting again' }) as HTMLButtonElement;
     expect(done.disabled).toBe(true);
     await userEvent.click(done);
     expect(hub.controls()).toEqual([['t-fail', 'retry']]);
     hub.respond((m) => m === 'board.status' ? board({ active: [{ id: 't-fail', title: 'Connect to the database', status: 'queued' }] }) : m === 'registry.list' ? registry([]) : m === 'events.since' ? [] : {});
     await act(() => store.refresh());
-    expect(screen.queryByRole('button', { name: /Queued again|Try again/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Waiting again|Try again/ })).toBeNull();
     expect(hub.controls()).toEqual([['t-fail', 'retry']]);
   });
 
@@ -234,7 +234,7 @@ describe('one list of what needs the owner', () => {
     hub.respond(() => new Error('down'));
     hub.setStream(503);
     await act(async () => { hub.streams[0]!.fail(); await settle(); });
-    expect(await screen.findByText('The hub stopped answering')).toBeTruthy();
+    expect(await screen.findByText('Your hub has stopped answering')).toBeTruthy();
     const button = screen.getByRole('button', { name: 'Try again' }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     await userEvent.click(button);
@@ -252,13 +252,13 @@ describe('one list of what needs the owner', () => {
     await userEvent.type(box, 'Retry on the staging database');
     await userEvent.click(button);
     const error = await screen.findByRole('alert');
-    expect(error.textContent).toBe('It was not queued again. Cannot reach your hub. Check that it is running with ym doctor.');
+    expect(error.textContent).toBe('It could not be added again. Cannot reach your hub. Start it with ym hub start, or run ym doctor.');
     expect(error.closest('li')).toBe(button.closest('li'));
     expect(box.value).toBe('Retry on the staging database');
     expect(hub.controls()).toEqual([['t-fail', 'retry', 'Retry on the staging database']]);
     down = false;
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    expect(await screen.findByRole('button', { name: 'Queued again' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Waiting again' })).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(hub.controls()).toEqual([['t-fail', 'retry', 'Retry on the staging database'], ['t-fail', 'retry', 'Retry on the staging database']]);
   });
@@ -334,7 +334,7 @@ describe('one list of what needs the owner', () => {
     await within(panel).findByRole('tab', { name: 'Details' });
     expect(within(panel).queryByRole('textbox')).toBeNull();
     expect(within(panel).getByText(question.question)).toBeTruthy();
-    expect(within(panel).getByText(/take the task again by its ID and resubmit/i)).toBeTruthy();
+    expect(within(panel).getByText(/take the task again by its id, and submit it again/i)).toBeTruthy();
     expect(within(panel).queryByText(/answer it by adding details/i)).toBeNull();
   });
 
@@ -388,11 +388,11 @@ describe('the rest of the work', () => {
       waiting: i === 21 ? 'Waiting for task 20.' : common }));
     withBoard(board({ active: queued, warnings: queued.map((t) => ({ taskId: t.id, kind: 'queue_stall' as const, detail: common, message: `"${t.title}" is ready but hasn't started: every agent slot is busy.` })) }));
     page();
-    const queue = await screen.findByRole('region', { name: /Queued/ });
+    const queue = await screen.findByRole('region', { name: /Waiting/ });
     expect(within(queue).getByText(/Every agent slot is busy\. It will start when one frees up/)).toBeTruthy();
     // Stalls are told once, by the queue, not in Heads up.
     expect(screen.queryByRole('region', { name: /Heads up/ })).toBeNull();
-    const fold = within(queue).getByRole('button', { name: 'Show queue' });
+    const fold = within(queue).getByRole('button', { name: 'Show waiting list' });
     expect(fold.getAttribute('aria-expanded')).toBe('false');
     await userEvent.click(fold);
     expect(fold.getAttribute('aria-expanded')).toBe('true');
@@ -408,8 +408,8 @@ describe('the rest of the work', () => {
       : method === 'registry.list' ? registry([]) : method === 'board.queue'
         ? { items: [{ id: 'q2', title: 'More queued work', status: 'queued' }], next: null } : []);
     const { store } = page();
-    expect(await screen.findByRole('heading', { level: 1, name: /2 tasks queued/ })).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: 'Show queue' }));
+    expect(await screen.findByRole('heading', { level: 1, name: /2 tasks waiting/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Show waiting list' }));
     expect(hub.calls.some(call => call.method === 'board.queue')).toBe(false);
     await userEvent.click(await screen.findByRole('button', { name: 'Load more tasks' }));
     expect(await screen.findByRole('button', { name: 'More queued work' })).toBeTruthy();
@@ -418,7 +418,7 @@ describe('the rest of the work', () => {
     hub.respond((method) => method === 'board.status' ? board({ active: [first, started], queuedTotal: 2, queueAfter: cursor })
       : method === 'board.queue' ? { httpStatus: 500 } : registry([]));
     await act(() => store.refresh());
-    const queued = screen.getByRole('region', { name: /Queued/ });
+    const queued = screen.getByRole('region', { name: /Waiting/ });
     expect(await within(queued).findByRole('alert')).toBeTruthy();
     expect(within(queued).queryByRole('button', { name: 'More queued work' })).toBeNull();
     expect(within(screen.getByRole('region', { name: /Working/ })).getByRole('button', { name: /More queued work/ })).toBeTruthy();
@@ -427,7 +427,7 @@ describe('the rest of the work', () => {
       : method === 'board.queue' ? { items: [{ id: 'q3', title: 'Replacement queued work', status: 'queued' }], next: null } : registry([]));
     await act(() => store.refresh());
     expect(await screen.findByRole('button', { name: 'Replacement queued work' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Show queue' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Show waiting list' }).getAttribute('aria-expanded')).toBe('true');
     expect(screen.queryByRole('button', { name: 'More queued work' })).toBeNull();
   });
 
@@ -495,11 +495,11 @@ describe('live, stale and offline', () => {
     const hub = withBoard(board());
     page();
     await screen.findByRole('heading', { level: 1, name: 'All quiet. Nothing is running' });
-    expect(screen.getByText('Sync')).toBeTruthy();
+    expect(screen.getByText('Updating')).toBeTruthy();
     await act(async () => { hub.streams[0]!.push(': keepalive\n\n'); await settle(); });
     expect(screen.getByText('Live')).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(7000); await settle(); });
-    expect(screen.getByText('Sync')).toBeTruthy();
+    expect(screen.getByText('Updating')).toBeTruthy();
   });
 
   test('a stopped hub is not shown as fresh: an offline band, no green status, and actions off', async () => {
@@ -510,8 +510,8 @@ describe('live, stale and offline', () => {
     hub.respond(() => new Error('down'));
     hub.setStream(503);
     await act(async () => { hub.streams[0]!.fail(); await settle(); });
-    expect(await screen.findByText('The hub stopped answering')).toBeTruthy();
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Not connected to your hub');
+    expect(await screen.findByText('Your hub has stopped answering')).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Cannot reach your hub');
     expect(screen.getByText(/Last update at .*1 task needs you/)).toBeTruthy();
     expect(screen.getByText('Offline')).toBeTruthy();
     expect(shown('Live')).toEqual([]);
@@ -561,16 +561,16 @@ describe('adding work', () => {
     press('n');
     const dialog = await screen.findByRole('dialog', { name: 'New AI task' });
     expect(within(dialog).getByText('Fixture')).toBeTruthy();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Queue task' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add task' }));
     expect(within(dialog).getByText('Describe the change in a few words.')).toBeTruthy();
     await userEvent.type(within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }), 'Add a dark mode toggle. Remember the choice.');
     // Task options fold away; the request alone is enough.
     await userEvent.click(within(dialog).getByRole('button', { name: 'Task options' }));
     await userEvent.click(await within(dialog).findByRole('radio', { name: /Cheapest/ }, { timeout: 4000 }));
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Queue task' }));
-    expect(within(dialog).getByRole('button', { name: /Queue task/ }).getAttribute('aria-busy')).toBe('true');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add task' }));
+    expect(within(dialog).getByRole('button', { name: /Add task/ }).getAttribute('aria-busy')).toBe('true');
     finish({ created: [{ id: 't-new', title: 'Add a dark mode toggle' }], duplicates: [] });
-    expect(await within(dialog).findByText('Task queued')).toBeTruthy();
+    expect(await within(dialog).findByText('Task added')).toBeTruthy();
     const sent = hub.calls.find((c) => c.method === 'task.add')!.params as { projectId: string; tasks: { title: string; prompt: string; tier: string }[] };
     expect(sent.projectId).toBe('p-one');
     expect(sent.tasks[0]).toMatchObject({ title: 'Add a dark mode toggle', prompt: 'Add a dark mode toggle. Remember the choice.', tier: 'cheap' });
@@ -578,15 +578,54 @@ describe('adding work', () => {
     expect((within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }) as HTMLTextAreaElement).value).toBe('');
   });
 
+  test('a task can be for one computer, once there is more than one that runs tasks', async () => {
+    const machines = [
+      { id: 'm-hub', name: 'studio (hub)', isHub: true, online: true, agents: ['claude'], running: 0, maxParallel: 1, may: null, hasProject: true },
+      { id: 'm-vps', name: 'vps', online: false, agents: ['claude'], running: 0, maxParallel: 1, may: ['work', 'agents'], hasProject: true },
+      { id: 'm-box', name: 'sandbox', online: true, agents: [], running: 0, maxParallel: 0, may: ['agents'], hasProject: true },
+    ];
+    const hub = fakeHub((m) => m === 'board.status' ? board({ machines } as never) : m === 'registry.list' ? registry([]) : m === 'events.since' ? [] : m === 'task.add' ? { created: [{ id: 't-new', title: 'x' }], duplicates: [] } : null);
+    page();
+    await screen.findByRole('button', { name: 'New AI task' });
+    press('n');
+    const dialog = await screen.findByRole('dialog', { name: 'New AI task' });
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }), 'Build on the server');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Task options' }));
+    await userEvent.click(await within(dialog).findByRole('combobox', { name: 'Computer' }, { timeout: 4000 }));
+    expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(['Any computer', 'studio (hub)', 'vps, away now']);
+    await userEvent.click(screen.getByRole('option', { name: 'vps, away now' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add task' }));
+    expect(await within(dialog).findByText('Task added')).toBeTruthy();
+    expect((hub.calls.find((c) => c.method === 'task.add')!.params as { tasks: object[] }).tasks[0]).toMatchObject({ on: 'm-vps' });
+  });
+
+  test('work that an agent on another computer wants done elsewhere waits for the owner, with its whole request', async () => {
+    // A name saved by an earlier version can still hold a character that reverses the rest of the sentence.
+    const why = 'An agent on vps\u202e added this and wants it to run on studio. Read what it asks for. Approve it to let it run there, or cancel it.';
+    const task = { title: 'Do it there', status: 'needs_human' as const, attention: why, place_pending: true, prompt: `Read the config. ${'x'.repeat(5000)} The end.\u{e0063}\u200b`, scope: ['docs/**', 'docs/run\u200b this'] };
+    const hub = fakeHub((m) => m === 'board.status' ? board({ attention: [{ id: 't-ask', title: task.title, status: 'needs_human', why, kind: 'place', question: null }] } as never)
+      : m === 'registry.list' ? registry([]) : m === 'events.since' ? [] : m === 'task.get' ? detail('t-ask', task) : m === 'task.control' ? {} : null);
+    page();
+    expect(await screen.findByText('Where it may run')).toBeTruthy();
+    expect(screen.getByText(/^An agent on vps\\u202e added this and wants it to run on studio\./)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Read the request' }));
+    const decision = await screen.findByRole('region', { name: 'Decision' });
+    expect(decision.textContent).toMatch(/Read the config\..*The end\.\\u\{e0063\}\\u200b/);
+    expect(decision.textContent).toContain('An agent on vps\\u202e added this');
+    expect(decision.textContent).toContain('Files: docs/**, docs/run\\u200b this');
+    await userEvent.click(within(decision).getByRole('button', { name: 'Let it run there' }));
+    expect(hub.calls.find((c) => c.method === 'task.control')!.params).toEqual({ id: 't-ask', action: 'approve', place: true, by: 'dashboard' });
+  });
+
   test('the receipt opens the queued task directly from another dashboard view', async () => {
     const hub = add({ created: [{ id: 't-new', title: 'Add a dark mode toggle' }], duplicates: [] });
     location.hash = '#/system';
     page();
-    await screen.findByRole('heading', { level: 1, name: 'System & Hub' });
+    await screen.findByRole('heading', { level: 1, name: 'System' });
     press('n');
     const dialog = await screen.findByRole('dialog', { name: 'New AI task' });
     await userEvent.type(within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }), 'Add a dark mode toggle');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Queue task' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add task' }));
     const view = await within(dialog).findByRole('button', { name: 'View task' });
     expect(document.activeElement).toBe(view);
     await userEvent.click(view);
@@ -612,11 +651,11 @@ describe('adding work', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'New AI task' }));
     const dialog = await screen.findByRole('dialog', { name: 'New AI task' });
     await userEvent.type(within(dialog).getByRole('textbox', { name: /What should the coding agent do/ }), 'Add a dark mode toggle');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Queue task' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add task' }));
     expect(await within(dialog).findByText('Task already exists')).toBeTruthy();
     hub.respond((m) => { if (m === 'task.add') throw new Error('x'); return board(); });
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Queue task' }));
-    expect(await within(dialog).findByText('The task could not be queued')).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add task' }));
+    expect(await within(dialog).findByText('The task could not be added')).toBeTruthy();
   });
 });
 
@@ -734,7 +773,7 @@ describe('navigation resilience', () => {
     withBoard(board());
     location.hash = '#/system';
     page();
-    await screen.findByRole('heading', { level: 1, name: 'System & Hub' });
+    await screen.findByRole('heading', { level: 1, name: 'System' });
     await userEvent.click(screen.getByRole('link', { name: 'Skip to content' }));
     expect(location.hash).toBe('#/system');
     expect(document.activeElement?.id).toBe('main');
@@ -803,6 +842,6 @@ describe('keyboard', () => {
     expect(names.findIndex((n) => n?.startsWith('Overview'))).toBeGreaterThan(0);
     const firstDecision = names.indexOf('Add a schema field');
     expect(firstDecision).toBeGreaterThan(names.indexOf('New AI task'));
-    expect(firstDecision).toBeGreaterThan(names.indexOf('System & Hub'));
+    expect(firstDecision).toBeGreaterThan(names.indexOf('System'));
   });
 });

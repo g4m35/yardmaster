@@ -1,40 +1,52 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { createInterface as createLineReader } from 'node:readline';
 import { homedir as homedirPath, hostname, networkInterfaces, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { buildMethods, localClient, remoteClient, type Client } from './api.ts';
 import { Coordinator } from './coordinator.ts';
 import { openDb } from './db.ts';
-import { expandHome, hubToken, machineId, paths, yardHome } from './paths.ts';
-import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, type Config, type Tier } from './config.ts';
+import { expandHome, hubToken, machineId, paths } from './paths.ts';
+import { configWarnings, loadConfig, PRESETS, PROJECT_CONFIG_FILE, worktreeRootOf, type Config, type Tier } from './config.ts';
 import { agentExecutable, detectAgents, getAdapter } from './adapters/index.ts';
 import { clearHubInfo, Hub, readHubInfo, readNotices, writeHubInfo } from './hub.ts';
 import { ACCESS_CODE_MIN_LEN, accessCodeProblem, DashboardSessions } from './dashboard-session.ts';
 import { disableCloudConfig, ensureCloudConfig, readCloudConfig } from './cloud-config.ts';
 import { createCleanupSession, type CleanPlan } from './janitor.ts';
-import { currentBranch, mainRepoRoot, repoRoot, projectIdFor, git, requireFullHistory, revParse } from './git.ts';
+import { freeGb } from './disk.ts';
+import { mainRepoRoot, repoRoot, projectIdFor, git, requireFullHistory, revParse } from './git.ts';
 import { missingProgram, run, which } from './proc.ts';
+import { printable } from './printable.ts';
 import { ago, clip, formatUsd, taskTitle } from './text.ts';
 import { STATUS_LABEL, type Task } from './types.ts';
 import { FLAG_LABEL, STAGE_LABEL } from './features-types.ts';
 import { noteLanded } from './features.ts';
-import { WorkerLoop } from './worker.ts';
-import { connectWorker, fleetClient, joinFleet, isLoopbackHub, normalizeHubUrl, workerCredentialDirectory } from './fleet-client.ts';
+import { MachineSlots, WorkerLoop } from './worker.ts';
+import { allows, connectWorker, fleetClient, endWorkerCredential, joinedByLink, joinFleet, isLoopbackHub, normalizeHubUrl, SavedAccess, workerCredentialDirectory } from './fleet-client.ts';
+import { joinedNotice, onlyOnHub, writeJoinedRoots } from './joined.ts';
+import { hubsHere, joinedClient, joinFor, oneHub, type Hubs } from './hub-connections.ts';
+import { land } from './land.ts';
+import { describeUses, type MachineUse } from './machine-uses.ts';
+import { PLATFORMS } from './placement.ts';
+import { previewJoinSteps, renderJoin, runJoin, runLeave, startJoined, type JoinResult } from './join.ts';
+import { WorkerHost, type ServedProject } from './worker-host.ts';
+import { checkWorkerRestart, clearWorkerState, ensureWorker, leftRunning, runningWorker, servingList, serviceNotes, servingWithout, stopLeftService, stopWorker, workerLog, writeWorkerState } from './worker-process.ts';
+import { processStartTime } from './proc.ts';
 import { resolveEffort, describeEffort } from './effort.ts';
-import { Semaphore } from './runner.ts';
-import { httpTransport } from './transport.ts';
+import { RELAY_PACE, Semaphore } from './runner.ts';
+import { fetchFromHub, httpTransport } from './transport.ts';
+import { patientClient } from './patience.ts';
 import { connectAgents, connectPreview, describeConnection, inspectAgents, isKnownAgent, manualConnect } from './connect.ts';
-import { agentPrompt } from './onboarding-text.ts';
+import { agentPrompt, joinCommand, joinPrompt, UPDATE_JOINED } from './onboarding-text.ts';
 import { missingSignInStep, previewStart, registerRepo, renderStart, runStart, sandboxWarning } from './start.ts';
 import { HOOK_EVENTS, runHook } from './hook.ts';
 import { hookClient, hubCredential } from './hookclient.ts';
 import { creatorPrompt, loadPlugins, scaffoldPlugin, testPlugin } from './plugins.ts';
 import { PlanError, planGoal } from './planner.ts';
 import { BUILD, VERSION } from './version.ts';
-import { ownFileNote, serviceFiles, serviceLog, serviceStatus, uninstallService, type ServiceStatus } from './service.ts';
+import { ownFileNote, serviceDeps, serviceFiles, serviceLog, serviceStatus, uninstallService, type ServiceStatus } from './service.ts';
 import { checkRestart, ensureService, hubLog, runningHubUrl, startHubInBackground, stopHub, type HubKept } from './hub-process.ts';
 import { loadHubEnv, readHubEnv } from './hub-env.ts';
 import { inSea } from './assets.ts';
@@ -81,7 +93,7 @@ function parseArgs(argv: string[]): Args {
 }
 
 const SHORT: Record<string, string> = { f: 'follow', n: 'lines', y: 'yes', j: 'json', h: 'help' };
-const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'no-service', 'no-project', 'experimental', 'no-skill', 'now', 'version', 'strict', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network', 'invitation', 'enable', 'disable', 'route', 'allow-remote-endpoint']);
+const BOOLEAN_FLAGS = new Set(['confirm-stopped', 'remote', 'adopt-legacy-journal', 'scan', 'dedupe', 'restore', 'purge', 'with-hooks', 'no-hooks', 'no-service', 'no-project', 'experimental', 'no-skill', 'now', 'version', 'strict', 'follow', 'yes', 'json', 'help', 'all', 'dry-run', 'foreground', 'force', 'no-changes-ok', 'watch', 'details', 'with-hook', 'no-hub', 'open', 'draft', 'quiet', 'hooks-path', 'private-network', 'invitation', 'only-work', 'only-agents', 'enable', 'disable', 'route', 'allow-remote-endpoint']);
 
 // Only these flags take prose, which may begin with a dash. Every other flag keeps the rule that a dash-leading
 // argument is never its value, so a switch missing from BOOLEAN_FLAGS cannot swallow the option after it.
@@ -90,6 +102,7 @@ const looksLikeOption = (arg: string) => arg === '--' || /^--[A-Za-z][\w-]*(=|$)
 
 const flag = (a: Args, k: string) => (typeof a.flags[k] === 'string' ? (a.flags[k] as string) : undefined);
 const list = (a: Args, k: string) => flag(a, k)?.split(',').map((s) => s.trim()).filter(Boolean);
+
 
 // ---------- output helpers ----------
 
@@ -127,6 +140,9 @@ async function getClient(a: Args, opts: { needHub?: boolean } = {}): Promise<Cli
     return remoteClient(hub, token, opts);
   }
   let url = await runningHubUrl();
+  // A second hub here would only split the work, and its empty board would look like lost tasks.
+  const joined = url ? null : onlyOnHub();
+  if (joined) throw new Error(joined);
   if (!url && opts.needHub && !a.flags['no-hub']) {
     url = await startHubInBackground();
     console.log(dim(`Started the Yardmaster hub in the background (${url}).`));
@@ -148,89 +164,140 @@ async function currentProject(client: Client, cwd = process.cwd()) {
   }
 }
 
+/** This folder's project on a hub that this computer joined, with a session to act as there. Null when its hub is here. */
+async function joinedProject(a: Args, cwd = process.cwd()) {
+  if (flag(a, 'hub') ?? process.env.YARDMASTER_HUB) return null;
+  const root = await mainRepoRoot(cwd);
+  const joined = root && joinFor(await projectIdFor(root).catch(() => null));
+  if (!root || !joined) return null;
+  const client = joinedClient(joined);
+  return { client, joined, root, projectId: joined.projectId,
+    session: () => client['session.register']({ name: 'ym-cli', agent: 'cli', projectId: joined.projectId, cwd: root, machineId: machineId() }) };
+}
+
 // ---------- commands ----------
 
-const HELP = `${bold('Yardmaster')} ${VERSION}: run many coding agents at once without the mess.
+const HELP = `${bold('Yardmaster')} ${VERSION}: share work across your coding agents and machines.
 
-${bold('Get started')}
-  ym start                     set up this computer and this project: hub, tools for your agents, checks
-                               (--agent claude,codex --no-hooks --no-service --no-project --dry-run --json)
-  ym prompt                    the text to paste into any coding agent, so it sets Yardmaster up for you
-  ym setup [--agent codex]     guided repo setup; --dry-run previews without changing configs
-  ym init                      set up this repo (detects your agents and test command)
-  ym doctor [--strict] [--json]  diagnose setup, exit 1 for missing local prerequisites with --strict
-  ym verify [--dry-run]         run committed-artifact checks and configured service verification (JSON output)
-  ym connect [agent|all]       add Yardmaster tools + skill to Claude Code, Codex, Cursor, OpenCode, Gemini
-                               (also installs zero-token hooks for Claude Code and Codex; --no-hooks to skip)
-  ym add "what you want"       queue work (--files, --after, --agent, --tier cheap|standard|strong)
-                               --feature "Renters can pay a deposit" groups it with the rest of that feature;
-                               --outcome "..." says in one sentence what you will see when it is finished
-  ym plan "a bigger goal"      let an agent split a goal into parallel tasks (--yes to queue them)
-  ym status                    what's happening (--watch, --all, --json)
-  ym features [--project ID]   each feature, how far along it is, and what needs you (--json)
-  ym dashboard                 open the live dashboard
-  ym cloud setup --url https://YOUR-RELAY [--code "..."]  remote access: open the dashboard from any device through your relay
-  ym cloud invite                pair a phone or computer: a QR code and a link that work once, for 10 minutes
-  ym cloud code "<your-code>"    set or change an access code you can use again (12 characters or more)
-  ym cloud status | off          check remote access, or turn it off
-  ym dashboard invite          create a one-use code for a second browser (on the hub)
-  ym dashboard devices         list browser devices and outstanding invitations
-  ym dashboard revoke ID       revoke a browser device (add --invitation for a code)
+${bold('Start')}
+  ym start                                 Start the hub, add this project, and connect coding agents
+  ym prompt                                Print the setup prompt to paste into any coding agent
+  ym connect [agent|all]                   Connect your coding agents to Yardmaster
+  ym doctor                                Check that this machine is ready to run work
 
-${bold('For agents')}
-  ym call                      list the tools a connected agent has, to use them from any shell
-  ym call yard_status          run one; pass its input as JSON, or - to read it from stdin
+${bold('Work')}
+  ym add "what you want"                   Add a task for a coding agent
+  ym status                                Show what is running, waiting, or needs you
+  ym show <id>                             Show one task (use ym logs <id> -f for live activity)
+  ym approve <id>                          Approve finished work (also: retry, tell, stop, cancel)
+  ym land                                  Bring finished work into your current branch
+  ym ci ship                               Open one pull request for finished work
 
-${bold('Manage work')}
-  ym show <id>   ym logs <id> [-f]   ym cancel|stop|approve <id>
-  ym retry <id> [--note "..."] queue stopped work again; the note goes to its next attempt
-  ym tell <id> "do X instead"  redirect a running agent (it keeps its work so far)
-  ym recover                   replay saved planning usage before releasing budget
-  ym recover --confirm-stopped <id> --note "exit verified"  attest a PID-less spawn hold stopped
-  ym recover --confirm-stopped <task> --remote --note "exit verified"  attest a lost worker stopped
-  ym integration adopt <project> --head <SHA> --note "inspected"  check and keep interrupted merge work
-  ym pause [--now] [--all]     stop new work from starting (--now parks coding; checks/review finish)
-  ym resume                    start queued work again
-  ym disk                      what uses disk space and what can be freed (--scan: duplicate dependencies anywhere)
-  ym report [--days 7] [--all] recorded costs, token coverage, completions, and retries
-  ym learn "..." [--files g]   teach every future agent something about this repo
-  ym lessons [--all]           what agents have learned here (forget <id> to retire one)
-  ym land                      bring finished work into your branch (fast-forward only)
-  ym clean [--yes]             remove finished worktrees/branches/locks; never unmerged work
+${bold('Other machines')}
+  ym pair invite                           Create a one-time join link to add another machine
+  ym start --join 'LINK'                   On the other machine: join your hub and start taking tasks
+  ym machines                              Show your machines, what they can do, and why work waits
 
-${bold('CI costs')} (GitHub Actions)
-  ym ci audit [owner/repo]     where your Actions minutes went and what to fix (--owner, --days)
-  ym ci init                   push gate: checks before push, once per file tree; prints the workflow guard
-  ym ci budget | status | ship spend, gate status, one PR for finished work (ym ci help for all)
+${bold('Dashboard on any device')}
+  ym dashboard                             Open the dashboard on this computer
+  ym cloud setup --url <url> [--code "..."]  Turn on remote access through your relay
+  ym cloud invite                          Create a 10-minute one-time code and QR link for a device
 
-${bold('Machines')}
-  ym hub start|stop|restart|status|run [--host 0.0.0.0] [--port 7777]
-  ym service [install|uninstall]  keep the hub running across crashes and reboots; alone, say whether it runs
-  ym pair invite [--project ID] create a one-use, expiring worker invitation (owner only)
-  ym pair list                 list paired device/invitation metadata (owner only)
-  ym pair revoke ID [--invitation]  revoke a worker credential or unused invitation
-  ym pair join CODE --hub URL  save a project-scoped credential on this machine
-  ym worker --hub URL [--repo path]  use the saved credential for this repo
-  ym token                     explicitly display the privileged owner secret; never share it
-                               Non-loopback HTTP needs --private-network (encrypted overlay).
-                               HTTPS or loopback is the default; no network setup is performed.
-
-${bold('Extend')}
-  ym plugin new <name> [--kind adapter|notifier|provider] [--describe "..."] [--with claude]
-  ym plugin test <name>   ym plugin list   ym presets   ym demo
-  ym local status|models [--json]         probe configured and well-known model servers
-  ym local configure --provider ollama --model NAME [--route] [--review]
-  ym version --json            package version and build revision, when known
-  ym licenses                  licenses and notices for the third-party code and fonts in the dashboard
-  ym providers list [--json]              configured service providers and routing
-  ym providers plan <capability> [--input file.json] [--json]  explain selection without dispatch
-  ym providers run <capability> [--input file.json] [--json]  explicitly execute once
-  ym providers pending | resolve <id> --note "..."  inspect or settle interrupted provider requests
-  ym devices status|evidence [--task id] [--json]  machine-wide device/build leases and device evidence
-  ym devices reap | release <lease-id> --note "..."  free leases of crashed holders; resolve a failed cleanup
-  ym devices recover <lease-id> --note "..."  free a stale claim whose holder cannot be identified
-  ym devices lease <build|simulator|physical> -- <command...>  run any tool while holding a machine-wide slot
+Run ym help <command> for one command, or ym help all for every command (demo, call, plan, features, hub, service, worker, pause, clean, local models, CI, recovery, devices, providers, plugins).
 `;
+
+const HELP_ALL = `${bold('Yardmaster')} ${VERSION}: every command.
+
+${bold('Start')}
+  ym start                     Start the hub, add this project, and connect coding agents
+                               (--agent claude,codex --no-hooks --no-service --no-project --dry-run --json)
+  ym prompt                    Print the setup prompt to paste into any coding agent
+  ym setup [--agent codex]     Run guided project setup (--dry-run previews without changing files)
+  ym init                      Add this project and detect coding agents and checks
+  ym doctor [--details]        Check what is ready and what to fix (--strict, --details, --json)
+  ym verify [--dry-run]        Run project checks and configured external checks on your last commit (commit your changes first; JSON output)
+  ym connect [agent|all]       Connect Claude Code, Codex, Cursor, OpenCode, or Gemini (--no-hooks to skip file guards)
+  ym demo                      Try Yardmaster with a fake agent without spending tokens
+
+${bold('Work')}
+  ym add "what you want"       Add a task (--files, --after, --agent, --tier cheap|standard|strong, --on NAME|macos|linux|windows)
+                               (--feature "name" groups related tasks; --outcome "..." describes the result)
+  ym plan "a bigger goal"      Split a goal into parallel tasks (--yes to add them)
+  ym status                    Show what is running, waiting, or needs you (--watch, --all, --json)
+  ym features [--project ID]   Show each feature, its progress, and what needs you (--json)
+  ym show <id>                 Show one task (also: ym logs <id> [-f], ym cancel|stop|approve <id>)
+  ym retry <id> [--note "..."] Run stopped work again, with an optional note for the next attempt
+  ym tell <id> "do X instead"  Guide a running coding agent (keeps its work so far)
+  ym pause [--now] [--all]     Stop new work from starting (--now asks running agents to stop; checks and reviews finish)
+  ym resume                    Start waiting work again
+  ym land                      Bring finished work into your current branch
+  ym clean [--yes]             Remove old worktrees, merged branches, and expired reserved files; never unmerged work
+  ym disk                      Show disk usage and what can be freed (--scan finds duplicate dependencies)
+  ym report [--days 7] [--all] Show recorded costs, token coverage, completions, and retries
+  ym learn "..." [--files g]   Save a lesson for future coding agents in this project
+  ym lessons [--all]           Show saved lessons (ym lessons forget <id> retires one)
+
+${bold('For coding agents')}
+  ym call                      List Yardmaster tools to use from any shell
+  ym call yard_status          Run a tool (pass JSON as one argument, or - to read stdin)
+
+${bold('Dashboard on any device')}
+  ym dashboard                 Open the dashboard on this computer
+  ym cloud setup --url https://your-relay [--code "..."]  Turn on remote access through your relay
+  ym cloud invite              Create a 10-minute one-time code and QR link for a device
+  ym cloud code "<your-code>"  Set or change your reusable access code (12 characters or more)
+  ym cloud status | off        Check remote access, or turn it off
+  ym dashboard invite          On the hub computer: create a one-time code for a browser that opens your private HTTPS dashboard
+  ym dashboard devices         List signed-in devices and unused one-time codes
+  ym dashboard revoke ID       Sign out a device (add --invitation to cancel a one-time code)
+
+${bold('Other machines')}
+  ym hub start|stop|restart|status|run [--host 0.0.0.0] [--port 7777]  Manage the hub process
+  ym service [install|uninstall]  Keep the hub running across crashes and restarts
+  ym machines [--json]         List machines that run your tasks and why any machine is pausing work
+  ym machines allow|ask NAME   Choose whether coding agents on a joined machine may run tasks on other machines without asking
+  ym pair invite [--project ID]  Create a one-time join link and agent prompt to add another machine
+                               (--only-work: run tasks only; --only-agents: use Yardmaster tools only)
+  ym start --join 'LINK' [--clone DIR]  On the other machine: join your hub and start taking tasks
+  ym worker status|stop|restart  On a joined machine: check, stop, or restart taking tasks
+  ym leave                     On a joined machine: stop taking tasks and give up its access
+  ym pair list                 List joined machines and unused invitations (hub computer only)
+  ym pair revoke ID [--invitation]  End a machine's access to one project (repeat for each ID in ym pair list), or cancel an unused invitation
+  ym pair join CODE --hub URL  Connect directly without a relay (use --private-network for HTTP on an encrypted private network)
+  ym worker --hub URL [--repo path]  Run tasks directly for a hub while this terminal stays open
+  ym token                     Show the hub owner token (full hub access; never share it)
+
+${bold('CI costs (GitHub Actions)')}
+  ym ci audit [owner/repo]     Show where Actions minutes went and what to fix (--owner, --days)
+  ym ci init                   Add a pre-push check gate and print the workflow guard
+  ym ci budget | status | ship Show CI spend, gate status, or open one pull request for finished work (ym ci help for all)
+
+${bold('Recovery, devices, providers, and plugins')}
+  ym recover                   Replay saved planning usage before releasing budget
+  ym recover --confirm-stopped <id> --note "how you checked"  Confirm an unrecorded local process stopped (add --remote for a lost machine)
+  ym integration adopt <project> --head <SHA> --note "what you checked"  Check and keep interrupted merge work
+  ym local status|models [--json]  Check configured and local model servers
+  ym local configure --provider ollama --model NAME [--route] [--review]  Set up a local model
+  ym providers list [--json]   List configured external check providers and routes
+  ym providers plan|run <capability> [--input file.json] [--json]  Explain or run an external check once
+  ym providers pending | resolve <id> --note "..."  Inspect or settle an unfinished external check
+  ym devices status|evidence [--task id] [--json]  Show device and build slots and recorded evidence
+  ym devices reap | release <lease-id> --note "..."  Free slots from crashed holders or resolve failed cleanup
+  ym devices recover <lease-id> --note "..."  Free a stale slot whose holder cannot be identified
+  ym devices lease <build|simulator|physical> -- <command...>  Run a command while holding a machine-wide slot
+  ym plugin new <name> [--kind adapter|notifier|provider] [--describe "..."] [--with claude]  Create a plugin
+  ym plugin test <name> | list  Test or list plugins
+  ym presets                   List project presets
+  ym version [--json]          Show version and build information
+  ym licenses                  Show third-party licenses and notices
+`;
+
+/** What the full list says about one command, or the whole list when it does not name it. */
+function commandHelp(command: string): string {
+  const entries = HELP_ALL.split(/\n(?=\S|  ym |$)/).filter((entry) => entry.startsWith('  ym '));
+  const named = /^[\w-]+$/.test(command) ? entries.filter((entry) => new RegExp(`\\bym (?:[\\w-]+\\|)*${command}(?![\\w-])`).test(entry)) : [];
+  return named.length ? named.join('\n') : HELP_ALL;
+}
 
 async function cmdInit(a: Args) {
   const root = await mainRepoRoot(process.cwd());
@@ -246,20 +313,23 @@ async function cmdInit(a: Args) {
   const agents = detectAgents(loadConfig(root));
   console.log(green(`✔ Registered ${project.name}`) + dim(` (base branch ${project.base_branch}, id ${project.id})`));
   console.log(agents.length ? `Agents found: ${agents.map((x) => bold(x)).join(', ')}` : yellow('No coding agents found on PATH. Install Claude Code, Codex, OpenCode, Cursor CLI or Gemini CLI.'));
-  console.log(`\nNext:\n  ${cyan('ym doctor --strict')}  check local setup before queueing work\n  ${cyan('ym connect codex')}    (or claude, cursor, opencode, gemini) so your agent can use Yardmaster where you already work\n  ${cyan('ym add "..."')}        or ask your agent to "split this into parallel tasks with yardmaster"`);
+  console.log(`\nNext:\n  ${cyan('ym doctor')}               check local setup\n  ${cyan('ym connect all')}          connect your coding agents\n  ${cyan('ym add "what you want"')}  add your first task`);
 }
 
 async function cmdAdd(a: Args) {
   const title = a._.slice(1).join(' ').trim();
   if (!title) die('Say what you want done: ym add "fix the login redirect"');
-  const client = await getClient(a, { needHub: true });
-  const project = await currentProject(client);
+  if (a.flags.on === true) die('Name a computer after --on: ym add "..." --on NAME. See ym machines. macos, linux and windows work too.');
   const tier = flag(a, 'tier') as Tier | undefined;
   if (tier && !TIERS.includes(tier)) die(`--tier must be one of ${TIERS.join(', ')}`);
+  const joined = await joinedProject(a);
+  if (joined && a.flags.force) die('--force works only on the hub computer.');
+  const client = joined?.client ?? await getClient(a, { needHub: true });
+  const project = joined ? { id: joined.projectId } : await currentProject(client);
   const res = await client['task.add']({
     projectId: project.id,
-    createdBy: 'cli',
-    force: Boolean(a.flags.force),
+    createdBy: joined ? await joined.session() : 'cli',
+    force: joined ? undefined : Boolean(a.flags.force),
     tasks: [{
       title: taskTitle(title),
       prompt: flag(a, 'prompt') ?? title,
@@ -275,9 +345,13 @@ async function cmdAdd(a: Args) {
       review: flag(a, 'review') === 'always' || flag(a, 'review') === 'never' ? (flag(a, 'review') as 'always' | 'never') : undefined,
       feature: flag(a, 'feature'),
       outcome: flag(a, 'outcome'),
+      on: flag(a, 'on'),
     }],
   });
-  for (const t of res.created) console.log(green(`✔ Queued ${bold(t.id)}`) + ` ${t.title} ${dim(`[${t.tier}${t.scope.length ? `; files ${t.scope.join(', ')}` : ''}]`)}`);
+  for (const t of res.created) {
+    console.log(green(`✔ Queued ${bold(t.id)}`) + ` ${t.title} ${dim(`[${t.tier}${t.scope.length ? `; files ${t.scope.join(', ')}` : ''}]`)}`);
+    if (t.place_pending) console.log(yellow(`  It waits for you to let it run on another computer. On the hub computer run ym approve ${t.id}, or use the dashboard.`));
+  }
   for (const d of res.duplicates) console.log(yellow(`= Already queued as ${d.existing} "${d.existingTitle}". Use --force to add it anyway.`));
 }
 
@@ -316,10 +390,15 @@ function taskLine(t: { id: string; title: string; status: string; label: string;
   const color = STATUS_COLOR[t.status] ?? ((s: string) => s);
   const who = t.assignee?.startsWith('session:') ? t.assignee.slice(8) : t.agent ?? '';
   const detail = t.waiting ?? t.lastActivity ?? '';
-  return `  ${color(t.label.padEnd(14))} ${bold(t.id)} ${clip(t.title, 50)}${who ? dim(` · ${who}`) : ''}${t.cost ? dim(` · ${formatUsd(t.cost)}`) : ''}${detail ? `\n${' '.repeat(17)}${dim(clip(detail, 100))}` : ''}`;
+  return `  ${color(t.label.padEnd(14))} ${bold(t.id)} ${printable(clip(t.title, 50))}${who ? dim(` · ${who}`) : ''}${t.cost ? dim(` · ${formatUsd(t.cost)}`) : ''}${detail ? `\n${' '.repeat(17)}${dim(printable(clip(detail, t.waiting ? 220 : 100)))}` : ''}`;
 }
 
 async function cmdStatus(a: Args) {
+  const joined = await joinedProject(a);
+  if (joined) {
+    if (a.flags.json || a.flags.watch) die('On a joined computer ym status shows plain text once. Open the dashboard for more.');
+    return console.log(await joined.client['board.text']({ projectId: joined.projectId }));
+  }
   const client = await getClient(a);
   const projectId = a.flags.all ? null : (await currentProject(client).catch(() => null))?.id ?? null;
   const render = async () => {
@@ -330,11 +409,15 @@ async function cmdStatus(a: Args) {
     lines.push(`${bold('Yardmaster')} ${hub ? green('● hub running') : yellow('○ hub not running (ym hub start)')}  ${dim(`spent today ${formatUsd(b.spentToday)}`)}`);
     const machines = b.machines.filter((m) => m.online);
     if (machines.length) lines.push(dim(`Machines: ${machines.map((m) => `${m.name} (${m.running}/${m.maxParallel} busy, ${m.agents.join(' ') || 'no agents'}${m.diskFreeGb !== null ? `, ${m.diskFreeGb} GB free` : ''})`).join(', ')}`));
+    for (const m of machines) {
+      if (m.holding) lines.push(yellow(`${m.name} is not starting new work: ${m.holding}`));
+      if (m.outdated) lines.push(yellow(`${m.name} runs Yardmaster ${m.version}, this hub runs ${VERSION}. See ym machines.`));
+    }
     if (b.paused.paused) lines.push(yellow(bold(`Paused by ${b.paused.by}`)) + yellow(': no new work starts. Resume with "ym resume".'));
     if (b.budgetRunsOutAt) lines.push(yellow(`At this pace today's budget runs out around ${new Date(b.budgetRunsOutAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`));
     if (b.attention.length) {
       lines.push('', yellow(bold(`Needs you (${b.attention.length})`)));
-      for (const t of b.attention) lines.push(`  ${yellow('!')} ${bold(t.id)} ${clip(t.title, 60)}\n    ${clip(t.why, 220)}`);
+      for (const t of b.attention) lines.push(`  ${yellow('!')} ${bold(t.id)} ${printable(clip(t.title, 60))}\n    ${printable(clip(t.why, 320))}`);
     }
     if (b.warnings.length) {
       lines.push('', bold('Heads up'));
@@ -346,7 +429,7 @@ async function cmdStatus(a: Args) {
     }
     if (b.recentDone.length) {
       lines.push('', bold('Recently done'));
-      for (const t of b.recentDone) lines.push(`  ${green('✔')} ${bold(t.id)} ${clip(t.title, 60)}${t.summary ? dim(` · ${clip(t.summary, 70)}`) : ''}`);
+      for (const t of b.recentDone) lines.push(`  ${green('✔')} ${bold(t.id)} ${printable(clip(t.title, 60))}${t.summary ? dim(` · ${printable(clip(t.summary, 70))}`) : ''}`);
     }
     if (!b.active.length && !b.attention.length && !b.recentDone.length) lines.push('', dim('Nothing queued. Try: ym add "describe a change"'));
     if (a.flags.watch && tty) process.stdout.write('\x1b[2J\x1b[H');
@@ -356,20 +439,28 @@ async function cmdStatus(a: Args) {
   if (a.flags.watch) setInterval(() => void render(), 2000);
 }
 
+/** All that a task from another computer asks for. Once the owner agrees, an agent carries it out where it wants to run. */
+function placeRequest(t: Task): string {
+  return `${yellow(printable(t.attention ?? 'An agent on another computer asks to run this elsewhere.'))}\n\n${bold('What it asks for')}\n${printable(t.prompt)}\n`;
+}
+
+const filesLine = (t: Task): string => (t.scope.length ? `Files: ${printable(t.scope.join(', '))}${t.scope_inferred ? dim(' (guessed from the request)') : ''}` : '');
+
 async function cmdShow(a: Args) {
   const id = a._[1] ?? die('Which task? ym show <id>');
   const client = await getClient(a);
   const d = await client['task.get']({ id });
   if (a.flags.json) return console.log(JSON.stringify(d, null, 2));
   const t = d.task;
-  console.log(`${bold(t.id)} ${t.title}\n${(STATUS_COLOR[t.status] ?? dim)(d.label)}  attempt ${t.attempts}/${t.max_attempts}  tier ${t.tier}  ${formatUsd(t.cost_usd)}  created ${ago(t.created_at)} ago`);
+  console.log(`${bold(t.id)} ${printable(t.title)}\n${(STATUS_COLOR[t.status] ?? dim)(d.label)}  attempt ${t.attempts}/${t.max_attempts}  tier ${t.tier}  ${formatUsd(t.cost_usd)}  created ${ago(t.created_at)} ago`);
   if (d.waiting) console.log(yellow(`Waiting: ${d.waiting}`));
-  if (t.attention) console.log(yellow(`Needs you: ${t.attention}`));
-  if (t.scope.length) console.log(`Files: ${t.scope.join(', ')}${t.scope_inferred ? dim(' (guessed from the request)') : ''}`);
+  if (t.place_pending) console.log(placeRequest(t));
+  else if (t.attention) console.log(yellow(`Needs you: ${printable(t.attention)}`));
+  if (t.scope.length) console.log(filesLine(t));
   if (d.deps.length) console.log(`After: ${d.deps.map((x) => `${x.id} (${x.status})`).join(', ')}`);
   if (t.branch) console.log(`Branch: ${t.branch}${t.worktree ? dim(`  worktree ${t.worktree}`) : ''}`);
-  if (t.summary) console.log(`\n${bold('Summary')}\n${t.summary}`);
-  if (t.last_error && t.status !== 'done') console.log(`\n${bold('Last problem')}\n${clip(t.last_error, 1500)}`);
+  if (t.summary) console.log(`\n${bold('Summary')}\n${printable(t.summary)}`);
+  if (t.last_error && t.status !== 'done') console.log(`\n${bold('Last problem')}\n${printable(clip(t.last_error, 1500))}`);
   if (d.runs.length) {
     console.log(`\n${bold('Runs')}`);
     for (const r of d.runs) {
@@ -380,7 +471,7 @@ async function cmdShow(a: Args) {
     if (t.race_group) console.log(dim(`  part of a race: ${t.race_group}`));
   }
   console.log(`\n${bold('Recent events')}`);
-  for (const e of d.events.slice(-12)) console.log(`  ${dim(new Date(e.ts).toLocaleTimeString())} ${e.message}`);
+  for (const e of d.events.slice(-12)) console.log(`  ${dim(new Date(e.ts).toLocaleTimeString())} ${printable(e.message)}`);
 }
 
 async function cmdLogs(a: Args) {
@@ -435,7 +526,11 @@ async function cmdControl(a: Args, action: 'retry' | 'cancel' | 'stop' | 'approv
   if ('note' in a.flags && action !== 'retry') die(`--note goes with ym retry. To steer a task, use ym tell ${id} "what to do differently".`);
   const note = 'note' in a.flags ? flag(a, 'note')?.trim() || die('Pass the note after --note, for example ym retry <id> --note "use the existing date helper".') : undefined;
   const client = await getClient(a);
-  const t = await client['task.control']({ id, action, by: 'you', ...(note ? { note } : {}) });
+  // A task that waits to run on another computer is agreed to as that, so running this twice never approves a merge.
+  const asked = action === 'approve' ? (await client['task.get']({ id })).task : null, place = asked?.place_pending;
+  if (asked && place) console.log(`${bold(asked.id)} ${printable(asked.title)}\n${placeRequest(asked)}${filesLine(asked)}`);
+  const t = await client['task.control']({ id, action, by: 'you', ...(note ? { note } : {}), ...(place ? { place } : {}) });
+  if (place) return console.log(green(`✔ ${t.id} may run there now.`) + ` Its finished change goes through your usual checks and approval. To stop it: ym cancel ${t.id}`);
   console.log(green(`✔ ${t.id} is now ${STATUS_LABEL[t.status]}${note ? ', with your note for its next attempt' : ''}`));
 }
 
@@ -444,10 +539,10 @@ async function cmdPause(a: Args, pause: boolean) {
   const projectId = a.flags.all ? null : (await currentProject(client).catch(() => null))?.id ?? null;
   if (pause) {
     await client['fleet.pause']({ projectId, stopRunning: Boolean(a.flags.now), by: 'you' });
-    console.log(green(`✔ Paused ${projectId ? 'this project' : 'everything'}.`) + (a.flags.now ? ' Coding stop requested; reported state confirms exit. Checks and reviews already running can finish.' : ' Running agents finish their current task; nothing new starts.'));
+    console.log(green(`✔ Paused ${projectId ? 'this project' : 'everything'}.`) + (a.flags.now ? ' Asked running coding agents to stop. Checks and reviews already running will finish.' : ' Running coding agents finish their current task; nothing new starts.'));
   } else {
     await client['fleet.resume']({ projectId, by: 'you' });
-    console.log(green('✔ Resumed. Queued work will start again.'));
+    console.log(green('✔ Resumed. Waiting work will start again.'));
   }
 }
 
@@ -623,8 +718,8 @@ async function cmdService(a: Args) {
   if (st.lingerCommand) console.log(yellow(`! This computer stops the hub when you log out. To keep it running: ${st.lingerCommand}`));
 }
 
-function noteOwnService(st: ServiceStatus): void {
-  if (st.ownFile) console.log(dim(`  The hub service is your own file, ${st.ownFile}. Yardmaster does not change it.`));
+function noteOwnService(st: Pick<ServiceStatus, 'ownFile'>, what: 'hub' | 'worker' = 'hub'): void {
+  if (st.ownFile) console.log(dim(`  The ${what} service is your own file, ${st.ownFile}. Yardmaster does not change it.`));
 }
 
 async function installHubService(a: Args) {
@@ -657,28 +752,41 @@ function installProblem(kept: HubKept, installed: boolean): string | null {
 
 async function cmdLand(a: Args) {
   const root = (await mainRepoRoot(process.cwd())) ?? die('Run inside the repository.');
-  const config = loadConfig(root);
-  const client = await getClient(a);
-  const project = await currentProject(client, root);
-  const integration = config.integration.branch;
-  if (!(await revParse(root, integration))) die('Nothing has been merged yet.');
-  const branch = await currentBranch(root);
-  const ahead = (await git(root, ['rev-list', '--count', `${project.base_branch}..${integration}`])).stdout.trim();
-  if (ahead === '0') return console.log(green('✔ Your branch already has all finished work.'));
-  if (branch !== project.base_branch) die(`Switch to ${project.base_branch} first (you are on ${branch ?? 'a detached HEAD'}).`);
-  const tracked = (await git(root, ['status', '--porcelain', '--untracked-files=no'])).stdout.trim();
-  if (tracked) die('You have uncommitted changes to tracked files. Commit or stash them, then run ym land again.');
+  const joined = await landingHub(a, root);
+  const client = joined ? null : await getClient(a);
+  const project = joined ?? await currentProject(client!, root);
   // Read before the branch moves: work that finishes while it moves is not in this landing.
   const finishedBefore = Date.now();
-  const ff = await git(root, ['merge', '--ff-only', integration], { allowFail: true });
-  if (ff.code === 0) {
-    console.log(green(`✔ ${project.base_branch} now includes ${ahead} commit(s) of finished agent work.`));
-    const warning = await noteLanded((p) => client['features.landed'](p), { projectId: project.id, finishedBefore });
-    if (warning) console.log(yellow(warning));
-    return;
+  const from = joined ? await joined.fetch() : loadConfig(root).integration.branch;
+  const done = await land(root, project.base_branch, from);
+  switch (done.state) {
+    case 'nothing': return die('Nothing has been merged yet.');
+    case 'up-to-date': return console.log(green('✔ Your branch already has all finished work.'));
+    case 'landed': {
+      console.log(green(`✔ ${project.base_branch} now includes ${done.commits} commit(s) of finished agent work.`));
+      // A joined computer has its own copy, and landing here says nothing about the owner's branch on the hub.
+      const warning = client && await noteLanded((p) => client['features.landed'](p), { projectId: project.id, finishedBefore });
+      if (warning) console.log(yellow(warning));
+      return;
+    }
+    case 'diverged':
+      console.log(yellow(`${project.base_branch} has new commits of its own, so this is not a fast-forward.`));
+      console.log(`Review and merge yourself:  ${cyan(`git merge ${from}`)}`);
   }
-  console.log(yellow(`${project.base_branch} has new commits of its own, so this is not a fast-forward.`));
-  console.log(`Review and merge yourself:  ${cyan(`git merge ${integration}`)}`);
+}
+
+const LAND_ANSWER_MS = 30_000;
+/** Where finished work comes from on a joined computer. Any access to the project may read it. */
+async function landingHub(a: Args, root: string) {
+  if (flag(a, 'hub') ?? process.env.YARDMASTER_HUB) return null;
+  const id = await projectIdFor(root).catch(() => null);
+  const saved = joinFor(id) ?? (await runningHubUrl() ? null : joinedByLink().find((j) => j.projectId === id));
+  if (!saved) return null;
+  // A connection that breaks now is usually back within seconds.
+  const giveUp = Date.now() + LAND_ANSWER_MS, client = patientClient(joinedClient(saved), () => giveUp);
+  const { base_branch } = allows(saved, 'agents') ? await client['project.resolve']({ projectId: saved.projectId }) : await client['worker.project']({ projectId: saved.projectId });
+  console.log(dim('Getting finished work from your hub...'));
+  return { id: saved.projectId, base_branch, fetch: () => fetchFromHub({ url: saved.hub, token: new SavedAccess(saved), hubKey: saved.hubKey }, saved.projectId, root, new AbortController().signal, { say: (line) => console.log(dim(line)) }) };
 }
 
 function printPlan(plan: CleanPlan, executed: boolean) {
@@ -766,17 +874,18 @@ function lanAddresses(): string[] {
 }
 
 async function cmdToken() {
-  console.log(`${bold('Privileged owner token')} (full hub administration; keep private): ${hubToken()}`);
-  console.log('For another worker machine, use ym pair invite --project ID, then ym pair join CODE --hub URL there.');
-  console.log('Use HTTPS or an existing encrypted private overlay. Never put this owner token in a URL or share it as a worker invitation.');
+  console.log(`${bold('Hub owner token')} (full hub access; keep private): ${hubToken()}`);
+  console.log('To add another machine, run ym pair invite and use the join link it prints there.');
+  console.log('Use HTTPS or an encrypted private network. Never put this token in a link or share it to add a machine.');
 }
 
 async function cmdPair(a: Args) {
   const sub = a._[1];
   const privateNetwork = a.flags['private-network'] === true || flag(a, 'private-network') === 'true';
   const remote = flag(a, 'hub') ?? process.env.YARDMASTER_HUB;
+  if (sub === 'join' && !remote && a._[2] && !/^ymi_/.test(a._[2])) return joinWithLink(a, a._[2]);
   if (sub === 'join') {
-    const hub = remote ?? die('ym pair join CODE --hub https://hub-host:7777');
+    const hub = remote ?? die("Use the link from ym pair invite: ym pair join 'LINK'. For a hub you reach directly: ym pair join CODE --hub https://hub-host:7777");
     // Validate before reading or creating any local identity files.
     normalizeHubUrl(hub, { privateNetwork });
     // The code works once, so find out first that this clone could never match the project.
@@ -788,7 +897,7 @@ async function cmdPair(a: Args) {
     console.log(`Run ym worker --hub ${normalizeHubUrl(hub, { privateNetwork })}${privateNetwork ? ' --private-network' : ''} --repo /path/to/this/project`);
     return;
   }
-  if (!['invite', 'list', 'revoke'].includes(sub ?? '')) die('ym pair invite --project ID [--ttl-ms N] [--credential-ttl-ms N] | list | revoke ID [--invitation] | join CODE --hub URL [--private-network]');
+  if (!['invite', 'list', 'revoke'].includes(sub ?? '')) die("ym pair invite [--project ID] [--only-work | --only-agents] [--ttl-ms N] [--credential-ttl-ms N] | list | revoke ID [--invitation] | join 'LINK' | join CODE --hub URL [--private-network]");
   let client: Client;
   if (remote) {
     const hub = normalizeHubUrl(remote, { privateNetwork });
@@ -801,23 +910,49 @@ async function cmdPair(a: Args) {
   const identity = await client['fleet.identity']({});
   if (identity.kind !== 'owner') die('Pair invitations, device lists and revocation require owner access. Run this on the owner hub.');
   if (sub === 'invite') {
-    const projectId = flag(a, 'project') ?? (await currentProject(client)).id;
+    const projectIds = list(a, 'project');
+    if (a.flags.project !== undefined && !projectIds?.length) die('Give the project after --project: ym pair invite --project ID. Several are separated by commas.');
     const ttl = (name: string) => {
       const value = flag(a, name);
       if (a.flags[name] !== undefined && (!value || !Number.isSafeInteger(Number(value)) || Number(value) < 1)) die(`--${name} requires a positive integer in milliseconds.`);
       return value ? Number(value) : undefined;
     };
-    const result = await client['fleet.invite']({ projectId, ttlMs: ttl('ttl-ms'), credentialTtlMs: ttl('credential-ttl-ms') });
+    if (a.flags['only-work'] && a.flags['only-agents']) die('Use one of --only-work and --only-agents, or neither for both.');
+    const may: MachineUse[] | undefined = a.flags['only-work'] ? ['work'] : a.flags['only-agents'] ? ['agents'] : undefined;
+    const invite = () => client['fleet.invite']({ projectIds, may, ttlMs: ttl('ttl-ms'), credentialTtlMs: ttl('credential-ttl-ms') });
+    if (!remote && readCloudConfig()?.enabled) {
+      // A relay that was just updated is noticed when the hub connects to it again.
+      const status = await relayStatus(client);
+      if (status.enabled && !status.machines) { await client['cloud.reload']({}); await relayStatus(client); }
+    }
+    const result = await invite();
+    // A hub that still runs the version before ignores the choice, and would give the wrong access.
+    if (!result.invitation.may) {
+      if (may) { await client['fleet.revoke']({ id: result.invitation.id, invitation: true }); die('The running hub is older than this command and cannot limit a link. Run ym hub restart, then try again.'); }
+      result.invitation.may = ['work'];
+    }
     if (a.flags.json) return console.log(JSON.stringify(result, null, 2));
+    const minutes = Math.round((result.invitation.expiresAt - result.invitation.createdAt) / 60_000);
+    const covers = result.projects ? result.projects.map((p) => p.name).join(', ') : result.invitation.projectId;
+    const allowed = `That computer may ${describeUses(result.invitation.may)}.`;
+    if (result.link) {
+      console.log(`${bold('Paste this into a coding agent on the other computer:')}\n\n${joinPrompt(result.link)}\n`);
+      console.log(`${bold('Or run this there yourself, in your copy of the project:')}\n\n${joinCommand(result.link)}\n`);
+      console.log(yellow('Keep the link private: whoever uses it first gets this access.'));
+      console.log(`It works once, for ${minutes} minute${minutes === 1 ? '' : 's'}, and covers: ${covers}. ${allowed} It can also read these projects. End its access any time with ym pair revoke.`);
+      if (!may) console.log(dim('For less, add --only-work or --only-agents.'));
+      return;
+    }
+    if (result.linkProblem) console.log(yellow(`There is no join link yet. ${result.linkProblem}`) + '\nA computer that can reach this hub directly can use this code instead:\n');
     console.log(`One-use pairing code: ${result.code}`);
-    console.log(`Invitation ${result.invitation.id}, project ${result.invitation.projectId}, expires ${new Date(result.invitation.expiresAt).toISOString()}.`);
-    console.log('On the worker: ym pair join CODE --hub https://hub-host:7777 (then run ym worker there).');
+    console.log(`Works for ${minutes} minutes, and covers: ${covers} (invitation ${result.invitation.id}). ${allowed}`);
+    console.log('On the other computer: ym pair join CODE --hub https://hub-host:7777 (then run ym worker there).');
     console.log('Only give this short-lived code to the intended worker. Do not share the owner token.');
   } else if (sub === 'list') {
     const devices = await client['fleet.devices']({});
     if (a.flags.json) return console.log(JSON.stringify(devices, null, 2));
-    for (const device of devices.credentials) console.log(`${device.id}  machine ${device.machineId}  project ${device.projectId}  ${device.revokedAt !== null ? 'revoked' : device.expiresAt <= Date.now() ? 'expired' : 'active'}  expires ${new Date(device.expiresAt).toISOString()}`);
-    for (const invitation of devices.invitations) console.log(`${invitation.id}  invitation for ${invitation.projectId}  ${invitation.revokedAt !== null ? 'revoked' : invitation.redeemedAt !== null ? 'used' : invitation.expiresAt <= Date.now() ? 'expired' : 'unused'}  expires ${new Date(invitation.expiresAt).toISOString()}`);
+    for (const device of devices.credentials) console.log(`${device.id}  machine ${device.machineId}  project ${device.projectId}  ${device.revokedAt !== null ? 'revoked' : device.expiresAt <= Date.now() ? 'expired' : 'active'}  expires ${new Date(device.expiresAt).toISOString()}  may ${describeUses(device.may ?? ['work'])}`);
+    for (const invitation of devices.invitations) console.log(`${invitation.id}  invitation for ${(invitation.projectIds ?? [invitation.projectId]).join(', ')}  ${invitation.revokedAt !== null ? 'revoked' : invitation.redeemedAt !== null ? 'used' : invitation.expiresAt <= Date.now() ? 'expired' : 'unused'}  expires ${new Date(invitation.expiresAt).toISOString()}`);
     if (!devices.credentials.length && !devices.invitations.length) console.log('No paired devices or invitations. Run ym pair invite --project ID.');
   } else {
     const id = a._[2] ?? die('ym pair revoke ID [--invitation]');
@@ -826,16 +961,69 @@ async function cmdPair(a: Args) {
   }
 }
 
+function showJoin(a: Args, result: JoinResult): void {
+  if (!result.ok) process.exitCode = 1;
+  console.log(a.flags.json ? JSON.stringify(result, null, 2) : renderJoin(result));
+}
+
+/** Also `ym pair join LINK`. Without a link, looks after a computer that already joined. */
+async function joinWithLink(a: Args, link: string | null): Promise<void> {
+  const opts = { clone: flag(a, 'clone'), service: !a.flags['no-service'], agents: startAgents(a), hooks: !a.flags['no-hooks'] };
+  if (a.flags['dry-run']) {
+    const plan = previewJoinSteps(link, opts);
+    return console.log(a.flags.json ? JSON.stringify({ dryRun: true, plan }, null, 2) : plan.join('\n'));
+  }
+  showJoin(a, link ? await runJoin(link, opts) : await startJoined(opts));
+}
+
+async function cmdLeave(a: Args) {
+  for (const line of await runLeave({ force: a.flags.force === true })) console.log(line);
+}
+
+async function cmdMachines(a: Args) {
+  const [, sub, name] = a._;
+  if (sub !== undefined && !['allow', 'ask'].includes(sub)) die('ym machines [--json] | allow NAME | ask NAME');
+  const client = await getClient(a);
+  if (sub) {
+    if (!name) die(`Name the computer: ym machines ${sub} NAME. See ym machines.`);
+    const set = await client['machine.elsewhere']({ machineId: name, allow: sub === 'allow' });
+    return console.log(green(set.elsewhere ? `✔ Tasks that agents on ${set.name} add may now run on your other computers without asking you.` : `✔ Tasks that agents on ${set.name} add now wait for you before they run on another computer.`)
+      + dim(set.elsewhere ? `\n  Agents there now also read its notes, lessons and reports.\n  To be asked again: ym machines ask ${name}` : ''));
+  }
+  const { machines } = await client['board.status']({});
+  if (a.flags.json) return console.log(JSON.stringify(machines, null, 2));
+  if (!machines.length) return console.log('No machine has checked in yet. Start Yardmaster with ym start.');
+  for (const m of machines) {
+    const onlyAgents = Boolean(m.may && !m.may.includes('work'));
+    const state = m.may?.length === 0 ? dim('its access has ended') : onlyAgents ? dim(`runs no tasks, its agents were last here ${ago(m.lastSeenAt)} ago`) : !m.online ? dim(`offline, last seen ${ago(m.lastSeenAt)} ago`) : m.running ? cyan(`working on ${m.running} of ${m.maxParallel} at a time`) : green('ready');
+    console.log(`${bold(m.name)}  ${state}`);
+    console.log(dim(`  ${[m.platform ? PLATFORMS[m.platform] ?? m.platform : null, m.version ? `Yardmaster ${m.version}` : null, onlyAgents ? null : m.agents.join(', ') || 'no coding agents found'].filter(Boolean).join(' · ')}`));
+    if (m.may?.length) console.log(dim(`  May ${describeUses(m.may)}${m.may.includes('agents') ? `. Tasks its agents add ${m.elsewhere ? 'may run on any computer' : 'run there, or wait for you'}` : ''}`));
+    if (m.online && m.holding) console.log(yellow(`  Not starting new work: ${m.holding}`));
+    if (m.outdated) console.log(yellow(`  Older than this hub (${VERSION}). On that computer run: ${UPDATE_JOINED}`));
+  }
+  console.log(dim('\nAdd a computer: ym pair invite. Run a task on one: ym add "..." --on NAME'));
+}
+
+const startAgents = (a: Args): 'all' | string[] => (a.flags.agent === undefined || a.flags.agent === 'all' ? 'all' : list(a, 'agent') ?? []);
+
 async function cmdStart(a: Args) {
-  const usage = 'ym start [--agent all|claude,codex,cursor,opencode,gemini] [--no-hooks] [--no-service] [--no-project] [--dry-run] [--json]';
-  const known = ['agent', 'no-hooks', 'no-service', 'no-project', 'dry-run', 'json', 'repo'];
+  const usage = "ym start [--agent all|claude,codex,cursor,opencode,gemini] [--no-hooks] [--no-service] [--no-project] [--join 'LINK'] [--clone DIR] [--dry-run] [--json]";
+  const known = ['agent', 'no-hooks', 'no-service', 'no-project', 'join', 'clone', 'dry-run', 'json', 'repo'];
   const unknown = Object.keys(a.flags).find((name) => !known.includes(name));
   if (unknown || a._.length > 1) die(`Unknown option ${unknown ? `--${unknown}` : a._[1]}. ${usage}`);
-  const agents: 'all' | string[] = a.flags.agent === undefined || a.flags.agent === 'all' ? 'all' : list(a, 'agent') ?? [];
+  const agents = startAgents(a);
   const other = agents === 'all' ? undefined : agents.length ? agents.find((x) => !isKnownAgent(x)) : '';
   if (other !== undefined) die(other ? `ym start cannot connect "${other}". Run "ym connect ${other}" to see how to add it by hand.` : `Name the agents after --agent. ${usage}`);
   if (process.env.YARDMASTER_TASK_ID) die('This is a background task. It is already connected.');
   if (process.env.YARDMASTER_HUB) die('YARDMASTER_HUB points this shell at another hub. Unset it to set up Yardmaster on this computer.');
+  // Looking for a hub creates Yardmaster's folder, which a dry run must not do.
+  if (a.flags.join !== undefined || (joinedNotice() && !await runningHubUrl())) {
+    if (a.flags.join === true) die("Put the link after --join, in quotes: ym start --join 'LINK'. Get one with ym pair invite on your hub computer.");
+    if (a.flags.clone === true) die('Name a folder after --clone, such as --clone ~/code.');
+    return joinWithLink(a, flag(a, 'join') ?? null);
+  }
+  if (a.flags.clone !== undefined) die('--clone gets projects from a hub on another computer. Join it first: ym start --join \'LINK\' --clone ~/code');
   const opts = { agents, hooks: !a.flags['no-hooks'], service: !a.flags['no-service'], project: !a.flags['no-project'] };
   if (a.flags['dry-run']) {
     const plan = await previewStart(opts);
@@ -870,13 +1058,125 @@ async function cmdSetup(a: Args) {
   if (selected && selected !== 'none') {
     await cmdConnect({ ...a, _: ['connect', selected] });
   } else {
-    console.log('No native client settings changed. To see what connecting changes first: ym connect codex --dry-run');
+    console.log('No coding agent settings were changed. To preview what connecting changes, run: ym connect codex --dry-run');
   }
   console.log('Open the dashboard: ym dashboard');
 }
 
+/** Runs tasks for everything this computer joined, in this process, until it is stopped. */
+async function runJoinedWorker(): Promise<void> {
+  loadHubEnv();
+  const other = await runningWorker();
+  if (other) die(`This computer already takes tasks (pid ${other.pid}). To restart it: ym worker restart`);
+  const joined = joinedByLink().filter((j) => allows(j, 'work'));
+  const ended = joined.length ? null : joinedByLink().length ? 'This computer joined a hub for its agents only, so it runs no tasks.' : joinedNotice();
+  // Not a failure, or the system service would start it again every few seconds.
+  if (ended) return console.log(ended);
+  if (!joined.length) die("This computer has not joined a hub. On your hub computer run ym pair invite, then use its link here: ym start --join 'LINK'. For a hub you reach directly: ym worker --hub URL");
+  const id = machineId();
+  const slots = new MachineSlots();
+  const verifySlots = new Semaphore(verifySlotsFor(loadConfig()));
+  const state = { pid: process.pid, startedAt: await processStartTime(process.pid), serving: servingList(joined), connected: false, status: 'Connecting to your hub.' };
+  const left = new Set(joined.map((j) => j.hub));
+  const away = new Set(left);
+  const reach = (hubUrl: string, reached: boolean) => {
+    if (reached) away.delete(hubUrl); else away.add(hubUrl);
+    state.connected = !away.size;
+    writeWorkerState(state);
+  };
+  const note = (hubUrl: string, line: string) => console.log(`${new Date().toISOString()} ${new URL(hubUrl).host}: ${line}`);
+  const say = (hubUrl: string, line: string) => {
+    state.status = left.size > 1 ? `${new URL(hubUrl).host}: ${line}` : line;
+    writeWorkerState(state);
+    note(hubUrl, line);
+  };
+  const { machineChannel } = await import('./machine-channel.ts');
+  const hosts: WorkerHost[] = [];
+  let stopping = false;
+  const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    await Promise.all(hosts.map((host) => host.stop()));
+    clearWorkerState();
+    process.exit(0);
+  };
+  for (const hubUrl of [...left]) {
+    const projects: ServedProject[] = [];
+    for (const j of joined.filter((x) => x.hub === hubUrl)) {
+      const name = j.name ?? j.projectId;
+      const root = j.repo && existsSync(j.repo) ? await mainRepoRoot(j.repo) : null;
+      if (!root || await projectIdFor(root).catch(() => null) !== j.projectId) {
+        if (j.repo) say(hubUrl, `The copy of ${name} is no longer at ${j.repo}. In a copy of it, run ym start.`);
+        continue;
+      }
+      const access = new SavedAccess(j);
+      projects.push({ name, access, loop: new WorkerLoop({
+        hub: hubUrl, client: fleetClient(hubUrl, access, { hubKey: j.hubKey }), machineId: id, repos: () => ({ [j.projectId]: root }),
+        agents: () => detectAgents(loadConfig(), process.env.YARDMASTER_ENABLE_MOCK === '1'), localConfig: () => loadConfig(), transport: httpTransport(hubUrl, access, id, j.hubKey, (line) => note(hubUrl, line)),
+        verifySlots, slots, pace: RELAY_PACE, partial: true,
+      }) });
+    }
+    if (!projects.length) { left.delete(hubUrl); reach(hubUrl, true); continue; }
+    hosts.push(new WorkerHost({ projects, slots, channel: machineChannel(hubUrl, joined.find((j) => j.hub === hubUrl)!.hubKey!), say: (line) => say(hubUrl, line),
+      note: (line) => note(hubUrl, line),
+      onReach: (reached) => reach(hubUrl, reached),
+      onEnded: ({ access }) => {
+        if (!endWorkerCredential(access!)) return false;
+        state.serving = servingWithout(state.serving, access!.saved);
+        writeWorkerState(state);
+        return true;
+      },
+      onAllEnded: () => { left.delete(hubUrl); if (!left.size) void shutdown(); } }));
+  }
+  if (!hosts.length) die('This computer has no copy of a project it joined. Go to a copy and run ym start, or get copies from your hub: ym start --clone ~/code');
+  writeWorkerState(state);
+  writeJoinedRoots();
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
+  for (const host of hosts) host.start();
+}
+
+async function restartWorker(): Promise<void> {
+  const running = await runningWorker();
+  await checkWorkerRestart().catch((err: Error) => die(`${err.message}\n${running ? 'The worker was not restarted. It keeps running as before.' : 'The worker was not started.'}`));
+  // In the way it was set up: whoever chose no service must not get one from an update.
+  const { installed } = await serviceStatus(serviceDeps('worker'));
+  const kept = await ensureWorker({ service: installed, restart: true });
+  const { problems, needsUser } = serviceNotes(kept);
+  console.log(green(`✔ This computer takes tasks again${kept.by === 'service' ? '' : ', in the background'}.`));
+  if (installed && kept.by === 'background') problems.push(`The worker service does not run it: ${kept.why}`);
+  for (const line of [...problems, ...needsUser]) console.log(yellow(`! ${line}`));
+  if (problems.length) process.exitCode = 1;
+  noteOwnService({ ownFile: kept.ownFile }, 'worker');
+}
+
 async function cmdWorker(a: Args) {
-  const inputHub = flag(a, 'hub') ?? process.env.YARDMASTER_HUB ?? die('Pass --hub https://hub-host:7777 (pair this machine first).');
+  const sub = a._[1];
+  if (sub === 'stop') {
+    const { installed, ownFile } = await serviceStatus(serviceDeps('worker')), { worker, left } = await stopWorker();
+    console.log(worker ? green('✔ This computer stopped taking tasks. Unfinished work goes back to your hub.') : dim('This computer was not taking tasks.'));
+    if (left) console.log(dim(`${leftRunning(left)} ${stopLeftService()}`));
+    else if (ownFile) console.log(dim(`Your own service file, ${ownFile}, may start it again at your next login.`));
+    else if (installed) console.log(dim('It starts again at your next login.'));
+    return console.log(dim('To start again: ym start. To leave the hub for good: ym leave'));
+  }
+  if (sub === 'restart') {
+    if (!joinedByLink().some((j) => allows(j, 'work'))) die('This computer has not joined a hub to run tasks.');
+    return restartWorker();
+  }
+  if (sub === 'status') {
+    const [state, service] = [await runningWorker(), await serviceStatus(serviceDeps('worker'))];
+    if (state) console.log(`${state.connected ? green('● Taking tasks') : yellow('○ Not connected')}  ${state.status}${dim(`  (log: ${await workerLog(state, service)})`)}`);
+    noteOwnService(service, 'worker');
+    if (service.unreachable) console.log(yellow(`! ${service.unreachable}`));
+    if (state) return;
+    console.log(joinedByLink().length && !joinedByLink().some((j) => allows(j, 'work')) ? dim('This computer joined a hub for its agents only, so it runs no tasks.') : joinedByLink().length ? yellow('○ This computer joined a hub, but is not taking tasks. Start it with: ym start') : dim('This computer has not joined a hub.'));
+    process.exitCode = 1;
+    return;
+  }
+  if (sub !== undefined) die('ym worker [--hub URL --repo PATH] | status | stop | restart');
+  const inputHub = flag(a, 'hub') ?? process.env.YARDMASTER_HUB;
+  if (!inputHub) return runJoinedWorker();
   const privateNetwork = a.flags['private-network'] === true || flag(a, 'private-network') === 'true';
   normalizeHubUrl(inputHub, { privateNetwork });
   const repoPaths = list(a, 'repo') ?? [process.cwd()];
@@ -901,19 +1201,15 @@ async function cmdWorker(a: Args) {
   if (a.flags['adopt-legacy-journal'] && identity.kind !== 'owner') die('Legacy adoption requires an explicit owner channel and all affected repos; scoped credentials remain restricted.');
   const loop = new WorkerLoop({
     hub, adoptLegacyJournal: Boolean(a.flags['adopt-legacy-journal']), client, machineId: id, repos: () => repos, agents: () => detectAgents(loadConfig()), localConfig: () => loadConfig(),
-    transport: httpTransport(hub, token, id), verifySlots: new Semaphore(verifySlotsFor(loadConfig())),
+    transport: httpTransport(hub, token, id, undefined, (line) => console.error(dim(line))), verifySlots: new Semaphore(verifySlotsFor(loadConfig())),
   });
   await loop.heartbeat();
   console.log(green(`✔ ${hostname()} joined ${hub}`) + dim(` with ${Object.keys(repos).length} repo(s) and agents: ${detectAgents(loadConfig()).join(', ') || 'none'}`));
-  let beats = 0;
-  const timer = setInterval(() => {
-    beats++;
-    void loop.heartbeat().then(() => loop.tick()).then(() => (beats % 20 === 0 ? loop.tidyLocal() : undefined)).catch((e: Error) => console.error(dim(`hub request failed: ${e.message}`)));
-  }, 3000);
+  const slots = new MachineSlots();
+  const host = new WorkerHost({ projects: [{ name: basename(Object.values(repos)[0]!), loop }], slots, say: (line) => console.error(dim(line)) });
+  host.start();
   const shutdown = async () => {
-    clearInterval(timer);
-    loop.stopAll('shutdown', 'worker stopping');
-    await loop.drain();
+    await host.stop();
     process.exit(0);
   };
   process.on('SIGINT', () => void shutdown());
@@ -931,26 +1227,38 @@ async function cmdConnect(a: Args) {
   if (target !== 'all' && target.some((x) => !isKnownAgent(x))) console.log(`\n${manualConnect()}`);
   if (results.some((r) => !r.ok)) process.exitCode = 1;
   if (!results.some((r) => r.ok)) return;
-  if (!opts.hooks) console.log(dim('Hooks skipped (--no-hooks). Without them agents reserve files and see the board only through tool calls.'));
+  if (!opts.hooks) console.log(dim('Skipped automatic file guards (--no-hooks). Without them, coding agents only reserve files when they call Yardmaster tools.'));
   else if (results.some((r) => r.agent === 'codex-hooks' && r.ok)) console.log('In Codex, type /hooks and approve Yardmaster if you have not yet.');
   console.log(dim('Restart open agent sessions to load the tools. In Claude Code, "claude --continue" keeps the conversation. T3 Code uses its Claude Code and Codex agents.'));
 }
 
-/** The hub for an agent's tools: the configured one, else the local one, started quietly if needed. */
-async function agentClient(a: Args): Promise<Client> {
-  if (flag(a, 'hub') ?? process.env.YARDMASTER_HUB) return await getClient(a);
-  // Inside a background task the hub is whoever launched it; never start a stray one (on a remote worker there is
-  // no local hub, and the agent's tools then just say so).
-  if (process.env.YARDMASTER_TASK_ID && !(await runningHubUrl())) die('No Yardmaster hub on this machine for this background task.');
-  const url = (await runningHubUrl()) ?? (await startHubInBackground());
-  return remoteClient(url, hubToken(), { ownerLocal: true });
+/**
+ * The hubs for an agent's tools: the configured one, else for each project the one this computer joined for it, else
+ * the local one, started quietly if needed. Never a second hub on a joined computer.
+ */
+async function agentHubs(a: Args, opts: { lingerMs?: number } = {}): Promise<Hubs> {
+  if (flag(a, 'hub') ?? process.env.YARDMASTER_HUB) return oneHub(await getClient(a));
+  let local: Client | null = null;
+  return hubsHere(async (projectId) => {
+    if (local) return local;
+    let url = await runningHubUrl();
+    const joined = url ? null : joinedNotice(projectId);
+    if (joined) throw new Error(joined);
+    // Inside a background task the hub is whoever launched it; never start a stray one.
+    if (!url && process.env.YARDMASTER_TASK_ID) throw new Error('No Yardmaster hub on this machine for this background task.');
+    url ??= await startHubInBackground();
+    return local = remoteClient(url, hubToken(), { ownerLocal: true });
+  }, opts);
 }
 
+/** Agents call tools in bursts, and each new connection through a relay counts there. */
+const MCP_LINGER_MS = 45_000;
+
 async function cmdMcp(a: Args) {
-  const client = await agentClient(a);
+  const hubs = await agentHubs(a, { lingerMs: MCP_LINGER_MS });
   // Loaded only for the tools: the MCP SDK is the slowest import, and every other command skips it.
   const { runMcp } = await import('./mcp.ts');
-  await runMcp(client);
+  await runMcp(hubs);
 }
 
 async function cmdCall(a: Args) {
@@ -963,7 +1271,7 @@ async function cmdCall(a: Args) {
     input = '';
     for await (const chunk of process.stdin) input += chunk;
   }
-  console.log(await callTool(await agentClient(a), tool, input, { cwd: process.cwd(), session: flag(a, 'session') }));
+  console.log(await callTool(await agentHubs(a), tool, input, { cwd: process.cwd(), session: flag(a, 'session') }));
 }
 
 async function cmdHook(a: Args) {
@@ -973,7 +1281,7 @@ async function cmdHook(a: Args) {
   for await (const chunk of process.stdin) stdin += chunk;
   // The same fast path as the npm build's hook entry (the standalone binary comes through here): no health check
   // round trip, and a short timeout so a stuck hub never holds up the agent.
-  const r = await runHook(event, stdin, async () => hookClient());
+  const r = await runHook(event, stdin, async (projectId) => hookClient(projectId));
   if (r.stdout) process.stdout.write(r.stdout + '\n');
   if (r.stderr) process.stderr.write(r.stderr + '\n');
   process.exit(r.code);
@@ -1251,7 +1559,7 @@ async function cmdVerify(a: Args) {
 
 function localServerLines(status: Awaited<ReturnType<typeof discoverLocalModels>>): string[] {
   const lines = status.detectedServers.filter(server => server.reachable).map(server =>
-    `${server.provider} ${server.endpoint} — ${server.models.join(', ') || 'no models reported'}`);
+    `${server.provider} ${server.endpoint}: ${server.models.join(', ') || 'no models reported'}`);
   if (status.configured && !status.reachable) lines.unshift(`Configured model server unavailable${status.endpoint ? ` at ${status.endpoint}` : ''}. ${status.error ?? ''}`.trim());
   return lines;
 }
@@ -1295,34 +1603,41 @@ async function cmdLocal(a: Args) {
 }
 
 // Only named prerequisites gate local setup. The hub and unused local servers are optional.
-type DoctorCheck = [name: string, ok: boolean, detail: string, prerequisite?: string, worthFixing?: boolean];
+// A technical check that blocks nothing is shown with --details only.
+type DoctorCheck = [name: string, ok: boolean, detail: string, prerequisite?: string, kind?: 'worth-fixing' | 'technical'];
 
-function printDoctor(a: Args, checks: DoctorCheck[]) {
+function printDoctor(a: Args, checks: DoctorCheck[], notes: string[] = []) {
   const blockers = [...new Set(checks.flatMap(([, ok, , id]) => !ok && id ? [id] : []))];
   const ready = blockers.length === 0;
   if (a.flags.strict && !ready) process.exitCode = 1;
   if (a.flags.json) return console.log(JSON.stringify({ scope: 'local-setup', ready, blockers }));
-  for (const [name, ok, detail, id] of checks) {
-    const mark = ok ? green('✔') : id ? red('✖') : yellow('!');
-    console.log(`${mark} ${name.padEnd(28)} ${dim(detail)}`);
+  const isFix = ([, ok, , id, kind]: DoctorCheck) => !ok && Boolean(id || kind === 'worth-fixing');
+  const fixes = checks.filter(isFix).sort((x, y) => Number(Boolean(y[3])) - Number(Boolean(x[3])));
+  const again = `ym doctor${a.flags.strict ? ' --strict' : ''}`;
+  console.log(ready ? green(fixes.length ? 'Ready. Worth fixing:' : 'Ready.') : yellow(`Not ready. Fix these, then run ${again} again:`));
+  for (const [name, , detail, id] of fixes) console.log(`  ${id ? red('✖') : yellow('!')} ${name}: ${detail}`);
+  console.log(bold(`\n${a.flags.details ? 'All checks' : 'Checked'}`));
+  for (const check of checks) {
+    const [name, ok, detail, id, kind] = check;
+    if (!a.flags.details && (isFix(check) || kind === 'technical')) continue;
+    console.log(`  ${ok ? green('✔') : id ? red('✖') : yellow('!')} ${name.padEnd(28)} ${dim(detail)}`);
   }
-  const fixes = checks.filter(([, ok, , id, worthFixing]) => !ok && (id || worthFixing)).map(([name, , detail]) => `  ${name}: ${detail}`);
-  console.log(ready ? green(fixes.length ? '\nReady. Worth fixing:' : '\nReady.') : yellow(`\nNot ready. Fix these, then run ym doctor${a.flags.strict ? ' --strict' : ''} again:`));
-  if (fixes.length) console.log(fixes.join('\n'));
-  console.log('Sign-in was not tested: open each agent once to make sure it is signed in.');
+  if (a.flags.details) console.log([bold('\nDetails'), ...notes.map((note) => `  ${note}`)].join('\n'));
+  console.log(`\nSign-in was not tested: open each agent once to make sure it is signed in.${a.flags.details ? '' : dim(`\nPolicies, cost coverage and routes: ${again} --details`)}`);
 }
 
 async function cmdDoctor(a: Args) {
   const checks: DoctorCheck[] = [];
+  const notes: string[] = [];
   const [major, minor] = process.versions.node.split('.').map(Number) as [number, number];
   checks.push(['Node.js 22.16+', major > 22 || (major === 22 && minor >= 16), process.versions.node, 'node']);
   const g = await run('git', ['--version']).catch(() => null);
   checks.push(['git installed', !!g && g.code === 0, g?.stdout.trim() ?? 'missing', 'git']);
   const root = await mainRepoRoot(process.cwd()).catch(() => null);
-  checks.push(['inside a git repository', !!root, root ?? 'run from your project folder', 'repository']);
+  checks.push(['inside a git repository', !!root, root ?? 'run from your project folder', 'repository', 'technical']);
   if (root) {
     const head = await revParse(root, 'HEAD');
-    checks.push(['repository has a commit', !!head, head?.slice(0, 12) ?? 'make a first commit, then run ym init', 'commit']);
+    checks.push(['repository has a commit', !!head, head?.slice(0, 12) ?? 'make a first commit, then run ym init', 'commit', 'technical']);
     const configured = existsSync(join(root, PROJECT_CONFIG_FILE));
     checks.push(['project configuration', configured, configured ? PROJECT_CONFIG_FILE : `run ym init to create ${PROJECT_CONFIG_FILE}`, 'project_config']);
   }
@@ -1340,7 +1655,7 @@ async function cmdDoctor(a: Args) {
   const local = await discoverLocalModels(config);
   const localReady = local.enabled && local.reachable && Boolean(localModelFor(agentSettings(config, 'local')) || local.models.length);
   const localStatus = localReady ? 'ready' : !local.enabled ? 'disabled' : local.reachable ? 'no model selected or reported' : local.configured ? 'server unavailable' : 'unconfigured';
-  checks.push(['local model readiness', localReady, localStatus]);
+  checks.push(['local model readiness', localReady, localStatus, undefined, local.enabled && !localReady ? 'worth-fixing' : 'technical']);
   const available = agents.filter(agent => {
     if (agent === 'local') return localReady;
     const command = agentExecutable(agent, config);
@@ -1349,7 +1664,7 @@ async function cmdDoctor(a: Args) {
   checks.push(['at least one coding agent', available.length > 0, available.join(', ') || 'install and enable a coding CLI on PATH or configure a reachable model with ym local configure --route. For built-in agents, put only the executable in command and flags in extraArgs', 'agent']);
   if (available.length) {
     const tiers = TIERS.filter(tier => routingFor(config, tier).some(agent => available.includes(agent)));
-    checks.push(['agent routing', tiers.length > 0, tiers.join(', ') || `add an available agent to routing in ${PROJECT_CONFIG_FILE}`, 'routing']);
+    checks.push(['agent routing', tiers.length > 0, tiers.join(', ') || `add an available agent to routing in ${PROJECT_CONFIG_FILE}`, 'routing', 'technical']);
   }
   if (root) {
     const commands = config.verify.filter(command => command.trim());
@@ -1362,39 +1677,42 @@ async function cmdDoctor(a: Args) {
       checks.push([`service ${check.capability}`, !!plan.selected, plan.selected ?? 'no eligible provider, run ym verify --dry-run', 'service_route']);
     }
   }
-  checks.push(['required review policy', !config.review.required || config.review.mode !== 'never', `required=${config.review.required}, mode=${config.review.mode}; configured policy, not proof a review passed`, 'review_policy']);
+  checks.push(['required review policy', !config.review.required || config.review.mode !== 'never', `required=${config.review.required}, mode=${config.review.mode}; configured policy, not proof a review passed`, 'review_policy', 'technical']);
   for (const agent of [...new Set([...agents, ...Object.keys(config.agents)])]) {
     const settings = agentSettings(config, agent);
     if (!settings.enabled) continue;
     try {
       const resolutions = TIERS.map(tier => resolveEffort(agent, { settings, tier }));
-      checks.push([`${agent} effort policy`, true, resolutions.map((r, i) => `${TIERS[i]}: ${describeEffort(r)}`).join('; ') + '; launch configuration, model behavior unmeasured']);
+      checks.push([`${agent} effort policy`, true, resolutions.map((r, i) => `${TIERS[i]}: ${describeEffort(r)}`).join('; ') + '; launch configuration, model behavior unmeasured', undefined, 'technical']);
     } catch (err) { checks.push([`${agent} effort policy`, false, (err as Error).message, 'effort_policy']); }
   }
   if (a.flags.json) return printDoctor(a, checks);
 
   for (const agent of inspectAgents().agents.filter((x) => x.installed)) {
     const { ok, text } = describeConnection(agent);
-    checks.push([agent.name, ok, text, undefined, true]);
+    checks.push([agent.name, ok, text, undefined, 'worth-fixing']);
   }
   const unsandboxed = sandboxWarning(config);
-  if (unsandboxed) checks.push(['Claude Code sandbox', false, unsandboxed, undefined, true]);
+  if (unsandboxed) checks.push(['Claude Code sandbox', false, unsandboxed, undefined, 'worth-fixing']);
 
   const services = providerInventory(config.services, servicePlugins.providers, root ?? process.cwd());
-  console.log(`Service providers: ${services.providers.filter(p => p.enabled && p.installed).length} enabled/installed, ${services.routes.filter(r => r.selected).length} eligible routes; sign-in, entitlement and quota unverified. Run "ym providers list" for details.`);
-  for (const line of localServerLines(local)) console.log(`Local model server: ${line}`);
+  notes.push(`Service providers: ${services.providers.filter(p => p.enabled && p.installed).length} enabled/installed, ${services.routes.filter(r => r.selected).length} eligible routes; sign-in, entitlement and quota unverified. Run "ym providers list" for details.`);
+  for (const line of localServerLines(local)) notes.push(`Local model server: ${line}`);
   const remote = flag(a, 'hub') ?? process.env.YARDMASTER_HUB;
   const privateNetwork = a.flags['private-network'] === true || flag(a, 'private-network') === 'true';
   const url = remote ? normalizeHubUrl(remote, { privateNetwork }) : await runningHubUrl();
-  checks.push([remote ? 'hub endpoint configured' : 'hub running', !!url, url ?? 'ym hub start (starts automatically when needed)']);
-  try {
-    const fs = statfsSync(yardHome());
-    const freeGb = (fs.bavail * fs.bsize) / 1e9;
-    checks.push(['disk space for worktrees', freeGb > 5, `${freeGb.toFixed(1)} GB free`]);
-  } catch {
-    // statfs unsupported
+  // A joined computer uses the hub of another one, and must not be told to start its own.
+  const joined = remote || url ? undefined : joinedByLink()[0];
+  const ended = remote || url || joined ? null : joinedNotice();
+  checks.push(joined ? ['joined a hub', true, `through ${new URL(joined.hub).host}`]
+    : ended ? ['joined a hub', false, ended, undefined, 'worth-fixing']
+    : [remote ? 'hub endpoint configured' : 'hub running', !!url, url ?? 'not now. It starts when needed, or run: ym hub start']);
+  // The limit and the disk that new work really waits for, which are this computer's and not the project's.
+  const machine = loadConfig(), free = freeGb(worktreeRootOf(machine)), { minFreeGb } = machine.disk;
+  if (Number.isFinite(free)) {
+    checks.push(['disk space for worktrees', free >= minFreeGb, `${free.toFixed(1)} GB free${free >= minFreeGb ? '' : `. New work waits until ${minFreeGb} GB are free (disk.minFreeGb). To see what can go, run: ${joined || ended ? 'ym disk --scan' : 'ym disk'}`}`, undefined, 'worth-fixing']);
   }
-  console.log(`Cost coverage: provider-reported / estimated / local (zero API cost) / unknown; missing usage is not free. JEV classifier cost is excluded from task totals. Configured task/day budgets: ${config.budget.perTaskUsd ?? 'unset'} / ${config.budget.dailyUsd ?? 'unset'} USD; native hard caps only where supported, other limits use admission/reactive checks.`);
+  notes.push(`Cost coverage: provider-reported / estimated / local (zero API cost) / unknown; missing usage is not free. JEV classifier cost is excluded from task totals. Configured task/day budgets: ${config.budget.perTaskUsd ?? 'unset'} / ${config.budget.dailyUsd ?? 'unset'} USD; native hard caps only where supported, other limits use admission/reactive checks.`);
   if (url) {
     try {
       let client: Client;
@@ -1417,12 +1735,12 @@ async function cmdDoctor(a: Args) {
         const registry = await client['registry.list']({ projectId: flag(a, 'project') });
         const counts = { managed: 0, observed: 0, stale: 0, unconnected: 0 };
         for (const entry of registry.entries) counts[entry.state]++;
-        checks.push(['connected registry', true, Object.entries(counts).map(([name, n]) => `${name}=${n}`).join(', ')]);
-        console.log(`Registry coverage: ${JSON.stringify(registry.coverage)}. Unconnected means advertised availability, not an active process. Native clients without a bridge/hook are not discovered.`);
+        checks.push(['connected registry', true, Object.entries(counts).map(([name, n]) => `${name}=${n}`).join(', '), undefined, 'technical']);
+        notes.push(`Registry coverage: ${JSON.stringify(registry.coverage)}. Unconnected means advertised availability, not an active process. Native clients without a bridge/hook are not discovered.`);
       }
-    } catch (err) { checks.push(['connection / registry', false, (err as Error).message]); }
-  } else console.log('Registry coverage: unknown until the hub is running. Install/detection alone does not prove a connected client.');
-  printDoctor(a, checks);
+    } catch (err) { checks.push(['connection / registry', false, (err as Error).message, undefined, 'worth-fixing']); }
+  } else notes.push('Registry coverage: unknown until the hub is running. Install/detection alone does not prove a connected client.');
+  printDoctor(a, checks, notes);
 }
 
 function cmdPresets() {
@@ -1677,7 +1995,9 @@ async function main() {
   if ((a.flags.version && !cmd) || cmd === 'version' || cmd === '--version') {
     return console.log(a.flags.json ? JSON.stringify(BUILD) : VERSION);
   }
-  if (!cmd || a.flags.help || cmd === 'help') return console.log(HELP);
+  const about = cmd === 'help' ? a._[1] : a.flags.help ? cmd : undefined;
+  if (about) return console.log(about === 'all' ? HELP_ALL : commandHelp(about));
+  if (!cmd || a.flags.help || cmd === 'help') return console.log(cmd === 'help' && a.flags.all ? HELP_ALL : HELP);
   if (a.flags.repo && typeof a.flags.repo === 'string' && cmd !== 'worker') process.chdir(expandHome(a.flags.repo));
   switch (cmd) {
     case 'init': return cmdInit(a);
@@ -1708,6 +2028,8 @@ async function main() {
     case 'up': return cmdHub({ ...a, _: ['hub', 'start'] });
     case 'token': return cmdToken();
     case 'worker': return cmdWorker(a);
+    case 'leave': return cmdLeave(a);
+    case 'machines': return cmdMachines(a);
     case 'connect': return cmdConnect(a);
     case 'mcp': return cmdMcp(a);
     case 'call': return cmdCall(a);

@@ -15,6 +15,9 @@ export function isSettled(t: { status: TaskStatus | 'missing'; attention?: strin
   return t.status === 'missing' || t.status === 'needs_human' || TERMINAL_STATUSES.includes(t.status) || (t.status === 'ready' && !!t.attention);
 }
 
+/** Whether only the owner can move a task on, by agreeing to the computer that an agent on another one wants it to run on. */
+export const asksPlace = (t: Pick<Task, 'status' | 'place_pending'>): boolean => t.place_pending && t.status === 'needs_human';
+
 /** Plain-language labels for the dashboard and CLI, so non-technical users never see raw states. */
 export const STATUS_LABEL: Record<TaskStatus, string> = {
   queued: 'Waiting',
@@ -76,6 +79,16 @@ export interface Task {
   feedback_sha: string | null;
   feedback_started: boolean;
   created_by: string;
+  /** The only computer or kind of computer that may run it (src/placement.ts), or null for any. */
+  run_on: string | null;
+  /** Its agent asked for another computer, and the owner has not agreed yet. */
+  place_pending: boolean;
+  /** The joined computer whose agent added it. Null when it was added on the hub or in the dashboard. */
+  origin_machine: string | null;
+  /** The joined computer that wrote the summary. Null when the hub did. Set with the summary, never by a request. */
+  summary_machine: string | null;
+  /** Every joined computer that held this task at some time, so its work, errors and reports may be theirs. Never set by a request. */
+  joined_by: string[];
   created_at: number;
   updated_at: number;
   started_at: number | null;
@@ -174,6 +187,14 @@ export interface MachineInfo {
   freeMemMb: number;
   platform: string;
   version: string;
+  /** Why it is not starting new work, or null. Missing from older versions. */
+  holding?: string | null;
+  /** The longest it goes between reports, when that is not a few seconds. */
+  beatSec?: number;
+  /** This report covers one of the projects the computer serves (src/machines.ts). */
+  partial?: boolean;
+  /** When each project was last reported. Kept by the hub, never taken from a report. */
+  seen?: Record<string, number>;
 }
 
 export interface Machine {
@@ -211,5 +232,6 @@ export const NewTaskSchema = z.object({
     .describe('The feature this piece belongs to, named by what a person will be able to do, for example "Renters can pay a deposit". Pieces with the same feature name are grouped together.'),
   outcome: FeatureOutcome
     .describe('One sentence on what the owner will see when the feature is finished.'),
+  on: z.string().trim().min(1).max(200).optional().describe('Computer to run it on: a name from yard_status, macos, linux, windows, or any.'),
 });
 export type NewTask = z.infer<typeof NewTaskSchema>;

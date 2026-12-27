@@ -4,6 +4,8 @@ import type { DashboardSessions } from './dashboard-session.ts';
 import type { RelayFeed } from './event-stream.ts';
 import { readCloudConfig, type CloudConfig, type CloudStatus } from './cloud-config.ts';
 import { dispatch, type Methods } from './api.ts';
+import type { MachineGateway } from './machine-gateway.ts';
+import { Traffic } from './socket-traffic.ts';
 import { VERSION } from './version.ts';
 
 type InboundMessage =
@@ -11,6 +13,8 @@ type InboundMessage =
   | { type: 'auth_err'; error?: string }
   | { type: 'pong' }
   | { type: 'watching'; devices?: unknown }
+  | { type: 'machine_open'; channel?: unknown }
+  | { type: 'machine_close'; channel?: unknown }
   | { type: 'pair'; reqId: string; code: unknown; label: unknown; origin: string }
   | { type: 'session_get'; reqId: string; token: string; origin: string }
   | { type: 'session_delete'; reqId: string; token: string; origin: string }
@@ -21,6 +25,8 @@ export interface RelayClientDeps {
   sessions: DashboardSessions;
   methods: Methods;
   feed: RelayFeed;
+  /** Serves joined computers. Their messages are sealed; this client only carries them. */
+  machines?: MachineGateway;
   onLog?: (level: 'info' | 'warn', message: string) => void;
   /** Tests connect to a relay in memory. */
   openSocket?: (url: string) => WebSocket;
@@ -28,7 +34,7 @@ export interface RelayClientDeps {
 
 const TICK_MS = 2_000;
 /** The clock moved this far between two ticks: the computer slept and its old connection is gone, or the time was corrected and no ping would be due for long. */
-const SLEPT_MS = 20_000;
+export const SLEPT_MS = 20_000;
 const PING_EVERY_MS = 25_000;
 const PONG_WITHIN_MS = 10_000;
 const CONNECT_WITHIN_MS = 10_000;
@@ -38,6 +44,11 @@ const RETRY_MAX_MS = 30_000;
 const REFUSED_RETRY_MS = 5 * 60_000;
 /** Relays from before event batches only pass on "something changed". */
 const CHANGE_EVERY_MS = 4_000;
+/** Joined computers find this hub again within moments of a shorter break, so it cost them nothing that counts. */
+const LONG_BREAK_MS = 60_000;
+
+const CHANNEL = /^[0-9a-f]{16}$/;
+const CHANNEL_BYTES = 8;
 
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
 
@@ -49,9 +60,13 @@ export class CloudRelayClient {
   private readonly deps: RelayClientDeps;
   private cfg: CloudConfig | null = null;
   private ws: WebSocket | null = null;
+  private traffic = new Traffic();
   private stopped = false;
   private connected = false;
   private lastConnectedAt: number | null = null;
+  private lostAt = 0;
+  /** When the last long break ended. */
+  private backAt = 0;
   private lastError: string | null = null;
   private refused = false;
   private retryMs = RETRY_MIN_MS;
@@ -64,6 +79,7 @@ export class CloudRelayClient {
   private pingedAt = 0;
   private answered = true;
   private batches = false;
+  private carriesMachines = false;
   /** Devices with a page open. Events are read and sent only while there is one. */
   private watching = new Set<string>();
   private eventSeq = 0;
@@ -101,12 +117,21 @@ export class CloudRelayClient {
     return {
       enabled: Boolean(cfg?.enabled),
       connected: this.connected,
+      machines: this.connected && this.carriesMachines,
       url: cfg?.url ?? null,
       hubId: cfg?.hubId ?? null,
       hasAccessCode: this.deps.sessions.hasAccessCode(),
       lastConnectedAt: this.lastConnectedAt,
       lastError: this.lastError,
     };
+  }
+
+  /**
+   * Since when joined computers could reach this hub through the relay: from now on at best, while it is not connected or
+   * remote access is off.
+   */
+  reachableSince(): number {
+    return this.connected ? this.backAt : Date.now();
   }
 
   /** Push active code lookup hashes (user-made code + active invites) to the relay immediately. */
@@ -130,7 +155,9 @@ export class CloudRelayClient {
   private send(payload: object): void {
     try {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.ws.send(JSON.stringify(payload));
+        const text = JSON.stringify(payload);
+        this.ws.send(text);
+        this.traffic.sent(text.length, this.ws.bufferedAmount);
       }
     } catch { /* socket close handler schedules reconnect */ }
   }
@@ -139,8 +166,11 @@ export class CloudRelayClient {
     if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
     if (this.changeTimer) { clearTimeout(this.changeTimer); this.changeTimer = null; }
     if (this.ticker) { clearInterval(this.ticker); this.ticker = null; }
+    if (this.connected) this.lostAt = Date.now();
     this.connected = false;
     this.batches = false;
+    this.carriesMachines = false;
+    this.deps.machines?.detach();
     this.watching.clear();
     if (this.ws) {
       const old = this.ws;
@@ -162,10 +192,18 @@ export class CloudRelayClient {
   }
 
   /** Leaves a connection that no longer answers. The operating system can take many minutes to notice one. */
-  private abandon(reason: string): void {
+  private abandon(reason: string, how = reason): void {
+    const lost = this.connected;
     this.disconnectSocket();
     this.lastError = reason;
     this.scheduleReconnect();
+    if (lost) this.logBreak(how);
+  }
+
+  /** The technical side of each break, once, so that a bad network can be recognised later. */
+  private logBreak(how: string): void {
+    const line = `Remote access lost its connection to the relay: ${this.traffic.describe(how)}.`;
+    try { this.deps.onLog?.('info', line); } catch { console.error(line); }
   }
 
   private tick(): void {
@@ -174,6 +212,7 @@ export class CloudRelayClient {
     this.tickedAt = now;
     if (slept) {
       this.retryMs = RETRY_MIN_MS;
+      if (this.connected) this.logBreak('this computer slept, or its clock changed');
       this.connect();
       return;
     }
@@ -181,8 +220,13 @@ export class CloudRelayClient {
       if (now - this.openedAt > CONNECT_WITHIN_MS) this.abandon(this.refused && this.lastError ? this.lastError : 'The relay did not answer. Trying again.');
       return;
     }
+    if (this.ws && this.ws.readyState > WebSocket.OPEN) {
+      // Node says so only once the network connection under it has ended, which can take long after a closing frame.
+      this.abandon('The relay closed the connection. Trying again.', 'closed by the relay');
+      return;
+    }
     if (!this.answered && now - this.pingedAt > PONG_WITHIN_MS) {
-      this.abandon('The connection to the relay was lost. Trying again.');
+      this.abandon('The connection to the relay was lost. Trying again.', 'no answer to a ping');
       return;
     }
     if (now - this.pingedAt >= PING_EVERY_MS) {
@@ -224,7 +268,9 @@ export class CloudRelayClient {
       this.abandon((err as Error).message);
       return;
     }
+    ws.binaryType = 'arraybuffer';
     this.ws = ws;
+    this.traffic = new Traffic();
     this.ticker = setInterval(() => this.tick(), TICK_MS);
 
     ws.addEventListener('open', () => {
@@ -235,6 +281,7 @@ export class CloudRelayClient {
         hubSecret: cfg.hubSecret,
         name: hostname(),
         version: VERSION,
+        features: this.deps.machines ? ['machines'] : [],
         codeHashes: this.deps.sessions.activeLookupHashes(),
       });
     });
@@ -242,9 +289,15 @@ export class CloudRelayClient {
     ws.addEventListener('message', (ev) => {
       if (this.ws !== ws) return;
       this.answered = true;
+      this.traffic.got(ev.data as string | ArrayBuffer);
+      if (typeof ev.data !== 'string') {
+        const message = Buffer.from(ev.data as ArrayBuffer);
+        if (message.length > CHANNEL_BYTES) this.deps.machines?.receive(message.toString('hex', 0, CHANNEL_BYTES), message.subarray(CHANNEL_BYTES));
+        return;
+      }
       let msg: InboundMessage;
       try {
-        msg = JSON.parse(typeof ev.data === 'string' ? ev.data : Buffer.from(ev.data as ArrayBuffer).toString('utf8')) as InboundMessage;
+        msg = JSON.parse(ev.data) as InboundMessage;
       } catch {
         return;
       }
@@ -253,12 +306,27 @@ export class CloudRelayClient {
 
     ws.addEventListener('close', (ev) => {
       if (this.ws !== ws) return;
-      this.abandon(this.lastError ?? `The relay closed the connection (code ${ev.code}). Trying again.`);
+      this.abandon(this.lastError ?? `The relay closed the connection (code ${ev.code}). Trying again.`, `close code ${ev.code}`);
     });
 
-    ws.addEventListener('error', () => {
+    ws.addEventListener('error', (ev) => {
       if (this.ws !== ws) return;
+      this.traffic.failed(ev);
       this.lastError = 'The relay could not be reached. Trying again.';
+    });
+  }
+
+  private carryMachines(hubId: string): void {
+    const { ws, traffic } = this;
+    this.deps.machines?.attach({
+      hubId,
+      send: (channel, sealed) => {
+        if (ws?.readyState !== WebSocket.OPEN) return;
+        ws.send(Buffer.concat([Buffer.from(channel, 'hex'), sealed]));
+        traffic.sent(CHANNEL_BYTES + sealed.length, ws.bufferedAmount);
+      },
+      close: (channel, code) => this.send({ type: 'machine_close', channel, code }),
+      ready: (channel) => this.send({ type: 'machine_ready', channel }),
     });
   }
 
@@ -273,10 +341,13 @@ export class CloudRelayClient {
     if (msg.type === 'auth_ok') {
       this.connected = true;
       this.pingedAt = this.lastConnectedAt = Date.now();
+      if (this.lastConnectedAt - this.lostAt >= LONG_BREAK_MS) this.backAt = this.lastConnectedAt;
       this.lastError = null;
       this.refused = false;
       this.retryMs = RETRY_MIN_MS;
       this.batches = strings(msg.features).includes('events');
+      this.carriesMachines = strings(msg.features).includes('machines');
+      if (this.carriesMachines) this.carryMachines(this.cfg!.hubId);
       this.watch(strings(msg.watching));
       this.deps.onLog?.('info', `Remote access is connected (${this.cfg?.url ?? ''}).`);
       return;
@@ -286,6 +357,12 @@ export class CloudRelayClient {
       this.refused = true;
       this.lastError = msg.error || 'The relay refused this hub.';
       this.deps.onLog?.('warn', `Remote access could not connect: ${this.lastError}`);
+      return;
+    }
+    if (msg.type === 'machine_open' || msg.type === 'machine_close') {
+      if (typeof msg.channel !== 'string' || !CHANNEL.test(msg.channel)) return;
+      if (msg.type === 'machine_open') this.deps.machines?.opened(msg.channel);
+      else this.deps.machines?.closed(msg.channel);
       return;
     }
     if (msg.type === 'watching') {

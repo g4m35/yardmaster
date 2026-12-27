@@ -1,3 +1,4 @@
+import { isOnline, savedInfo } from './machines.ts';
 import { RunPatchSchema, TouchedSchema, LessonsSchema, PhasesSchema, VerdictSchema } from './run-schema.ts';
 import type * as z from 'zod/v4';
 import { parseHandoff, type NativeHandoff } from './handoff.ts';
@@ -13,6 +14,7 @@ import { fromLiteralPattern, inferScope, literalPattern, normalizePattern, scope
 import { clip, keepCause, sha1, shortId, taskFingerprint } from './text.ts';
 import { featureNameKey } from './features-types.ts';
 import { WAITS_ON_OWNER_SQL } from './attention.ts';
+import { askPlace, fits, isJoined, nameOf, placeName, placeTask } from './placement.ts';
 import {
   ACTIVE_STATUSES,
   TASK_STATUSES,
@@ -31,16 +33,17 @@ import { basename } from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { paths } from './paths.ts';
 import { controllerLastSeen } from './controller-activity.ts';
+import { LEASE_MS } from './worker-policy.ts';
 import type { TerminateResult } from './proc.ts';
 import type { UsageSnapshot } from './usage.ts';
 import { utilitiesStopped, utilities, recordUtility, runUtilityKey, forgetStoppedUtilities, taskHasPendingUtilities, PENDING_UTILITY_SQL, hasUnregisteredUtilities, attestUtilitiesStopped } from './utility-records.ts';
-import { attachRun, createAllowanceReader, describeBudgetHold, enforcementFor, listHeld, observedSpendUsd, readAllowance, recordUsageDelta, release, requireHeld, reserve, type AllowanceQuery, type Reservation } from './budgets.ts';
+import { attachRun, BudgetDenied, createAllowanceReader, describeBudgetHold, enforcementFor, listHeld, observedSpendUsd, readAllowance, recordUsageDelta, release, requireHeld, reserve, type AllowanceQuery, type Reservation } from './budgets.ts';
 
 type Row = Record<string, unknown>;
 
-export const LEASE_MS = 90_000;
+export { LEASE_MS };
 /** Events of this kind belong to the owner-only Projects view; a paired worker never reads them. */
-export const OWNER_ONLY_EVENT_PREFIX = 'portfolio.';
+const OWNER_ONLY_EVENT_PREFIXES = ['portfolio.', 'owner.'];
 
 function toTask(r: Row): Task {
   return {
@@ -52,8 +55,10 @@ function toTask(r: Row): Task {
     pending_rebase: Boolean(r.pending_rebase),
     approved: Boolean(r.approved),
     feedback_started: Boolean(r.feedback_started),
+    place_pending: Boolean(r.place_pending),
     needs_approval: Boolean(r.needs_approval),
     policies: JSON.parse(String(r.policies ?? '[]')) as string[],
+    joined_by: JSON.parse(String(r.joined_by ?? '[]')) as string[],
   };
 }
 
@@ -80,7 +85,7 @@ export interface ClaimOwner {
   statuses?: string[];
 }
 
-export type TaskPatch = Partial<Omit<Task, 'id' | 'project_id' | 'created_at' | 'created_by' | 'fingerprint'>>;
+export type TaskPatch = Partial<Omit<Task, 'id' | 'project_id' | 'created_at' | 'created_by' | 'fingerprint' | 'summary_machine' | 'joined_by'>>;
 
 export interface ClaimRequest {
   machineId: string;
@@ -225,7 +230,8 @@ export class Coordinator {
 
   // ---------- tasks ----------
 
-  addTasks(projectId: string, inputs: NewTask[], createdBy: string, opts: { force?: boolean } = {}): AddResult {
+  /** `origin`: the joined computer whose agent adds them, which decides where they may run (src/placement.ts). */
+  addTasks(projectId: string, inputs: NewTask[], createdBy: string, opts: { force?: boolean; origin?: string } = {}): AddResult {
     const project = this.getProject(projectId);
     if (!project) throw new Error(`Unknown project ${projectId}`);
     const cfg = this.configFor(projectId);
@@ -243,12 +249,16 @@ export class Coordinator {
         const prompt = input.prompt?.trim() || input.title;
         // The feature is how the owner groups work, not what the work is: renaming or regrouping must never make a
         // repeated request look new, so it stays out of the identity like the key, title and prompt.
-        const { key: _key, title: _title, prompt: _prompt, feature: _feature, outcome: _outcome, ...options } = input;
-        const fingerprint = taskFingerprint(input.title, prompt, { ...options,
+        const { key: _key, title: _title, prompt: _prompt, feature: _feature, outcome: _outcome, on, ...options } = input;
+        const place = placeTask(this, projectId, on, opts.origin ?? null);
+        const request = taskFingerprint(input.title, prompt, { ...options,
           files: [...new Set((input.files ?? []).map(normalizePattern))].sort(),
           // A batch-local key can name different prerequisite work in the next request.
           after: [...new Set((input.after ?? []).map(ref => batchKeys.has(ref) ? `${batchIdentity}:${ref}` : ref))].sort() });
-        const dup = opts.force ? undefined : batchSeen.find((s) => s.fingerprint === fingerprint && s.title.trim() === input.title.trim() && s.prompt === prompt);
+        const fingerprint = place.runOn || place.pending ? `${request} on ${place.runOn ?? 'any'}${place.pending ? ', asked' : ''}` : request;
+        // An agent on a joined computer that names no place asks for the work, not for its own computer to do it.
+        const same = (s: string) => s === fingerprint || (opts.origin !== undefined && on === undefined && s.split(' on ')[0] === request);
+        const dup = opts.force ? undefined : batchSeen.find((s) => same(s.fingerprint) && s.title.trim() === input.title.trim() && s.prompt === prompt);
         if (dup) {
           duplicates.push({ title: input.title, existing: dup.id, existingTitle: dup.title });
           if (input.key) keyToId.set(input.key, dup.id);
@@ -257,13 +267,13 @@ export class Coordinator {
         const id = shortId('t');
         if (input.key) keyToId.set(input.key, id);
         batchSeen.push({ fingerprint, id, title: input.title, prompt });
-        return { input, prompt, id, fingerprint };
+        return { input, prompt, id, fingerprint, place };
       });
 
       const raceVariants: { id: string; of: string }[] = [];
       for (const plan of plans) {
         if (!plan) continue;
-        const { input, prompt, id, fingerprint } = plan;
+        const { input, prompt, id, fingerprint, place } = plan;
         const featureId = input.feature ? this.featureFor(projectId, input.feature, input.outcome, createdBy, now) : null;
         const explicit = input.files?.map(normalizePattern) ?? [];
         const scope = explicit.length ? explicit : inferScope(`${input.title}\n${prompt}`);
@@ -278,22 +288,23 @@ export class Coordinator {
           this.db
             .prepare(
               `INSERT INTO tasks (id, project_id, title, prompt, fingerprint, status, priority, tier, agent, scope, scope_inferred, verify,
-                allow_no_changes, max_attempts, budget_usd, created_by, created_at, updated_at, review, race_group, guidance, needs_approval, policies, created_tier, feature_id)
-               VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                allow_no_changes, max_attempts, budget_usd, created_by, created_at, updated_at, review, race_group, guidance, needs_approval, policies, created_tier, feature_id,
+                run_on, place_pending, origin_machine)
+               VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             )
             .run(
               taskId, projectId, title, prompt, fingerprint, input.priority ?? effects.priority ?? 0, tier, agent,
               JSON.stringify(scope), explicit.length ? 0 : 1, (input.verify ?? effects.verify) ? JSON.stringify(input.verify ?? effects.verify) : null,
               input.allowNoChanges ? 1 : 0, effects.maxAttempts ?? cfg.retry.maxAttempts, input.budgetUsd ?? effects.budgetUsd ?? cfg.budget.perTaskUsd,
               createdBy, now, now, input.review ?? effects.review ?? null, raceGroup, effects.guidance ?? null, effects.requireApproval ? 1 : 0, JSON.stringify(matched), tier,
-              featureId,
+              featureId, place.runOn, place.pending ? 1 : 0, opts.origin ?? null,
             );
         if (bestOf < 2) {
           insert(id, input.title.trim(), input.agent ?? effects.agent ?? null, null);
           continue;
         }
         // Best-of-N: the same work raced by different agents; the first verified (and reviewed) result wins.
-        const agents = this.raceAgents(cfg, tier, bestOf, input.agent ?? effects.agent ?? null);
+        const agents = this.raceAgents(cfg, tier, bestOf, input.agent ?? effects.agent ?? null, place.runOn);
         insert(id, input.title.trim(), agents[0] ?? null, id);
         for (let i = 1; i < bestOf; i++) {
           const vid = shortId('t');
@@ -318,18 +329,25 @@ export class Coordinator {
 
       for (const plan of plans) {
         if (!plan) continue;
-        const t = this.getTask(plan.id)!;
+        const t = plan.place.pending ? this.waitForPlace(plan.id) : this.getTask(plan.id)!;
         created.push(t);
         const scopeNote = t.scope.length ? ` (files: ${t.scope.join(', ')})` : '';
         const ruleNote = t.policies.length ? ` [rules: ${t.policies.join(', ')}]` : '';
         const race = raceVariants.filter((v) => v.of === t.id).length;
         this.event(projectId, t.id, 'info', 'task.created', `New task "${t.title}"${scopeNote}${ruleNote}${race ? ` raced by ${race + 1} agents` : ''}`, { tier: t.tier, by: createdBy });
       }
-      for (const v of raceVariants) created.push(this.getTask(v.id)!);
+      for (const v of raceVariants) { const t = this.getTask(v.id)!; created.push(t.place_pending ? this.waitForPlace(t.id) : t); }
       for (const d of duplicates) this.event(projectId, d.existing, 'warn', 'task.duplicate', `Skipped "${d.title}": it duplicates ${d.existing} "${d.existingTitle}"`);
       if (created.length) this.changed();
       return { created, duplicates };
     });
+  }
+
+  /** Stops a task until the owner agrees to where it runs. */
+  private waitForPlace(id: string): Task {
+    const t = this.getTask(id)!, attention = askPlace(this, t);
+    if (!t.race_group || t.race_group === id) this.event(t.project_id, id, 'warn', 'task.needs_human', `"${t.title}" needs you: ${attention}`);
+    return this.updateTask(id, { status: 'needs_human', attention, assignee: null, machine_id: null, lease_until: null });
   }
 
   /**
@@ -351,8 +369,8 @@ export class Coordinator {
   }
 
   /** Distinct agents for a race, from the tier's preference list, preferring ones some online machine has. */
-  private raceAgents(cfg: Config, tier: Tier, n: number, forced: string | null): (string | null)[] {
-    const online = new Set(this.listMachines().filter((m) => Date.now() - m.last_seen < 120_000).flatMap((m) => m.info.agents));
+  private raceAgents(cfg: Config, tier: Tier, n: number, forced: string | null, runOn: string | null): (string | null)[] {
+    const online = new Set(this.listMachines().filter((m) => fits(this, runOn, m.id) && (Date.now() - m.last_seen < 120_000 || isOnline(m))).flatMap((m) => m.info.agents));
     const prefs = routingFor(cfg, tier).filter((a) => online.has(a));
     const pool = forced ? [forced, ...prefs.filter((a) => a !== forced)] : prefs;
     return Array.from({ length: n }, (_, i) => pool[i] ?? null);
@@ -505,6 +523,8 @@ export class Coordinator {
     return tx(this.db, () => {
       const task = this.assertTaskOwner(id, owner);
       if ((patch.status === 'ready' || patch.status === 'done') && task.control) throw new Error(`Task control pending: ${task.control}`);
+      // By this computer's clock: the hub counts from it how long the work may take to arrive.
+      if (patch.status === 'ready' || 'ready_at' in patch) patch = { ...patch, ready_at: patch.status === 'ready' ? Date.now() : task.ready_at };
       if (patch.status === 'ready' && patch.head_sha) {
         const approved = task.approved && (!task.approved_sha || task.approved_sha === patch.head_sha);
         const required = task.needs_approval || this.configFor(task.project_id).integration.requireApproval;
@@ -539,6 +559,10 @@ export class Coordinator {
     const requestFields = options.requestEdit
       ? ['title', 'prompt', 'scope', 'verify', 'priority', 'tier', 'agent', 'model', 'budget_usd', 'review', 'max_attempts', 'guidance', 'needs_approval']
       : ['title', 'prompt', 'scope', 'verify', 'guidance'];
+    if ('summary' in patch) {
+      sets.push('summary_machine = ?');
+      vals.push(this.reporter(this.getTask(id)));
+    }
     if (Object.keys(patch).some(k => requestFields.includes(k))) {
       sets.push('fingerprint = ?');
       vals.push('');
@@ -553,7 +577,25 @@ export class Coordinator {
     }
     const t = this.getTask(id);
     if (!t) throw new Error(`Unknown task ${id}`);
-    return t;
+    // Every claim passes here with who holds it. A computer that gives the task back clears that again, so it is kept.
+    return patch.assignee ? this.keepHolder(t) : t;
+  }
+
+  private keepHolder(t: Task): Task {
+    const holder = this.reporter(t);
+    if (holder === null || t.joined_by.includes(holder)) return t;
+    const joined_by = [...t.joined_by, holder];
+    this.db.prepare('UPDATE tasks SET joined_by = ? WHERE id = ?').run(JSON.stringify(joined_by), t.id);
+    return { ...t, joined_by };
+  }
+
+  /** The joined computer whose agent reports on this task now, or null when that is the hub's own. */
+  reporter(t: Task | null): string | null {
+    const native = parseHandoff(t?.native_handoff);
+    // Work that was handed in is checked on the hub, and still described by whoever wrote it.
+    if (native) return native.origin ?? null;
+    const machine = t?.assignee?.startsWith('session:') ? this.machineOf(t.assignee) : t?.machine_id ?? null;
+    return machine !== null && isJoined(this, machine) ? machine : null;
   }
 
   addUsage(id: string, costUsd: number, tokensIn: number, tokensOut: number): void {
@@ -616,11 +658,15 @@ export class Coordinator {
    * Queues a stopped task again. With a note, the restart and the note are one transaction: both happen, or the call
    * fails and nothing changes. Without one, the last attempt's notes are kept for the next attempt, as before.
    */
-  private retry(id: string, by: string, note?: string, review?: { commit: string; path: string; line: number }): Task {
+  private retry(id: string, by: string, note?: string, review?: { commit: string; path: string; line: number }, learn = true, askPlace = false): Task {
     return tx(this.db, () => {
       const t = this.getTask(id);
       if (!t) throw new Error(`No task ${id}`);
       if (note !== undefined && t.native_handoff) throw new Error(NATIVE_GUIDANCE_REFUSED);
+      if (t.place_pending) {
+        if (t.status === 'needs_human') throw new Error('Approve this task to let it run there, or cancel it.');
+        return this.waitForPlace(id);
+      }
       if (serviceHold(this.db, `task:${id}`)) throw new Error('Inspect and resolve the pending provider request with ym providers pending/resolve before retrying.');
       if (review) {
         if (t.status !== 'ready' || !t.attention || t.approved || t.head_sha !== review.commit) {
@@ -631,7 +677,7 @@ export class Coordinator {
       }
       const native = parseHandoff(t.native_handoff);
       if (native) this.db.prepare('UPDATE tasks SET native_handoff = ? WHERE id = ?').run(JSON.stringify({ ...native, sha: null }), id);
-      if (note !== undefined) this.applyGuidance(t, by, review ? `On ${review.path}:${review.line} at ${review.commit}: ${note}` : note, !review);
+      if (note !== undefined) this.applyGuidance(t, by, review ? `On ${review.path}:${review.line} at ${review.commit}: ${note}` : note, learn && !review);
       const fresh = this.updateTask(id, {
         status: 'queued', attention: null, not_before: null, same_error_count: 0, error_fp: null, control: null,
         assignee: null, machine_id: null, lease_until: null,
@@ -641,7 +687,9 @@ export class Coordinator {
       });
       if (review) this.event(t.project_id, id, 'info', 'task.review_changes', `${by} requested changes on ${review.path}:${review.line}`, review);
       else this.event(t.project_id, id, 'info', 'task.retry', `${by} asked to retry "${t.title}"${note !== undefined ? ` with a note: ${clip(note, 160)}` : ''}`);
-      return fresh;
+      if (!askPlace) return fresh;
+      this.db.prepare('UPDATE tasks SET place_pending = 1 WHERE id = ?').run(id);
+      return this.waitForPlace(id);
     });
   }
 
@@ -649,8 +697,8 @@ export class Coordinator {
     return this.retry(id, by, note, review);
   }
 
-  /** User and agent controls. All are safe to repeat. */
-  control(id: string, action: 'retry' | 'cancel' | 'stop' | 'approve' | 'prioritize' | 'redirect' | 'confirm-stopped', by: string, note?: string, options: { remote?: boolean; expectedCommit?: string } = {}): Task {
+  /** User and agent controls. All are safe to repeat. `askPlace`: a retry waits until the owner agrees again to where it runs. */
+  control(id: string, action: 'retry' | 'cancel' | 'stop' | 'approve' | 'prioritize' | 'redirect' | 'confirm-stopped', by: string, note?: string, options: { remote?: boolean; expectedCommit?: string; learn?: boolean; place?: boolean; askPlace?: boolean } = {}): Task {
     const t = this.getTask(id);
     if (!t) throw new Error(`No task ${id}`);
     switch (action) {
@@ -686,7 +734,7 @@ export class Coordinator {
           this.event(current.project_id, id, 'warn', 'process.owner_confirmed_stopped', `${by} attested that run processes have stopped: ${clip(note, 1000)}`,
             { runs: holds.map(r => ({ id: r.id, generation: r.generation, machineId: r.machine_id, phase: r.phase })),
               ...(unreadableUtilities.length ? { unreadableUtilities } : {}) });
-          return this.updateTask(id, { attention: 'Process exit was explicitly attested by the owner. Work is preserved; retry when ready.' });
+          return this.updateTask(id, { attention: 'You confirmed the earlier process stopped. Yardmaster did not delete its copy of your code. Try the task again when you are ready.' });
         });
       }
       case 'redirect': {
@@ -695,20 +743,20 @@ export class Coordinator {
         if (!text) throw new Error('Say what the agent should do differently.');
         if (TERMINAL_STATUSES.includes(t.status)) throw new Error(`${id} is ${t.status}; retry it instead.`);
         // A stopped task acts on guidance only by starting again, which is exactly a retry with a note.
-        if (t.status === 'needs_human') return this.retry(id, by, text);
+        if (t.status === 'needs_human') return this.retry(id, by, text, undefined, options.learn);
         return tx(this.db, () => {
           const running = ['running', 'verifying'].includes(t.status);
-          this.applyGuidance(t, by, text);
+          this.applyGuidance(t, by, text, options.learn);
           const next = this.updateTask(id, { control: running ? 'redirect' : t.control });
           this.event(t.project_id, id, 'info', 'task.redirect', `${by} redirected "${t.title}": ${clip(text, 160)}${running ? ' (the agent restarts with this guidance, keeping its work so far)' : ''}`);
           return next;
         });
       }
       case 'retry': {
-        if (note === undefined) return this.retry(id, by);
+        if (note === undefined) return this.retry(id, by, undefined, undefined, undefined, options.askPlace);
         const text = note.trim();
         if (!text) throw new Error('Write the note, or leave it out to try the task again without one.');
-        return this.retry(id, by, text);
+        return this.retry(id, by, text, undefined, options.learn, options.askPlace);
       }
       case 'cancel': {
         if (TERMINAL_STATUSES.includes(t.status)) return t;
@@ -726,8 +774,15 @@ export class Coordinator {
       }
       case 'approve': return tx(this.db, () => {
         const current = this.getTask(id)!;
+        // Asked about the place only: once it is settled, asking again changes nothing.
+        if (options.place) return current.place_pending ? this.agreeToPlace(current, by) : current;
+        if (current.place_pending && !options.expectedCommit) return this.agreeToPlace(current, by);
         if (options.expectedCommit && (current.status !== 'ready' || current.head_sha !== options.expectedCommit)) {
           throw new Error('The change moved since you opened it. Review the latest version before approving.');
+        }
+        // Its first approval was about where it runs. A repeated one must not approve a change that nobody has seen.
+        if (current.origin_machine && current.status !== 'ready' && !current.approved) {
+          throw new Error(`"${clip(current.title, 60)}" has not finished, so there is no change to approve yet.`);
         }
         if (current.feedback_sha && current.status !== 'ready') throw new Error('Wait for the revised change before approving.');
         const next = this.updateTask(id, { approved: true, approved_sha: current.status === 'ready' ? current.head_sha : current.approved_sha,
@@ -738,6 +793,18 @@ export class Coordinator {
       case 'prioritize':
         return this.updateTask(id, { priority: t.priority + 5 });
     }
+  }
+
+  /** Where it runs is all the owner agrees to here. The finished change is still checked, and approved where that is asked. */
+  private agreeToPlace(t: Task, by: string): Task {
+    if (TERMINAL_STATUSES.includes(t.status)) throw new Error(`${t.id} is ${t.status}. Try it again first.`);
+    const members = t.race_group ? this.raceMembers(t.race_group).filter((m) => m.place_pending && m.status === 'needs_human') : [t];
+    for (const m of members) {
+      this.db.prepare('UPDATE tasks SET place_pending = 0 WHERE id = ?').run(m.id);
+      this.updateTask(m.id, { status: 'queued', attention: null });
+    }
+    this.event(t.project_id, t.id, 'info', 'task.place_approved', `${by} let "${t.title}" run on ${placeName(this, t.run_on)}`);
+    return this.getTask(t.id)!;
   }
 
   // ---------- fleet pause ----------
@@ -891,11 +958,12 @@ export class Coordinator {
       this.warnLegacyScope(task);
       return 'Stored scope exceeds safe matching limits. Edit this task to at most 200 patterns of 1024 characters and 64 wildcards each.';
     }
+    if (task.place_pending) return `Waiting for the owner to let it run on ${placeName(this, task.run_on)}.`;
     const service = serviceHold(this.db, `task:${task.id}`);
     if (service) return `Provider request ${service.requestId} needs inspection. Use ym providers pending/resolve before retrying.`;
     const hold = this.processHold(task.id);
-    if (hold === 'process') return 'An earlier owned process has not been confirmed stopped. Worktree is held for recovery.';
-    if (hold === 'utility') return 'An earlier Git or copy utility has not confirmed exit. Work is held for recovery.';
+    if (hold === 'process') return 'An earlier process may still be running, so this task is on hold until it is confirmed stopped.';
+    if (hold === 'utility') return 'An earlier git or file copy command may still be running, so this task is on hold until it is confirmed stopped.';
     if (task.native_handoff && !parseHandoff(task.native_handoff)?.sha && !reservationHolder) return 'Waiting for the native client to take this task again by id and resubmit.';
     const pause = this.pausedState(task.project_id);
     if (pause.paused) return `Paused by ${pause.by ?? 'you'}. Resume to start new work.`;
@@ -936,7 +1004,7 @@ export class Coordinator {
       const allowance = this.displayAllowance({ taskId: task.id, taskCapUsd: task.budget_usd, dailyCapUsd: config.budget.dailyUsd });
       if (allowance.availableUsd !== null && allowance.availableUsd < .01) {
         const canRunLocally = !task.agent && config.agents.local?.enabled && routingFor(config, task.tier).includes('local') &&
-          this.listMachines().some(m => now - m.last_seen < 60_000 && m.info.repos[task.project_id] && m.info.agents.includes('local'));
+          this.listMachines().some(m => isOnline(m, now) && m.info.repos[task.project_id] && m.info.agents.includes('local'));
         if (!canRunLocally) return describeBudgetHold(allowance);
       }
     }
@@ -967,6 +1035,8 @@ export class Coordinator {
         const native = parseHandoff(task.native_handoff);
         if (native && !native.sha) continue;
         if (native && native.machineId !== req.machineId) continue;
+        // Submitted work is only checked, which the hub does wherever it was written.
+        if (!native && !fits(this, task.run_on, req.machineId)) continue;
         if (req.activeTaskIds?.includes(task.id) || this.blocker(task, now, undefined, false)) continue;
         // Retries go back to the machine that has the task's worktree (and its partial work), while it is online.
         const prev = this.latestRun(task.id);
@@ -974,7 +1044,7 @@ export class Coordinator {
           const home = this.getMachine(prev.machine_id);
           const cfg = this.configFor(task.project_id);
           const wanted = task.agent ? [task.agent] : routingFor(cfg, task.tier);
-          const homeCanRun = home && now - home.last_seen < 60_000 && home.info.repos?.[task.project_id] && home.info.running < home.info.maxParallel && home.info.agents.some((a) => wanted.includes(a));
+          const homeCanRun = home && isOnline(home, now) && home.info.repos?.[task.project_id] && home.info.running < home.info.maxParallel && home.info.agents.some((a) => wanted.includes(a));
           // Only wait for the home machine while it could actually take the retry; otherwise start fresh here.
           if (homeCanRun && (!task.feedback_sha || home?.info.reviewFeedback === true)) continue;
         }
@@ -1080,7 +1150,7 @@ export class Coordinator {
     const admission = reserve(this.db, { phase, projectId: task.project_id, taskId: task.id,
       taskCapUsd: task.budget_usd, dailyCapUsd: cfg.budget.dailyUsd,
       phaseCapUsd: phase === 'review' ? cfg.review.budgetUsd : null, enforcement: enforcementFor(agent) });
-    if (!admission.ok) throw new Error(`Budget admission denied: ${admission.reason}`);
+    if (!admission.ok) throw new BudgetDenied(phase, admission);
     if (phase === 'implement') this.db.prepare('UPDATE budget_reservations SET claim_generation = ?, claim_machine = ? WHERE id = ?').run(task.generation, task.machine_id, admission.reservation.id);
     return admission.reservation;
   }
@@ -1134,7 +1204,7 @@ export class Coordinator {
       if (remoteRecovery) {
         const task = this.getTask(taskId);
         const otherLive = this.runsFor(taskId).some(r => r.id !== runId && r.generation === run.generation && ['running', 'lost', 'cleanup_failed'].includes(r.status));
-        if (task?.generation === run.generation && task.assignee === owner.assignee && task.status === 'needs_human' && task.attention?.startsWith('Remote recovery') && !task.control && !otherLive) {
+        if (task?.generation === run.generation && task.assignee === owner.assignee && task.status === 'needs_human' && (task.attention?.startsWith('Remote recovery') || task.attention?.startsWith('Waiting for the machine that ran this task to reconnect')) && !task.control && !otherLive) {
           this.updateTask(task.id, { status: 'queued', assignee: null, machine_id: null, lease_until: null, attention: null, attempts: Math.max(0, task.attempts - 1) });
           this.event(task.project_id, task.id, 'info', 'task.remote_recovered', 'Worker confirmed its recorded process-group exit; this generation can safely retry.');
         }
@@ -1397,20 +1467,38 @@ export class Coordinator {
 
   // ---------- locks ----------
 
+  /** The computer a session or a running task works on, or null when that is not known. */
+  machineOf(holder: string): string | null {
+    const row = (holder.startsWith('session:') ? this.db.prepare('SELECT machine_id FROM sessions WHERE id = ?') : this.db.prepare('SELECT machine_id FROM tasks WHERE id = ?')).get(holder) as { machine_id: string | null } | undefined;
+    return row?.machine_id ?? null;
+  }
+
+  /** Whether two holders work on different computers, whose files are separate copies. Then they are told, not stopped. */
+  onOtherComputer(holder: string, mine: string | null): string | null {
+    const machine = this.machineOf(holder);
+    return machine !== null && mine !== null && machine !== mine ? machine : null;
+  }
+
+  /** `elsewhere` lists others changing the same files in their own copy on another computer. It never refuses. */
   claimLocks(projectId: string, holder: string, patterns: string[], reason: string | null, ttlMinutes: number) {
     return tx(this.db, () => {
-      const norm = patterns.map(normalizePattern);
+      const norm = patterns.map(normalizePattern), machine = this.machineOf(holder);
       const conflicts: { pattern: string; holder: string; reason: string | null }[] = [];
+      const elsewhere: { pattern: string; holder: string; reason: string | null; machine: string }[] = [];
+      const add = (by: string, found: (typeof conflicts)[number]) => {
+        const other = this.onOtherComputer(by, machine);
+        if (other) elsewhere.push({ ...found, machine: nameOf(this, other) }); else conflicts.push(found);
+      };
       for (const lock of this.activeLocks(projectId)) {
         if (lock.holder === holder) continue;
-        if (scopesOverlap(norm, [lock.pattern]).length) conflicts.push({ pattern: fromLiteralPattern(lock.pattern), holder: lock.holder, reason: lock.reason });
+        if (scopesOverlap(norm, [lock.pattern]).length) add(lock.holder, { pattern: fromLiteralPattern(lock.pattern), holder: lock.holder, reason: lock.reason });
       }
       for (const { task, scope } of this.activeScopes(projectId)) {
         if (task.id === holder || task.assignee === holder) continue;
         const hits = scopesOverlap(norm, scope);
-        if (hits.length) conflicts.push({ pattern: fromLiteralPattern(hits[0]!), holder: task.id, reason: `task "${clip(task.title, 50)}" (${task.status})` });
+        if (hits.length) add(task.assignee?.startsWith('session:') ? task.assignee : task.id, { pattern: fromLiteralPattern(hits[0]!), holder: task.id, reason: `task "${clip(task.title, 50)}" (${task.status})` });
       }
-      if (conflicts.length) return { ok: false, conflicts };
+      if (conflicts.length) return { ok: false, conflicts, elsewhere };
       const until = Date.now() + ttlMinutes * 60_000;
       for (const p of norm) {
         this.db.prepare('DELETE FROM locks WHERE project_id = ? AND holder = ? AND pattern = ?').run(projectId, holder, p);
@@ -1418,7 +1506,7 @@ export class Coordinator {
           .run(shortId('l'), projectId, p, holder, reason, until, Date.now());
       }
       this.event(projectId, null, 'info', 'lock.claimed', `${holder} reserved ${norm.map(fromLiteralPattern).join(', ')}${reason ? ` for ${clip(reason, 60)}` : ''}`);
-      return { ok: true, conflicts };
+      return { ok: true, conflicts, elsewhere };
     });
   }
 
@@ -1456,18 +1544,40 @@ export class Coordinator {
     ).run(id, name, JSON.stringify(info), Date.now(), isHub ? 1 : 0);
   }
 
+  /** A computer whose agents use this hub without running its tasks never reports, so what is known comes from joining. */
+  noteMachine(id: string, about: { name: string; platform: string; version: string }): void {
+    const info = { agents: [], repos: {}, maxParallel: 0, running: 0, loadPerCpu: 0, freeMemMb: 0, platform: about.platform, version: about.version };
+    this.db.prepare(`INSERT INTO machines (id, name, info, last_seen, is_hub) VALUES (?, ?, ?, ?, 0)
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, info = excluded.info, last_seen = excluded.last_seen WHERE is_hub = 0`).run(id, about.name, JSON.stringify(info), Date.now());
+    this.invalidate();
+  }
+
+  /** Its agents were here just now. Says nothing about a computer that runs tasks, which reports for itself. */
+  touchMachine(id: string): void {
+    this.db.prepare(`UPDATE machines SET last_seen = ? WHERE id = ? AND is_hub = 0 AND NOT EXISTS (SELECT 1 FROM fleet_credentials
+      WHERE machine_id = machines.id AND revoked_at IS NULL AND expires_at > ? AND (may IS NULL OR may LIKE '%work%'))`).run(Date.now(), id, Date.now());
+  }
+
+  /** Its connection closed, so the hub need not wait for a report that may be minutes away. */
+  machineLeft(id: string): void {
+    const machine = this.getMachineUncached(id);
+    if (!machine?.info.beatSec) return;
+    this.db.prepare('UPDATE machines SET info = ? WHERE id = ?').run(JSON.stringify({ ...machine.info, beatSec: 0 }), id);
+    this.invalidate();
+  }
+
   getMachine(id: string): Machine | null {
     return this.memo(`machine:${id}`, () => this.getMachineUncached(id));
   }
 
   private getMachineUncached(id: string): Machine | null {
     const r = this.db.prepare('SELECT * FROM machines WHERE id = ?').get(id) as Row | undefined;
-    return r ? { ...(r as unknown as Machine), info: JSON.parse(String(r.info)) as MachineInfo, is_hub: Boolean(r.is_hub) } : null;
+    return r ? { ...(r as unknown as Machine), info: savedInfo(String(r.info)), is_hub: Boolean(r.is_hub) } : null;
   }
 
   listMachines(): Machine[] {
     return (this.db.prepare('SELECT * FROM machines ORDER BY is_hub DESC, name').all() as Row[]).map((r) => ({
-      ...(r as unknown as Machine), info: JSON.parse(String(r.info)) as MachineInfo, is_hub: Boolean(r.is_hub),
+      ...(r as unknown as Machine), info: savedInfo(String(r.info)), is_hub: Boolean(r.is_hub),
     }));
   }
 
@@ -1492,9 +1602,22 @@ export class Coordinator {
     return (projectId ? this.db.prepare(sql).all(projectId) : this.db.prepare(sql).all()) as { id: string; name: string; agent: string | null; cwd: string | null; last_seen: number }[];
   }
 
-  /** An interactive agent (Claude Code, Codex, T3...) takes a task to do in its own checkout. */
-  claimForSession(sessionId: string, projectId: string, taskId?: string): Task | null {
+  /** The same for a reader of one project. Others can hold a task up, as something it needs or through the shared budget. Their names and amounts stay out. */
+  blockerInProject(task: Task, now = Date.now(), reservationHolder?: string): string | null {
+    const why = this.blocker(task, now, reservationHolder);
+    if (why === null) return null;
+    const linked = [...this.depsOf(task.id), ...(task.wait_for ? [this.getTask(task.wait_for)] : [])];
+    if (linked.some((t) => t && t.project_id !== task.project_id && t.status !== 'done')) return 'Waiting for other work to finish.';
+    return this.blocker(task, now, reservationHolder, false) === null ? 'Waiting for the budget to allow it.' : why;
+  }
+
+  /**
+   * An interactive agent (Claude Code, Codex, T3...) takes a task to do in its own checkout. `forMachine` is the joined
+   * computer it works on.
+   */
+  claimForSession(sessionId: string, projectId: string, taskId?: string, opts: { forMachine?: string } = {}): Task | null {
     return tx(this.db, () => {
+      const machine = (this.db.prepare('SELECT machine_id FROM sessions WHERE id = ?').get(sessionId) as { machine_id: string | null } | undefined)?.machine_id ?? null;
       const candidates = taskId ? [this.getTask(taskId)].filter((t): t is Task => !!t) : this.listTasks(projectId, ['queued']).sort((a, b) => b.priority - a.priority);
       for (const t of candidates) {
         if (t.project_id !== projectId) throw new Error(`${t.id} belongs to a different project.`);
@@ -1508,7 +1631,15 @@ export class Coordinator {
           if (taskId) throw new Error(`${t.id} is ${t.status}, not available.`);
           continue;
         }
-        const why = this.blocker(t, Date.now(), sessionId);
+        if (!fits(this, t.run_on, machine)) {
+          if (taskId) throw new Error(`${t.id} runs only on ${placeName(this, t.run_on)}.`);
+          continue;
+        }
+        // What another computer handed in is not its to withdraw.
+        if (opts.forMachine && t.native_handoff && t.origin_machine !== opts.forMachine && parseHandoff(t.native_handoff)?.origin !== opts.forMachine) {
+          throw new Error(`${t.id} was handed in from another computer. Take it again there, or ask the user.`);
+        }
+        const why = opts.forMachine ? this.blockerInProject(t, Date.now(), sessionId) : this.blocker(t, Date.now(), sessionId);
         if (why) {
           if (taskId) throw new Error(`${t.id} cannot start yet: ${why}`);
           continue;
@@ -1526,16 +1657,40 @@ export class Coordinator {
     });
   }
 
+  /** A lost answer makes a client submit again. It then gets the task as it is now, and nothing is submitted twice. */
+  submittedBefore(sessionId: string, taskId: string, generation: number | undefined, branch: string): Task | null {
+    const previous = this.getTask(taskId);
+    const replay = parseHandoff(previous?.native_handoff);
+    if (!previous || replay?.sessionId !== sessionId || replay.sessionGeneration !== generation || replay.branch !== branch) return null;
+    if (!replay.sha) throw new Error(previous.status === 'running' ? 'Native capture is still in progress; inspect this task before retrying.' : 'Native capture did not complete. Take this task again by id in your native client and resubmit.');
+    if (['needs_human', 'failed', 'canceled'].includes(previous.status)) throw new Error(`Native handoff is ${previous.status}. Take this task again by id after resolving it; no new artifact was submitted.`);
+    return previous;
+  }
+
+  /**
+   * Work that a session on a joined computer sent as a commit, which the hub already holds. Who owns the task is decided
+   * here, after the transfer, in the same step that takes it from the session.
+   */
+  acceptUploadedHandoff(p: { sessionId: string; taskId: string; generation?: number; branch: string; head: string; summary: string }, hubMachineId: string): Task {
+    return tx(this.db, () => {
+      const already = this.submittedBefore(p.sessionId, p.taskId, p.generation, p.branch);
+      if (already) return already;
+      const task = this.assertTaskOwner(p.taskId, { generation: p.generation, assignee: p.sessionId, statuses: ['running'] });
+      if (task.control) throw new Error(`Task control pending: ${task.control}`);
+      const session = this.db.prepare('SELECT cwd, machine_id, agent, project_id FROM sessions WHERE id = ?').get(p.sessionId) as { cwd: string | null; machine_id: string | null; agent: string | null; project_id: string | null } | undefined;
+      if (!session?.machine_id || session.project_id !== task.project_id) throw new Error('This session does not belong to the project of this task.');
+      this.advanceGeneration(task.id);
+      const owned = this.updateTask(task.id, { summary: clip(p.summary, 1200), ready_at: null });
+      return this.queueSessionHandoff(owned, { sessionId: p.sessionId, sessionGeneration: task.generation, machineId: hubMachineId, agent: session.agent ?? 'native',
+        cwd: session.cwd ?? session.machine_id, branch: p.branch, sha: p.head, origin: session.machine_id });
+    });
+  }
+
   /** Atomic retirement of the captured native generation into ordinary hub run ownership. */
   beginSessionHandoff(sessionId: string, taskId: string, generation: number | undefined, branch: string, machineId: string, summary: string, sourceCwd?: string): { task: Task; run: Run | null } {
     return tx(this.db, () => {
-      const previous = this.getTask(taskId);
-      const replay = parseHandoff(previous?.native_handoff);
-      if (previous && replay?.sessionId === sessionId && replay.sessionGeneration === generation && replay.branch === branch) {
-        if (!replay.sha) throw new Error(previous.status === 'running' ? 'Native capture is still in progress; inspect this task before retrying.' : 'Native capture did not complete. Take this task again by id in your native client and resubmit.');
-        if (['needs_human', 'failed', 'canceled'].includes(previous.status)) throw new Error(`Native handoff is ${previous.status}. Take this task again by id after resolving it; no new artifact was submitted.`);
-        return { task: previous, run: null };
-      }
+      const already = this.submittedBefore(sessionId, taskId, generation, branch);
+      if (already) return { task: already, run: null };
       const task = this.assertTaskOwner(taskId, { generation, assignee: sessionId, statuses: ['running'] });
       if (task.control) throw new Error(`Task control pending: ${task.control}`);
       const session = this.db.prepare('SELECT cwd, machine_id, agent, project_id FROM sessions WHERE id = ?').get(sessionId) as { cwd: string | null; machine_id: string | null; agent: string | null; project_id: string | null } | undefined;
@@ -1591,22 +1746,26 @@ export class Coordinator {
 
   // ---------- messages ----------
 
-  sendMessage(projectId: string, from: string, to: string, body: string, taskId?: string | null): number {
-    const r = this.db.prepare('INSERT INTO messages (project_id, sender, recipient, task_id, body, ts) VALUES (?, ?, ?, ?, ?, ?)').run(projectId, from, to, taskId ?? null, clip(body, 2000), Date.now());
+  sendMessage(projectId: string, from: string, to: string, body: string, taskId?: string | null, origin?: string): number {
+    const r = this.db.prepare('INSERT INTO messages (project_id, sender, recipient, task_id, body, ts, origin_machine) VALUES (?, ?, ?, ?, ?, ?, ?)').run(projectId, from, to, taskId ?? null, clip(body, 2000), Date.now(), origin ?? null);
     return Number(r.lastInsertRowid);
   }
 
-  inbox(projectId: string, reader: string, aliases: string[] = []): { id: number; from: string; body: string; task_id: string | null; ts: number }[] {
+  /** `machine` names the joined computer a note came from. `passes` leaves out notes from computers it says no to. */
+  inbox(projectId: string, reader: string, aliases: string[] = [], passes: (origin: string) => boolean = () => true): { id: number; from: string; body: string; task_id: string | null; ts: number; machine: string | null }[] {
     const names = [reader, ...aliases, '*'];
+    const origins = (this.db.prepare('SELECT DISTINCT origin_machine AS id FROM messages WHERE project_id = ? AND origin_machine IS NOT NULL').all(projectId) as { id: string }[]).map((r) => r.id);
+    const kept = origins.filter(passes);
     const rows = this.db
       .prepare(
-        `SELECT m.id, m.sender AS "from", m.body, m.task_id, m.ts FROM messages m
+        `SELECT m.id, m.sender AS "from", m.body, m.task_id, m.ts, m.origin_machine AS origin FROM messages m
          WHERE m.project_id = ? AND m.recipient IN (${names.map(() => '?').join(',')}) AND m.sender != ?
+         AND (m.origin_machine IS NULL OR m.origin_machine IN (${kept.map(() => '?').join(',')}))
          AND NOT EXISTS (SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.reader = ?) ORDER BY m.id LIMIT 50`,
       )
-      .all(projectId, ...names, reader, reader) as { id: number; from: string; body: string; task_id: string | null; ts: number }[];
+      .all(projectId, ...names, reader, ...kept, reader) as { id: number; from: string; body: string; task_id: string | null; ts: number; origin: string | null }[];
     for (const r of rows) this.db.prepare('INSERT OR IGNORE INTO message_reads (message_id, reader) VALUES (?, ?)').run(r.id, reader);
-    return rows;
+    return rows.map(({ origin, ...row }) => ({ ...row, machine: origin && nameOf(this, origin) }));
   }
 
   // ---------- events ----------
@@ -1616,13 +1775,18 @@ export class Coordinator {
       .run(projectId, taskId, level, kind, message, data === undefined ? null : JSON.stringify(data), Date.now());
   }
 
-  /** `ownerOnly: false` leaves out events only the owner may read (the Projects view's), for paired workers. */
+  /**
+   * `ownerOnly: false` is for paired workers. It leaves out events only the owner may read (the Projects view's, and
+   * amounts of the shared budget), and every event without a project: those are about the hub, other computers and what
+   * all projects spend together.
+   */
   eventsSince(afterId: number, projectId?: string | null, limit = 200, taskId?: string | null, opts: { ownerOnly?: boolean } = {}): YardEvent[] {
     const where = ['id > ?'];
     const params: (string | number)[] = [afterId];
     if (opts.ownerOnly === false) {
-      where.push('kind NOT LIKE ?');
-      params.push(`${OWNER_ONLY_EVENT_PREFIX}%`);
+      where.push('project_id IS NOT NULL');
+      where.push(...OWNER_ONLY_EVENT_PREFIXES.map(() => 'kind NOT LIKE ?'));
+      params.push(...OWNER_ONLY_EVENT_PREFIXES.map((prefix) => `${prefix}%`));
     }
     if (projectId) {
       where.push('(project_id = ? OR project_id IS NULL)');
