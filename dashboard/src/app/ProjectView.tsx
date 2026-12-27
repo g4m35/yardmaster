@@ -65,9 +65,15 @@ export function ProjectView({ projectId, turn, lists, offline, onNewTask }: {
         <div className={styles.actions}>
           {url && <a className={styles.site} href={url} target="_blank" rel="noreferrer noopener">Open the site<ArrowUpRight size={15} aria-hidden="true" /></a>}
           {!yard && row.project.path && <LetAgentsWork path={row.project.path} offline={offline} />}
-          {yard && <Button variant={needs.length ? 'secondary' : 'primary'} disabled={offline} onClick={() => onNewTask(yard)} aria-haspopup="dialog"><Plus size={16} aria-hidden="true" />Ask an agent</Button>}
         </div>
       </header>
+      {/* The first thing on the page: in a trial, people who wanted a change looked for it in the project's settings. */}
+      {yard && (
+        <button type="button" className={styles.ask} disabled={offline} onClick={() => onNewTask(yard)} aria-haspopup="dialog">
+          <span className={styles.askText}>Ask an agent to add or change something in {name}</span>
+          <span className={styles.askSign} aria-hidden="true"><Plus size={18} /></span>
+        </button>
+      )}
       {needs.length > 0 && <Section id="turn" title="Your turn" count={needs.length}>
         <ul className={home.list}>{needs.map((item, i) => <TurnRow key={item.id} item={item} first={i === 0} offline={offline} now={now} named={false} />)}</ul>
       </Section>}
@@ -79,7 +85,7 @@ export function ProjectView({ projectId, turn, lists, offline, onNewTask }: {
       </Section>}
       {done.length > 0 && <Section id="finished" title="Finished"><ul className={home.list}>{done.map((task) => <DoneRow key={task.id} task={task} project={null} now={now} waits={stillToSend(turn, task)} />)}</ul></Section>}
       <section className={styles.technical}>
-        <Button variant="secondary" aria-expanded={technical} onClick={() => setTechnical((v) => !v)}>{technical ? 'Hide technical details' : 'Technical details and settings'}</Button>
+        <Button variant="secondary" aria-expanded={technical} onClick={() => setTechnical((v) => !v)}>{technical ? 'Hide code, releases and settings' : 'Code, releases and settings'}</Button>
         {technical && <ProjectWorkspace projectId={projectId} offline={offline} embedded onNewTask={(id) => onNewTask(id)} />}
       </section>
     </div>

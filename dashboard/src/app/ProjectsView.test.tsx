@@ -87,7 +87,7 @@ describe('Unified ProjectWorkspace, StackMap, Subscriptions, Connections, and Ca
     // Full-screen project workspace header + live uptime badge
     expect(await screen.findByRole('heading', { level: 1, name: 'AcmeApp' })).toBeTruthy();
     expect(hub.calls.some((c) => c.method === 'portfolio.project')).toBe(false);
-    await userEvent.click(await screen.findByRole('button', { name: 'Technical details and settings' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Code, releases and settings' }));
     expect(await screen.findByText(/acme\.ai · 200 · 120ms · SSL 180d/)).toBeTruthy();
 
     // StackMap shows live overlays and monthly cost on Vercel node
@@ -127,7 +127,7 @@ describe('Unified ProjectWorkspace, StackMap, Subscriptions, Connections, and Ca
       : portfolioAnswers({ overview: overview([overviewRow(id, { project: detail.project })]), project: detail },
         (m) => m === 'board.status' ? board() : m === 'events.since' ? [] : null)(method, params));
     page();
-    await userEvent.click(await screen.findByRole('button', { name: 'Technical details and settings' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Code, releases and settings' }));
     expect(await screen.findByText('This folder could not be scanned')).toBeTruthy();
     expect(screen.getByText('Yardmaster is not allowed to read that folder.')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Scan folder' }));
