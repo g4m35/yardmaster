@@ -3,6 +3,7 @@ import { Portfolio } from './portfolio/service.ts';
 import { portfolioMethods } from './portfolio/rpc.ts';
 import { RunPatchSchema, ScopePattern, LiteralPath, TouchedSchema } from './run-schema.ts';
 import { submitSessionHandoff } from './handoff.ts';
+import { Deliveries } from './deliver.ts';
 import * as z from 'zod/v4';
 import { appendFileSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -69,6 +70,8 @@ export interface HubHooks {
   captureNative?: (params: Parameters<typeof submitSessionHandoff>[2]) => Promise<Task>;
   /** One Projects service per hub, shared by its local and HTTP method tables (its caches and chat poller live there). */
   portfolio?: Portfolio;
+  /** One per hub, so that a second press joins what is already being sent. */
+  deliveries?: Deliveries;
   /** The hub's connection to the relay for remote access. */
   cloud?: {
     status: () => CloudStatus;
@@ -384,6 +387,7 @@ function filesToName(coord: Coordinator, task: Task, other: Task, scope: string[
 
 export function buildMethods(coord: Coordinator, hooks: HubHooks) {
   const artifactDiffs = new ArtifactDiffCache();
+  const deliveries = hooks.deliveries ?? new Deliveries(coord);
   const scopedLessons = (projectId: string, raw: unknown): string[] => {
     const ids = [...new Set(z.array(Id).max(20).parse(raw))];
     for (const id of ids) if (!coord.db.prepare('SELECT 1 FROM lessons WHERE id = ? AND project_id = ?').get(id, projectId)) throw new Error('Lesson does not belong to this run project.');
@@ -478,6 +482,8 @@ export function buildMethods(coord: Coordinator, hooks: HubHooks) {
     'features.digest': method(DigestSchema, (p) => featureDigest(coord, p)),
     'features.screenshot': method(ScreenshotSchema, (p) => featureScreenshot(coord, { taskId: p.taskId, machineId: hooks.machineId })),
     'features.landed': method(LandedSchema, (p) => recordLanded(coord, p)),
+    'work.finished': method(z.object({}), () => deliveries.list()),
+    'work.deliver': method(z.object({ projectId: Id }), (p) => deliveries.deliver(p.projectId)),
     'local.status': method(z.strictObject({}), () => localModelStatus(loadConfig())),
     'local.configure': method(LocalConfigureSchema, async p => localModelStatus(await updateLocalModelConfig(p))),
     'fleet.identity': method(z.object({}), () => ({ kind: 'owner' } as { kind: 'owner' | 'worker'; machineId?: string; projectId?: string; expiresAt?: number })),

@@ -1,0 +1,112 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { openDb } from '../src/db.ts';
+import { Coordinator } from '../src/coordinator.ts';
+import { buildMethods, localClient } from '../src/api.ts';
+import { Deliveries } from '../src/deliver.ts';
+import { allowsDashboardRpc } from '../src/dashboard-auth.ts';
+import type { GitHub } from '../src/ci/github.ts';
+import { sandbox, sh, tempDir } from './helpers.ts';
+
+const noGitHub = async () => ({ authenticated: false }) as unknown as GitHub;
+
+async function fixture(config: Record<string, unknown> = {}) {
+  const box = sandbox();
+  writeFileSync(join(box.repo, 'yardmaster.json'), JSON.stringify({ verify: ['node check.mjs'], ...config }));
+  sh(box.repo, 'git', ['commit', '-qam', 'config']);
+  const coord = new Coordinator(openDb(join(box.home, 'y.db')));
+  const project = await coord.registerProject(box.repo);
+  /** A task whose change is merged and checked, as the merge queue leaves it. */
+  const finish = (title: string, file: string) => {
+    const task = coord.addTasks(project.id, [{ title }], 'test').created[0]!;
+    const branch = 'yardmaster/integration', known = sh(box.repo, 'git', ['branch', '--list', branch]);
+    sh(box.repo, 'git', ['worktree', 'add', '-q', ...(known ? [join(box.root, 'w-' + file), branch] : ['-b', branch, join(box.root, 'w-' + file)])]);
+    const at = join(box.root, 'w-' + file);
+    writeFileSync(join(at, file), title);
+    sh(at, 'git', ['add', '-A']);
+    sh(at, 'git', ['commit', '-qm', `yardmaster: ${title} (${task.id})`]);
+    sh(box.repo, 'git', ['worktree', 'remove', '--force', at]);
+    coord.db.prepare("UPDATE tasks SET status = 'done', finished_at = ? WHERE id = ?").run(Date.now() - 10, task.id);
+    return task;
+  };
+  const api = (deliveries: Deliveries) => localClient(buildMethods(coord, { machineId: 'm-hub', deliveries }));
+  return { ...box, coord, project, finish, api };
+}
+
+/** origin looks like GitHub, and pushes go to a folder. */
+function onGitHub(repo: string) {
+  const bare = tempDir('ym-remote-');
+  sh(bare, 'git', ['init', '-q', '--bare', '-b', 'main']);
+  sh(repo, 'git', ['remote', 'add', 'origin', 'https://github.com/example/shop.git']);
+  sh(repo, 'git', ['config', `url.${bare}.pushInsteadOf`, 'https://github.com/example/shop.git']);
+  sh(repo, 'git', ['push', '-q', 'origin', 'main']);
+  sh(repo, 'git', ['update-ref', 'refs/remotes/origin/main', 'main']);
+  const posts: { path: string; body: Record<string, unknown> }[] = [];
+  const gh = { authenticated: true, get: async () => [], post: async (path: string, body: Record<string, unknown>) => { posts.push({ path, body }); return { html_url: 'https://github.com/example/shop/pull/7' }; } } as unknown as GitHub;
+  return { bare, posts, github: async () => gh };
+}
+
+test('finished work goes into the project’s own branch from the dashboard, once', async () => {
+  const f = await fixture();
+  const first = f.finish('Show stock on product pages', 'stock.txt'), second = f.finish('Dark mode', 'dark.txt');
+  const api = f.api(new Deliveries(f.coord, { github: noGitHub }));
+  assert.deepEqual(await api['work.finished']({}), [{ projectId: f.project.id, name: f.project.name, way: 'branch', branch: 'main', count: 2, sending: false, problem: null,
+    tasks: [{ id: second.id, title: 'Dark mode' }, { id: first.id, title: 'Show stock on product pages' }] }]);
+  assert.deepEqual(await api['work.deliver']({ projectId: f.project.id }), { state: 'delivered', way: 'branch', count: 2, url: null });
+  assert.ok(existsSync(join(f.repo, 'stock.txt')) && existsSync(join(f.repo, 'dark.txt')));
+  assert.ok(f.coord.getTask(first.id)!.landed_at);
+  assert.deepEqual(await api['work.finished']({}), []);
+  assert.deepEqual(await api['work.deliver']({ projectId: f.project.id }), { state: 'nothing', way: null, count: 0, url: null });
+});
+
+test('a project on GitHub gets one pull request, into main also when its work starts from origin/main', async () => {
+  const f = await fixture({ baseBranch: 'origin/main' });
+  const hub = onGitHub(f.repo);
+  const task = f.finish('Email a receipt', 'receipt.txt');
+  const api = f.api(new Deliveries(f.coord, { github: hub.github }));
+  const [listed] = await api['work.finished']({});
+  assert.deepEqual([listed!.way, listed!.branch, listed!.count], ['pull_request', 'main', 1]);
+  assert.deepEqual(await api['work.deliver']({ projectId: f.project.id }), { state: 'delivered', way: 'pull_request', count: 1, url: 'https://github.com/example/shop/pull/7' });
+  assert.deepEqual([hub.posts[0]!.path, hub.posts[0]!.body.base, hub.posts[0]!.body.title], ['/repos/example/shop/pulls', 'main', 'Email a receipt']);
+  assert.equal(sh(hub.bare, 'git', ['rev-parse', 'yardmaster/integration']), sh(f.repo, 'git', ['rev-parse', 'yardmaster/integration']));
+  assert.ok(!existsSync(join(f.repo, 'receipt.txt')), 'the owner’s own copy is left alone');
+  assert.ok(f.coord.getTask(task.id)!.landed_at);
+  assert.match(f.coord.eventsSince(0, null, 100).find((e) => e.kind === 'feature.landed')!.message, /1 finished piece is sent to GitHub in one pull request/);
+});
+
+test('work that cannot be added says why, stays listed, and can be tried again', async () => {
+  const f = await fixture();
+  f.finish('Dark mode', 'dark.txt');
+  writeFileSync(join(f.repo, 'README.md'), 'not saved yet');
+  const api = f.api(new Deliveries(f.coord, { github: noGitHub }));
+  await assert.rejects(api['work.deliver']({ projectId: f.project.id }), /uncommitted changes/);
+  const [waiting] = await api['work.finished']({});
+  assert.match(waiting!.problem!, /uncommitted changes/);
+  assert.equal(sh(f.repo, 'git', ['show', 'HEAD:README.md']), '# demo', 'nothing was overwritten');
+  sh(f.repo, 'git', ['checkout', '-q', 'README.md']);
+  assert.equal((await api['work.deliver']({ projectId: f.project.id })).state, 'delivered');
+});
+
+test('a slow delivery answers soon, goes on, and a second press does not start another', async () => {
+  const f = await fixture();
+  f.finish('Dark mode', 'dark.txt');
+  let release = () => {}, starts = 0;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const deliveries = new Deliveries(f.coord, { github: noGitHub, answerWithinMs: 20, locked: async (_, fn) => { starts++; await gate; return fn(); } });
+  const api = f.api(deliveries);
+  const answers = await Promise.all([api['work.deliver']({ projectId: f.project.id }), api['work.deliver']({ projectId: f.project.id })]);
+  assert.deepEqual(answers.map((a) => a.state), ['sending', 'sending']);
+  assert.equal((await api['work.finished']({}))[0]!.sending, true);
+  release();
+  await deliveries.settled();
+  assert.equal(starts, 1);
+  assert.ok(existsSync(join(f.repo, 'dark.txt')));
+  assert.deepEqual(await api['work.finished']({}), []);
+});
+
+test('a paired phone may add finished work; no other new call opened with it', () => {
+  assert.ok(allowsDashboardRpc('work.deliver', { projectId: 'p-1' }) && allowsDashboardRpc('work.finished', {}));
+  assert.ok(!allowsDashboardRpc('features.landed', { projectId: 'p-1' }));
+});

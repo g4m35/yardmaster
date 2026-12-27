@@ -29,6 +29,8 @@ export async function ship(opts: { root: string; config: Config; gh: GitHub | nu
   const url = (await git(root, ['remote', 'get-url', opts.remote])).stdout.trim();
   const slug = repoSlugFromUrl(url);
   const branch = opts.branch ?? integration;
+  // A project can start its work from origin/main. GitHub knows that branch as main.
+  const target = base.startsWith(`${opts.remote}/`) ? base.slice(opts.remote.length + 1) : base;
 
   // The pre-push gate runs here too; the merge train already checked this tree, so it doesn't check again.
   const push = await git(root, ['push', opts.remote, `${integration}:refs/heads/${branch}`], { allowFail: true, timeoutMs: 60 * 60_000 });
@@ -36,7 +38,7 @@ export async function ship(opts: { root: string; config: Config; gh: GitHub | nu
   if (push.code !== 0) throw new Error(`git push failed:\n${push.stderr.trim() || push.stdout.trim()}`);
 
   if (!slug || !opts.gh?.authenticated) {
-    const compare = slug ? `https://github.com/${slug}/compare/${base}...${branch}?expand=1` : null;
+    const compare = slug ? `https://github.com/${slug}/compare/${target}...${branch}?expand=1` : null;
     return { pushed: true, url: compare, created: false, tasks, gateOutput };
   }
   const owner = slug.split('/')[0]!;
@@ -48,6 +50,6 @@ export async function ship(opts: { root: string; config: Config; gh: GitHub | nu
     '',
     ...(tasks.length ? tasks.map((t) => `- ${t}`) : [`${ahead} commit(s)`]),
   ].join('\n');
-  const pr = await opts.gh.post<{ html_url: string }>(`/repos/${slug}/pulls`, { title, head: branch, base, body, draft: !!opts.draft });
+  const pr = await opts.gh.post<{ html_url: string }>(`/repos/${slug}/pulls`, { title, head: branch, base: target, body, draft: !!opts.draft });
   return { pushed: true, url: pr.html_url, created: true, tasks, gateOutput };
 }

@@ -823,13 +823,13 @@ export function assignFeature(coord: Coordinator, p: z.infer<typeof AssignSchema
  * `ym land` moved the owner's branch: every finished piece of the project that finished before the move is now in it.
  * `finishedBefore` is taken before the branch moved, so work that finished during the move is not claimed.
  */
-export function recordLanded(coord: Coordinator, p: z.infer<typeof LandedSchema>): { landed: number } {
+export function recordLanded(coord: Coordinator, p: z.infer<typeof LandedSchema>, where = 'now in your own branch'): { landed: number } {
   if (!coord.getProject(p.projectId)) throw new Error(`Unknown project ${p.projectId}`);
   const now = Date.now();
   const r = coord.db.prepare("UPDATE tasks SET landed_at = ? WHERE project_id = ? AND status = 'done' AND landed_at IS NULL AND finished_at <= ?")
     .run(now, p.projectId, p.finishedBefore ?? now);
   const landed = Number(r.changes);
-  if (landed) coord.event(p.projectId, null, 'success', 'feature.landed', `${landed} finished piece${landed === 1 ? ' is' : 's are'} now in your own branch`, { landed });
+  if (landed) coord.event(p.projectId, null, 'success', 'feature.landed', `${landed} finished piece${landed === 1 ? ' is' : 's are'} ${where}`, { landed });
   return { landed };
 }
 

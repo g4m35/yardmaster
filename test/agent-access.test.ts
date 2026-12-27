@@ -91,7 +91,7 @@ test('agent access allows its own list for its own sessions, project and tasks, 
     // Everything the owner has, and everything the other use has.
     for (const [method, params] of Object.entries({
       'board.status': p, 'board.queue': p, 'board.dependencies': p, 'project.register': { cwd: f.repo }, 'project.list': {}, 'fleet.invite': {}, 'fleet.devices': {}, 'fleet.revoke': { id: 'x' }, 'fleet.pause': p, 'machine.elsewhere': { machineId: 'm-far', allow: true },
-      'task.setScope': { id: own.id, scope: [] }, 'task.diff': { id: own.id }, 'task.logs': { id: own.id }, 'task.adminUpdate': { id: own.id, patch: {} }, 'integration.adopt': p, 'features.landed': p, 'features.list': p, 'devices.status': p, 'registry.list': p, 'machine.list': {},
+      'task.setScope': { id: own.id, scope: [] }, 'task.diff': { id: own.id }, 'task.logs': { id: own.id }, 'task.adminUpdate': { id: own.id, patch: {} }, 'integration.adopt': p, 'features.landed': p, 'work.finished': {}, 'work.deliver': p, 'features.list': p, 'devices.status': p, 'registry.list': p, 'machine.list': {},
       'lesson.forget': { id: 'x' }, 'cloud.status': {}, 'local.configure': {}, 'plan.start': p, 'portfolio.overview': {}, 'owner.t3Overview': {}, 'onboarding.connect': {}, 'clean.run': {}, constructor: {}, toString: {},
       'worker.claim': { machineId: 'm-far', agents: [], repos: { 'p-one': f.repo } }, 'worker.project': p, 'task.list': p, 'events.since': p, 'task.context': { id: task.id }, 'task.update': { id: task.id, patch: {} }, 'machine.heartbeat': { id: 'm-far', info: { repos: {} }, running: [] }, 'run.start': { taskId: task.id, machineId: 'm-far' },
     })) no(method, params);

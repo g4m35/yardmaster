@@ -71,7 +71,7 @@ export function sameDashboardOrigin(req: IncomingMessage, origin: string, requir
 const dashboardRpc = new Set<string>([
   'board.status', 'board.queue', 'board.dependencies', 'registry.list', 'events.since', 'owner.t3Overview',
   'task.get', 'task.diff', 'task.logs', 'task.pullRequest', 'task.requestChanges', 'task.setScope',
-  'task.add', 'task.control', 'fleet.pause', 'fleet.resume', 'clean.plan', 'clean.run',
+  'task.add', 'task.control', 'work.finished', 'work.deliver', 'fleet.pause', 'fleet.resume', 'clean.plan', 'clean.run',
   'features.list', 'features.rename', 'features.assign', 'features.scorecard', 'features.digest', 'features.screenshot',
   'portfolio.projects', 'portfolio.addProject', 'portfolio.updateProject', 'portfolio.removeProject', 'portfolio.rescan',
   'portfolio.discover', 'portfolio.vercelProjects', 'portfolio.chats', 'portfolio.renewals', 'portfolio.saveRenewal',

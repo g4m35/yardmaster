@@ -36,6 +36,7 @@ import { submitSessionHandoff, submitUploadedHandoff, uploadedRef } from './hand
 import { PairingRefused, PairingStore, authorizeWorkerBaseBundle, authorizeWorkerUpload, type WorkerIdentity } from './pairing.ts';
 import { Portfolio } from './portfolio/service.ts';
 import { DashboardSessions } from './dashboard-session.ts';
+import { Deliveries } from './deliver.ts';
 import { allowsDashboardRpc, dashboardCookie, dashboardOrigin, DashboardPairInput, dashboardToken, directDashboardOrigin,
   isLoopbackAddress, isPrivateDashboardRequest, sameDashboardOrigin } from './dashboard-auth.ts';
 import { CloudRelayClient, SLEPT_MS } from './relay-client.ts';
@@ -197,6 +198,7 @@ export class Hub {
       cleanPlan: (projectId) => cleanup.plan(projectId),
       cleanRun: (projectId, planId) => cleanup.run(projectId, planId),
       portfolio: this.portfolio,
+      deliveries: new Deliveries(this.coord, { locked: (projectId, fn) => this.integrator.withLock(projectId, fn) }),
       cloud: {
         status: () => this.cloudRelay.status(),
         reload: () => this.cloudRelay.reload(),
