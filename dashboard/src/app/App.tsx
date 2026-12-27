@@ -10,7 +10,7 @@ import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import { ThemeSwitch } from '@/components/arc/theme-switch/theme-switch';
 import { hasNeedAction, pauseView, statusSentence, workLists, type NeedItem } from '@/lib/derive';
 import { agoWords, plural, when } from '@/lib/format';
-import { busyChats, orderRows, portfolioOf, sharedRenewals } from '@/lib/portfolio';
+import { busyChats, portfolioOf, sharedRenewals } from '@/lib/portfolio';
 import { go, routeHash, useRoute, type View } from '@/lib/route';
 import { linkOf } from '@/lib/store';
 import { applyTheme, chooseTheme, followSystem, type Theme } from '@/lib/theme';
@@ -35,6 +35,7 @@ import { SettingsView } from './SettingsView';
 import { StateBand } from './StateBand';
 import { T3OverviewView } from './T3OverviewView';
 import { TaskPanel } from './TaskPanel';
+import { projectRows } from '@/lib/turn';
 import { useTurn } from './useTurn';
 import { WorkView } from './WorkView';
 import styles from './App.module.css';
@@ -84,9 +85,11 @@ function Shell() {
   const paused = useMemo(() => (board ? pauseView(board, store.actionProject) : null), [board, store, choice]);
   const primaryNeed = lists?.needs.find(hasNeedAction)?.id;
   const { items: turn, sending } = useTurn(lists, offline);
-  const rows = useMemo(() => (overview ? orderRows(overview.rows) : []), [overview]);
+  const chats = usePortfolio((s) => s.chats);
+  const rows = useMemo(() => (overview && board ? projectRows(overview, board, turn ?? [], lists?.working ?? [], busyChats(chats)).map((one) => one.row) : []), [overview, board, turn, lists, chats]);
   const projectNames = useMemo(() => rows.map((r) => ({ id: r.project.id, name: r.project.name })), [rows]);
   const waiting = turn?.length ?? 0;
+  const started = !!board?.projects.length || !!overview?.rows.length;
 
   useEffect(() => {
     const name = projectPage ? rows.find((r) => r.project.id === projectPage)?.project.name : null;
@@ -102,7 +105,7 @@ function Shell() {
   useShortcuts({ lists, route, openAdd: () => newTask(), openHelp: () => setHelp(true), blocked: !!adding || addingProject || help });
   const open = (view: View, project: string | null = null) => go({ view, project, task: null, entry: null, feature: null });
 
-  const heading = route.view === 'overview' ? (turn ? (waiting ? `${plural(waiting, 'thing needs', 'things need')} you` : 'Nothing needs you') : null)
+  const heading = route.view === 'overview' ? (turn ? (waiting ? `${plural(waiting, 'thing needs', 'things need')} you` : started ? 'Nothing needs you' : 'Get started') : null)
     : onWork ? (board && lists ? statusSentence(board, lists, paused) : null)
     : HEADINGS[route.view] ?? null;
   const place = PLACES.find((p) => (p.holds as readonly View[]).includes(route.view)) ?? PLACES[0];
@@ -149,7 +152,7 @@ function Shell() {
             <main id="main" className={styles.main} tabIndex={-1} aria-busy={!board}>
               {route.invalidLink && (
                 <Alert tone="warning" title="This link could not be opened" onDismiss={() => open(route.view)}>
-                  That link address is malformed, so Yardmaster kept you here.{' '}
+                  That link address is broken, so Yardmaster kept you here.{' '}
                   <Button size="sm" variant="secondary" onClick={() => open(route.view)}>Clear link</Button>
                 </Alert>
               )}
@@ -160,9 +163,9 @@ function Shell() {
                     <h1 className={styles.sentence}>
                       {offline && (route.view === 'overview' || onWork) ? 'Cannot reach your hub' : heading ?? <><span className="sr-only">Loading</span><Skeleton lines={1} label="Loading" className={styles.sentenceSkeleton} /></>}
                     </h1>
-                    {(route.view === 'overview' || onWork) && <Freshness working={lists?.working.length ?? 0} heading={onWork ? heading ?? null : null} />}
+                    {((route.view === 'overview' && started) || onWork) && <Freshness working={lists?.working.length ?? 0} heading={onWork ? heading ?? null : null} />}
                   </div>
-                  {route.view === 'projects' && canAddProject && <Button variant="secondary" onClick={newProject} disabled={offline}><Plus size={16} aria-hidden="true" />Add project</Button>}
+                  {route.view === 'projects' && canAddProject && <Button variant="secondary" onClick={newProject} disabled={offline}><Plus size={16} aria-hidden="true" />Add a project</Button>}
                   {onWork && board && board.projects.length > 0 && (
                     <div className={styles.headActions}>
                       {board.projects.length > 1 && (
@@ -181,7 +184,7 @@ function Shell() {
               {route.view === 'projects' && (projectPage
                 ? <ProjectView key={projectPage} projectId={projectPage} turn={turn} lists={lists} offline={offline} onNewTask={newTask} />
                 : <ProjectsView turn={turn} lists={lists} offline={offline} onAdd={newProject} />)}
-              {route.view === 'settings' && <SettingsView overdue={sharedRenewals(overview).overdue.length} controls={<><ThemeControl /><DeviceControl /></>} />}
+              {route.view === 'settings' && <SettingsView overdue={sharedRenewals(overview).overdue.length} controls={narrow ? [{ name: 'Light or dark', control: <ThemeControl /> }, ...(store.mode === 'device' ? [{ name: 'This device', control: <DeviceControl /> }] : [])] : []} />}
               {route.view === 'subscriptions' && <Renewals offline={offline} projects={projectNames} hideHeading />}
               {route.view === 'connections' && <ConnectionsView offline={offline} onAddProject={canAddProject ? newProject : undefined} />}
               {route.view === 'system' && (
@@ -233,7 +236,8 @@ function Freshness({ working, heading }: { working: number; heading: string | nu
   const all = working + busyChats(chats).length;
   return (
     <p className={styles.note}>
-      <Badge size="sm" dot tone={link === 'live' ? 'success' : link === 'stale' ? 'warning' : 'danger'}>{link === 'live' ? 'Live' : link === 'stale' ? 'Updating' : 'Offline'}</Badge>
+      {/* Between live and offline the page reads every few seconds; the time of the last read says it all. */}
+      {link !== 'stale' && <Badge size="sm" dot tone={link === 'live' ? 'success' : 'danger'}>{link === 'live' ? 'Live' : 'Offline'}</Badge>}
       {link === 'offline' ? <span>Last update at {when(boardAt, now)}.{heading ? ` ${heading}.` : ''}</span>
         : <span>{heading ? '' : all ? `${all} being worked on. ` : 'Nothing is being worked on. '}Checked {agoWords(Math.min(boardAt, now), now)}.</span>}
     </p>
@@ -248,9 +252,9 @@ function DeviceControl() {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button size="sm" variant="ghost" aria-label="Paired device"><Smartphone size={15} aria-hidden="true" /></Button>
+        <Button size="sm" variant="ghost" aria-label="This device"><Smartphone size={15} aria-hidden="true" /></Button>
       </PopoverTrigger>
-      <PopoverContent className={styles.pausePopover} align="start" aria-label="Paired device">
+      <PopoverContent className={styles.pausePopover} align="start" aria-label="This device">
         <p className={styles.pauseTitle}>{device.label}</p>
         <p className={styles.pauseText}>Signing out removes this device. You will need your access code or a new one-time code to open your dashboard here again.</p>
         {state.status === 'error' && <p role="alert" className={styles.pauseError}>{state.error}</p>}

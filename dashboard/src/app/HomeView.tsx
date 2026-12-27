@@ -54,7 +54,7 @@ export function HomeView({ items, sending, lists, offline, onNew, onAddProject }
         </Section>
       ) : (
         <div className={styles.clear}>
-          <p>{lists.working.length + running.length ? 'You can leave this page. It tells you when something needs you.' : 'Everything you asked for is finished.'}</p>
+          <p>{lists.working.length + running.length ? 'Agents are working. Check back here later.' : 'Everything you asked for is finished.'}</p>
           <Button onClick={onNew} disabled={offline || !board.projects.length} aria-haspopup="dialog">Ask an agent</Button>
         </div>
       )}
@@ -79,6 +79,7 @@ export function HomeView({ items, sending, lists, offline, onNew, onAddProject }
           <Pace />
         </Section>
       )}
+      {board.projects.length > 0 && <button type="button" className={styles.more} onClick={() => go({ view: 'work', task: null, entry: null })}>See all work, or pause it</button>}
     </div>
   );
 }
@@ -168,8 +169,7 @@ function Pace() {
   const time = card.startToFinish.median;
   return (
     <p className={styles.pace}>
-      {last} finished in 7 days, {change}.{time !== null && card.startToFinish.sample > 2 ? ` Usually done ${duration(time)} after it starts.` : ''}{' '}
-      <button type="button" className={styles.link} onClick={() => go({ view: 'work', task: null, entry: null })}>See all work</button>
+      {last} finished in 7 days, {change}.{time !== null && card.startToFinish.sample > 2 ? ` Usually done ${duration(time)} after it starts.` : ''}
     </p>
   );
 }

@@ -164,7 +164,7 @@ describe('Agent onboarding, code onboarding, and AI task improvements', () => {
     await userEvent.click(agentSelect);
     await userEvent.click(await screen.findByRole('option', { name: 'Codex CLI' }));
 
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(hub.calls.find((c) => c.method === 'task.add')).toBeTruthy());
     const sent = hub.calls.find((c) => c.method === 'task.add')!.params as { tasks: { agent?: string; prompt: string }[] };
     expect(sent.tasks[0]).toMatchObject({ agent: 'codex', prompt: 'Fix the login page\n\nIt is done when: I can sign in again.' });

@@ -112,7 +112,7 @@ test('a merge that is not checked yet never goes out with the finished work', as
   const api = f.api(new Deliveries(f.coord, { github: noGitHub }));
   for (const marker of ['integrating', 'integration_process']) {
     f.coord.setMeta(`${marker}:${f.project.id}`, 'held');
-    await assert.rejects(api['work.deliver']({ projectId: f.project.id }), /not finished checking a merge/);
+    await assert.rejects(api['work.deliver']({ projectId: f.project.id }), /still checking another change/);
     f.coord.setMeta(`${marker}:${f.project.id}`, null);
   }
   assert.ok(!existsSync(join(f.repo, 'dark.txt')));
@@ -142,7 +142,7 @@ test('a project whose folder is gone says so and does not hide the others', asyn
   f.coord.db.prepare("UPDATE tasks SET status = 'done', finished_at = 1 WHERE id = ?").run(task.id);
   rmSync(gone, { recursive: true });
   const list = await f.api(new Deliveries(f.coord, { github: noGitHub }))['work.finished']({});
-  assert.deepEqual(list.map((w) => [w.name === f.project.name, /cannot read this project/.test(w.problem ?? '')]), [[false, true], [true, false]]);
+  assert.deepEqual(list.map((w) => [w.name === f.project.name, /Could not open/.test(w.problem ?? '')]), [[false, true], [true, false]]);
 });
 
 test('a paired phone may add finished work; no other new call opened with it', () => {

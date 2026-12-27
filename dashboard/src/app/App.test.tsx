@@ -495,11 +495,11 @@ describe('live, stale and offline', () => {
     const hub = withBoard(board());
     page();
     await screen.findByRole('heading', { level: 1, name: 'All quiet. Nothing is running' });
-    expect(screen.getByText('Updating')).toBeTruthy();
+    expect(shown('Live')).toEqual([]);
     await act(async () => { hub.streams[0]!.push(': keepalive\n\n'); await settle(); });
     expect(screen.getByText('Live')).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(7000); await settle(); });
-    expect(screen.getByText('Updating')).toBeTruthy();
+    expect(shown('Live')).toEqual([]);
   });
 
   test('a stopped hub is not shown as fresh: an offline band, no green status, and actions off', async () => {
@@ -560,14 +560,14 @@ describe('adding work', () => {
     await screen.findByRole('button', { name: 'Ask an agent' });
     press('n');
     const dialog = await screen.findByRole('dialog', { name: 'Ask an agent' });
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
     expect(within(dialog).getByText('Describe the change in a few words.')).toBeTruthy();
     await userEvent.type(within(dialog).getByRole('textbox', { name: /What should be done/ }), 'Add a dark mode toggle. Remember the choice.');
     // Task options fold away; the request alone is enough.
     await userEvent.click(within(dialog).getByRole('button', { name: 'More choices' }));
     await userEvent.click(await within(dialog).findByRole('radio', { name: /Cheapest/ }, { timeout: 4000 }));
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
-    expect(within(dialog).getByRole('button', { name: /Start/ }).getAttribute('aria-busy')).toBe('true');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
+    expect(within(dialog).getByRole('button', { name: /Send/ }).getAttribute('aria-busy')).toBe('true');
     finish({ created: [{ id: 't-new', title: 'Add a dark mode toggle' }], duplicates: [] });
     expect(await within(dialog).findByText('Task added')).toBeTruthy();
     const sent = hub.calls.find((c) => c.method === 'task.add')!.params as { projectId: string; tasks: { title: string; prompt: string; tier: string }[] };
@@ -593,7 +593,7 @@ describe('adding work', () => {
     await userEvent.click(await within(dialog).findByRole('combobox', { name: 'Computer' }, { timeout: 4000 }));
     expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(['Any computer', 'studio (hub)', 'vps, away now']);
     await userEvent.click(screen.getByRole('option', { name: 'vps, away now' }));
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
     expect(await within(dialog).findByText('Task added')).toBeTruthy();
     expect((hub.calls.find((c) => c.method === 'task.add')!.params as { tasks: object[] }).tasks[0]).toMatchObject({ on: 'm-vps' });
   });
@@ -624,7 +624,7 @@ describe('adding work', () => {
     press('n');
     const dialog = await screen.findByRole('dialog', { name: 'Ask an agent' });
     await userEvent.type(within(dialog).getByRole('textbox', { name: /What should be done/ }), 'Add a dark mode toggle');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
     const view = await within(dialog).findByRole('button', { name: 'View task' });
     expect(document.activeElement).toBe(view);
     await userEvent.click(view);
@@ -650,10 +650,10 @@ describe('adding work', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Ask an agent' }));
     const dialog = await screen.findByRole('dialog', { name: 'Ask an agent' });
     await userEvent.type(within(dialog).getByRole('textbox', { name: /What should be done/ }), 'Add a dark mode toggle');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
     expect(await within(dialog).findByText('Task already exists')).toBeTruthy();
     hub.respond((m) => { if (m === 'task.add') throw new Error('x'); return board(); });
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
     expect(await within(dialog).findByText('The task could not be added')).toBeTruthy();
   });
 });

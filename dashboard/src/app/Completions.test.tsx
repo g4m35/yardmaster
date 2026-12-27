@@ -78,7 +78,7 @@ describe('finishing a send keeps what was typed since', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Ask an agent' });
     const box = within(dialog).getByRole('textbox', { name: /What should be done/ }) as HTMLTextAreaElement;
     await userEvent.type(box, 'Add a dark mode toggle');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
     await userEvent.clear(box);
     await userEvent.type(box, 'Then remember the choice');
     await act(async () => { queued.resolve({ created: [{ id: 't-new', title: 'Add a dark mode toggle' }], duplicates: [] }); await settle(); });

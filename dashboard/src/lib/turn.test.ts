@@ -25,7 +25,7 @@ describe('what comes first', () => {
       { overview: overview([row(1), row(2, { deployment: failedRelease })]), uptime: [site('one.example', { ok: false, error: 'Down' })] },
     );
     expect(items.map((i) => [i.title, i.urgent])).toEqual([
-      ['one.example is down', true], ['The latest release of Site 2 failed', false], ['Question t-askblock?', false],
+      ['one.example is down', true], ['The latest release failed', false], ['Question t-askblock?', false],
       ['Title t-stop', false], ['Title t-ok', false], ['Question t-ask?', false],
     ]);
   });
@@ -54,7 +54,7 @@ describe('each thing once', () => {
     const o = overview([row(2, { deployment: failedRelease })]), title = 'Fix the failed release of Site 2';
     for (const more of [{ finished: [work({ projectId: 'p-2', name: 'Site 2', tasks: [{ id: 't-9', title }] })] }, {}]) {
       const items = list(more.finished ? {} : { recentDone: [{ id: 't-9', title, finishedAt: now - 1000 }] }, { overview: o, ...more });
-      expect(items.find((i) => i.id.startsWith('project:'))).toMatchObject({ kind: 'open', text: 'An agent finished a fix. It takes effect once it is in the project and released.' });
+      expect(items.find((i) => i.id.startsWith('project:'))).toMatchObject({ kind: 'open', text: 'An agent finished a fix. Add it to the project and release it to see if the problem is gone.' });
     }
     expect(list({ recentDone: [{ id: 't-9', title, finishedAt: now - 2 * 86_400_000 }] }, { overview: o })[0]!.kind).toBe('fix');
   });

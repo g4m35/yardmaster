@@ -50,8 +50,8 @@ export function TurnRow({ item, ...row }: { item: TurnItem } & RowProps) {
 }
 
 /** What is going on at the left, the one thing that solves it at the right; stacked on a phone. */
-function Layout({ item, named = true, notes, action, more, children, error }: {
-  item: TurnItem; named?: boolean; notes?: React.ReactNode; action: React.ReactNode; more?: React.ReactNode; children?: React.ReactNode; error?: ActionState;
+function Layout({ item, named = true, onOpen, notes, action, more, children, error }: {
+  item: TurnItem; named?: boolean; /** The title leads to the details. */ onOpen?: () => void; notes?: React.ReactNode; action: React.ReactNode; more?: React.ReactNode; children?: React.ReactNode; error?: ActionState;
 }) {
   const { icon: Icon, tone } = signOf(item);
   const row = useRef<HTMLLIElement>(null), used = useRef(false);
@@ -65,7 +65,7 @@ function Layout({ item, named = true, notes, action, more, children, error }: {
       <Icon size={19} strokeWidth={1.85} aria-hidden="true" className={styles.sign} data-tone={tone} />
       <div className={styles.copy}>
         {named && item.project && <p className={styles.project}>{item.project}</p>}
-        <h3 className={styles.title}>{item.title}</h3>
+        <h3 className={styles.title}>{onOpen ? <button type="button" className={styles.titleButton} onClick={onOpen}>{item.title}</button> : item.title}</h3>
         {item.text && <p className={styles.text}>{item.text}</p>}
         {notes}
         {error?.status === 'error' && <p className={styles.error} role="alert">{error.error}</p>}
@@ -97,7 +97,7 @@ function Proof({ row, now }: { row: AttentionItem | undefined; now: number }) {
   return (
     <p className={styles.notes}>
       {checked !== null && <span className={styles.proof} data-ok={!!checked || undefined}>
-        {!checked && <CircleAlert size={15} aria-hidden="true" />}{checked ? checked[0]!.toUpperCase() + checked.slice(1) : 'Not checked by anything but the agent'}
+        {!checked && <CircleAlert size={15} aria-hidden="true" />}{checked ? checked[0]!.toUpperCase() + checked.slice(1) : 'Only the agent itself checked this'}
       </span>}
       {facts && <span>{facts}</span>}
     </p>
@@ -137,11 +137,11 @@ function TaskRow({ item, first, offline, now, named }: { item: Extract<TurnItem,
     : !hasNeedAction(need) ? <Button variant="secondary" onClick={open} data-item={need.id}>Open</Button>
     : answers ? (asking || state.status === 'done' ? null : <Button variant={primary} disabled={offline} onClick={() => setAsking('answer')} data-item={need.id}>Answer</Button>)
     : need.kind === 'approval' ? <Button variant={off ? 'secondary' : primary} disabled={off} loading={busy} onClick={add} data-item={need.id} data-approve={need.id} aria-keyshortcuts="A">{state.status === 'done' ? 'Approved' : 'Approve'}</Button>
-    : need.kind === 'place' ? button('Let it run there', 'Allowed', () => void control({ action: 'approve', place: true }))
-    : need.kind === 'scope' ? <Button variant={primary} onClick={() => { choosePanel(need.id, 'change'); open(); }} data-item={need.id}>Look at it</Button>
+    : need.kind === 'place' ? button('Allow it to run there', 'Allowed', () => void control({ action: 'approve', place: true }))
+    : need.kind === 'scope' ? <Button variant={primary} onClick={() => { choosePanel(need.id, 'change'); open(); }} data-item={need.id}>Review the change</Button>
     : button('Try again', 'Trying again', () => void control({ action: 'retry' }));
   return (
-    <Layout item={item} named={named} error={state} notes={<><Proof row={row} now={now} />{armed && <p className={styles.notes} role="status">Press A again, or Enter, to approve.</p>}</>} action={state.status === 'done' && answers ? <span className={styles.undo} role="status">Answer sent</span> : action}
+    <Layout item={item} named={named} onOpen={open} error={state} notes={<><Proof row={row} now={now} />{armed && <p className={styles.notes} role="status">Press A again, or Enter, to approve.</p>}</>} action={state.status === 'done' && answers ? <span className={styles.undo} role="status">Answer sent</span> : action}
       more={!adding && !asking && <More about={shortTitle(need.title)}>
         <MenuItem onClick={open}>See the details</MenuItem>
         {need.kind === 'approval' && need.headSha && !need.native && <MenuItem onClick={() => setAsking('change')}>Ask for a change</MenuItem>}
@@ -163,7 +163,7 @@ function TaskRow({ item, first, offline, now, named }: { item: Extract<TurnItem,
 function Undo({ id }: { id: string }) {
   const button = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (!document.activeElement || document.activeElement === document.body) button.current?.focus({ preventScroll: true }); }, []);
-  return <span className={styles.undo} role="status">Approved <Button ref={button} variant="secondary" onClick={() => undo(id)}>Undo</Button></span>;
+  return <span className={styles.undo} role="status">Approved. You add it to the project next. <Button ref={button} variant="secondary" onClick={() => undo(id)}>Undo</Button></span>;
 }
 
 /** One box for words to the agent. For a question, the owner may also leave the choice to it. */
@@ -203,10 +203,10 @@ function DeliverRow({ item, first, offline, named }: { item: Extract<TurnItem, {
   const url = safeLink(result?.url);
   return (
     <Layout item={item} named={named} error={state.status === 'error' && state.error === work.problem ? undefined : state}
-      notes={<p className={styles.notes}>{result?.state === 'sending' ? 'Still sending. You can leave this page.' : github ? 'Goes out as one pull request.' : 'Moves your own copy on the hub computer forward.'}</p>}
+      notes={<p className={styles.notes}>{result?.state === 'sending' ? 'Still sending. You can leave this page.' : github ? 'Opens one pull request on GitHub. Nothing goes live yet.' : 'Updates your project folder on your main computer.'}</p>}
       action={url ? <a className={styles.link} href={url} target="_blank" rel="noreferrer noopener">Open on GitHub</a>
         : <Button variant={first && state.status !== 'done' ? 'primary' : 'secondary'} disabled={offline || state.status === 'done'} loading={state.status === 'pending'} onClick={send} data-item={item.id}>
-          {state.status === 'done' ? 'Sent' : work.problem ? 'Try again' : github ? 'Send to GitHub' : 'Add to project'}
+          {state.status === 'done' ? (result?.state === 'sending' ? 'Sending' : result?.state === 'nothing' ? 'Nothing to send' : 'Sent') : work.problem ? 'Try again' : github ? 'Send to GitHub' : 'Add to project'}
         </Button>} />
   );
 }
@@ -224,8 +224,8 @@ function FixRow({ item, first, offline, named }: { item: Extract<TurnItem, { kin
   return (
     <Layout item={item} named={named} error={state}
       action={state.status === 'done' && started.current
-        ? <Button variant="secondary" onClick={() => go({ view: 'overview', task: started.current, entry: null })}>An agent is on it</Button>
-        : <Button variant={first ? 'primary' : 'secondary'} disabled={offline} loading={state.status === 'pending'} onClick={fix} data-item={item.id}>Fix it</Button>}
+        ? <Button variant="secondary" onClick={() => go({ view: 'overview', task: started.current, entry: null })}>View progress</Button>
+        : <Button variant={first ? 'primary' : 'secondary'} disabled={offline} loading={state.status === 'pending'} onClick={fix} data-item={item.id}>Fix with an agent</Button>}
       more={<More about={item.title}><MenuItem onClick={() => openProject(item.portfolioId)}>See the project</MenuItem></More>} />
   );
 }

@@ -57,7 +57,7 @@ test('the pairing gate opens the normal dashboard and sign-out clears the device
   expect(localStorage.getItem('ym-token')).toBeNull();
   expect(JSON.stringify(localStorage)).not.toContain('fixture-invite');
 
-  await userEvent.click(screen.getByRole('button', { name: 'Paired device' }));
+  await userEvent.click(screen.getByRole('button', { name: 'This device' }));
   expect(await screen.findByText('My phone')).toBeTruthy();
   await userEvent.click(screen.getByRole('button', { name: 'Sign out' }));
   expect(await screen.findByRole('heading', { name: 'Open your dashboard' })).toBeTruthy();

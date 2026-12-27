@@ -37,14 +37,14 @@ describe('your turn', () => {
     expect(within(row).getByText('Fixture')).toBeTruthy();
     expect(within(row).getByText('Pages say how many are left.')).toBeTruthy();
     expect(within(row).getByText('Checks passed')).toBeTruthy();
-    expect(within(row).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual(['Approve', 'More for Show the stock']);
+    expect(within(row).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual(['Show the stock', 'Approve', 'More for Show the stock']);
     expect(within(await rowOf('Refundable?')).getByText(/Holding up 2 more tasks/)).toBeTruthy();
   });
 
   test('work that nothing checked says so instead of looking proven', async () => {
     hubWith({ attention: [{ ...approval, proof: { checks: false, review: false } }] });
     page();
-    expect(within(await rowOf('Show the stock')).getByText('Not checked by anything but the agent')).toBeTruthy();
+    expect(within(await rowOf('Show the stock')).getByText('Only the agent itself checked this')).toBeTruthy();
   });
 
   test('an approval can be undone for a few seconds, and is sent for the version that was shown', async () => {
@@ -130,8 +130,8 @@ describe('your turn', () => {
     const broken = overviewRow(pid(1), { project: project(pid(1), { name: 'Shop', yardProjectId: 'p-one' }), chats: null, health: 'needs_you', why: 'x', build: { state: 'ready', fetchedAt: now, tone: 'bad', label: 'Failing', branch: 'main', runTitle: 'CI' } });
     const hub = hubWith({}, { 'task.add': { created: [{ id: 't-new' }], duplicates: [] } }, { overview: overview([broken]) });
     page();
-    await userEvent.click(within(await rowOf('The checks of Shop fail')).getByRole('button', { name: 'Fix it' }));
-    expect(await screen.findByRole('button', { name: 'An agent is on it' })).toBeTruthy();
+    await userEvent.click(within(await rowOf('The checks fail')).getByRole('button', { name: 'Fix with an agent' }));
+    expect(await screen.findByRole('button', { name: 'View progress' })).toBeTruthy();
     const [sent] = hub.sent('task.add') as [{ projectId: string; tasks: { title: string; prompt: string }[] }];
     expect([sent.projectId, sent.tasks[0]!.title]).toEqual(['p-one', 'Fix the failing checks of Shop']);
     expect(sent.tasks[0]!.prompt).toMatch(/The CI workflow fails on main\..*change nothing and say what the owner has to do/s);
@@ -205,10 +205,10 @@ test('a request that names one project picks it', async () => {
   const dialog = await screen.findByRole('dialog', { name: 'Ask an agent' });
   const box = within(dialog).getByRole('textbox', { name: /What should be done/ });
   await userEvent.type(box, 'Add a print button');
-  await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
   expect(within(dialog).getByText('Choose the project for this task.')).toBeTruthy();
   await userEvent.type(box, ' to class notes');
   expect(within(dialog).getByRole('button', { name: 'Class Notes' }).getAttribute('aria-pressed')).toBe('true');
-  await userEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
   await waitFor(() => expect(hub.sent('task.add')).toMatchObject([{ projectId: 'p-two' }]));
 });

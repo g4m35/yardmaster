@@ -1,5 +1,8 @@
 .settings { display: grid; gap: var(--space-6); }
-.controls { display: flex; align-items: center; gap: var(--space-3); }
+.controls { margin: 0; }
+.controls > div { display: flex; align-items: center; justify-content: space-between; min-height: 56px; }
+.controls dt { font-weight: 500; }
+.controls dd { margin: 0; }
 .list { margin: 0; padding: 0; list-style: none; border-block: 1px solid var(--border); }
 .list > li + li { border-top: 1px solid var(--border-subtle); }
 .row {

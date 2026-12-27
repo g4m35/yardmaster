@@ -58,7 +58,7 @@ export class Deliveries {
         return await this.ahead(project, this.coord.configFor(id).integration.branch) ? { ...one, way: await this.way(project), branch } : null;
       } catch (err) {
         // One project whose folder is gone must not hide the others.
-        return { ...one, problem: `Yardmaster cannot read this project on the hub computer. ${clip((err as Error).message, 200)}` };
+        return { ...one, problem: `Could not open ${project.name} on your main computer. ${clip((err as Error).message, 200)}` };
       }
     }));
     return found.filter((one) => one !== null);
@@ -99,7 +99,7 @@ export class Deliveries {
   private checked(project: Project): Promise<{ commit: string | null; finishedBefore: number }> {
     return this.locked(project.id, async () => {
       if (this.coord.getMeta(`integrating:${project.id}`) || this.coord.getMeta(`integration_process:${project.id}`)) {
-        throw new Error(`Yardmaster has not finished checking a merge in ${project.name}. Nothing was sent. Try again when that is settled.`);
+        throw new Error(`Yardmaster is still checking another change in ${project.name}. Nothing was sent. Try again in a few minutes.`);
       }
       return { commit: await revParse(project.root, this.coord.configFor(project.id).integration.branch), finishedBefore: Date.now() };
     });
@@ -115,7 +115,7 @@ export class Deliveries {
       return { state: 'delivered', way: 'pull_request', count: landed, url: sent.url };
     }
     const moved = await land(project.root, this.target(project), commit);
-    if (moved.state === 'diverged') throw new Error(`${this.target(project)} has new commits of its own. Ask a coding agent to merge the finished work into it, or run ym land to see how.`);
+    if (moved.state === 'diverged') throw new Error(`${this.target(project)} has newer changes of its own. Ask a coding agent to combine them with the finished work.`);
     if (moved.state !== 'landed') return nothing;
     const { landed } = recordLanded(this.coord, { projectId: project.id, finishedBefore });
     return { state: 'delivered', way: 'branch', count: landed, url: null };

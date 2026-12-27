@@ -2,7 +2,7 @@ import type { FinishedWork } from '../../../src/deliver-types';
 import type { DomainUptime, OverviewRow, PortfolioChat, PortfolioOverview, Renewal } from '../../../src/portfolio-types';
 import type { NeedItem } from './derive';
 import { clip, plural, shortTitle } from './format';
-import { homeHealth, sharedRenewals } from './portfolio';
+import { homeHealth, orderRows, sharedRenewals } from './portfolio';
 import type { Board } from './types';
 
 /**
@@ -77,7 +77,7 @@ export function turnItems(input: TurnInput): TurnItem[] {
     if (busy.has(request)) continue;
     if (item.kind !== 'fix' || !fixed.has(request)) { items.push(item); continue; }
     const { yardProjectId: _yard, request: _request, ...rest } = item;
-    items.push({ ...rest, kind: 'open', url: null, view: null, text: 'An agent finished a fix. It takes effect once it is in the project and released.', score: DONE / THINK });
+    items.push({ ...rest, kind: 'open', url: null, view: null, text: 'An agent finished a fix. Add it to the project and release it to see if the problem is gone.', score: DONE / THINK });
   }
   for (const chat of input.chats) {
     if (chat.state !== 'needs_you' && !(chat.state === 'error' && chat.updatedAt !== null && now - chat.updatedAt < CHAT_ERROR_MS)) continue;
@@ -114,7 +114,8 @@ function projectItems({ overview, uptime }: TurnInput): TurnItem[] {
       down.add(projectId);
       items.push(solve(row, projectId, projectName, { what: 'the website', title: `${check.host} is down`, text: 'People cannot open it right now.', detail: `${check.host} does not answer: ${check.error ?? `HTTP ${check.status}`}.`, urgent: true, cost: CUSTOMERS, since: null, url: check.url }));
     } else if (check.sslDaysLeft !== null && check.sslDaysLeft <= SSL_SOON_DAYS) {
-      items.push(solve(row, projectId, projectName, { what: 'the security certificate', title: `${check.host} will stop opening ${check.sslDaysLeft <= 0 ? 'soon' : `in ${plural(check.sslDaysLeft, 'day', 'days')}`}`, text: 'Its security certificate runs out, and browsers will block the site.', detail: `The certificate of ${check.host} expires on ${check.sslExpiresOn}.`, urgent: check.sslDaysLeft <= SSL_URGENT_DAYS, cost: DEADLINE, since: null, url: check.url }));
+      items.push(solve(row, projectId, projectName, { what: 'the security certificate', title: check.sslDaysLeft <= 0 ? `The security certificate of ${check.host} has expired` : `${check.host} will stop opening in ${plural(check.sslDaysLeft, 'day', 'days')}`,
+        text: check.sslDaysLeft <= 0 ? 'Browsers warn people away from the site.' : 'Its security certificate runs out, and browsers will block the site.', detail: `The certificate of ${check.host} expires on ${check.sslExpiresOn}.`, urgent: check.sslDaysLeft <= SSL_URGENT_DAYS, cost: DEADLINE, since: null, url: check.url }));
     }
   }
   for (const row of overview?.rows ?? []) {
@@ -122,9 +123,9 @@ function projectItems({ overview, uptime }: TurnInput): TurnItem[] {
     const release = row.deployment.state === 'ready' ? row.deployment.latestProduction : null;
     const name = row.project.name;
     if (release?.state === 'failed') {
-      items.push(solve(row, row.project.id, name, { what: 'the failed release', title: `The latest release of ${name} failed`, text: 'The site still shows the version before it.', detail: `The latest ${release.environment || 'production'} deployment failed.`, urgent: false, cost: 2, since: release.createdAt, url: release.url }));
+      items.push(solve(row, row.project.id, name, { what: 'the failed release', title: 'The latest release failed', text: 'The version before it may still be live.', detail: `The latest ${release.environment || 'production'} deployment failed.`, urgent: false, cost: 2, since: release.createdAt, url: release.url }));
     } else if (row.build.state === 'ready' && row.build.tone === 'bad') {
-      items.push(solve(row, row.project.id, name, { what: 'the failing checks', title: `The checks of ${name} fail`, text: 'New versions cannot go out until they pass.', detail: `The ${nameOnly(row.build.runTitle) || 'CI'} workflow fails on ${nameOnly(row.build.branch)}.`, urgent: false, cost: 1.5, since: null, url: row.build.url ?? null }));
+      items.push(solve(row, row.project.id, name, { what: 'the failing checks', title: 'The checks fail', text: 'Fix this before you release a new version.', detail: `The ${nameOnly(row.build.runTitle) || 'CI'} workflow fails on ${nameOnly(row.build.branch)}.`, urgent: false, cost: 1.5, since: null, url: row.build.url ?? null }));
     } else if (homeHealth(row, null).health === 'needs_you' && !isOwnWork(row)) {
       if (row.nextRenewal && row.nextRenewal.dueInDays < 0) items.push(bill(row.nextRenewal, name));
       else if (!row.chats?.needsYou) items.push({ kind: 'open', id: `project:${row.project.id}`, url: null, portfolioId: row.project.id, view: null, project: name, title: `${name} needs a look`, text: row.why, since: null, urgent: false, score: BLOCKED / THINK });
@@ -145,6 +146,15 @@ function solve(row: OverviewRow | undefined, portfolioId: string, project: strin
   if (!yard) return { kind: 'open', url: p.url, portfolioId, view: null, ...common };
   const request = `${fixTitle(p.what, project)}\n\n${p.detail} Find the cause, fix it in the code and check that it works.${p.url ? ` Details: ${p.url}` : ''} If the cause is outside this code, such as an account, a bill or a setting, change nothing and say what the owner has to do.`;
   return { kind: 'fix', yardProjectId: yard, portfolioId, request, ...common };
+}
+
+/** Projects with what they need and how much is being worked on, the ones that need the owner first. The same order everywhere. */
+export function projectRows(overview: PortfolioOverview, board: Board, items: readonly TurnItem[], working: readonly { projectId?: string }[], chats: readonly PortfolioChat[]) {
+  return orderRows(overview.rows).map((row) => ({
+    row,
+    needs: items.filter((item) => isOfProject(item, row, board)).length,
+    working: working.filter((t) => !!row.project.yardProjectId && t.projectId === row.project.yardProjectId).length + chats.filter((c) => c.projectId === row.project.id).length,
+  })).sort((a, b) => Number(b.needs > 0) - Number(a.needs > 0) || Number(b.working > 0) - Number(a.working > 0));
 }
 
 /** Whether a row belongs to this project. By id: a project can have another name in Projects than in its folder. */

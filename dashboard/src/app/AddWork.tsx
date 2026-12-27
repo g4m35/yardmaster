@@ -19,7 +19,7 @@ import { useFeatures, useHub, useStore } from './hub';
 import styles from './AddWork.module.css';
 
 const TIERS = [
-  { value: 'auto', label: 'Let it decide', description: 'Picks a model size from the request' },
+  { value: 'auto', label: 'Let it decide', description: 'Picks speed and quality from the request' },
   { value: 'cheap', label: 'Cheapest', description: 'Small fixes, docs' },
   { value: 'standard', label: 'Balanced', description: 'Most features' },
   { value: 'strong', label: 'Best quality', description: 'Tricky or risky work' },
@@ -200,7 +200,7 @@ export function AddWork({ open, onOpenChange, projectId }: { open: boolean; onOp
                     go({ view: 'connections', project: null, task: null, entry: null, feature: null });
                   }}
                 >
-                  Open agent setup
+                  Open agents and connections
                 </button>
               </Alert>
             )}
@@ -245,7 +245,7 @@ export function AddWork({ open, onOpenChange, projectId }: { open: boolean; onOp
                   )}
                   <Select label="Do this after" value={after} onValueChange={setAfter} onOpenChange={loadDependencies}
                     options={[{ value: SOON, label: 'Start as soon as possible' }, ...availableDependencies.map((t) => ({ value: t.id, label: shortTitle(t.title, 70) }))]}
-                    description={dependencyError ? 'Could not load all tasks. Open the list again to retry.' : 'Waits until the chosen task is merged.'} />
+                    description={dependencyError ? 'Could not load all tasks. Open the list again to retry.' : 'Waits until the chosen task is finished.'} />
                   {!oldHub && (
                     <div className={styles.featureFields}>
                       {existing.length > 0 && (
@@ -281,7 +281,7 @@ export function AddWork({ open, onOpenChange, projectId }: { open: boolean; onOp
               : paused && <p className={styles.note}>This project is paused. The task will wait until you resume it.</p>}
             <div className={styles.actions}>
               <DialogClose asChild><Button type="button" variant="secondary">Cancel</Button></DialogClose>
-              <Button type="submit" loading={result.kind === 'pending'} disabled={offline || !projects.length}>Start</Button>
+              <Button type="submit" loading={result.kind === 'pending'} disabled={offline || !projects.length}>Send</Button>
             </div>
           </form>
         )}

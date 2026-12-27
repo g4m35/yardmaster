@@ -5,8 +5,8 @@ import { Button } from '@/components/arc/button/button';
 import { EmptyState } from '@/components/arc/empty-state/empty-state';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import type { WorkLists } from '@/lib/derive';
-import { busyChats, orderRows, portfolioOf } from '@/lib/portfolio';
-import { isOfProject, type TurnItem } from '@/lib/turn';
+import { busyChats, portfolioOf } from '@/lib/portfolio';
+import { projectRows, type TurnItem } from '@/lib/turn';
 import type { OverviewRow } from '../../../src/portfolio-types';
 import { useHub, usePortfolio, useStore, useTapSize } from './hub';
 import { openProject } from './ProjectParts';
@@ -27,20 +27,15 @@ export function ProjectsView({ turn, lists, offline, onAdd }: { turn: TurnItem[]
   const tap = useTapSize();
   const rows = useMemo(() => {
     if (!overview || !board) return null;
-    const talking = busyChats(chats);
-    return orderRows(overview.rows).map((row) => ({
-      row,
-      needs: (turn ?? []).filter((item) => isOfProject(item, row, board)).length,
-      working: (lists?.working ?? []).filter((t) => !!row.project.yardProjectId && t.projectId === row.project.yardProjectId).length + talking.filter((c) => c.projectId === row.project.id).length,
-    })).sort((a, b) => Number(b.needs > 0) - Number(a.needs > 0) || Number(b.working > 0) - Number(a.working > 0));
+    return projectRows(overview, board, turn ?? [], lists?.working ?? [], busyChats(chats));
   }, [overview, board, turn, lists, chats]);
 
   if (oldHub) return <Alert tone="info" title="Update Yardmaster on the hub to see projects">Your hub runs an older Yardmaster that cannot list projects. Home still works as before.</Alert>;
   // While the hub is not answering, the band at the top of the page says so once; a second notice here would repeat it.
   const failed = error && !offline && (
-    <Alert tone="warning" title="Your projects could not be read">
+    <Alert tone="warning" title="Could not load your projects">
       <span className={styles.alertText}>{error}{overview ? ' Showing what was read last.' : ''}</span>
-      <Button size={tap} variant="secondary" loading={pending} disabled={pending} onClick={() => { void portfolio.readOverview(true); }}>Read again</Button>
+      <Button size={tap} variant="secondary" loading={pending} disabled={pending} onClick={() => { void portfolio.readOverview(true); }}>Try again</Button>
     </Alert>
   );
   if (!board || !rows) {
@@ -48,7 +43,7 @@ export function ProjectsView({ turn, lists, offline, onAdd }: { turn: TurnItem[]
     return failed || <div aria-busy="true"><Skeleton lines={5} label="Loading your projects" /></div>;
   }
   if (!rows.length) {
-    return <EmptyState title="Add your first project" description="Choose a folder on this computer or a GitHub repository." action={<Button onClick={onAdd} disabled={offline}>Add a project</Button>} />;
+    return <EmptyState title="Add your first project" description="Choose a folder on your main computer or a GitHub repository." action={<Button onClick={onAdd} disabled={offline}>Add a project</Button>} />;
   }
   return (
     <div className={styles.projects} aria-busy={pending}>

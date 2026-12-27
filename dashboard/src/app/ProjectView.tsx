@@ -19,7 +19,7 @@ import styles from './ProjectView.module.css';
 export function projectLine(row: OverviewRow, needs: number, working: number): string {
   if (needs) return needs === 1 ? '1 thing needs you' : `${needs} things need you`;
   if (working) return `${working} being worked on`;
-  return row.health === 'unknown' && !row.project.yardProjectId ? 'Nothing is connected yet' : 'Nothing needs you';
+  return row.health === 'unknown' && !row.project.yardProjectId ? 'Not set up for agents yet' : 'Nothing needs you';
 }
 
 /**
@@ -84,7 +84,7 @@ export function ProjectView({ projectId, turn, lists, offline, onNewTask }: {
       </Section>}
       {done.length > 0 && <Section id="finished" title="Finished"><ul className={home.list}>{done.map((task) => <DoneRow key={task.id} task={task} project={null} now={now} waits={stillToSend(turn, task)} />)}</ul></Section>}
       <section className={styles.technical}>
-        <Button variant="secondary" aria-expanded={technical} onClick={() => setTechnical((v) => !v)}>{technical ? 'Hide code, releases and settings' : 'Code, releases and settings'}</Button>
+        <Button variant="secondary" aria-expanded={technical} onClick={() => setTechnical((v) => !v)}>{technical ? 'Hide code, releases and settings' : 'Show code, releases and settings'}</Button>
         {technical && <ProjectWorkspace projectId={projectId} offline={offline} embedded onNewTask={(id) => onNewTask(id)} />}
       </section>
     </div>
