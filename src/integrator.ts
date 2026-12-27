@@ -200,7 +200,10 @@ export class Integrator {
       const failure = await this.prepareDeps(project, path, config, []);
       if (failure) this.warnOnce(project, 'setup_failed', failure);
     }
-    if (!(await onBranch(path, branch))) return null;
+    if (!(await onBranch(path, branch))) {
+      this.warnOnce(project, 'manual', `The integration worktree (${path}) is not on ${branch}. Merging is paused for ${project.name} until you switch it back.`);
+      return null;
+    }
     const marker = this.coord.getMeta(`integrating:${project.id}`);
     if (!(await isClean(path))) {
       if (!marker) {
