@@ -16,12 +16,14 @@ export interface ShipResult {
   gateOutput: string;
 }
 
-export async function ship(opts: { root: string; config: Config; gh: GitHub | null; remote: string; branch?: string; base?: string; draft?: boolean; title?: string }): Promise<ShipResult> {
+export async function ship(opts: { root: string; config: Config; gh: GitHub | null; remote: string; branch?: string; base?: string; draft?: boolean; title?: string;
+  /** Exactly this commit instead of whatever the integration branch is at. */ commit?: string }): Promise<ShipResult> {
   const { root, config } = opts;
   const integration = config.integration.branch;
   if (!(await revParse(root, integration))) throw new Error(`Nothing to ship: ${integration} doesn't exist yet (no finished work has been merged).`);
   const base = opts.base ?? config.baseBranch ?? (await defaultBranch(root));
-  const range = `${base}..${integration}`;
+  const from = opts.commit ?? integration;
+  const range = `${base}..${from}`;
   const ahead = Number((await git(root, ['rev-list', '--count', range])).stdout.trim());
   if (!ahead) throw new Error(`${integration} has nothing that ${base} doesn't already have.`);
   const subjects = (await git(root, ['log', '--format=%s', range])).stdout.split('\n');
@@ -33,7 +35,7 @@ export async function ship(opts: { root: string; config: Config; gh: GitHub | nu
   const target = base.startsWith(`${opts.remote}/`) ? base.slice(opts.remote.length + 1) : base;
 
   // The pre-push gate runs here too; the merge train already checked this tree, so it doesn't check again.
-  const push = await git(root, ['push', opts.remote, `${integration}:refs/heads/${branch}`], { allowFail: true, timeoutMs: 60 * 60_000 });
+  const push = await git(root, ['push', opts.remote, `${from}:refs/heads/${branch}`], { allowFail: true, timeoutMs: 60 * 60_000 });
   const gateOutput = push.stderr.split('\n').filter((l) => l.startsWith('Yardmaster CI')).join('\n');
   if (push.code !== 0) throw new Error(`git push failed:\n${push.stderr.trim() || push.stdout.trim()}`);
 

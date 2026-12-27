@@ -29,7 +29,7 @@ export class Deliveries {
 
   constructor(coord: Coordinator, opts: {
     github?: () => Promise<GitHub>; answerWithinMs?: number;
-    /** Holds the merge queue still, so that a merge whose checks still run is never sent. */
+    /** Holds the merge queue still while the checked commit is read. Never held while it is sent, which can last. */
     locked?: <T>(projectId: string, fn: () => Promise<T>) => Promise<T>;
   } = {}) {
     this.coord = coord;
@@ -46,13 +46,20 @@ export class Deliveries {
     for (const row of rows) byProject.set(row.project_id, [...(byProject.get(row.project_id) ?? []), row]);
     const found = await Promise.all([...byProject].map(async ([id, tasks]): Promise<FinishedWork | null> => {
       const project = this.coord.getProject(id);
-      if (!project || !(await this.ahead(project))) return null;
+      if (!project) return null;
       const job = this.sending.get(id);
-      return {
-        projectId: id, name: project.name, way: await this.way(project), branch: this.target(project), count: tasks.length,
+      const one: FinishedWork = {
+        projectId: id, name: project.name, way: 'branch', branch: project.base_branch, count: tasks.length,
         tasks: tasks.slice(-LISTED).reverse().map((t) => ({ id: t.id, title: taskTitle(t.title) })),
         sending: !!job && !job.problem, problem: job?.problem ?? null,
       };
+      try {
+        const branch = this.target(project);
+        return await this.ahead(project, this.coord.configFor(id).integration.branch) ? { ...one, way: await this.way(project), branch } : null;
+      } catch (err) {
+        // One project whose folder is gone must not hide the others.
+        return { ...one, problem: `Yardmaster cannot read this project on the hub computer. ${clip((err as Error).message, 200)}` };
+      }
     }));
     return found.filter((one) => one !== null);
   }
@@ -76,7 +83,7 @@ export class Deliveries {
   }
 
   private start(project: Project): Sending {
-    const job: Sending = { startedAt: Date.now(), problem: null, done: this.locked(project.id, () => this.send(project)) };
+    const job: Sending = { startedAt: Date.now(), problem: null, done: this.send(project) };
     this.sending.set(project.id, job);
     job.done.then(() => this.sending.delete(project.id), (err: Error) => {
       job.problem = clip(err.message, 400);
@@ -85,19 +92,31 @@ export class Deliveries {
     return job;
   }
 
+  /**
+   * The last commit whose checks passed, and which tasks it holds. An interrupted or held merge leaves an unchecked one on
+   * the branch, so nothing goes out until that is settled.
+   */
+  private checked(project: Project): Promise<{ commit: string | null; finishedBefore: number }> {
+    return this.locked(project.id, async () => {
+      if (this.coord.getMeta(`integrating:${project.id}`) || this.coord.getMeta(`integration_process:${project.id}`)) {
+        throw new Error(`Yardmaster has not finished checking a merge in ${project.name}. Nothing was sent. Try again when that is settled.`);
+      }
+      return { commit: await revParse(project.root, this.coord.configFor(project.id).integration.branch), finishedBefore: Date.now() };
+    });
+  }
+
   private async send(project: Project): Promise<DeliverResult> {
-    // Read before anything moves: work that finishes while this runs is not in this delivery.
-    const finishedBefore = Date.now();
-    const config = this.coord.configFor(project.id);
-    if (!(await this.ahead(project))) return { state: 'nothing', way: null, count: 0, url: null };
+    const nothing: DeliverResult = { state: 'nothing', way: null, count: 0, url: null };
+    const { commit, finishedBefore } = await this.checked(project);
+    if (!commit || !(await this.ahead(project, commit))) return nothing;
     if (await this.way(project) === 'pull_request') {
-      const sent = await ship({ root: project.root, config, gh: await this.github(), remote: 'origin', base: this.base(project) });
+      const sent = await ship({ root: project.root, config: this.coord.configFor(project.id), gh: await this.github(), remote: 'origin', base: this.base(project), commit });
       const { landed } = recordLanded(this.coord, { projectId: project.id, finishedBefore }, 'sent to GitHub in one pull request');
       return { state: 'delivered', way: 'pull_request', count: landed, url: sent.url };
     }
-    const moved = await land(project.root, this.target(project), config.integration.branch);
-    if (moved.state === 'diverged') throw new Error(`${this.target(project)} has new commits of its own. Ask a coding agent to merge ${config.integration.branch} into it, or run: git merge ${config.integration.branch}`);
-    if (moved.state !== 'landed') return { state: 'nothing', way: null, count: 0, url: null };
+    const moved = await land(project.root, this.target(project), commit);
+    if (moved.state === 'diverged') throw new Error(`${this.target(project)} has new commits of its own. Ask a coding agent to merge the finished work into it, or run ym land to see how.`);
+    if (moved.state !== 'landed') return nothing;
     const { landed } = recordLanded(this.coord, { projectId: project.id, finishedBefore });
     return { state: 'delivered', way: 'branch', count: landed, url: null };
   }
@@ -117,10 +136,9 @@ export class Deliveries {
     return (await this.github()).authenticated ? 'pull_request' : 'branch';
   }
 
-  private async ahead(project: Project): Promise<number> {
-    const config = this.coord.configFor(project.id);
-    if (config.integration.mode === 'none') return 0;
-    const from = config.integration.branch, base = this.base(project);
+  private async ahead(project: Project, from: string): Promise<number> {
+    const base = this.base(project);
+    if (this.coord.configFor(project.id).integration.mode === 'none') return 0;
     if (!(await revParse(project.root, from)) || !(await revParse(project.root, base))) return 0;
     return Number((await git(project.root, ['rev-list', '--count', `${base}..${from}`])).stdout.trim());
   }

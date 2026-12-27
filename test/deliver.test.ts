@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from '../src/db.ts';
 import { Coordinator } from '../src/coordinator.ts';
@@ -104,6 +104,45 @@ test('a slow delivery answers soon, goes on, and a second press does not start a
   assert.equal(starts, 1);
   assert.ok(existsSync(join(f.repo, 'dark.txt')));
   assert.deepEqual(await api['work.finished']({}), []);
+});
+
+test('a merge that is not checked yet never goes out with the finished work', async () => {
+  const f = await fixture();
+  const task = f.finish('Dark mode', 'dark.txt');
+  const api = f.api(new Deliveries(f.coord, { github: noGitHub }));
+  for (const marker of ['integrating', 'integration_process']) {
+    f.coord.setMeta(`${marker}:${f.project.id}`, 'held');
+    await assert.rejects(api['work.deliver']({ projectId: f.project.id }), /not finished checking a merge/);
+    f.coord.setMeta(`${marker}:${f.project.id}`, null);
+  }
+  assert.ok(!existsSync(join(f.repo, 'dark.txt')));
+  assert.equal(f.coord.getTask(task.id)!.landed_at, null);
+});
+
+test('the merge queue goes on while finished work is sent, and only the checked commit is sent', async () => {
+  const f = await fixture({ baseBranch: 'origin/main' });
+  const hub = onGitHub(f.repo);
+  f.finish('First', 'first.txt');
+  const checked = sh(f.repo, 'git', ['rev-parse', 'yardmaster/integration']);
+  let held = false;
+  const later = { ...await hub.github(), post: async () => { assert.equal(held, false, 'the lock is free while GitHub answers'); return { html_url: 'https://github.com/example/shop/pull/8' }; } } as unknown as GitHub;
+  const deliveries = new Deliveries(f.coord, { github: async () => later, locked: async (_, fn) => { held = true; try { return await fn(); } finally { held = false; f.finish('Merged meanwhile', 'later.txt'); } } });
+  assert.equal((await f.api(deliveries)['work.deliver']({ projectId: f.project.id })).state, 'delivered');
+  assert.equal(sh(hub.bare, 'git', ['rev-parse', 'yardmaster/integration']), checked);
+});
+
+test('a project whose folder is gone says so and does not hide the others', async () => {
+  const f = await fixture();
+  f.finish('Dark mode', 'dark.txt');
+  const gone = tempDir('ym-gone-');
+  sh(gone, 'git', ['init', '-q', '-b', 'main']);
+  sh(gone, 'git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'init']);
+  const other = await f.coord.registerProject(gone);
+  const task = f.coord.addTasks(other.id, [{ title: 'Lost' }], 'test').created[0]!;
+  f.coord.db.prepare("UPDATE tasks SET status = 'done', finished_at = 1 WHERE id = ?").run(task.id);
+  rmSync(gone, { recursive: true });
+  const list = await f.api(new Deliveries(f.coord, { github: noGitHub }))['work.finished']({});
+  assert.deepEqual(list.map((w) => [w.name === f.project.name, /cannot read this project/.test(w.problem ?? '')]), [[false, true], [true, false]]);
 });
 
 test('a paired phone may add finished work; no other new call opened with it', () => {
