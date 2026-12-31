@@ -80,7 +80,7 @@
     "esbuild": "^0.28.2",
     "jsdom": "^31.3.0",
     "lucide-react": "^1.93.0",
-    "motion": "^14.14.0",
+    "motion": "^15.0.3",
     "postject": "^1.0.0-alpha.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
